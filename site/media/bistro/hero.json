@@ -1,0 +1,31 @@
+{
+ "at": "2026-11-13T00:31:34.650Z",
+ "machine": "Apple M3 Max",
+ "cores": 16,
+ "commit": "2d4e88a",
+ "width": 1920,
+ "height": 1080,
+ "fps": 60,
+ "seconds": 6,
+ "reach": 2.2,
+ "poses": 360,
+ "loop": 718,
+ "option_scale": "0.5",
+ "bounces": 4,
+ "seconds_loop": 11.97,
+ "realtime": {
+  "at": "2026-11-13T00:30:46.349Z",
+  "frames": 722,
+  "gpu_ms": {
+   "p50": 14.41,
+   "p95": 14.9,
+   "max": 15.33
+  },
+  "over_budget": 0,
+  "scale": {
+   "min": 0.5,
+   "p50": 0.5,
+   "max": 0.5
+  }
+ }
+}

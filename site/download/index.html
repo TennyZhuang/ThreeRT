@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download ThreeRT — Windows, macOS, iPhone, Steam Deck and Android</title>
+<meta name="description" content="ThreeRT for Windows, macOS, iPhone and iPad, Steam Deck and Linux, and Android: free clients that open ThreeRT apps and games from threert.app or your own dev server and path-trace them on your GPU.">
+<link rel="icon" href="../brand/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../css/threert.css">
+<style>
+  /* Client cards, two a row. A card's three parts (what it is, three lines, the button) sit on rows the two cards of a
+     row share, so the buttons are level whatever the lines above them wrap to. */
+  .dl { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .dl .card { display: grid; grid-template-rows: auto 1fr auto; row-gap: 22px; }
+  @supports (grid-template-rows: subgrid) { .dl .card { grid-row: span 3; grid-template-rows: subgrid; } }
+  .dl .top { display: flex; align-items: center; gap: 16px; min-height: 76px; }
+  .dl .glyph { flex: none; width: 52px; height: 52px; border-radius: 14px; border: 1px solid var(--line-2); display: grid; place-items: center; color: var(--bone); background: var(--ink-2); }
+  .dl h2 { font: 600 28px/1.1 var(--font-sans); letter-spacing: -0.035em; }
+  .dl .req { display: block; margin-top: 6px; font: 500 12px/1.45 var(--font-mono); color: var(--mute); }
+  .dl .act { display: grid; gap: 14px; justify-items: start; align-content: start; padding-top: 22px; border-top: 1px solid var(--line); min-width: 0; }
+  .dl .act .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+  .dl details { font: 400 12px/1.6 var(--font-mono); color: var(--mute); max-width: 100%; }
+  .dl details summary { cursor: pointer; }
+  .dl details summary span { white-space: nowrap; }
+  .dl details p { margin-top: 6px; overflow-wrap: anywhere; color: var(--bone-2); }
+  .dl .top .qr { margin-left: auto; width: 76px; height: 76px; padding: 5px; border-radius: 10px; }
+  .dl .top .qr[hidden] { display: none; }
+  .dl .act > .fine, .dl .act > details:not([open]) { min-height: 22px; line-height: 22px; }
+  /* The Deck's two commands: a block to copy. */
+  .dl .cmd { position: relative; justify-self: stretch; min-width: 0; }
+  .dl .cmd pre { margin: 0; padding: 11px 14px; border-radius: 12px; font-size: 12px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .dl .cmd button { position: absolute; bottom: 8px; right: 8px; height: 26px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--ink-2); color: var(--bone-2); font: 500 11.5px/1 var(--font-mono); cursor: pointer; }
+  .dl .cmd button:hover { color: var(--bone); border-color: var(--bone-2); }
+  .how .lede { max-width: 62ch; }
+  .term { margin-top: 44px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; align-items: stretch; }
+  .term pre { margin: 0; font-size: 12.5px; line-height: 1.75; }
+  .term pre .d { color: #5f646d; } .term pre .ok { color: #9ccf7a; } .term pre .t { color: var(--tungsten); } .term pre b { color: var(--bone); font-weight: 600; }
+  .term .scan { display: grid; grid-template-columns: auto 1fr; gap: 22px; align-items: center; }
+  .term .scan h3 { font: 600 20px/1.2 var(--font-sans); letter-spacing: -0.02em; }
+  .term .scan p { margin-top: 8px; color: var(--bone-2); font-size: 14.5px; }
+  .any { margin-top: 56px; padding-top: 36px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1.2fr 1fr; gap: 48px; align-items: end; }
+  .any h3 { font: 620 clamp(26px, 3vw, 40px)/1.08 var(--font-sans); letter-spacing: -0.04em; }
+  .any p { color: var(--bone-2); font-size: 16px; }
+  @media (max-width: 1100px) { .term, .any { grid-template-columns: 1fr; } .any { gap: 18px; } }
+  /* The QR codes are for a desk: below it the cards are too narrow to hold one beside a requirement line. */
+  @media (max-width: 1240px) { .dl .top { min-height: 0; } .dl .top .qr, .dl .on-desk { display: none; } }
+  @media (max-width: 1180px) { .dl h2 { font-size: 24px; } .dl .req, .dl .cmd pre { font-size: 11.5px; } }
+  @media (max-width: 1020px) { .dl { grid-template-columns: 1fr; } .dl h2 { font-size: 28px; } .dl .req, .dl .cmd pre { font-size: 12px; } }
+  @media (max-width: 520px) { .term .scan { grid-template-columns: 1fr; } .dl h2 { font-size: 21px; } }
+</style>
+</head>
+<body>
+
+<nav class="nav" aria-label="Site">
+  <div class="wrap">
+    <a class="logo" href="../" aria-label="ThreeRT home"><img src="../brand/mark.svg" alt=""><span>Three<span class="rt">RT</span></span></a>
+    <div class="links"><a href="https://threert.app/" rel="noopener">Apps</a><a href="../download/" aria-current="page">Download</a><a href="../docs/">Docs</a><a class="star" href="https://github.com/meshy-dev/ThreeRT" rel="noopener" aria-label="Star ThreeRT on GitHub" title="Star ThreeRT on GitHub"><svg class="si" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 .2Z"/></svg><span>Star</span><b data-stars hidden></b></a><a class="ic" href="https://discord.gg/n7vsVmAKCK" rel="noopener" aria-label="ThreeRT on Discord" title="Discord"><svg class="si" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></a><a class="ic" href="https://x.com/ThreeRT3D" rel="noopener" aria-label="ThreeRT on X" title="X"><svg class="si" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg></a></div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <span class="eyebrow">Download</span>
+    <h1 class="h-1">The client traces it.<br><span class="mute">On your own GPU.</span></h1>
+    <p class="lede">Free clients that open a game from a link or a QR code and path-trace it on your device.</p>
+  </div>
+</header>
+
+<section class="sec">
+  <div class="wrap">
+    <div class="dl">
+      <div class="card lit" id="mac">
+        <div class="top">
+          <div class="glyph" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="4.5" y="5" width="17" height="11.5" rx="1.6"/><path d="M2 20.5h22"/></svg></div>
+          <div><h2>ThreeRT for macOS</h2><span class="req">macOS&nbsp;14 or&nbsp;later · Apple&nbsp;silicon</span></div>
+        </div>
+        <ul class="ticks">
+          <li>Everything on <a href="https://threert.app/" rel="noopener">threert.app</a>, traced on your Mac</li>
+          <li>Hardware ray tracing on M3 and later</li>
+          <li>Includes the <code>threert</code> command line; updates itself</li>
+        </ul>
+        <div class="act" id="macAct">
+          <p class="fine">Looking for the build on this host…</p>
+          <noscript><p class="fine">The download links are filled in by a script. With scripts off, the builds are named in <a href="../releases/latest.json">releases/latest.json</a>.</p></noscript>
+        </div>
+      </div>
+
+      <div class="card" id="windows">
+        <div class="top">
+          <div class="glyph" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 4h9v9H3zM15 4h8v9h-8zM3 16h9v7H3zM15 16h8v7h-8z"/></svg></div>
+          <div><h2>ThreeRT for Windows</h2><span class="req">Windows&nbsp;10&nbsp;(2004)+ or&nbsp;11 · x64 · DirectX&nbsp;12</span></div>
+        </div>
+        <ul class="ticks">
+          <li>Apps and games from <a href="https://threert.app/" rel="noopener">threert.app</a>, in a native Windows client</li>
+          <li>For GPUs with DirectX 12 ray queries</li>
+          <li>Includes the <code>threert</code> command line; installs for your account</li>
+        </ul>
+        <div class="act" id="windowsAct">
+          <p class="fine">Looking for the build on this host…</p>
+        </div>
+      </div>
+
+      <div class="card" id="ios">
+        <div class="top">
+          <div class="glyph" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="7.5" y="2.5" width="11" height="21" rx="2.6"/><path d="M11.5 5.2h3"/></svg></div>
+          <div><h2>ThreeRT for iPhone</h2><span class="req">iOS&nbsp;17 or&nbsp;later · iPhone and&nbsp;iPad</span></div>
+          <div class="qr" id="iosQr" hidden></div>
+        </div>
+        <ul class="ticks">
+          <li>Scan a game’s QR code and it opens</li>
+          <li>Hardware ray tracing on iPhone 15 Pro and later</li>
+          <li>Reloads on every save of your project</li>
+        </ul>
+        <div class="act" id="iosAct">
+          <p class="fine">Looking for the build on this host…</p>
+        </div>
+      </div>
+
+      <div class="card" id="deck">
+        <div class="top">
+          <div class="glyph" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="1.5" y="7" width="23" height="12" rx="3.2"/><rect x="8" y="9.6" width="10" height="6.8" rx="0.8"/><circle cx="4.8" cy="11.4" r="1.1"/><circle cx="21.2" cy="14.6" r="1.1"/></svg></div>
+          <div><h2>ThreeRT for Steam Deck</h2><span class="req">SteamOS&nbsp;3 · Linux&nbsp;x86_64 · Vulkan&nbsp;ray&nbsp;queries</span></div>
+        </div>
+        <ul class="ticks">
+          <li>Everything on <a href="https://threert.app/" rel="noopener">threert.app</a>, in Game Mode</li>
+          <li>Hardware ray tracing on the Deck’s own GPU</li>
+          <li>Tested on a Steam Deck; untested on desktop Linux</li>
+        </ul>
+        <div class="act" id="deckAct">
+          <p class="fine">Looking for the build on this host…</p>
+        </div>
+      </div>
+
+      <div class="card" id="android">
+        <div class="top">
+          <div class="glyph" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="2.5" y="7.5" width="21" height="11" rx="2.4"/><circle cx="5.6" cy="13" r="0.5"/><path d="M20.4 11v4"/></svg></div>
+          <div><h2>ThreeRT for Android</h2><span class="req">Android&nbsp;10 or&nbsp;later · arm64 · Vulkan&nbsp;ray&nbsp;queries</span></div>
+          <div class="qr" id="androidQr" hidden></div>
+        </div>
+        <ul class="ticks">
+          <li>Everything on <a href="https://threert.app/" rel="noopener">threert.app</a>, with a controller or touch</li>
+          <li>For flagship chips with hardware ray tracing</li>
+          <li>Verified on a Snapdragon 8 Gen 2 handheld</li>
+        </ul>
+        <div class="act" id="androidAct">
+          <p class="fine">Looking for the build on this host…</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec how">
+  <div class="wrap">
+    <div class="sec-top">
+      <h2 class="h-2">Scan, and it runs.</h2>
+      <p class="lede">The client is a runtime, not one game. Like Expo Go for an app, it loads whatever project you point it at, and it loads it again every time you save.</p>
+    </div>
+    <ol class="steps">
+      <li><h3>Run <code>threert dev</code></h3><p>It bundles your game on every save, serves it on your network and prints a QR code.</p></li>
+      <li><h3>Scan the code</h3><p>With ThreeRT on the iPhone. On the Mac that runs the dev server, ThreeRT for macOS opens the game by itself.</p></li>
+      <li><h3>Traced, and live</h3><p>The same code is path-traced on the device. Save a change and every connected client reloads. The game’s logs print in your terminal.</p></li>
+    </ol>
+    <div class="term">
+      <pre class="code" aria-label="What threert dev prints"><span class="d">$</span> <b>threert dev</b>
+<span class="ok">✓</span> built <span class="d">3f2a9c1e · 412 KiB · 38 ms</span>
+
+  <b>ThreeRT dev server</b> <span class="d">·</span> my-game
+  <span class="d">Local  </span> http://127.0.0.1:8790
+  <span class="d">iPhone </span> <span class="t">threert://192.168.1.23:8790</span> <span class="d">(scan with the ThreeRT app)</span>
+  <span class="d">Web    </span> http://192.168.1.23:8790/ <span class="d">(three.js, any browser)</span>
+
+  <span class="ok">✓</span> opened in ThreeRT for macOS
+  <span class="d">editing game.ts — every save rebuilds and reloads every client</span></pre>
+      <div class="card scan">
+        <div class="qr" data-qr="threert://192.168.1.23:8790" data-label="An example of a dev server QR code"></div>
+        <div>
+          <h3>A link is all a game needs</h3>
+          <p>The code carries <code>threert://</code> and the dev server’s address. This one holds the example address from the terminal output; yours has your machine’s.</p>
+        </div>
+      </div>
+    </div>
+    <div class="any">
+      <h3>No ray tracing? <span class="ray-text">Still the same game.</span></h3>
+      <p>A device the client cannot trace on, and every browser, opens the same game as three.js: the dev server and every published package serve that page next to the code. See it on the apps at <a href="https://threert.app/" rel="noopener">threert.app</a>.</p>
+    </div>
+  </div>
+</section>
+
+<footer class="foot">
+  <div class="wrap cols">
+    <div>
+      <a class="logo" href="../" aria-label="ThreeRT home"><img src="../brand/mark.svg" alt=""><span>Three<span class="rt">RT</span></span></a>
+      <p style="margin-top:14px">Hardware-accelerated ray tracing behind a three.js-style API.</p>
+      <div class="site"><a href="https://threert.app/" rel="noopener">Apps</a><a href="../download/">Download</a><a href="../docs/">Docs</a><a class="star" href="https://github.com/meshy-dev/ThreeRT" rel="noopener" aria-label="Star ThreeRT on GitHub" title="Star ThreeRT on GitHub"><svg class="si" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 .2Z"/></svg><span>Star</span><b data-stars hidden></b></a><a class="ic" href="https://discord.gg/n7vsVmAKCK" rel="noopener" aria-label="ThreeRT on Discord" title="Discord"><svg class="si" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></a><a class="ic" href="https://x.com/ThreeRT3D" rel="noopener" aria-label="ThreeRT on X" title="X"><svg class="si" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg></a></div>
+      <p class="legal">A research project from <a href="https://meshy.ai/" rel="noopener">MeshyAI</a> · © 2026 MeshyAI · <a href="../privacy/">Privacy</a></p>
+    </div>
+    <div class="note">
+      <p>The ThreeRT clients are free to use. The engine they run is open source: <a href="https://github.com/meshy-dev/ThreeRT" rel="noopener">meshy-dev/ThreeRT</a>.</p>
+      <p>Mac, macOS, iPhone, iPad and TestFlight are trademarks of Apple Inc. Steam Deck and SteamOS are trademarks of Valve Corporation. Android is a trademark of Google LLC.</p>
+    </div>
+  </div>
+</footer>
+
+<script type="module">
+  import { guard, release, clientUrl, megabytes, qrTiles, qrSvg, platform } from "../js/site.js";
+
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  const DL = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.5v9M4.2 7 8 10.8 11.8 7M2 14.5h12"/></svg>`;
+  const $ = (q) => document.querySelector(q);
+
+  // The visitor's own client first, and lit; the one for a device like it beside it. Before anything is fetched, so
+  // nothing moves afterwards.
+  const here = platform();
+  const order = { windows: ["windows", "mac", "deck", "android", "ios"], ios: ["ios", "mac", "windows", "deck", "android"], linux: ["deck", "windows", "android", "mac", "ios"], android: ["android", "deck", "windows", "mac", "ios"] }[here];
+  if (order) {
+    $(".dl").append(...order.map((id) => document.getElementById(id)));
+    for (const card of $(".dl").children) card.classList.toggle("lit", card.id === order[0]);
+  }
+
+  guard("qr", () => qrTiles());
+
+  guard("release", async () => {
+    const r = await release();
+    // One button a card, its version and size beside it.
+    const row = (href, label, a, b, attrs = "download") => `<div class="row"><a class="btn primary" href="${esc(href)}" ${attrs}>${DL}<span>${label}</span></a>
+      <span class="kv"><span><b>${esc(a)}</b></span><span>${esc(b)}</span></span></div>`;
+    const sha = (e) => `<details><summary>${esc(e.file)} · <span>SHA-256</span></summary><p>${esc(e.sha256 ?? "")}</p></details>`;
+    const none = (name) => `<div class="row"><span class="btn off" aria-disabled="true">No build on this host</span></div>
+      <p class="fine">No ${name} build is published on this host yet.</p>`;
+    const version = (e) => e.version ?? r.version;
+
+    // macOS: the disk image. Signed with a Developer ID and notarized (the deploy refuses anything else): it opens
+    // like any app.
+    const m = r?.macos;
+    $("#macAct").innerHTML = m?.file ? row(clientUrl(m), "Download for macOS", version(m), megabytes(m.size)) + sha(m) : none("macOS");
+
+    const w = r?.windows;
+    if (w?.file) {
+      $("#windowsAct").innerHTML = row(clientUrl(w), "Download for Windows", `${version(w)} · Preview`, megabytes(w.size)) +
+        `<p class="fine">Open the installer. To update, run the newer installer.</p>` +
+        (w.signed === false ? `<p class="fine">Unsigned preview. Windows SmartScreen may warn that this app is unrecognized. Verify the download source before proceeding. Physical GPU validation is still pending; virtual and software graphics adapters are not supported.</p>` : "") +
+        `<div class="row">${w.portable?.file ? `<a href="${esc(clientUrl(w.portable))}" download>Portable ZIP · ${megabytes(w.portable.size)}</a>` : ""}
+        ${w.checksums?.file ? `<a href="${esc(clientUrl(w.checksums))}" download>SHA-256 checksums</a>` : ""}</div>` + sha(w);
+    } else $("#windowsAct").innerHTML = none("Windows");
+
+    // iPhone: a link once the beta is open; until then, say so.
+    const i = r?.ios;
+    if (i?.url) {
+      const where = i.channel === "appstore" ? "the App Store" : "TestFlight";
+      $("#iosAct").innerHTML = row(i.url, `Get it on ${where}`, i.channel === "appstore" ? version(i) : "Beta", "Free", `rel="noopener"`) +
+        (here === "ios" ? "" : `<p class="fine on-desk">Point the iPhone’s camera at the code above.</p>`);
+      if (here !== "ios") {
+        $("#iosQr").innerHTML = await qrSvg(i.url, `ThreeRT for iPhone on ${where}`);
+        $("#iosQr").hidden = false;
+      }
+    } else {
+      $("#iosAct").innerHTML = `<div class="row"><span class="btn off" aria-disabled="true">TestFlight beta not open yet</span></div>
+        <p class="fine">The iPhone app has no public build yet. Its TestFlight link will be on this page when the beta opens.</p>`;
+    }
+
+    // Steam Deck and Linux: the tarball, and the two commands that install it (the file a browser saves is in
+    // ~/Downloads; install.sh adds a shortcut to Steam, so ThreeRT is in the library in Game Mode).
+    const l = r?.linux;
+    if (l?.file) {
+      const commands = `tar xzf ~/Downloads/${l.file}\nThreeRT/install.sh`;
+      $("#deckAct").innerHTML = row(clientUrl(l), "Download for Steam Deck", version(l), megabytes(l.size)) +
+        `<div class="cmd"><pre class="code">${esc(commands)}</pre><button type="button" aria-label="Copy the two commands">Copy</button></div>
+        <p class="fine">Run in Desktop Mode’s Konsole. Adds ThreeRT to your Steam library.</p>` + sha(l);
+      const copy = $("#deckAct .cmd button");
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(commands + "\n");
+          copy.textContent = "Copied";
+        } catch {
+          // No clipboard (an insecure context, a refusal): select the lines, to copy by hand.
+          getSelection().selectAllChildren($("#deckAct .cmd pre"));
+        }
+        setTimeout(() => (copy.textContent = "Copy"), 1600);
+      });
+    } else $("#deckAct").innerHTML = none("Steam Deck");
+
+    // Android: the APK. Signed with the release key (the deploy refuses anything else).
+    const a = r?.android;
+    if (a?.file) {
+      $("#androidAct").innerHTML = row(clientUrl(a), "Download for Android", version(a), megabytes(a.size)) +
+        `<p class="fine">Open the file and allow installs from your browser.</p>` + sha(a);
+      if (here !== "android") {
+        $("#androidQr").innerHTML = await qrSvg(clientUrl(a), "ThreeRT for Android: the APK");
+        $("#androidQr").hidden = false;
+      }
+    } else $("#androidAct").innerHTML = none("Android");
+  });
+</script>
+</body>
+</html>

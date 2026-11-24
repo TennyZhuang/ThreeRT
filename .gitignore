@@ -1,0 +1,21 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.cf-access-token
+.lody/
+dist/
+
+out/
+target/
+# A game's store in `threert-render play` (`--store`, by default under the asset root).
+.threert/
+/assets
+
+# The site's generated directories: the client release (a closed-source binary) and the example packages, written by
+# the client repository's release script (site/README.md).
+/site/releases/
+/site/play/
+
+# Claude Code harness state (skills under .claude/skills are committed)
+.claude/*.lock

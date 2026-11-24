@@ -1,0 +1,283 @@
+{
+ "at": "2026-11-19T19:52:15.022Z",
+ "wide": {
+  "width": 1920,
+  "height": 1080,
+  "cols": 4,
+  "rows": 3,
+  "fps": 60,
+  "seconds": 8,
+  "clips": [
+   {
+    "id": "crowd",
+    "what": "Bistro night with a crowd: 150 walkers, the lanterns swinging (no traffic: moving headlights still read noisy)",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.5,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 6.87,
+     "p95": 7.16
+    }
+   },
+   {
+    "id": "openstrike",
+    "what": "OpenStrike on Foundry, its own map: first person in the hall's sun shafts, a firefight with bots",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "e9ca434",
+    "gpu_ms": {
+     "p50": 11.25,
+     "p95": 11.65
+    }
+   },
+   {
+    "id": "tokyo",
+    "what": "Tokyo (PLATEAU city model) around Tokyo Tower from afternoon into night, the lamps coming on",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 9.2,
+     "p95": 13.74
+    }
+   },
+   {
+    "id": "zero-day",
+    "what": "Beeple's Zero-Day (Measure One), animated: the room lit only by its ~10,000 glowing strips, the camera on the opening of its own move",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 14.17,
+     "p95": 15.13
+    }
+   },
+   {
+    "id": "home",
+    "what": "Daylight Home: golden hour, night with the lamps on, then the morning sun",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 8.48,
+     "p95": 10.7
+    }
+   },
+   {
+    "id": "jewellery",
+    "what": "Jeweller's Window: the display turning under the soft boxes",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 9,
+     "p95": 9.39
+    }
+   },
+   {
+    "id": "cascade",
+    "what": "Four hundred balls, a third of them glowing, poured down a polished staircase: each lights the steps it lands on",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 6.16,
+     "p95": 6.48
+    }
+   },
+   {
+    "id": "museum",
+    "what": "Sculpture Gallery: walking up to the marble bust and the bronze lion",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 6.11,
+     "p95": 6.41
+    }
+   },
+   {
+    "id": "voxels",
+    "what": "The voxel city demolished: a street of buildings brought down one after another, every piece a rigid body, the dust thrown out as GPU particles",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 8.31,
+     "p95": 8.69
+    }
+   },
+   {
+    "id": "colour",
+    "what": "Colour Lab: the three lamps switched one by one",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 9.36,
+     "p95": 9.9
+    }
+   },
+   {
+    "id": "wreck",
+    "what": "A wrecking ball through a round tower of bricks at last light, a quarter of them glowing: they light the floor as they fall",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 5.24,
+     "p95": 6.01
+    }
+   },
+   {
+    "id": "lanterns",
+    "what": "Four hundred lanterns in a dark hall over a polished floor: every one lights and shadows",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 8.61,
+     "p95": 8.96
+    }
+   }
+  ]
+ },
+ "tall": {
+  "width": 720,
+  "height": 1440,
+  "cols": 2,
+  "rows": 4,
+  "fps": 60,
+  "seconds": 8,
+  "clips": [
+   {
+    "id": "zero-day",
+    "what": "Beeple's Zero-Day (Measure One), animated: the room lit only by its ~10,000 glowing strips, the camera on the opening of its own move",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 14.17,
+     "p95": 15.13
+    }
+   },
+   {
+    "id": "openstrike",
+    "what": "OpenStrike on Foundry, its own map: first person in the hall's sun shafts, a firefight with bots",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "e9ca434",
+    "gpu_ms": {
+     "p50": 11.25,
+     "p95": 11.65
+    }
+   },
+   {
+    "id": "home",
+    "what": "Daylight Home: golden hour, night with the lamps on, then the morning sun",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 8.48,
+     "p95": 10.7
+    }
+   },
+   {
+    "id": "cascade",
+    "what": "Four hundred balls, a third of them glowing, poured down a polished staircase: each lights the steps it lands on",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 6.16,
+     "p95": 6.48
+    }
+   },
+   {
+    "id": "crowd",
+    "what": "Bistro night with a crowd: 150 walkers, the lanterns swinging (no traffic: moving headlights still read noisy)",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.5,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 6.87,
+     "p95": 7.16
+    }
+   },
+   {
+    "id": "wreck",
+    "what": "A wrecking ball through a round tower of bricks at last light, a quarter of them glowing: they light the floor as they fall",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 5.24,
+     "p95": 6.01
+    }
+   },
+   {
+    "id": "museum",
+    "what": "Sculpture Gallery: walking up to the marble bust and the bronze lion",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "2d4e88a",
+    "gpu_ms": {
+     "p50": 6.11,
+     "p95": 6.41
+    }
+   },
+   {
+    "id": "voxels",
+    "what": "The voxel city demolished: a street of buildings brought down one after another, every piece a rigid body, the dust thrown out as GPU particles",
+    "width": 1280,
+    "height": 720,
+    "scale": 0.75,
+    "machine": "Apple M3 Max",
+    "commit": "86855fd",
+    "gpu_ms": {
+     "p50": 8.31,
+     "p95": 8.69
+    }
+   }
+  ]
+ }
+}
