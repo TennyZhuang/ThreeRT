@@ -575,6 +575,15 @@ impl LiveCore {
                 ),
                 grid_sum: 0.0,
                 media_sum: 0.0,
+                kernel: {
+                    let n = frame::KERNEL_STAGES.len() as u64 * 2;
+                    (
+                        g.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("profile kernel"), ty: wgpu::QueryType::Timestamp, count: n as u32 }),
+                        g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: n * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }),
+                        g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: n * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+                    )
+                },
+                kernel_sums: [0.0; frame::KERNEL_STAGES.len()],
             }
         });
         let timer = (g.timestamps && profile.is_none()).then(|| FrameTimer::new(&g.device));
