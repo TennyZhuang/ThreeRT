@@ -170,6 +170,8 @@ export interface ThreeRTCapabilitiesSnapshot {
   readonly installedRenderers: readonly RendererId[];
   readonly compute: ComputeCapabilities;
   readonly extensions: readonly { id: string; slot: ExtensionSlot }[];
+  /** OS asset providers the host implements (`ThreeRT.os`, runtime/js/os.ts); empty without one */
+  readonly os: readonly string[];
 }
 
 export interface ThreeRTRuntimeAPI {
@@ -191,6 +193,10 @@ export interface ThreeRTRuntimeAPI {
   ): T | Promise<T>;
   readonly compute: ComputeRegistry;
   readonly extensions: ExtensionRegistry;
+  /** the host OS's own assets (app icons, wallpaper, appearance, ...): `OSAssets` from
+   *  runtime/js/os.ts, mounted by installOS(). Typed structurally here so this core module
+   *  (also compiled for consoles and packages, without the DOM library) does not depend on it. */
+  readonly os?: { readonly providers: ReadonlySet<string> };
 }
 
 function hasAllFeatures(
@@ -410,6 +416,7 @@ export function createThreeRTRuntime(initialPlatform?: PlatformId): ThreeRTRunti
         installedRenderers: renderers.filter((r) => r.installed).map((r) => r.id),
         compute: { ...computeCaps },
         extensions: [...extensionsMap.values()].map((e) => ({ id: e.id, slot: e.slot })),
+        os: [...(api.os?.providers ?? [])],
       };
     },
     setPlatform(next) {
