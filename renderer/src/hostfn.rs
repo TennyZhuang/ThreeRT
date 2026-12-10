@@ -189,9 +189,9 @@ pub fn globals(s: &State) -> Vec<HostFn> {
 
 /// The engine API's functions by name (`engine` makes exactly these: a test says so). The browser's module exports
 /// one for each (renderer/web), which tools/web-engine.ts checks against this list.
-pub const ENGINE_FUNCTIONS: [&str; 45] = [
+pub const ENGINE_FUNCTIONS: [&str; 46] = [
     "animation", "camera", "customData", "densityGrid", "environment", "geometry", "geometryFunction", "gridProgram",
-    "gridSources", "instances", "light", "material", "object", "particleFunction", "particleProgram",
+    "gridSources", "instances", "light", "material", "matrix", "object", "particleFunction", "particleProgram",
     "particlesSpawn", "physics", "physicsPoses", "postFunction", "power", "preloadModel", "procedural",
     "proceduralAsset", "readAsset", "remove", "renderingStatus", "setRendering", "settings", "shader", "sway",
     "texture", "transform", "visible", "volumeFunction", "voxelBodies", "voxelBodyEdit", "voxelContacts",
@@ -351,6 +351,11 @@ pub fn engine(s: &State) -> Vec<HostFn> {
     let w = s.world.clone();
     fns.push(function("transform", false, move |a| {
         api::transform(&mut w.borrow_mut(), uint(a, 0)?, a.f32s(1)?)?;
+        Ok(Ret::None)
+    }));
+    let w = s.world.clone();
+    fns.push(function("matrix", false, move |a| {
+        api::matrix(&mut w.borrow_mut(), uint(a, 0)?, a.f32s(1)?)?;
         Ok(Ret::None)
     }));
     // An instanced mesh's instances: count drawn, then matrices (16 numbers each), colours (3) and per-instance data
