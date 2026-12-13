@@ -1,0 +1,311 @@
+// DOM surface for the JS realm. Three.js still owns its scene and materials.
+// HTML writes are mirrored as presentation data. GPU commands never cross a WebView.
+import { OverlayChanges } from './changes.ts';
+import { CanvasPreviews, widgetPixels } from './previews.ts';
+import { installTouch } from './touch.ts';
+import { DOMParser } from 'linkedom';
+const g=globalThis as any;
+const post=(m:object)=>g.__androidPost(JSON.stringify(m));
+const set=(o:any,k:string,d:{get?:(this:any)=>any;set?:(this:any,value:any)=>void;value?:any})=>Object.defineProperty(o,k,{configurable:true,...d});
+const rect=(x:number,y:number,width:number,height:number)=>({x,y,width,height,top:y,left:x,right:x+width,bottom:y+height});
+
+// Linkedom constructs an entire parser document on every innerHTML write.
+// For a repeated literal name and class-only badge, retain a private copy of
+// the parser's output. Replacing with fresh nodes preserves retained guest
+// references, event listeners and mutation records even for identical text.
+function cacheLabels(doc:Document,element:any){
+  const descriptor=Object.getOwnPropertyDescriptor(element,'innerHTML');
+  if(!descriptor?.configurable||!descriptor.set)return;
+  const parse=descriptor.set,replace=element.replaceChildren;
+  const previous=new WeakMap<Element,{source:string,prefix:Node,badge:Node}>();
+  const literal=/^([^<>&\0\r\n]+)<span class=(["'])([\w -]+)\2>([^<>&\0\r\n]*)<\/span>$/;
+  Object.defineProperty(element,'innerHTML',{...descriptor,set(this:Element,value:string){
+    if(this.ownerDocument!==doc||this.localName!=='div'||this.replaceChildren!==replace||
+        typeof value!=='string'||value.length>384)return parse.call(this,value);
+    const entry=previous.get(this);
+    if(entry?.source===value){
+      this.replaceChildren(entry.prefix.cloneNode(),entry.badge.cloneNode(true));
+      return;
+    }
+    parse.call(this,value);
+    const text=this.firstChild,badge=this.lastElementChild,match=literal.exec(value);
+    if(match&&text?.nodeType===3&&text.nodeValue===match[1]&&text.nextSibling===badge&&
+       badge?.nodeName==='SPAN'&&!badge.nextSibling&&!badge.childElementCount&&badge.attributes.length===1&&
+       badge.getAttribute('class')===match[3]&&badge.textContent===match[4])
+      previous.set(this,{source:value,prefix:text.cloneNode(),badge:badge.cloneNode(true)});
+  }});
+}
+
+export function installDocument(html:string) {
+  if(!g.MessageChannel) {
+    class Port extends EventTarget {
+      peer?:Port;
+      onmessage:((e:MessageEvent)=>void)|null=null;
+      postMessage(value:unknown) {
+        if(!this.peer)return;
+        const data=structuredClone(value);
+        setTimeout(()=>{
+          if(!this.peer)return;
+          const event=new MessageEvent('message',{data});
+          this.peer.dispatchEvent(event);
+          this.peer.onmessage?.(event);
+        },0);
+      }
+      close(){if(this.peer)this.peer.peer=undefined;this.peer=undefined;}
+      start(){}
+    }
+    g.MessagePort=Port;
+    g.MessageChannel=class {
+      port1=new Port();port2=new Port();
+      constructor(){this.port1.peer=this.port2;this.port2.peer=this.port1;}
+    };
+  }
+  const doc:any=new DOMParser().parseFromString(html,'text/html');
+  const view=doc.defaultView;
+  const constructors=['HTMLCanvasElement','HTMLImageElement','HTMLElement','HTMLInputElement','HTMLButtonElement','HTMLVideoElement','Element','Node','SVGElement','MutationObserver','DOMParser','Document','XMLSerializer','HTMLMediaElement','HTMLAnchorElement','HTMLDivElement'];
+  for(const name of constructors) if(view[name])g[name]=view[name];
+  g.document=doc;
+  set(doc,'defaultView',{value:g});
+  set(doc,'baseURI',{value:g.location.href});
+  set(doc,'URL',{value:g.location.href});
+  set(doc,'location',{value:g.location});
+  Object.assign(doc,{readyState:'interactive',visibilityState:'visible',hidden:false,hasFocus:()=>true,
+    fonts:{ready:Promise.resolve(),check:()=>true,add:()=>{},load:async()=>[]},
+    exitPointerLock(){doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));},
+    exitFullscreen:async()=>{doc.fullscreenElement=null;}});
+  g.navigator.platform='Linux aarch64';
+  g.navigator.userAgent='Mozilla/5.0 (Linux; Android 15; ThreeRT) AppleWebKit/605.1.15 ThreeRT/0.1';
+  g.navigator.maxTouchPoints=5;
+  g.navigator.getGamepads=()=>[];
+  g.visualViewport=Object.assign(new EventTarget(),{width:innerWidth,height:innerHeight,scale:1,offsetLeft:0,offsetTop:0});
+  g.getComputedStyle=(el:any)=>new Proxy(el.style,{get(s,key){if(key==="getPropertyValue")return (k:string)=>s.getPropertyValue(k)??"";return Reflect.get(s,key)||({display:'block',visibility:'visible',opacity:'1',pointerEvents:'auto'} as any)[key]||'';}});
+  g.CSS={supports:()=>false,escape:(v:string)=>String(v).replace(/[^\w-]/g,'\\$&')};
+  g.ResizeObserver=class {
+    cb:Function;
+    constructor(cb:Function){this.cb=cb;}
+    observe(target:any){ queueMicrotask(()=>this.cb([{target,contentRect:target.getBoundingClientRect()}],this)); }
+    unobserve(){} disconnect(){}
+  };
+  g.IntersectionObserver=class extends g.ResizeObserver {
+    observe(target:any){queueMicrotask(()=>this.cb([{target,isIntersecting:true,intersectionRatio:1}],this));}
+  };
+  const nodeProto=Object.getPrototypeOf(Object.getPrototypeOf(doc.createTextNode('')));
+  // Linkedom facades don't expose the internal Node prototype on every platform.
+  let common=Object.getPrototypeOf(doc);
+  while(common&&!common.isPrototypeOf(doc.body))common=Object.getPrototypeOf(common);
+  const both=common??nodeProto;
+  let win:EventTarget|undefined;
+  addEventListener('threert:window',e=>{win=e.currentTarget!;},{once:true});
+  dispatchEvent(new Event('threert:window'));
+  Object.assign(both,{addEventListener:EventTarget.prototype.addEventListener,
+    removeEventListener:EventTarget.prototype.removeEventListener,
+    dispatchEvent:EventTarget.prototype.dispatchEvent,
+    _eventParent(this:any){return this===doc?win:this.parentNode;}});
+  const element=g.Element.prototype;
+  if(g.__boot?.tune!=='stock')cacheLabels(doc,element);
+  const he=g.HTMLElement.prototype;
+  const range=Object.getPrototypeOf(doc.createRange());
+  range.getBoundingClientRect=function(){
+    const p=this.commonAncestorContainer;
+    const el=p?.nodeType===1?p:p?.parentElement;
+    if(!el)return rect(0,0,0,0);
+    if(!el.hasAttribute('data-trt-range'))el.setAttribute('data-trt-range','');
+    return textBoxes.get(el)??box(el);
+  };
+  range.getClientRects=function(){return [this.getBoundingClientRect()];};
+  const select=Object.getPrototypeOf(doc.createElement('select'));
+  set(select,'value',{get(){
+    return (this.querySelector('option[selected]')??this.options[0])?.value??'';
+  },set(value:string){
+    for(const o of this.options)if(o.value===String(value))o.setAttribute('selected','');else o.removeAttribute('selected');
+  }});
+  set(select,'selectedIndex',{get(){
+    return Array.from(this.options).indexOf(this.querySelector('option[selected]')??this.options[0]);
+  },set(i:number){this.value=this.options[i]?.value??'';}});
+  const input=Object.getPrototypeOf(doc.createElement('input'));
+  set(input,'checked',{get(){return this.hasAttribute('checked');},set(value:boolean){this.toggleAttribute('checked',!!value);}});
+  set(input,'valueAsNumber',{get(){return Number(this.value);},set(value:number){this.value=String(value);}});
+  const innerText=Object.getOwnPropertyDescriptor(element,'innerText');
+  if(innerText?.get&&!innerText.set)set(element,'innerText',{get:innerText.get,set(value:string){this.textContent=value;}});
+  const textBoxes=new WeakMap<any,ReturnType<typeof rect>>();
+  const boxes=new WeakMap<any,ReturnType<typeof rect>>();
+  const active=new Map<number,any>();
+  const captures=new Map<number,any>();
+  const display=()=>rect(0,0,innerWidth,innerHeight);
+  let tick=0;
+  function track(el:any){
+    if(!el.__trtKey){el.__trtKey=++tick;el.setAttribute('data-trt-id',String(tick));}
+    active.set(el.__trtKey,el);
+  }
+  const box=(el:any)=>{
+    if(el===doc.body||el===doc.documentElement)return display();
+    if(!el.__trtKey&&el.isConnected)track(el);
+    const measured=boxes.get(el);
+    if(measured)return measured;
+    // The app's first tick precedes CSS layout. Only the stage is fullscreen.
+    if(el.localName==='canvas'||el.parentElement===doc.body)return display();
+    const px=(v:string,f:number)=>v?.endsWith('px')?parseFloat(v):f;
+    return rect(0,0,px(el.style?.width,Math.min(480,(el.textContent?.length??0)*8+16)),px(el.style?.height,24));
+  };
+  const chosen=(x:number,y:number)=>{
+    let last:any;
+    for(const el of active.values()){
+      const b=boxes.get(el);
+      if(!b||!el.isConnected||!el.matches('button,input,select,a,[role=button],[data-action]')||el.style.pointerEvents==='none') continue;
+      if(x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom) last=el;
+    }
+    return last||doc.querySelector('canvas')||doc.body;
+  };
+  doc.elementFromPoint=chosen;
+  element.getBoundingClientRect=function(){return box(this);};
+  element.getClientRects=function(){
+    if(!this.isConnected||this.hidden||this.style?.display==='none')return [];
+    const b=box(this);return b.width||b.height?[b]:[];
+  };
+  for(const k of ['clientWidth','offsetWidth','clientHeight','offsetHeight']){
+    set(element,k,{get(){return k.endsWith('Width')?box(this).width:box(this).height;}});
+  }
+  element.setPointerCapture=function(id:number){captures.set(id,this);};
+  element.hasPointerCapture=function(id:number){return captures.get(id)===this;};
+  element.releasePointerCapture=function(id:number){captures.delete(id);};
+  element.requestPointerLock=async function(){doc.pointerLockElement=this;doc.dispatchEvent(new Event('pointerlockchange'));};
+  element.requestFullscreen=async function(){doc.fullscreenElement=this;};
+  element.scrollIntoView=()=>{};
+  he.click=function(){if(!this.disabled)this.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));};
+  he.focus=function(){doc.activeElement=this;this.dispatchEvent(new Event('focus'));};
+  he.blur=function(){doc.activeElement=doc.body;this.dispatchEvent(new Event('blur'));};
+  // Route every ordinary 2D canvas to the same ThreeRT canvas implementation used on desktop.
+  const cp=Object.getPrototypeOf(doc.createElement('canvas'));
+  const previews=new CanvasPreviews();
+  const surfaces=g.__androidSurfaces;
+  const windowCanvas=g.__threertGpuCanvas;
+  let primary:any;
+  for(const k of ['width','height']){
+    const d=Object.getOwnPropertyDescriptor(cp,k)!;
+    set(cp,k,{get:d.get,set(this:any,n:number){
+      n=Math.max(1,Math.min(8192,Math.floor(+n||0)));
+      d.set!.call(this,n);
+      if(primary===this)windowCanvas[k]=n;
+      else this._onResize?.(this.width,this.height);
+    }});
+  }
+  cp._setSurface=function(_:string,id:number){this._surface=id;};
+  cp.toBlob=function(callback:(blob:Blob|null)=>void,type:string,q:number){
+    const data=this.toDataURL(type,q);
+    previews.mark(this);
+    fetch(data).then(r=>r.blob()).then(callback,()=>callback(null));
+  };
+  cp.toDataURL=function(type:string,q:number){return surfaces.toDataURL(this,type,q);};
+  cp.getContext=function(kind:string,opts:any){
+    if(this._context)return this._kind===kind?this._context:null;
+    if(kind==='webgpu' && !primary){
+      primary=this;
+      windowCanvas.width=this.width;windowCanvas.height=this.height;
+      this._kind=kind;
+      this._context=windowCanvas.getContext(kind);
+      this._context.canvas=this;
+      this.setAttribute('data-trt-surface','');
+      return this._context;
+    }
+    const make=surfaces.contextFactories.get(kind);
+    if(!make)return null;
+    this._kind=kind;
+    return this._context=make(this,opts);
+  };
+  const ip=Object.getPrototypeOf(doc.createElement('img'));
+  ip._imageId=0;
+  ip._loaded=function(id:number,w:number,h:number){
+    this._imageId=id; this.naturalWidth=w;this.naturalHeight=h;this.complete=true;
+    if(!this.width)this.width=w;if(!this.height)this.height=h;
+    this.dispatchEvent(new Event('load'));
+  };
+  ip._failed=function(){this.complete=true;this.dispatchEvent(new Event('error'));};
+  ip.decode=function(){return this.complete?Promise.resolve():new Promise((res,rej)=>{
+    this.addEventListener('load',res,{once:true});this.addEventListener('error',rej,{once:true});
+  });};
+  set(ip,'src',{get(){return this.getAttribute('src')||'';},set(url:string){
+    this.setAttribute('src',url);this.complete=false;surfaces.loadImage(this,url);
+  }});
+  g.Image=function(w?:number,h?:number){const im=doc.createElement('img');if(w)im.width=w;if(h)im.height=h;return im;};
+  g.Image.prototype=ip;
+
+  const tracked='button,a,input,select,textarea,label,canvas,[role=button],[data-action],[tabindex],[data-trt-id]';
+  const mutations=new OverlayChanges(doc,g.MutationObserver);
+  const smallCanvases=new Set<any>();
+  const bitmaps=new WeakMap<any,string>();
+  let sentHead:string|undefined,sentBody='';
+  let lastTime=-1e3;
+  function flush(time:number) {
+    // Reduce bridge work on unchanged HUDs. Only the DOM, never a captured 3D frame, is sent.
+    if(time-lastTime<80)return;
+    if(!mutations.dirty&&!smallCanvases.size&&!previews.pending)return;
+    lastTime=time;
+    const patches=mutations.take();
+    if(!patches)mutations.snapshot(()=>{
+      active.clear();
+      smallCanvases.clear();
+      for (const e of doc.querySelectorAll(tracked)) {
+        track(e);
+        if(e.localName==='canvas'&&e._kind==='2d'){
+          if(e.width*e.height<=widgetPixels)smallCanvases.add(e);
+          else previews.attach(e);
+        }
+      }
+    });
+    const images:Array<[number,string]>=[];
+    if(previews.pending)previews.take(images);
+    // A game's tiny 2D widgets (such as a radar) are independent of its GPU surface.
+    for(const c of smallCanvases){
+      const data=c.toDataURL();
+      if(data!==bitmaps.get(c)){bitmaps.set(c,data);images.push([c.__trtKey,data]);}
+    }
+    if(patches){
+      if(patches.length)sentBody='';
+      if(images.length||patches.length)post({type:'overlay',patches,images});
+      return;
+    }
+    const head=Array.from(doc.head.querySelectorAll('style,link[rel=stylesheet]'),(e:any)=>e.outerHTML).join('');
+    const body=Array.from(doc.body.childNodes,(e:any)=>e.localName==='script'?'':e.outerHTML??'').join('');
+    const cls=doc.body.className,style=doc.body.getAttribute('style')||'';
+    const htmlClass=doc.documentElement.className,htmlStyle=doc.documentElement.getAttribute('style')||'';
+    const combined=cls+'|'+style+'|'+htmlClass+'|'+htmlStyle+'|'+body;
+    if(head!==sentHead||combined!==sentBody){
+      // A structural HUD change does not invalidate a previously sent
+      // stylesheet. Keep an empty string significant when styles are removed.
+      post({type:'overlay',head:head===sentHead?undefined:head,body,cls,style,htmlClass,htmlStyle,images});
+      sentHead=head;sentBody=combined;
+    }else if(images.length)post({type:'overlay',images});
+  }
+  const touch=installTouch(g,e=>active.get(e.target??0)??chosen(e.x,e.y),captures);
+  g.__inputEvent=(e:any)=>{
+    if(e.type==='hud-ready'){
+      mutations.invalidate();sentHead=undefined;sentBody='';lastTime=-1e3;
+      previews.reset();
+      for(const canvas of smallCanvases)bitmaps.delete(canvas);
+      flush(performance.now());
+    }else if(e.type==='layout'){
+      for(const [id,x,y,w,h,tx,ty,tw,th] of e.boxes){
+        const el=active.get(id);
+        if(el){
+          boxes.set(el,rect(x,y,w,h));
+          if(tw!==undefined)textBoxes.set(el,rect(tx,ty,tw,th));
+        }
+      }
+    }else if(e.type==='touch'){
+      if(e.phase==='down'&&g.__boot.benchmark&&!g.__measurementEnded)g.__stopTrial?.();
+      touch.send(e);
+    }else if(e.type==='suspend')touch.cancel();
+    else if(e.type==='form'){
+      const el=active.get(e.target);
+      if(!el?.matches('input,select,textarea')||el.disabled)return;
+      if(typeof e.value==='string')el.value=e.value;
+      if(typeof e.checked==='boolean'&&el.checked!==e.checked){
+        if(el.type==='radio'&&e.checked)
+          for(const other of doc.querySelectorAll('input[type=radio]'))if(other.name===el.name)other.checked=false;
+        el.checked=e.checked;
+      }
+      if(e.event==='input'||e.event==='change')el.dispatchEvent(new Event(e.event,{bubbles:true}));
+    }else g.__pad?.(e);
+  };
+  return {doc,flush,primary:()=>primary};
+}

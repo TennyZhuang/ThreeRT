@@ -1,0 +1,256 @@
+// Optional mobile detail preset for the Three r187 WebGPU backend. Retain the
+// original geometry (including raycasts, bounds and animation) and swap only
+// the index stream that Geometries supplies to the GPU. Shadows share it too.
+import {rideBudget} from './ride-geometry.ts';
+import {anatomyBudget,supportsAnatomy} from './anatomy.ts';
+
+declare const __ANDROID_HOST__:boolean;
+type Optimizer = typeof import('meshoptimizer/simplifier').MeshoptSimplifier;
+type Index = typeof import('three/src/core/BufferAttribute.js').BufferAttribute;
+type Stats = {
+  ready: boolean; checked: number; reduced: number; sourceTriangles: number;
+  triangles: number; bytes: number; buildMs: number; errors: number; invalidated: number;
+  tier: 'lod' | 'mobile'; rebuilt: number; maxError: number;
+  native?: boolean; cacheHits: number; message?: string;
+};
+let scratch=new Uint32Array(0);
+const stats = new WeakMap<object, Stats>();
+export function lodStats(renderer: any) {
+  const data = stats.get(renderer);
+  return data && {...data, buildMs: Math.round(data.buildMs)};
+}
+
+const version = (a: any) => a?.data?.version ?? a?.version;
+
+function eligible(g: any, mobile: boolean, anatomy: boolean) {
+  if(g.__threeRTBatch)return false;
+  const p = g.attributes.position;
+  const size = g.index?.count ?? p?.count;
+  if (!p || p.itemSize !== 3 || p.count > 300000 || size > 600000 || size % 3 ||
+      size < (g.index ? (anatomy ? 600 : mobile ? 1440 : 2700) : (mobile ? 10800 : 24000)) ||
+      g.indirect || g.isInstancedBufferGeometry ||
+      g.groups?.length || Object.keys(g.morphAttributes).length) return false;
+  if (g.index && (g.index.usage !== 35044 || g.index.itemSize !== 1 ||
+      !(g.index.array instanceof Uint32Array || g.index.array instanceof Uint16Array))) return false;
+  for (const [name, a] of Object.entries<any>(g.attributes)) {
+    if ((a.data ?? a).usage !== 35044 || !a.array || a.count !== p.count ||
+        a.isInstancedBufferAttribute || a.isStorageBufferAttribute ||
+        !/^(position|normal|tangent|color|uv|skinIndex|skinWeight|coatColour|coatLength)$/.test(name)) return false;
+  }
+  return true;
+}
+
+function reduce(opt: Optimizer|null, IndexAttribute: Index, g: any, instanced: boolean, mobile: boolean,
+                ride?: ReturnType<typeof rideBudget>) {
+  const {position: p, normal, uv, color, skinWeight, skinIndex} = g.attributes;
+  const skin = skinWeight && skinIndex;
+  if (!!skinWeight !== !!skinIndex || (skin && (skinWeight.itemSize !== 4 || skinIndex.itemSize !== 4))) return;
+  const pos = p.array instanceof Float32Array && !p.isInterleavedBufferAttribute
+    ? p.array : new Float32Array(p.count * 3);
+  if (pos !== p.array) {
+    for (let i = 0, k = 0; i < p.count; i++) {
+      pos[k++] = p.getX(i); pos[k++] = p.getY(i); pos[k++] = p.getZ(i);
+    }
+  }
+  for (let i = 0; i < pos.length; i++) if (!Number.isFinite(pos[i])) return;
+
+  // Include normals, UVs and color in the collapse error. Encode joint weights
+  // in eight buckets so changing joint IDs also penalizes a collapse. No new
+  // vertex values are synthesized, including tangents and custom attributes.
+  const weights: number[] = [];
+  if (normal) weights.push(.005, .005, .005);
+  if (uv) weights.push(.02, .02);
+  if (color) weights.push(.10, .10, .10);
+  if (skin) weights.push(...Array(8).fill(.03));
+  if (!weights.length) return;
+  const attr = new Float32Array(p.count * weights.length);
+  for (let i = 0, k = 0; i < p.count; i++) {
+    if (normal) { attr[k++] = normal.getX(i); attr[k++] = normal.getY(i); attr[k++] = normal.getZ(i); }
+    if (uv) { attr[k++] = uv.getX(i); attr[k++] = uv.getY(i); }
+    if (color) { attr[k++] = color.getX(i); attr[k++] = color.getY(i); attr[k++] = color.getZ(i); }
+    if (skin) {
+      for (let j = 0; j < 4; j++) attr[k + (skinIndex.getComponent(i, j) & 7)] += skinWeight.getComponent(i, j);
+      k += 8;
+    }
+  }
+  let indices = g.index?.array;
+  if (!indices && (skin || g.attributes.tangent || color?.itemSize === 4 ||
+      g.attributes.coatColour || g.attributes.coatLength)) return;
+  // Meshoptimizer reports a normalized error against object-space extent
+  // plus attribute penalties. Keep a tighter ceiling for deforming models.
+  // Error limits take precedence over the requested count.
+  // Wide environmental triangle soups dominate the Snowball vertex
+  // budget. The forward renderer uses positions and normals only. Keep
+  // the full seam penalties, and never apply this to characters or props.
+  const boot=(globalThis as any).__boot;
+  const environment=boot?.game?.trial==='snowball'&&boot.preset==='rapid'&&
+    !indices&&!instanced&&!uv&&!skin&&!color&&normal&&p.count>=22500;
+  const [ratio, tolerance] = environment ? [.11,.009] : ride ? [ride.ratio,ride.tolerance] : mobile
+    ? skin ? [.35,.003] : instanced ? [.18,.015] : g.index ? [.24,.0035] : [.30,.004]
+    : [skin ? .50 : .40, skin ? .002 : instanced ? .008 : .0025];
+  const size=indices?.length ?? p.count;
+  const target = Math.floor(size / 3 * ratio) * 3;
+  const permissive = instanced || !indices || ride?.permissive;
+  if (!opt) {
+    // Keep the vertex ABI identical in both indexed and non-indexed draws.
+    // The native simplifier also constructs the seam-preserving position map.
+    const mode=skin ? 17 : permissive ? 33 : 1;
+    if(scratch.length<size)scratch=new Uint32Array(size);
+    const level=(globalThis as any).__native.simplify(pos,indices??null,attr,new Float32Array(weights),target,tolerance,mode,scratch);
+    if(!level || !Number.isSafeInteger(level.count) || level.count < 3 || level.count > size * .85 || !(level.error <= tolerance)) return;
+    const compact=p.count<65535 ? new Uint16Array(scratch.subarray(0,level.count)) : scratch.slice(0,level.count);
+    return {index: new IndexAttribute(compact, 1), error:level.error, cached:level.cached};
+  }
+  // Browser visual regression harness. ThreeRT uses the C++ kernel above.
+  if (indices) {
+    for (let i = 0; i < indices.length; i++) if (indices[i] >= p.count) return;
+  } else {
+    indices = opt.generatePositionRemap(pos, 3);
+    const stride = weights.length;
+    for (let i = 0; i < indices.length; i++) {
+      const j = indices[i];
+      if (j === i) continue;
+      for (let k = 0; k < stride; k++) {
+        if (attr[i * stride + k] !== attr[j * stride + k]) { indices[i] = i; break; }
+      }
+    }
+  }
+  const [compact, error] = opt.simplifyWithAttributes(
+    indices, pos, 3, attr, weights.length, weights, null, target, tolerance,
+    skin ? ['LockBorder', 'Regularize'] :
+      permissive ? ['LockBorder', 'Permissive'] : ['LockBorder'],
+  );
+  if (compact.length < 3 || compact.length > indices.length * .85 || !(error <= tolerance)) return;
+  return {index: new IndexAttribute(compact, 1), error};
+}
+
+function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data: Stats, report: () => void,
+                ride: boolean, anatomy: boolean) {
+  const manager = renderer._geometries;
+  if (!manager?.getIndex) throw Error('Expected r187 WebGPU Geometries');
+  const original = manager.getIndex;
+  const mobile = data.tier === 'mobile';
+  type Level = {index: any; position: any; iv: number; pv: number; reduced: any; normal?: any; nv?:number};
+  const cache = new WeakMap<object, Level | null>();
+  function build(g: any, object: any): Level | null {
+    const surface=anatomy ? anatomyBudget(object,g) : undefined;
+    if (!eligible(g, mobile, !!surface)) return null;
+    data.checked++;
+    const start = performance.now();
+    try {
+      const result = reduce(opt, IndexAttribute, g, object.isInstancedMesh && object.count >= 4, mobile,
+        ride ? rideBudget(object,g) : surface);
+      if (!result) return null;
+      const reduced = result.index;
+      if ('cached' in result && result.cached) data.cacheHits++;
+      data.maxError = Math.max(data.maxError, result.error);
+      const {index, attributes: {position}} = g;
+      const level:Level = {index, position, iv: version(index), pv: version(position), reduced};
+      if (surface) { level.normal=g.attributes.normal;level.nv=version(level.normal); }
+      // A cached material path can skip updateAttributes on a later pass.
+      // Prime the buffer on transitions. Three deduplicates by render call.
+      manager.updateAttribute?.(reduced, 2); // r187 AttributeType.INDEX
+      const dispose = () => {
+        manager.attributes.delete(reduced);
+        cache.delete(g);
+        g.removeEventListener('dispose', dispose);
+      };
+      g.addEventListener('dispose', dispose);
+      data.reduced++;
+      data.sourceTriangles += (index?.count ?? position.count) / 3;
+      data.triangles += reduced.count / 3;
+      data.bytes += reduced.array.byteLength;
+      return level;
+    } catch (e) {
+      data.errors++;
+      data.message ??= String(e).slice(0, 160);
+      return null;
+    } finally {
+      data.buildMs += performance.now() - start;
+      report();
+    }
+  }
+  manager.getIndex = function(ro: any) {
+    const {geometry: g, material, object} = ro;
+    if (!object?.isMesh || object.isBatchedMesh || material.wireframe || material.isShaderMaterial ||
+        ro.group || g.drawRange.start !== 0 || g.drawRange.count < (g.index?.count ?? g.attributes.position?.count)) {
+      return original.call(this, ro);
+    }
+    let level = cache.get(g);
+    if (level === undefined) {
+      level = build(g, object);
+      cache.set(g, level);
+    }
+    if (level === null) return g.index;
+    if ((!level.normal || (g.attributes.normal===level.normal && version(level.normal)===level.nv)) &&
+        g.index === level.index && version(g.index) === level.iv &&
+        g.attributes.position === level.position && version(level.position) === level.pv) return level.reduced;
+    // Some skinned assets bake their bind pose after the first render. The
+    // mobile tier allows exactly one rebuild on that first position update.
+    // Streaming edits, further changes or new topology revert to the source.
+    if (mobile && object.isSkinnedMesh && g.index === level.index && version(g.index) === level.iv &&
+        g.attributes.position === level.position && level.pv === 0 && version(level.position) === 1) {
+      const next = build(g, object);
+      cache.set(g, next);
+      if (next) {
+        data.rebuilt++;
+        return next.reduced;
+      }
+    }
+    cache.set(g, null);
+    if (g.index) manager.updateAttribute?.(g.index, 2);
+    data.invalidated++;
+    report();
+    return g.index;
+  };
+  data.ready = true;
+  report();
+}
+
+export function installLOD(renderer: any, boot: any) {
+  if (!['lod','mobile','rapid'].includes(boot?.preset) || stats.has(renderer)) return;
+  const data: Stats = {ready:false, checked:0, reduced:0, sourceTriangles:0, triangles:0, bytes:0,
+    buildMs:0, cacheHits:0, errors:0, invalidated:0, rebuilt:0, maxError:0, tier:['mobile','rapid'].includes(boot.preset) ? 'mobile' : 'lod'};
+  stats.set(renderer, data);
+  let pending = false;
+  function report() {
+    if (!boot.diagnostic || pending) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      (globalThis as any).__androidPost?.(JSON.stringify({type:'diagnostic', lod:lodStats(renderer)}));
+    }, 500);
+  }
+  const failure = (e: unknown) => {
+    data.errors++;
+    data.message = String(e).slice(0, 160);
+    report();
+  };
+  // Never start a GPU device here. Wait for the guest's initialization and
+  // keep the stock renderer available if WebAssembly is unsupported.
+  data.native=typeof (globalThis as any).__native?.simplify==='function';
+  const load = import('three/src/core/BufferAttribute.js')
+    .then(async ({BufferAttribute}) => {
+      if(data.native)return {opt:null, BufferAttribute};
+      const opt=typeof __ANDROID_HOST__!=='undefined' && __ANDROID_HOST__
+        ? null : (await import('meshoptimizer/simplifier')).MeshoptSimplifier;
+      if(!opt)throw Error('Native mesh optimizer unavailable');
+      if (!opt.supported) throw Error('WebAssembly unavailable');
+      await opt.ready;
+      return {opt, BufferAttribute};
+    }).catch(failure);
+  let installed = false;
+  const init = renderer.init;
+  renderer.init = async function(...args: any[]) {
+    const result = await init.apply(this, args);
+    const tools = await load;
+    if (tools && !installed) {
+      installed = true;
+      const ride = boot.preset==='rapid' && boot.game?.trial==='bull' && boot.tune!=='stock';
+      const anatomy=boot.preset==='rapid' && supportsAnatomy(boot);
+      try { attach(this, tools.opt, tools.BufferAttribute, data, report, ride, anatomy); }
+      catch (e) { failure(e); }
+    }
+    return result;
+  };
+}

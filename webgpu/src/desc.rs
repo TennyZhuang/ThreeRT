@@ -553,6 +553,9 @@ fn options<'a>(c: &'a [(&'a str, f64)]) -> wgpu::PipelineCompilationOptions<'a> 
 
 impl RenderPipelineSpec {
     pub fn create(&self, dev: &wgpu::Device, slab: &Slab) -> R<wgpu::RenderPipeline> {
+        self.create_cached(dev, slab, None)
+    }
+    pub(crate) fn create_cached(&self, dev: &wgpu::Device, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> R<wgpu::RenderPipeline> {
         let layout = match self.layout {
             Some(id) => Some(slab.pipeline_layout(id)?),
             None => None,
@@ -580,7 +583,7 @@ impl RenderPipelineSpec {
             multisample: self.multisample,
             fragment,
             multiview: None,
-            cache: None,
+            cache,
         }))
     }
 }
@@ -599,6 +602,9 @@ pub fn compute_pipeline(j: &J) -> R<ComputePipelineSpec> {
 
 impl ComputePipelineSpec {
     pub fn create(&self, dev: &wgpu::Device, slab: &Slab) -> R<wgpu::ComputePipeline> {
+        self.create_cached(dev, slab, None)
+    }
+    pub(crate) fn create_cached(&self, dev: &wgpu::Device, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> R<wgpu::ComputePipeline> {
         let layout = match self.layout {
             Some(id) => Some(slab.pipeline_layout(id)?),
             None => None,
@@ -610,7 +616,7 @@ impl ComputePipelineSpec {
             module: &slab.shader(self.stage.module)?.module,
             entry_point: self.stage.entry.as_deref(),
             compilation_options: options(&c),
-            cache: None,
+            cache,
         }))
     }
 }

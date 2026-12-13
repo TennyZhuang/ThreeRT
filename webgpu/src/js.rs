@@ -12,10 +12,10 @@ use crate::canvas::{Canvas, Config};
 use crate::cmd;
 use crate::desc;
 use crate::fmt;
-use crate::gpu::{self, ErrKind, Gpu};
+use crate::gpu::{self, ErrKind};
 use crate::image;
 use crate::res::{BufferRes, MapState, QuerySetRes, Res, ShaderRes, TextureRes, ViewRes};
-use crate::{STATE, State, WINDOW, encode_writes, flush_writes_now, frame_encoder, push_event, token};
+use crate::{STATE, State, WINDOW, completion, encode_writes, flush_writes_now, frame_encoder, token};
 
 type F = fn(Ctx, &[Value]) -> NativeResult;
 
@@ -54,7 +54,7 @@ fn json(c: Ctx, a: &[Value], i: usize) -> Result<J, String> {
 fn id_val(c: Ctx, id: u32) -> Value {
     args::num_val(c, id as f64)
 }
-fn gpu() -> Result<&'static Gpu, String> {
+fn gpu() -> Result<gpu::Handle, String> {
     gpu::get().ok_or_else(|| "no GPU device".to_string())
 }
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -74,6 +74,8 @@ fn invalid(c: Ctx, msg: String) -> NativeResult {
 pub fn install(c: Ctx, native: Value) {
     let o = c.object();
     native.set(c, "gpu", o);
+    #[cfg(feature = "native-raster")]
+    o.set(c, "raster", c.num(1.));
     let fns: &[(&str, F)] = &[
         ("info", info),
         ("preferredFormat", preferred_format),
@@ -121,9 +123,18 @@ pub fn install(c: Ctx, native: Value) {
         ("canvasRelease", canvas_release),
         ("stats", stats),
     ];
-    for (name, f) in fns {
-        let f = *f;
-        o.set(c, name, c.function(move |c, _this, a| f(c, a)));
+    for &(name, f) in fns {
+        let value = if let Some(trace) = rt::call_trace() {
+            c.function(move |c, _this, a| {
+                trace(name);
+                let result = f(c, a);
+                trace("");
+                result
+            })
+        } else {
+            c.function(move |c, _this, a| f(c, a))
+        };
+        o.set(c, name, value);
     }
 }
 
@@ -133,6 +144,14 @@ fn info(c: Ctx, _a: &[Value]) -> NativeResult {
     let Some(g) = gpu::get() else { return Ok(c.null()) };
     let l = g.device.limits();
     let ai = g.adapter.get_info();
+    let vendor = match ai.vendor {
+        0x5143 => "qualcomm".to_owned(), 0x13b5 => "arm".to_owned(),
+        0x106b => "apple".to_owned(), 0x10de => "nvidia".to_owned(),
+        0x1002 => "amd".to_owned(), 0x8086 => "intel".to_owned(),
+        0 if ai.backend == wgpu::Backend::Metal => "apple".to_owned(),
+        id => format!("0x{id:04x}"),
+    };
+    let architecture = format!("{:?}", ai.backend).to_ascii_lowercase();
     let limits = serde_json::json!({
         "maxTextureDimension1D": l.max_texture_dimension_1d,
         "maxTextureDimension2D": l.max_texture_dimension_2d,
@@ -169,14 +188,14 @@ fn info(c: Ctx, _a: &[Value]) -> NativeResult {
     let out = serde_json::json!({
         "features": g.js_features,
         "limits": limits,
-        "info": { "vendor": "apple", "architecture": "metal", "device": ai.name, "description": ai.name },
+        "info": { "vendor": vendor, "architecture": architecture, "device": ai.name, "description": ai.name },
     });
     Ok(c.str(&out.to_string()))
 }
 
 /// The host target's format when it is a valid canvas format, else bgra8unorm.
 fn preferred_format(c: Ctx, _a: &[Value]) -> NativeResult {
-    let f = WINDOW.with(|w| w.borrow().target.as_ref().map(|t| t.texture.format()));
+    let f = WINDOW.with(|w| w.borrow().format());
     let name = match f {
         Some(wgpu::TextureFormat::Rgba8Unorm) => "rgba8unorm",
         Some(wgpu::TextureFormat::Rgba16Float) => "rgba16float",
@@ -206,7 +225,11 @@ fn create_buffer(c: Ctx, a: &[Value]) -> NativeResult {
         gpu::validation(e);
     }
     let map = if mapped && ok { MapState::Mapped } else { MapState::Unmapped };
-    let id = with(|st| st.slab.insert(Res::Buffer(BufferRes { buf, size, usage, map, map_range: 0..size, map_write: mapped, map_token: 0.0, destroyed: !ok })));
+    let id = with(|st| {
+        let id = st.slab.insert(Res::Buffer(BufferRes { buf, size, usage, map, map_range: 0..size, map_write: mapped, map_token: 0.0, destroyed: !ok }));
+        st.history.forget(id);
+        id
+    });
     Ok(id_val(c, id))
 }
 
@@ -214,7 +237,8 @@ fn buffer_destroy(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let id = u(c, a, 0);
     with(|st| {
-        flush_writes_now(st, g);
+        flush_writes_now(st, g.as_ref());
+        st.history.forget(id);
         if let Ok(b) = st.slab.buffer_mut(id) {
             if b.map != MapState::Unmapped && !b.destroyed {
                 gpu::quietly(|| b.buf.unmap());
@@ -234,7 +258,7 @@ fn map_async(c: Ctx, a: &[Value]) -> NativeResult {
     let size = opt_u64(c, a, 3);
     let tok = token();
     let r = with(|st| -> Result<(), String> {
-        flush_writes_now(st, g);
+        flush_writes_now(st, g.as_ref());
         let b = st.slab.buffer_mut(id)?;
         if b.map != MapState::Unmapped {
             return Err("mapAsync: the buffer is already mapped or has a pending map".into());
@@ -261,10 +285,11 @@ fn map_async(c: Ctx, a: &[Value]) -> NativeResult {
         b.map_range = off..end;
         b.map_write = mode == 2;
         b.map_token = tok;
+        let done = completion(tok, id);
         if end == off {
-            push_event(tok, 0, id);
+            done(0);
         } else {
-            b.buf.slice(off..end).map_async(m, move |r| push_event(tok, if r.is_ok() { 0 } else { 1 }, id));
+            b.buf.slice(off..end).map_async(m, move |r| done(u32::from(r.is_err())));
         }
         Ok(())
     });
@@ -282,7 +307,7 @@ fn map_async(c: Ctx, a: &[Value]) -> NativeResult {
 fn poll(c: Ctx, _a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let _ = g.device.poll(wgpu::PollType::Poll);
-    let events: Vec<(f64, u32, u32)> = std::mem::take(&mut *crate::EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
+    let events = crate::events(std::mem::take);
     if events.is_empty() {
         return Ok(args::null(c));
     }
@@ -314,8 +339,9 @@ fn poll(c: Ctx, _a: &[Value]) -> NativeResult {
 fn work_done(c: Ctx, _a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let tok = token();
-    with(|st| flush_writes_now(st, g));
-    g.queue.on_submitted_work_done(move || push_event(tok, 0, 0));
+    with(|st| flush_writes_now(st, g.as_ref()));
+    let done = completion(tok, 0);
+    g.queue.on_submitted_work_done(move || done(0));
     Ok(args::num_val(c, tok))
 }
 
@@ -392,6 +418,8 @@ fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
     let t0 = Instant::now();
     let (id, dst) = (u(c, a, 0), u64a(c, a, 1));
     let data = arg(a, 2);
+    let src_off = u64a(c, a, 3) as usize;
+    let requested = opt_u64(c, a, 4);
     let bytes: &[u8] = match args::view(c, data) {
         Some(b) => b,
         None => match data.bytes(c) {
@@ -399,8 +427,7 @@ fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
             None => return Err("TypeError: writeBuffer data must be an ArrayBuffer or ArrayBufferView".into()),
         },
     };
-    let src_off = u64a(c, a, 3) as usize;
-    let size = opt_u64(c, a, 4).map(|s| s as usize).unwrap_or(bytes.len().saturating_sub(src_off));
+    let size = requested.map(|s| s as usize).unwrap_or(bytes.len().saturating_sub(src_off));
     if src_off > bytes.len() || size > bytes.len() - src_off {
         return Err("OperationError: writeBuffer data range is out of bounds".into());
     }
@@ -411,7 +438,8 @@ fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
             Ok(b) if b.destroyed => Some("writeBuffer: the buffer is destroyed".into()),
             Ok(b) if b.map != MapState::Unmapped => Some("writeBuffer: the buffer is mapped".into()),
             Ok(b) if !b.usage.contains(wgpu::BufferUsages::COPY_DST) => Some("writeBuffer: the buffer lacks COPY_DST usage".into()),
-            Ok(b) if dst % 4 != 0 || size % 4 != 0 || dst + size as u64 > b.size => Some(format!("writeBuffer: invalid range [{dst}, {}) for a buffer of size {}", dst + size as u64, b.size)),
+            Ok(b) if dst % 4 != 0 || size % 4 != 0 || dst.checked_add(size as u64).is_none_or(|end| end > b.size) =>
+                Some(format!("writeBuffer: invalid range [{dst}, {}) for a buffer of size {}", dst.saturating_add(size as u64), b.size)),
             Ok(_) => None,
         };
         if let Some(e) = err {
@@ -421,11 +449,19 @@ fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
         if size == 0 {
             return;
         }
-        let w = &mut st.writes;
-        let at = w.staging.len();
-        w.staging.extend_from_slice(src);
-        w.staging.resize((at + size + 3) & !3, 0);
-        w.ops.push((id, dst, at as u32, size as u32));
+        let cacheable = st.tuned;
+        // A native renderer holding a buffer clone can write outside this binding.
+        #[cfg(feature = "native-raster")]
+        let cacheable = cacheable && st.slab.raster_access(id).is_none();
+        let dirty = if cacheable {
+            let b = st.slab.buffer(id).expect("validated buffer");
+            st.history.update(id, b.usage, b.size, dst, src)
+        } else {
+            0..size
+        };
+        if !dirty.is_empty() {
+            st.writes.push(id, dst + dirty.start as u64, &src[dirty], st.tuned);
+        }
         st.stats.writes += 1;
         st.stats.write_bytes += size as u64;
         st.stats.write_ns += t0.elapsed().as_nanos() as u64;
@@ -449,13 +485,15 @@ fn texture_destroy(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     with(|st| {
         if let Some(g) = gpu::get() {
-            flush_writes_now(st, g);
+            flush_writes_now(st, g.as_ref());
         }
         if let Ok(t) = st.slab.texture(id) {
             // canvas textures belong to the canvas (the host's target must stay usable)
             if !t.canvas {
                 crate::reclaim::texture(&t.tex);
                 t.tex.destroy();
+                #[cfg(feature = "native-raster")]
+                st.slab.mark_raster(id, crate::res::RasterAccess::Destroyed);
                 if let Some(g) = gpu::get() {
                     crate::reclaim::arm(&g.queue);
                 }
@@ -471,7 +509,17 @@ fn create_view(c: Ctx, a: &[Value]) -> NativeResult {
     let r = with(|st| -> Result<u32, String> {
         let t = st.slab.texture(tex)?;
         let view = t.tex.create_view(&spec.desc());
-        Ok(st.slab.insert(Res::View(ViewRes { view, texture: tex })))
+        let retire = st.retire_views && t.canvas;
+        let format = spec.format.unwrap_or(t.format);
+        let id = st.slab.insert(Res::View(ViewRes { view, texture: tex, base_mip: spec.base_mip, format }));
+        if retire {
+            if let Some(Some(cv)) = st.canvases.get_mut(st.window_canvas as usize) {
+                if cv.current == tex && cv.owned.is_none() {
+                    cv.direct_views.push(id);
+                }
+            }
+        }
+        Ok(id)
     });
     match r {
         Ok(id) => Ok(id_val(c, id)),
@@ -644,18 +692,24 @@ fn create_bind_group(c: Ctx, a: &[Value]) -> NativeResult {
 
 fn render_pipeline(c: Ctx, a: &[Value]) -> Result<Result<u32, String>, String> {
     let g = gpu()?;
+    let begin = Instant::now();
     let spec = desc::render_pipeline(&json(c, a, 0)?)?;
     Ok(with(|st| -> Result<u32, String> {
-        let p = spec.create(&g.device, &st.slab)?;
+        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref())?;
+        st.stats.pipelines += 1;
+        st.stats.pipeline_ns += begin.elapsed().as_nanos() as u64;
         Ok(st.slab.insert(Res::RenderPipeline(p)))
     }))
 }
 
 fn compute_pipeline(c: Ctx, a: &[Value]) -> Result<Result<u32, String>, String> {
     let g = gpu()?;
+    let begin = Instant::now();
     let spec = desc::compute_pipeline(&json(c, a, 0)?)?;
     Ok(with(|st| -> Result<u32, String> {
-        let p = spec.create(&g.device, &st.slab)?;
+        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref())?;
+        st.stats.pipelines += 1;
+        st.stats.pipeline_ns += begin.elapsed().as_nanos() as u64;
         Ok(st.slab.insert(Res::ComputePipeline(p)))
     }))
 }
@@ -736,9 +790,25 @@ fn query_set_destroy(c: Ctx, a: &[Value]) -> NativeResult {
 
 struct CanvasHooks<'a> {
     canvases: &'a mut Vec<Option<Canvas>>,
+    timer: Option<&'a mut crate::timing::Timer>,
+    history: &'a mut crate::uploads::History,
 }
 
 impl cmd::Hooks for CanvasHooks<'_> {
+    fn buffer_written(&mut self, id: u32) {
+        self.history.forget(id);
+    }
+
+    fn profile(&mut self) -> Option<crate::timing::RenderProfile> {
+        self.timer.as_ref()?.profile()
+    }
+
+    fn finish_profile(&mut self, pass: crate::timing::RenderProfile) {
+        if let Some(timer) = self.timer.as_mut() {
+            timer.finish_profile(pass);
+        }
+    }
+
     fn canvas_use(&mut self, texture: u32, load: bool) -> bool {
         for c in self.canvases.iter_mut().flatten() {
             if c.current == texture && c.pending_clear {
@@ -761,8 +831,10 @@ fn finish(c: Ctx, a: &[Value]) -> NativeResult {
     }
     // SAFETY: the view is a Uint32Array (4-byte aligned, checked above) of at least n words, and
     // nothing calls into JavaScriptCore while the slice is alive.
-    let words = unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const u32, n) }.to_vec();
+    let src = unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const u32, n) };
     let id = with(|st| {
+        let mut words = if st.tuned { std::mem::take(&mut st.command_words) } else { Vec::new() };
+        words.extend_from_slice(src);
         st.stats.finish_ns += t0.elapsed().as_nanos() as u64;
         st.slab.insert(Res::CommandBuffer(Some(words)))
     });
@@ -794,12 +866,14 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
         let mut streams = Vec::with_capacity(list.len());
         let mut bad = None;
         for id in &list {
-            match st.slab.get_mut(*id) {
-                Some(Res::CommandBuffer(cb)) => match cb.take() {
-                    Some(words) => streams.push(words),
-                    None => bad = Some(format!("submit: command buffer {id} is invalid or was already submitted")),
-                },
-                _ => bad = Some(format!("submit: {id} is not a command buffer")),
+            let Some(Res::CommandBuffer(cb)) = st.slab.get_mut(*id) else {
+                // Invalid input cannot release another kind of object.
+                bad = Some(format!("submit: {id} is not a command buffer"));
+                continue;
+            };
+            match cb.take() {
+                Some(words) => streams.push(words),
+                None => bad = Some(format!("submit: command buffer {id} is invalid or was already submitted")),
             }
             st.slab.remove(*id);
         }
@@ -809,9 +883,10 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
             return;
         }
         // the writes queued before this submit land whether or not its command buffers are valid
+        let write_before = st.stats.write_ns;
         let mut writes = st.frame.take();
         if !st.writes.ops.is_empty() {
-            encode_writes(st, g, frame_encoder(&mut writes, g));
+            encode_writes(st, g.as_ref(), frame_encoder(&mut writes, g.as_ref()));
         }
         if let Some(enc) = writes {
             st.finished.push(enc.finish());
@@ -820,9 +895,10 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
         // reported), so it cannot fail the frame's other command buffers in the batched submit
         let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         g.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let State { slab, canvases, stats, finished, .. } = st;
+        let State { slab, canvases, stats, finished, timer, history, .. } = st;
         let mut counts = cmd::Counts::default();
-        let mut hooks = CanvasHooks { canvases };
+        let checkpoint = timer.as_ref().map_or(0, crate::timing::Timer::checkpoint);
+        let mut hooks = CanvasHooks { canvases, timer: timer.as_mut(), history };
         let mut decoded = Ok(());
         for words in &streams {
             if let Err(e) = cmd::encode_into(&mut enc, slab, words, &mut hooks, &mut counts) {
@@ -832,16 +908,32 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
         }
         let cb = enc.finish();
         let invalid = pollster::block_on(g.device.pop_error_scope());
+        if decoded.is_err() || invalid.is_some() {
+            if let Some(timer) = timer {
+                timer.rollback(checkpoint);
+            }
+        }
         match (decoded, invalid) {
-            (Ok(()), None) => finished.push(cb),
+            (Ok(()), None) => {
+                #[cfg(feature = "native-raster")]
+                stats.raster.add(counts.raster);
+                finished.push(cb);
+            }
             (Err(e), _) => gpu::validation(format!("GPUQueue.submit: {e}")),
             (Ok(()), Some(e)) => crate::gpu::sink_wgpu(e),
         }
         stats.passes += counts.passes as u64;
         stats.draws += counts.draws as u64;
-        stats.submit_ns += t0.elapsed().as_nanos() as u64;
+        if st.tuned {
+            if let Some(mut words) = streams.pop().filter(|v| v.capacity() <= 256 * 1024) {
+                words.clear();
+                st.command_words = words;
+            }
+        }
+        // The staging copy is already included in write_ns.
+        stats.submit_ns += (t0.elapsed().as_nanos() as u64).saturating_sub(stats.write_ns - write_before);
         if crate::submit_mode() == crate::SubmitMode::Each {
-            flush_writes_now(st, g);
+            flush_writes_now(st, g.as_ref());
         }
     });
     Ok(args::undef(c))
@@ -855,27 +947,30 @@ fn write_texture(c: Ctx, a: &[Value]) -> NativeResult {
     let origin = wgpu::Origin3d { x: u(c, a, 2), y: u(c, a, 3), z: u(c, a, 4) };
     let aspect = fmt::aspect_code(u(c, a, 5));
     let data = arg(a, 6);
-    let bytes: &[u8] = match args::view(c, data).map(|b| &*b).or_else(|| data.bytes(c).map(|b| &*b)) {
-        Some(b) => b,
-        None => return Err("TypeError: writeTexture data must be an ArrayBuffer or ArrayBufferView".into()),
-    };
     let off = u64a(c, a, 7) as usize;
     let bpr = opt_u64(c, a, 8).map(|v| v as u32);
     let rpi = opt_u64(c, a, 9).map(|v| v as u32);
     let size = wgpu::Extent3d { width: u(c, a, 10), height: u(c, a, 11), depth_or_array_layers: u(c, a, 12) };
+    let bytes: &[u8] = match args::view(c, data).map(|b| &*b).or_else(|| data.bytes(c).map(|b| &*b)) {
+        Some(b) => b,
+        None => return Err("TypeError: writeTexture data must be an ArrayBuffer or ArrayBufferView".into()),
+    };
     if off > bytes.len() {
         gpu::validation("writeTexture: data offset is past the end of the data");
         return Ok(args::undef(c));
     }
     let src = &bytes[off..];
-    with(|st| flush_writes_now(st, g));
+    with(|st| crate::before_texture_upload(st, g.as_ref()));
     with(|st| match st.slab.texture(tex) {
-        Ok(t) => g.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: mip, origin, aspect },
-            src,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: bpr, rows_per_image: rpi },
-            size,
-        ),
+        Ok(t) => {
+            g.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: mip, origin, aspect },
+                src,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: bpr, rows_per_image: rpi },
+                size,
+            );
+            st.pending_uploads = true;
+        }
         Err(e) => gpu::validation(format!("writeTexture: {e}")),
     });
     Ok(args::undef(c))
@@ -887,7 +982,7 @@ fn write_texture(c: Ctx, a: &[Value]) -> NativeResult {
 fn copy_external(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     // the upload goes straight to the queue: put deferred work ahead of it
-    with(|st| flush_writes_now(st, g));
+    with(|st| crate::before_texture_upload(st, g.as_ref()));
     let kind = u(c, a, 0);
     let (sw, sh) = (u(c, a, 2), u(c, a, 3));
     let (sx, sy) = (u(c, a, 4), u(c, a, 5));
@@ -901,27 +996,28 @@ fn copy_external(c: Ctx, a: &[Value]) -> NativeResult {
         return Ok(args::undef(c));
     }
     let params = image::CopyParams { origin: (sx, sy), flip_y, size, dst_premultiplied };
-    let Some((format, dst)) = with(|st| st.slab.texture(tex).ok().map(|t| (t.format, t.tex.clone()))) else {
+    let Some((format, dst, tuned)) = with(|st| st.slab.texture(tex).ok().map(|t| (t.format, t.tex.clone(), st.tuned))) else {
         gpu::validation(format!("copyExternalImageToTexture: invalid destination texture {tex}"));
         return Ok(args::undef(c));
     };
-    let converted: Option<Result<Vec<u8>, String>> = match kind {
+    let upload = |source: image::Source<'_>| image::upload_source(&g.queue, &dst, mip, origin, &source, &params, format, tuned);
+    let result = match kind {
         1 => canvas2d::with_bitmap(u(c, a, 1), |bm| {
-            image::convert(&image::Source { width: bm.width, height: bm.height, stride: bm.stride, data: bm.data, premultiplied: true }, &params, format)
+            upload(image::Source { width: bm.width, height: bm.height, stride: bm.stride, data: bm.data, premultiplied: true })
         }),
         2 => {
             let Some(bytes) = args::view(c, arg(a, 1)) else { return Err("TypeError: bad ImageData".into()) };
-            if (sw as usize) * (sh as usize) * 4 > bytes.len() {
+            if (sw as usize).saturating_mul(sh as usize).saturating_mul(4) > bytes.len() {
                 return Err("TypeError: ImageData is smaller than its size".into());
             }
-            Some(image::convert(&image::Source { width: sw, height: sh, stride: sw as usize * 4, data: bytes, premultiplied: false }, &params, format))
+            Some(upload(image::Source { width: sw, height: sh, stride: sw as usize * 4, data: bytes, premultiplied: false }))
         }
         3 => {
             let ctx = u(c, a, 1);
             let src = with(|st| st.canvases.get(ctx as usize).and_then(|x| x.as_ref()).and_then(|cv| cv.content(&st.slab).map(|t| (t, cv.config.as_ref().is_some_and(|k| k.premultiplied)))));
             match src {
                 Some((t, premul)) => match image::read_rgba(&g.device, &g.queue, &t, !premul, false) {
-                    Ok((w, h, px)) => Some(image::convert(&image::Source { width: w, height: h, stride: w as usize * 4, data: &px, premultiplied: premul }, &params, format)),
+                    Ok((w, h, px)) => Some(upload(image::Source { width: w, height: h, stride: w as usize * 4, data: &px, premultiplied: premul })),
                     Err(e) => Some(Err(e)),
                 },
                 None => None,
@@ -929,12 +1025,11 @@ fn copy_external(c: Ctx, a: &[Value]) -> NativeResult {
         }
         _ => return Err(format!("TypeError: unknown image source kind {kind}")),
     };
-    match converted {
+    match result {
         None => {} // blank source (e.g. a canvas without content): nothing to copy
         Some(Err(e)) => gpu::validation(e),
-        Some(Ok(bytes)) => image::upload(&g.queue, &dst, mip, origin, size, format, &bytes),
+        Some(Ok(())) => with(|st| st.pending_uploads = true),
     }
-    let _ = sw;
     Ok(args::undef(c))
 }
 
@@ -985,8 +1080,13 @@ fn release(c: Ctx, a: &[Value]) -> NativeResult {
     with(|st| {
         let mut textures = false;
         for id in list {
+            #[cfg(feature = "native-raster")]
+            if st.slab.raster_access(id) == Some(crate::res::RasterAccess::Native) {
+                continue; // the native renderer owns these registrations
+            }
             // canvas textures are owned by their canvas
             match st.slab.get(id) {
+                Some(Res::Buffer(_)) => st.history.forget(id),
                 Some(Res::Texture(t)) if t.canvas => continue,
                 Some(Res::Texture(t)) => {
                     crate::reclaim::texture(&t.tex);
@@ -999,7 +1099,7 @@ fn release(c: Ctx, a: &[Value]) -> NativeResult {
         // their memory goes back once the work the page submitted so far is done: put that work
         // on the queue first (a batched frame may still hold it)
         if let Some(g) = gpu::get().filter(|_| textures) {
-            flush_writes_now(st, g);
+            flush_writes_now(st, g.as_ref());
             crate::reclaim::arm(&g.queue);
         }
     });
@@ -1009,6 +1109,9 @@ fn release(c: Ctx, a: &[Value]) -> NativeResult {
 // ------------------------------------------------------------------------------------- canvases
 
 fn new_canvas(st: &mut State, cv: Canvas) -> u32 {
+    if st.canvases.is_empty() {
+        st.canvases.push(None); // ID zero is reserved, including after a page reset.
+    }
     if let Some(i) = st.canvases.iter().skip(1).position(|c| c.is_none()) {
         st.canvases[i + 1] = Some(cv);
         return (i + 1) as u32;
@@ -1024,10 +1127,10 @@ fn canvas_create(c: Ctx, a: &[Value]) -> NativeResult {
 
 /// The page's window canvas context (created on first use, sized like the target).
 fn window_canvas(c: Ctx, _a: &[Value]) -> NativeResult {
-    let size = WINDOW.with(|w| w.borrow().target.as_ref().map(|t| (t.texture.width(), t.texture.height())));
+    let size = WINDOW.with(|w| w.borrow().dimensions());
     let id = with(|st| {
         if st.window_canvas == 0 {
-            let (w, h) = size.unwrap_or((300, 150));
+            let (w, h, _, _) = size.unwrap_or((300, 150, 0.0, 0.0));
             st.window_canvas = new_canvas(st, Canvas::new(true, w, h));
         }
         st.window_canvas
@@ -1037,7 +1140,7 @@ fn window_canvas(c: Ctx, _a: &[Value]) -> NativeResult {
 
 /// → [targetWidth, targetHeight, logicalWidth, logicalHeight] (0s without a target)
 fn window_info(c: Ctx, _a: &[Value]) -> NativeResult {
-    let (w, h, lw, lh) = WINDOW.with(|w| w.borrow().target.as_ref().map(|t| (t.texture.width(), t.texture.height(), t.logical.0, t.logical.1)).unwrap_or((0, 0, 0.0, 0.0)));
+    let (w, h, lw, lh) = WINDOW.with(|w| w.borrow().dimensions().unwrap_or((0, 0, 0.0, 0.0)));
     Ok(c.array(&[id_val(c, w), id_val(c, h), args::num_val(c, lw), args::num_val(c, lh)]))
 }
 
@@ -1105,11 +1208,16 @@ fn canvas_texture(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let id = u(c, a, 0);
     let r = WINDOW.with(|w| {
-        let w = w.borrow();
+        let mut w = w.borrow_mut();
         with(|st| {
             let State { canvases, slab, .. } = st;
             match canvases.get_mut(id as usize) {
-                Some(Some(cv)) => cv.current_texture(&g.device, slab, w.target.as_ref()),
+                Some(Some(cv)) => {
+                    if cv.window && cv.config.is_some() && cv.width > 0 && cv.height > 0 {
+                        w.acquire()?;
+                    }
+                    cv.current_texture(&g.device, slab, w.target.as_ref())
+                }
                 _ => Err("unknown canvas context".into()),
             }
         })
@@ -1125,7 +1233,7 @@ fn canvas_read(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let id = u(c, a, 0);
     let src = with(|st| {
-        flush_writes_now(st, g);
+        flush_writes_now(st, g.as_ref());
         let cv = st.canvases.get(id as usize)?.as_ref()?;
         let premul = cv.config.as_ref().is_some_and(|k| k.premultiplied);
         cv.content(&st.slab).map(|t| (t, premul))
@@ -1163,6 +1271,16 @@ fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
     let j = serde_json::json!({
         "calls": s.calls, "finishMs": s.finish_ns as f64 / 1e6, "submitMs": s.submit_ns as f64 / 1e6, "writeMs": s.write_ns as f64 / 1e6,
         "writes": s.writes, "writeBytes": s.write_bytes, "passes": s.passes, "draws": s.draws, "submits": s.submits, "liveObjects": live,
+        "pipelines": s.pipelines, "pipelineMs": s.pipeline_ns as f64 / 1e6,
     });
+    #[cfg(feature = "native-raster")]
+    let j = {
+        let mut j = j;
+        j["raster"] = serde_json::json!({
+            "batches": s.raster.batches, "draws": s.raster.draws,
+            "stateChanges": s.raster.state_changes, "stateReused": s.raster.state_reused,
+        });
+        j
+    };
     Ok(c.str(&j.to_string()))
 }

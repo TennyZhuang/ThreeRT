@@ -101,7 +101,9 @@ fn decode_async(c: Ctx, bytes: Vec<u8>, b64: Option<Vec<u16>>, cb: Value) {
     if !cb.is_function(c) {
         return;
     }
-    let cb = Persistent::new(c, cb);
+    // Older JSC versions give native callbacks a transient JSContextRef.
+    // Asynchronous work must unprotect the callback with the global context.
+    let cb = Persistent::new(rt::ctx().unwrap_or(c), cb);
     rt::spawn(
         move || {
             let bytes = match b64 {
@@ -132,8 +134,18 @@ fn decode_async(c: Ctx, bytes: Vec<u8>, b64: Option<Vec<u16>>, cb: Value) {
 pub(crate) fn install(c: Ctx, native: Value) {
     let o = c.object();
     native.set(c, "c2d", o);
-    let def = |name: &str, f: Box<dyn Fn(Ctx, &[Value]) -> NativeResult>| {
-        o.set(c, name, c.function(move |c, _this, a| f(c, a)));
+    let def = |name: &'static str, f: Box<dyn Fn(Ctx, &[Value]) -> NativeResult>| {
+        let value = if let Some(trace) = rt::call_trace() {
+            c.function(move |c, _this, a| {
+                trace(name);
+                let result = f(c, a);
+                trace("");
+                result
+            })
+        } else {
+            c.function(move |c, _this, a| f(c, a))
+        };
+        o.set(c, name, value);
     };
     macro_rules! f {
         ($body:expr) => {

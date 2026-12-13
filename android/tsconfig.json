@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": ["node"],
+    "erasableSyntaxOnly": false
+  },
+  "include": ["build.ts", "tools/*.ts", "runtime/*.ts", "tests/*.ts", "catalog/*.ts", "bench/*.ts", "../runtime/js/**/*.d.ts", "../webgpu/js/**/*.d.ts"]
+}

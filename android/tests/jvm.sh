@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+java_home=${JAVA_HOME:-"${THREERT_ANDROID_HOME:-$HOME/.cache/threert-android}/jdk/Contents/Home"}
+classes=$(mktemp -d)
+trap 'rm -rf "$classes"' EXIT
+"$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/FrameBudget.java FrameBudgetTest.java
+"$java_home/bin/java" -ea -cp "$classes" dev.threert.play.FrameBudgetTest

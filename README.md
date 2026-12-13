@@ -36,9 +36,10 @@
 
 ## Down to the metal
 
-Take the browser out from under three.js, and three things open up.
+Take the browser out from under three.js, and you gain direct control of rendering and presentation.
 
 - **45× smaller.** `webgpu` (macOS and Linux) runs three.js r187 and its own `WebGPURenderer`, unchanged, on a native `navigator.gpu` over wgpu, with the same pixels as Chrome. A desktop app is 9.9 MB installed where its Electron build is 445 MB; a three.js wallpaper on Wayland uses 15.6 % CPU where Chromium uses 39.9 %, and none while a window covers it.
+- **On Android handhelds.** [ThreeRT for Android](android/README.md) runs a three.js scene and a PocketJS library on JavaScriptCore. The [native raster renderer](raster/README.md) shares a Vulkan device between mobile forward shading, custom TSL programs and the UI. Open a local project or choose a game from the default Meshy Land catalog.
 - **On a Sony PS3.** On hardware with no WebGPU and no JIT, three.js r187's scene graph runs on QuickJS and a native renderer draws it on the RSX at 1920 × 1080, with a PocketJS interface in the same frame. Experimental, 16 to 30 fps: [three.js on a Sony PS3](https://threert.dev/blog/ps3/).
 - **Ray-traced, 60 fps.** On GPUs with ray-tracing hardware, `path` traces every light in a three.js-style scene: shadows, bounce light, reflections and glowing surfaces, nothing baked, at 60 fps in production scenes.
 
@@ -56,6 +57,12 @@ Each way of running a three.js project keeps part of three.js and replaces the r
 | **GPU** | Ray-tracing hardware (Apple M-series, RTX, RDNA2+) | Any GPU wgpu supports (Metal, Vulkan, D3D12) | PS3 RSX (1920 × 1080), PS Vita GXM (960 × 544), Old 3DS PICA200 (400 × 240 stereo + 320 × 240 touch) |
 | **UI** | The game HUD | PocketJS over the 3D frame | PocketJS in the same frame |
 | **Footprint** | Full ThreeRT clients | Proven at **9.9 MB installed / 4.5 MB download** (vs 445 / 170 MB Electron); also a Wayland wallpaper host (`webgpu/wallpaper`) | 16–30 fps (PS3), 14–42 fps (Vita), 15–29 fps (2011 Old 3DS) across shared showcase demos in [`console/`](console/README.md); built with console SDK toolchains, not `tools/build.ts` |
+
+### Android handhelds
+
+The Android host selects `raster` at construction. Keep the r187 scene graph, animation and material APIs. Rust owns retained bounds, visibility, ordering, GPU buffers, draw submission and presentation. The r187 frontend still manages render passes and compiles custom TSL graphs. The mobile preset also packs compatible opaque meshes into a native forward stream. Both kinds of draw share depth and color attachments.
+
+See [Android setup](android/SETUP.md), the [example project](android/examples/knot-studio.js) and the [benchmark procedure](android/bench/USAGE.md).
 
 ### A native renderer for the scene graph
 
@@ -100,6 +107,17 @@ node tools/check-webgpu-gate.ts --render   # dependency isolation, JS layering, 
 ```
 
 The sample is plain three.js and TSL ([`webgpu/sample/scene.ts`](webgpu/sample/scene.ts)); the Omarchy wallpaper host is [`webgpu/wallpaper`](webgpu/wallpaper). How it is built and measured: [`docs/RENDERING-METHODS.md`](docs/RENDERING-METHODS.md).
+
+### Run the handheld app (`raster`, Android)
+
+Follow [the toolchain setup](android/SETUP.md), then build and install the signed ARM64 package.
+
+```sh
+node android/build.ts --release
+adb install -r out/android/ThreeRT.apk
+```
+
+Choose **Orbit Foundry** for the offline sample. **Open project** runs a bundled JavaScript file selected in Android Files. Catalog games fetch the published content at launch. The previous Android path-tracing demo is retired.
 
 ### three.js on a Sony PS3
 
@@ -180,6 +198,8 @@ npm run test:render                                                      # the r
 |---|---|
 | [`renderer/`](renderer) | The engine: the Rust + wgpu path tracer, live viewport, denoiser, post, and an embedded QuickJS that runs scene code (`threert-render`); `voxel-core` and `physics-core` (Rapier) also build for wasm32 |
 | [`runtime/`](runtime) | The native runtime: the JavaScriptCore guest, web-platform globals (timers, fetch, WebSocket, storage, Canvas 2D, [Web Audio](docs/WEB-AUDIO.md)), and the PocketJS host |
+| [`android/`](android/README.md) | Android host, PocketJS library, package builder, game adapters and performance collector |
+| [`raster/`](raster/README.md) | Native raster renderer, three.js scene adapter and TSL mobile shading |
 | [`webgpu/`](webgpu) | The `webgpu` renderer: `navigator.gpu` over wgpu, the sample, the headless `webgpu-shot`, and the Wayland wallpaper host |
 | [`packages/`](packages) | `@threert/scene`, `@threert/gameplay`, `@threert/voxel` |
 | [`scenes/`](scenes), [`games/`](games) | The reference catalog (Cornell box, material grid, Bistro, Zero-Day, …) and the playable content |

@@ -1,0 +1,138 @@
+package dev.threert.play;
+
+import java.util.Arrays;
+
+/**
+ * Owner-thread presentation policy. Times are physical nanoseconds, never a
+ * simulated clock. Skipping a callback leaves the next real timestamp intact.
+ * A target is a scheduling preference, not an achievement reported as FPS.
+ */
+final class FrameBudget {
+    private static final int[] HEIGHTS={324,360,414,468,540,594,648,720,810,900,990,1080};
+    private static final long MS=1_000_000L;
+    private final int ceiling;
+    private int level;
+    private final long[] gpu=new long[48],cpu=new long[120];
+    private int ng,nc,miss,up,fast;
+    private long last,begin,settle;
+    private final int preference;
+    private int fps;
+    private int lead=5,light;
+    private float refresh;
+    long cpu75, gpu75;
+    int windows;
+    String decision="start";
+
+    FrameBudget(int cap,int initial,int preference){
+        ceiling=Arrays.binarySearch(HEIGHTS,cap);
+        level=Arrays.binarySearch(HEIGHTS,initial);
+        if(ceiling<0||level<0||level>ceiling||preference!=0&&preference!=30&&preference!=60)
+            throw new IllegalArgumentException("Unsupported frame budget");
+        this.preference=preference;
+        fps=preference==60?60:30;
+    }
+    int height(){return HEIGHTS[level];}
+    int target(){return fps;}
+    int lead(){return lead;}
+    // A display timestamp is a lower bound, in Choreographer's monotonic
+    // clock. Aim halfway between refreshes to tolerate phase jitter.
+    static long presentationTime(long stamp,float hz,int ticks){
+        if(stamp<=0||ticks<2||ticks>5||!Float.isFinite(hz)||hz<59||hz>241)return 0;
+        int ratio=Math.round(hz/60);
+        if(Math.abs(hz/ratio-60)>.12f)return 0;
+        long delay=Math.round((ticks*ratio-.5)*1e9/hz);
+        return stamp<=Long.MAX_VALUE-delay?stamp+delay:0;
+    }
+    void reset(){
+        last=begin=settle=0;
+        ng=nc=miss=up=fast=light=0;
+    }
+    // Allow half a refresh of jitter around a target. Choreographer is
+    // armed before invoking the guest, so a late frame cannot queue a backlog.
+    boolean due(long stamp){
+        if(last==0||stamp<last)return true;
+        double hz=refresh>=24&&refresh<=360?refresh:60;
+        return stamp-last>=1e9/fps-.48e9/hz;
+    }
+    private static long percentile(long[] a,int count){
+        if(count==0)return 0;
+        Arrays.sort(a,0,count);
+        return a[(count*3-1)/4];
+    }
+    private boolean change(int next,int rate,String why,long stamp){
+        level=next;
+        fps=rate;
+        decision=why;
+        up=fast=0;
+        // Exclude in-flight timings and allocation from the next control window.
+        // They stay in the benchmark stream.
+        settle=stamp+450*MS;
+        return true;
+    }
+
+    /** Observe a submitted frame, never an idle menu tick. gpuToken identifies
+     * the original frame of an asynchronous timestamp pair. Zero means missing. */
+    boolean frame(long stamp,long work,long device,long gpuToken,int thermal,float hz){
+        refresh=hz;
+        long gap=stamp-last;
+        if(last==0||gap<=0||gap>750*MS){
+            reset();
+            begin=last=stamp;
+            return false;
+        }
+        last=stamp;
+        if(stamp<settle)return false;
+        if(begin==0)begin=stamp;
+        long period=1_000_000_000L/fps;
+        if(nc<cpu.length)cpu[nc++]=Math.max(0,work);
+        if(device>0&&gpuToken>=begin&&gpuToken<=stamp&&ng<gpu.length)gpu[ng++]=device;
+        if(gap>period*6/5)miss++;
+        long window=stamp-begin;
+        if(window<850*MS||nc<14&&window<1550*MS)return false;
+        int count=nc,misses=miss;
+        long cpuTime=cpu75=percentile(cpu,nc),gpuTime=gpu75=percentile(gpu,ng);
+        begin=0;ng=nc=miss=0;
+        windows++;
+        // STATUS_SEVERE and above ask the app to reduce load. Treat absent
+        // sensors (-1) as unknown and never infer GPU work from CPU time.
+        boolean hot=thermal>=3,late=misses*8>=count;
+        // Four 60 Hz ticks reduce input latency when there is headroom.
+        // Retain an extra tick under pressure to absorb varying submission,
+        // compositor and driver costs. This never changes the simulated dt.
+        if(fps==30){
+            if(late||gpuTime==0||cpuTime+gpuTime>=41*MS){lead=5;light=0;}
+            else if(cpuTime+gpuTime<=34*MS){
+                if(++light>=4){lead=4;light=0;}
+            }else light=0;
+        }
+        boolean supports60=hz==0||hz>=59&&Math.abs(hz/60-Math.round(hz/60))<.03;
+        if(fps==60&&(hot||!supports60||preference==0&&(late||Math.max(cpuTime,gpuTime)>period*95/100)))
+            return change(level,30,hot?"thermal":!supports60?"display":"sustain",stamp);
+
+        long goal=hot?period*67/100:period*84/100;
+        // Avoid chasing a CPU bottleneck by making an already fast raster
+        // pass smaller. Without GPU timestamps, use deadline misses only.
+        boolean reduce=gpuTime>goal*11/10 || late&&gpuTime>goal*9/10 ||
+            gpuTime==0&&late&&cpuTime<goal || hot&&gpuTime==0;
+        if(reduce&&level>0){
+            int next=level-1;
+            if(gpuTime>0){
+                double wanted=height()*Math.sqrt((double)goal/gpuTime);
+                while(next>0&&level-next<3&&HEIGHTS[next]>wanted)next--;
+            }
+            return change(next,fps,hot?"thermal":gpuTime==0?"cadence":"gpu",stamp);
+        }
+        boolean cool=thermal<2&&!late;
+        // Pixel count predicts the conservative cost of the next step. Grow
+        // slowly and leave a safety margin for changing camera coverage.
+        if(cool&&level<ceiling&&cpuTime<goal&&gpuTime>0&&
+            gpuTime*Math.pow((double)HEIGHTS[level+1]/height(),2)<goal*.94) {
+            if(++up>=4)return change(level+1,fps,"detail",stamp);
+        } else up=0;
+        if(cool&&fps==30&&preference!=30&&supports60&&level==ceiling&&
+            gpuTime>0&&Math.max(gpuTime,cpuTime)<13*MS){
+            if(++fast>=5)return change(level,60,"headroom",stamp);
+        }else fast=0;
+        return false;
+    }
+}

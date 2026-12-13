@@ -1,20 +1,19 @@
 # Renderers: Path Tracer (`path`), WebGPU (`webgpu`), and native scene-graph renderers
 
-> Status: active (2026-11-28). Both the `path` renderer (`renderer/`) and the `webgpu` renderer
-> (`runtime/` + `webgpu/`, built via `node tools/build.ts --renderer webgpu`, gated by
-> `node tools/check-webgpu-gate.ts`) live in this repository on **macOS (Metal)** and **Linux
-> (Vulkan + WebKitGTK JavaScriptCore + pure-Rust `tiny-skia`/`cosmic-text`/`image`)**. `webgpu`
-> runs three.js r187's `WebGPURenderer` natively on PocketJS's JavaScriptCore guest
-> (`pocket-nexus/pocketjs#773`, `#774`, `#775`), originally proven in
-> `pocket-nexus/pocket-agents-island#28`, `#29`. Windows support remains planned.
-> A native renderer for three.js's scene graph runs, experimentally, on a **PlayStation 3** (2026-12-02).
-> It is built in PocketJS, not in this repository: [Native scene-graph renderers](#native-scene-graph-renderers).
+The macOS and Linux builds select `path` or `webgpu`. Android uses [`raster`](../raster/README.md). All three use the native guest runtime. The [console ports](../console/README.md) use PocketJS and hardware-specific graphics APIs. Windows support remains planned.
 
-ThreeRT is one engine and one runtime with **two renderers** in this repository, chosen per project and
-per build. They differ in what they keep of three.js: `path` keeps its scene API and replaces the renderer;
-`webgpu` keeps three.js and its renderer and replaces the browser. A third way, for hardware with neither ray
-tracing nor WebGPU, keeps three.js's scene graph and replaces its renderer
-([below](#native-scene-graph-renderers)).
+## Android native rasterization
+
+The [Android host](../android/README.md) accepts a three.js scene, including its own cameras, object identities, animations and TSL materials. This follows the ownership model of the path tracer. The JavaScript guest authors a scene, while the native renderer owns its GPU representation. Rasterization is the only graphics mode in the Android library.
+
+1. A revision-specific r187 adapter walks the object graph and transfers changed scene slots. The Rust world computes visible items, camera-space depths and order. Custom culling, material callbacks and authored ordering remain observable.
+2. For compatible opaque geometry the optional mobile program packs positions, normals and remapped indices once. Rust streams transforms and lighting parameters and merges adjacent instances. The shader uses material functions generated from TSL. Other materials keep the r187 TSL graph, including instancing, deformation and custom nodes.
+3. The r187 frontend still plans passes and updates nodes. Rust consumes the resulting ordered draw packets, resolves resource handles and suppresses redundant state changes. Both kinds of programs render into the same wgpu pass. A native surface presents through Vulkan.
+4. Adaptive play uses measured CPU work, delayed GPU timestamps and presentation deadlines. A fixed-size benchmark and a separate development-only publisher reference are available for comparisons. See [sampling and controls](../android/bench/USAGE.md).
+
+The desktop `webgpu` build stays independent of both native scene renderers. Run `node tools/check-webgpu-gate.ts` to check the desktop dependency boundary.
+
+## Desktop renderer selection
 
 | | **`path`** (Path Tracer) | **`webgpu`** (WebGPU rasterization on macOS and Linux) |
 |---|---|---|

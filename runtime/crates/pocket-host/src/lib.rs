@@ -26,7 +26,7 @@ use pocket_runtime::{Cow, Profile, Runtime, RuntimeConfig};
 use pocket_wgpu_render::WgpuRenderer;
 
 pub use pocket_guest_jsc::jsc;
-pub use text::{SlotFont, SlotFonts};
+pub use text::{android_launcher_slots, ensure_android_fonts, SlotFont, SlotFonts};
 
 use display::{DisplayState, SurfaceDisplay};
 
