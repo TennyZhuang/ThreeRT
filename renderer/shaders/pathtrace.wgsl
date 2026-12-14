@@ -1009,21 +1009,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     } else {
                         e0 += r_c.bounced;
                     }
-                    // The pane can move or animate while the room behind it stands still. Keep the
-                    // room's history for straight transmission and flag the moving overlay for upscale.
-                    if ((chain_flags & (CHAIN_MOVING_GLASS | CHAIN_CLOCK_GLASS)) != 0u) {
-                        let bent_pane = (chain_flags & CHAIN_BENT_GLASS) != 0u;
-                        let pane_moves = (chain_flags & CHAIN_MOVING_GLASS) != 0u;
-                        // Output-grid guides see their own reflection each frame. A clocked normal
-                        // alone says nothing about how much of a reflected lamp changed. Treating
-                        // brightness as change clamps the history of the entire lit strip. Leave
-                        // these pixels to track/judge, which compare the actual light over time.
-                        if (!bent_pane && (P.cache.w <= 0.5 || pane_moves)) {
+                    // A parallel slab may move while the transmitted surface stands still.
+                    // Only moving *bent* refraction invalidates the builtin surface history.
+                    // The output guides see their own reflection: track/judge compare its
+                    // actual light, even for a stationary bright strip under a clocked normal.
+                    let bent_pane = (chain_flags & CHAIN_BENT_GLASS) != 0u;
+                    let moving_pane = (chain_flags & CHAIN_MOVING_GLASS) != 0u;
+                    let changing_pane = moving_pane || (chain_flags & CHAIN_CLOCK_GLASS) != 0u;
+                    anim = bent_pane && changing_pane;
+                    if (P.motion.y > 1.5) {
+                        // Joint reconstruction also accumulates the reflected overlay itself.
+                        anim = anim || moving_pane || r_c.moving;
+                        if (!bent_pane && changing_pane) {
                             changed = clamp(luminance(r_c.sharp) * P.misc.y, 0.0, 1.0);
                         }
-                        anim = bent_pane || pane_moves;
                     }
-                    if (P.motion.y > 1.5 && r_c.moving) { anim = true; }
                 } else {
                     d = transpose(c.xf) * d;
                 }
