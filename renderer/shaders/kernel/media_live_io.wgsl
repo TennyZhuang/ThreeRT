@@ -839,6 +839,8 @@ const CHAIN_VECS: u32 = 6u;
 const CHAIN_GLASS: u32 = 1u;
 const CHAIN_BENT_GLASS: u32 = 2u;
 const CHAIN_MOVING_GLASS: u32 = 4u;
+const CHAIN_SHADED_GLASS: u32 = 8u; // output guides must evaluate the material at their own sample
+const CHAIN_CLOCK_GLASS: u32 = 16u; // changing material on the pane, possibly on stationary geometry
 const GLASS_CHAIN_MAX: u32 = 4u;
 fn has_chain_room() -> bool { return has(F_MIRROR) || has(F_GLASS); }
 fn chain_at(pix: u32) -> u32 { return 2u * P.size.x * P.size.y + pix * CHAIN_VECS; }

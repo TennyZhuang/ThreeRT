@@ -35,15 +35,63 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let m_tr = clamp(fract(nw) * 2.0, 0.0, 1.0);
     let m_sh = floor(nw) / 255.0;
-    let em_c = finite_or_zero(em0 / max(L.misc2.w, 1.0));
+    var em_c = finite_or_zero(em0 / max(L.misc2.w, 1.0));
+    // A joint frame skips both denoising and the builtin upscaler. Its spec_pp slot 0
+    // is free from one compose to the next, with one reader/writer per pixel. Average
+    // coverage of fine detail (a strip light reflected through moving drops) at rest.
+    // Reject on camera or object motion, cuts, resolution changes and changes of depth.
+    // Store a zero length everywhere else so newly revealed panes start from this frame.
+    let pane = a0.w < 0.0 && m_sh == 0.0;
+    if (L.mode.w == 1u) {
+        var h = vec2<u32>(0u);
+        if (pane && motion_in[q].w == 0.0 && abs(a0.w) < 1.5) {
+            var frames = 1.0;
+            if (L.size.w == 0u && !camera_moves() && all(L.isz.xy == L.isz.zw)) {
+                let prev = spec_pp[q];
+                let prior_t = unpack2x16float((prev.y >> 16u) & 0xfff0u).x;
+                let prior_frames = f32((prev.y >> 16u) & 15u);
+                if (prior_frames > 0.0 && abs(prior_t - t) <= 0.03 * t) {
+                    // A light may switch off without moving. Keep jittered edge coverage
+                    // while the current neighbours still contain that colour (neighbourhood
+                    // clamp as in the builtin upscaler, Karis 2014).
+                    var old = spec_load(0u, q).rgb;
+                    if (any(abs(old - em_c) > 0.1 * max(old, em_c))) {
+                        var lo = em_c;
+                        var hi = em_c;
+                        for (var tap = 0u; tap < 4u; tap++) {
+                            let axis = select(1u, iw, tap >= 2u);
+                            let j = select(q - axis, q + axis, (tap & 1u) != 0u);
+                            if (j >= iw * ih || abs(i32(j % iw) - i32(gid.x)) > 1) { continue; }
+                            if (sample_px[j].albedo.w >= 0.0) { continue; }
+                            let c_j = sample_emission(j);
+                            lo = min(lo, c_j);
+                            hi = max(hi, c_j);
+                        }
+                        old = clamp(old, lo, hi);
+                    }
+                    frames = min(prior_frames + 1.0, 15.0);
+                    em_c = mix(old, em_c, 1.0 / frames);
+                }
+            }
+            // Half-float RGB and depth, with the bottom four bits of depth (well
+            // inside the 3% tolerance above) reserved for the history's length.
+            let v = min(vec4<f32>(em_c, t), vec4<f32>(6.0e4));
+            h = vec2<u32>(pack2x16float(v.rg), (pack2x16float(v.ba) & 0xfff0ffffu) | (u32(frames) << 16u));
+        }
+        spec_pp[q] = h;
+    }
     var c = lighting * m_tr + em_c + direct_in[q].rgb;
     // (The fog's light before the surface, where it has its volume: `fog_up` left this sample's in `fb`, which this
     // pass writes below. For a joint denoiser, which takes the samples as they are, it is kept beside the sample
     // too, in `fa`: that denoiser has it as its overlay, reconstruction.wgsl `rc_joint_inputs`.)
+    var overlay_light = vec3<f32>(0.0);
     if (fog_on()) {
         let fog_light = fb[q].rgb * m_tr;
-        if (L.mode.w == 1u) { fa[q] = vec4<f32>(fog_light, 0.0); }
+        overlay_light = fog_light;
         c += fog_light;
+    }
+    if (L.mode.w == 1u && (fog_on() || pane)) {
+        fa[q] = vec4<f32>(overlay_light + select(vec3<f32>(0.0), em_c, pane), 0.0);
     }
     let sp = sample_pos(i32(gid.x), i32(gid.y));
     let dir = ray_dir(L.cur, sp.x, sp.y);
@@ -65,9 +113,11 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let shown = finite_or_zero(max(c, vec3<f32>(0.0)));
     fb[q] = vec4<f32>(shown, t);
     // (None on animated shading or bent glass in camera motion: it shows this frame's picture without refractive trail.)
-    let reactive = max(select(0.0, 1.0, a0.w > 1.5 || (a0.w > 1.1 && camera_moves())), clamp(m_sh / UP_MEDIUM, 0.0, 1.0));
+    // Raw samples use the sign to mark glass over a lit surface (rc_joint_inputs).
+    let tag = abs(a0.w);
+    let reactive = max(select(0.0, 1.0, tag > 1.5 || (tag > 1.1 && camera_moves())), clamp(m_sh / UP_MEDIUM, 0.0, 1.0));
     // (With the sample's tag, a sixteenth of it: pathtrace.wgsl `accum`.)
-    let own = select(0.0, fract(a0.w * 4.0) * 4.0, t > 0.0);
+    let own = select(0.0, fract(tag * 4.0) * 4.0, t > 0.0);
     // The share the sample measured a frame ago holds for this frame too, where the sample is the same place (nothing
     // moved, the same traced grid: `sample_vel` still has that frame's). The measure is of one point of the pixel, a
     // frame against the one before: a pixel that the edge of a moving pattern lay across is part the pattern in its

@@ -1019,7 +1019,7 @@ fn surface(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> Surface {
         }
     }
     if (shown) { s.emissive *= no_tonemap_scale(m); }
-    if (nvar_a2 > 0.0 && !(has(F_GLASS) && m.layer.x > 0.0 && rough < GLASS_DELTA)) {
+    if (nvar_a2 > 0.0 && !(has(F_GLASS) && m.layer.x > 0.0 && rough <= GLASS_DELTA)) {
         let rc = clamp(rough, 0.02, 1.0);
         let a2_new = min(rc * rc * rc * rc + nvar_a2, 0.25);
         rough = sqrt(sqrt(a2_new));

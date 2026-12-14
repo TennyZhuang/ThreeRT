@@ -776,10 +776,16 @@ fn draw_local_ris(s: Surface, v: vec3<f32>, x: vec3<f32>, vol: bool, first: u32,
     // With the pixel's list (light tiles), `nt` candidates more come from it, one in each `step` of its lights, and
     // the uniform ones keep the lights it lacks. A uniform candidate stands for count / m_cand lights (weight 1 here,
     // the factor applied at the end, as without a list), one of the list's for `step` (`listed`, relative to that).
+    // In a fresh reservoir the tile is our only hint about a bright local reflection.
+    // Give its lights as many draws as the whole table, covering small lists in full.
+    // The two sets are still disjoint (lt_in_list) and each draw still represents its
+    // interval's length in the corresponding table.
+    let fresh = use_bsdf && (P.ltile2.w & 4u) == 0u;
     var nt = 0u;
     if (has(F_LISTS) && !vol && lt_list_n > 0u) {
         nt = min(select(P.ltile.w / 2u, P.ltile.w, seen_directly()), lt_list_n);
         if ((P.procs.x & 1u) != 0u && m_cand < RIS_M) { nt = min(nt, m_cand); }
+        if (fresh) { nt = min(m_cand, lt_list_n); }
     }
     let step = f32(lt_list_n) / f32(max(nt, 1u));
     let listed = step * f32(m_cand) / f32(count);
@@ -797,7 +803,9 @@ fn draw_local_ris(s: Surface, v: vec3<f32>, x: vec3<f32>, vol: bool, first: u32,
         var stands = 1.0;
         if (k < m_cand) {
             r4 = rng4(rng_sub(rd ^ 0x80000000u, k));
-            idx = first + min(u32(r4.x * f32(count)), count - 1u);
+            // One jittered draw per stratum of the spatially sorted light table.
+            let u = select(r4.x, (f32(k) + r4.x) / f32(m_cand), fresh);
+            idx = first + min(u32(u * f32(count)), count - 1u);
         } else {
             r4 = rng4(rng_sub(rd ^ 0x80000000u, 0x1000u + k));
             idx = u32(list_load(lt_list + min(u32((f32(k - m_cand) + at) * step), lt_list_n - 1u)).x);
