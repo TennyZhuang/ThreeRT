@@ -754,6 +754,11 @@ impl LiveCore {
         }
         let mut changes = world.take_changes();
         if !changes.any() {
+            // (Nothing changed, but a vertex function that reads the clock moves its mesh each frame.)
+            self.run_vertex_functions(world, &mut top);
+            if top.any() {
+                self.build_top(top);
+            }
             return Ok(false);
         }
         // Objects shown or hidden by their own `visible`: in place when the build has them (a rain curtain the weather
@@ -785,6 +790,31 @@ impl LiveCore {
                 };
                 if !done {
                     if std::env::var("THREERT_EDIT_LOG").is_ok_and(|v| v == "1") && !changes.structural { eprintln!("edit: structural at edits.rs:568 (shown/hidden not in place: {:?})", world.objects.get(&id).map(|o| (o.name.clone(), std::mem::discriminant(&o.kind), self.sc.tables.retained.instance(id).is_some()))); }
+                    changes.structural = true;
+                }
+            }
+        }
+        // Particle nodes given other parameters for their function: their rows of the pass's table, in place. (A node
+        // the build left out has none to write.)
+        if !changes.structural {
+            for id in std::mem::take(&mut changes.particle_params) {
+                if let Some(crate::world::Kind::Particles { params, .. }) = world.objects.get(&id).map(|o| &o.kind) {
+                    let mut pf = [0.0f32; 32];
+                    for (k, v) in params.iter().take(32).enumerate() {
+                        pf[k] = *v;
+                    }
+                    self.g.set_particle_params(&self.sc.up, id, &pf);
+                }
+            }
+        }
+        // Particle nodes given other data for their particles, its rows the same: the pass's rows of it, in place. (A
+        // node the build left out has none to write; one it has in another size is the rebuild's.)
+        if !changes.structural {
+            for id in std::mem::take(&mut changes.particle_data) {
+                if !self.g.set_particle_data(&self.sc.up, id, world.particle_rows(id).1) {
+                    if std::env::var("THREERT_EDIT_LOG").is_ok_and(|v| v == "1") && !changes.structural {
+                        eprintln!("edit: structural (particle data not in place: object {id})");
+                    }
                     changes.structural = true;
                 }
             }
@@ -939,10 +969,9 @@ impl LiveCore {
                     crate::world::Kind::Light(_) => {
                         changes.lights.insert(k);
                     }
-                    // Particle functions place their particles around the node (`i.pivot`).
+                    // Particle functions place their particles by the node (`i.matrix`, `i.pivot`).
                     crate::world::Kind::Particles { .. } => {
-                        let p = world.world_matrix(k).transform_point3(glam::Vec3::ZERO);
-                        self.g.set_particle_pivot(&self.sc.up, k, p.to_array());
+                        self.g.set_particle_matrix(&self.sc.up, k, &world.world_matrix(k).to_cols_array());
                     }
                     crate::world::Kind::GpuParticles { .. } => {
                         let p = world.world_matrix(k).transform_point3(glam::Vec3::ZERO);
@@ -971,7 +1000,8 @@ impl LiveCore {
             dynamic.remove(k);
         }
         // Posed skinned models: their meshes skinned again (`repose_skinned`, their BLASes only); their moves place instances.
-        let shared: Vec<u32> = dynamic.iter().copied().filter(|k| self.sc.tables.retained.instance(*k).is_some_and(|i| matches!(i.mesh, scene::MeshKind::Skinned(_)))).collect();
+        // (Not a mesh a vertex function moves, which is no model: `run_vertex_functions`.)
+        let shared: Vec<u32> = dynamic.iter().copied().filter(|k| self.sc.tables.retained.instance(*k).is_some_and(|i| matches!(i.mesh, scene::MeshKind::Skinned(g) if self.sc.tables.retained.skinned[g as usize].function.is_none()))).collect();
         for k in &shared {
             dynamic.remove(k);
         }
@@ -1070,6 +1100,9 @@ impl LiveCore {
             }
         }
         self.sc.tables.reclassed.clear();
+        if applied.is_some() {
+            self.run_vertex_functions(world, &mut top);
+        }
         if applied.is_some() && !self.build_top(top) {
             if log {
                 eprintln!("edit: rebuild (the top-level build refused)");
@@ -1093,6 +1126,12 @@ impl LiveCore {
             self.pending_emitters.clear();
             self.rebuild(world)?;
             self.rebuild_ms += t.elapsed().as_secs_f32() * 1e3;
+            // (The scene made anew: the meshes a vertex function moves, before its first frame.)
+            let mut top = gpu::TopBuild::default();
+            self.run_vertex_functions(world, &mut top);
+            if top.any() {
+                self.build_top(top);
+            }
             if changes.camera {
                 self.cam = self.view.camera;
             }
@@ -1519,6 +1558,8 @@ impl LiveCore {
             let st = self.sc.tables.stride;
             let o = &mut self.sc.tables.objects[inst.object as usize * st];
             (o[0], o[1], o[2]) = (pivot.x, pivot.y, pivot.z);
+            // (The space of the object: its node's matrix, an instanced object's copy's too: `scene::in_space`.)
+            scene::set_object_space(&mut self.sc.tables.objects, inst.object as usize * st, st, scene::drawn_world(world, node));
             // (Unseen while it has no size, or its object is hidden: `Instance::masked`. Its row's power follows.)
             let unseen = gone || !world.shown(node);
             let flipped = inst.hidden != unseen;
@@ -1616,7 +1657,7 @@ impl LiveCore {
         }
         let regridded = self.g.put_grids(&mut sc.up, &grids, &media, &programs);
         // (As `gpu::instance_features` has them: any medium, a homogeneous one, a grid or a function that reads one.)
-        let reads_grid = !media.is_empty() && sc.volume_fns.iter().any(|(_, code, helpers)| code.contains("vgrid(") || helpers.contains("vgrid("));
+        let reads_grid = !media.is_empty() && scene::reads_grid(&sc.volume_fns);
         let bits = if media.is_empty() { 0 } else { gpu::F_MEDIA } | if media.iter().any(|m| m.a[2] != 0) { gpu::F_HMEDIA } else { 0 } | if sc.up.grids.is_some() || reads_grid { gpu::F_GRID } else { 0 };
         sc.instance_features = sc.instance_features & !(gpu::F_MEDIA | gpu::F_HMEDIA | gpu::F_GRID) | bits;
         sc.base.time[3] = media.len() as f32;
@@ -1630,13 +1671,17 @@ impl LiveCore {
     /// The scene's kernel with its material functions as they are now, after the commit's materials are made: where
     /// a function came or changed (`changed`), or where the functions of translucent particles' materials are
     /// others than the kernel was made with (the translucency pass's dispatch has those alone: a particle's material
-    /// given another function needs another kernel). Another module, made as any variant is (`choose_kernel`).
+    /// given another function needs another kernel), or those of the materials that emit are (the emitter
+    /// sampling's dispatch has those alone: a material that emits from now on, or one that emits given a function).
+    /// Another module, made as any variant is (`choose_kernel`).
     fn remake_functions(&mut self, changed: bool) {
         let sc = &mut self.sc;
         let used: std::collections::BTreeSet<i32> = sc.translucent_mats.iter().filter_map(|&m| sc.tables.materials.get(m as usize)).map(|m| m.tex1[3] - 1).filter(|&f| f >= 0).collect();
-        if changed || used != sc.translucent_used {
-            sc.up.kernel = sc.up.kernel.with_material_functions(&sc.shaders, &used);
+        let emitting = scene::emitting_functions(&sc.tables.materials);
+        if changed || used != sc.translucent_used || emitting != sc.emitting_used {
+            sc.up.kernel = sc.up.kernel.with_material_functions(&sc.shaders, &used, &emitting);
             sc.translucent_used = used;
+            sc.emitting_used = emitting;
         }
     }
 
@@ -2243,7 +2288,7 @@ impl LiveCore {
                 let (mut rec, entry) = if procedural {
                     let p = &mut sc.procs[first + i];
                     (p.world, p.hidden) = (wm, hidden);
-                    (p.gpu(old.info[0]), p.entry(n.power, t.custom(i, n.custom), t.color(i)))
+                    (p.gpu(old.info[0]), scene::copy_in_space(p.entry(n.power, t.custom(i, n.custom), t.color(i)), m, i))
                 } else {
                     let inst = &mut sc.instances[first + i];
                     if !top.has_mesh(inst.mesh) {
@@ -2256,7 +2301,7 @@ impl LiveCore {
                     casts = scene::rows_cast(mine, n.cast_shadow);
                     empty = scene::rows_empty(mine, &sc.tables.materials);
                     let (lo, hi) = im.placed_bounds(wm);
-                    let row = scene::object_row(wm.transform_point3(glam::Vec3::ZERO), n.power, hi - lo, t.custom(i, n.custom), t.color(i));
+                    let row = scene::copy_in_space(scene::object_row(wm, n.power, hi - lo, t.custom(i, n.custom), t.color(i)), m, i);
                     if emits {
                         // Its emitters as it is placed now (their triangles on the GPU: `fill_moved` below).
                         let run = emitter_run(&sc.tables.emitter_tris, &sc.instances, (rec0 + i) as u32);
@@ -2324,6 +2369,7 @@ impl LiveCore {
             let st = self.sc.tables.stride;
             let o = &mut self.sc.tables.objects[p.object as usize * st];
             (o[0], o[1], o[2]) = (pivot.x, pivot.y, pivot.z);
+            scene::set_object_space(&mut self.sc.tables.objects, p.object as usize * st, st, w);
             if let Some(accel) = self.sc.up.accel.as_mut() {
                 if let Some(t) = accel.tlas[i].as_mut() {
                     t.transform = gpu::tlas_rows(w);
@@ -2378,6 +2424,7 @@ impl LiveCore {
             if let Some(object) = self.sc.tables.retained.proxies.get(id).and_then(|p| p.object) {
                 let o = &mut self.sc.tables.objects[object as usize * self.sc.tables.stride];
                 (o[0], o[1], o[2]) = (pivot.x, pivot.y, pivot.z);
+                scene::set_object_space(&mut self.sc.tables.objects, object as usize * self.sc.tables.stride, self.sc.tables.stride, m);
             }
         }
         for (id, m, first_move) in worlds {
@@ -2526,7 +2573,7 @@ impl LiveCore {
             };
             lit.push((sk.instance, self.sc.tables.emitter_tris[run].iter().filter_map(placed).collect()));
         }
-        if !self.g.skin(&self.sc.up, &work) {
+        if !self.g.skin(&self.sc.up, &work, shader_time(self.time)) {
             return Ok(false);
         }
         for &(at, t) in lit.iter().flat_map(|l| &l.1) {
@@ -2597,6 +2644,50 @@ impl LiveCore {
         self.weights_dirty = true;
     }
 
+    /// Meshes a vertex function moves (`scene::VertexFunction`; three.js `positionNode`): each is put through the
+    /// skinning pass again where its function reads the clock, its parameters changed (its material's
+    /// `vertex.params`, read here each commit), or it has not been run yet (after a build). `build` takes their
+    /// meshes: the commit builds their BLASes. Hardware traversal only: under software traversal they keep the shape
+    /// their geometry has. Their emitters, and what the CPU keeps of them (picking), are that shape too.
+    pub(super) fn run_vertex_functions(&mut self, world: &World, build: &mut gpu::TopBuild) {
+        if self.sc.up.skin.is_none() || self.sc.up.accel.is_none() {
+            return;
+        }
+        let (mut work, mut spans, mut sent) = (vec![], vec![], vec![]);
+        for (g, sk) in self.sc.tables.retained.skinned.iter().enumerate() {
+            let Some(f) = &sk.function else { continue };
+            if sk.mesh == u32::MAX || !world.shown(sk.object) {
+                continue;
+            }
+            let params: Vec<f32> = world.materials.get(&f.material).and_then(|m| m.vertex.as_ref()).map(|v| v.params.iter().copied().take(32).collect()).unwrap_or_default();
+            if !f.animated && f.sent.as_ref() == Some(&params) {
+                continue;
+            }
+            work.push((g as u32, scene::vertex_palette(&params)));
+            let i = &self.sc.instances[sk.instance as usize];
+            spans.push((i.verts as usize, i.prev as usize, self.sc.meshes[sk.mesh as usize].vcount as usize));
+            sent.push((g, params));
+        }
+        if work.is_empty() {
+            return;
+        }
+        // Motion vectors: the GPU still holds these meshes' vertices of the last frame (and of the last run's, if
+        // others): kept before the pass writes the new ones.
+        self.keep_prev_spans(&spans.iter().chain(&self.vertex_spans).copied().collect::<Vec<_>>());
+        if !self.g.skin(&self.sc.up, &work, shader_time(self.time)) {
+            return;
+        }
+        self.vertex_spans = spans;
+        self.vertex_ran = true;
+        for (g, params) in sent {
+            let sk = &mut self.sc.tables.retained.skinned[g];
+            if let Some(f) = sk.function.as_mut() {
+                f.sent = Some(params);
+            }
+            build.meshes.push(sk.mesh);
+        }
+    }
+
     /// Copies the GPU's current vertices of deforming meshes to the previous frame's, each where it lies: (its first
     /// vertex in the scene's, its first among the previous frame's, how many vertices).
     pub(super) fn keep_prev_spans(&self, spans: &[(usize, usize, usize)]) {
@@ -2650,6 +2741,11 @@ impl LiveCore {
                     _ => {}
                 }
             }
+        }
+        // A mesh a vertex function moves is a mesh that deforms, with its corners in the skinning pass: a build makes
+        // it (scene.rs), so one that comes, or whose geometry is replaced, is a rebuild's.
+        if todo.iter().any(|id| matches!(world.objects.get(id).map(|o| &o.kind), Some(Kind::Mesh { material, .. }) if world.materials.get(material).is_some_and(|m| m.vertex.is_some()))) {
+            return Err("a mesh a vertex function moves".into());
         }
         let proc_first = *proc_first;
         // An object's record, where an edit can place it again or take it out: an instance of a mesh that is its own,
@@ -3018,7 +3114,7 @@ impl LiveCore {
                         pool_tris[first..first + n].copy_from_slice(&t);
                         // Its slot among the skinned (one an edit took out again, else a new one), and the pass's job.
                         let slot = edit.free_skinned.pop().unwrap_or(tables.retained.skinned.len() as u32);
-                        let sk = scene::Skinned { mesh, uri: uri.clone(), nodes: nodes.clone(), animation: a.clone(), order, object: id, instance: 0, source, palette_len, mirrors };
+                        let sk = scene::Skinned { mesh, uri: uri.clone(), nodes: nodes.clone(), animation: a.clone(), order, object: id, instance: 0, source, palette_len, mirrors, function: None };
                         if slot as usize == tables.retained.skinned.len() {
                             tables.retained.skinned.push(sk);
                         } else {
@@ -3026,9 +3122,9 @@ impl LiveCore {
                         }
                         let pass = up.skin.as_mut().ok_or("a scene without a skinning pass")?;
                         edit.rebind |= pass.set_job(&g.device, q, slot as usize, vfirst as u32, nv as u32, source, palette_len);
-                        let inst = scene::Instance { mesh, world: m, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine) | scene::INST_DEFORMS, prev: prev as u32, verts: 0 };
+                        let inst = scene::Instance { pdata: 0, mesh, world: m, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine) | scene::INST_DEFORMS, prev: prev as u32, verts: 0 };
                         let (lo, hi) = im.placed_bounds(m);
-                        let entry = scene::object_row(m.transform_point3(glam::Vec3::ZERO), o.power, hi - lo, o.custom, [1.0; 3]);
+                        let entry = scene::object_row(m, o.power, hi - lo, o.custom, [1.0; 3]);
                         (None, Placed::Skinned(inst, mine, slot), entry)
                     } else if let Some(a) = animation {
                         let parts = nodes.is_none().then(|| tables.retained.rigid_meshes.get(&(uri.clone(), scene::rigid_pose_key(a)))).flatten().ok_or("an animated model that is no rigid one of the scene's with this pose's nodes (its meshes are a build's to make)")?.clone();
@@ -3047,13 +3143,13 @@ impl LiveCore {
                             let (w_n, _) = scene::placed_world(scene::RigidModel::part_world(m, node, &globals), m.w_axis.truncate());
                             let (plo, phi) = meshes[mesh as usize].placed_bounds(w_n);
                             (lo, hi) = (lo.min(plo), hi.max(phi));
-                            let inst = scene::Instance { mesh, world: w_n, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine), prev: 0, verts: 0 };
+                            let inst = scene::Instance { pdata: 0, mesh, world: w_n, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine), prev: 0, verts: 0 };
                             placed.push((node, inst, mine));
                         }
                         for &(_, mesh) in &parts {
                             *edit.users.entry(mesh).or_default() += 1;
                         }
-                        let entry = scene::object_row(m.transform_point3(glam::Vec3::ZERO), o.power, (hi - lo).max(glam::Vec3A::ZERO), o.custom, [1.0; 3]);
+                        let entry = scene::object_row(m, o.power, (hi - lo).max(glam::Vec3A::ZERO), o.custom, [1.0; 3]);
                         (None, Placed::Parts(placed), entry)
                     } else {
                         let mesh = match tables.retained.model_mesh.get(&(key.clone(), nodes.clone())).copied() {
@@ -3132,9 +3228,9 @@ impl LiveCore {
                         if let Some(k) = was {
                             drop_mesh_user(k, edit, tables, meshes);
                         }
-                        let inst = scene::Instance { mesh, world: m, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine), prev: 0, verts: 0 };
+                        let inst = scene::Instance { pdata: 0, mesh, world: m, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine), prev: 0, verts: 0 };
                         let (lo, hi) = im.placed_bounds(m);
-                        let entry = scene::object_row(m.transform_point3(glam::Vec3::ZERO), o.power, hi - lo, o.custom, [1.0; 3]);
+                        let entry = scene::object_row(m, o.power, hi - lo, o.custom, [1.0; 3]);
                         (at, Placed::Mesh(inst, mine), entry)
                     }
                 }
@@ -3248,7 +3344,7 @@ impl LiveCore {
                         };
                         let (st, size) = (tables.stride, std::mem::size_of::<scene::GpuInstance>());
                         if instances.len() < r0 + cap {
-                            let filler = scene::Instance { mesh, world: glam::Mat4::IDENTITY, object: 0, cast_shadow: false, name: String::new(), sub: None, hidden: true, masked: false, first_emitter: 0, rows: 0, bits: 0, prev: 0, verts: 0 };
+                            let filler = scene::Instance { pdata: 0, mesh, world: glam::Mat4::IDENTITY, object: 0, cast_shadow: false, name: String::new(), sub: None, hidden: true, masked: false, first_emitter: 0, rows: 0, bits: 0, prev: 0, verts: 0 };
                             instances.resize(r0 + cap, filler);
                         }
                         if gpu_instances.len() < r0 + cap {
@@ -3263,7 +3359,7 @@ impl LiveCore {
                             let row_at = run + i;
                             let mut row = scene::row_of(mat, &tables.materials);
                             row[1] = im.first;
-                            let mut inst = scene::Instance { mesh, world: wm, object: (o0 + i) as u32, cast_shadow: scene::rows_cast(&[row], o.cast_shadow), name: o.name.clone(), sub: Some(i as u32), hidden, masked: false, first_emitter: 0, rows: row_at as u32, bits: scene::rows_bits(&[row]), prev: 0, verts: im.vfirst };
+                            let mut inst = scene::Instance { pdata: 0, mesh, world: wm, object: (o0 + i) as u32, cast_shadow: scene::rows_cast(&[row], o.cast_shadow), name: o.name.clone(), sub: Some(i as u32), hidden, masked: false, first_emitter: 0, rows: row_at as u32, bits: scene::rows_bits(&[row]), prev: 0, verts: im.vfirst };
                             // A copy whose material emits: its emitters, a run at the light list's end; moving ones
                             // (`update_instanced` changes the copies in place), a hidden copy's at no weight.
                             if emits {
@@ -3289,7 +3385,7 @@ impl LiveCore {
                             let empty = tables.materials.get(mat as usize).is_some_and(scene::material_empty);
                             top.place(r0 + i, mesh, wm, inst.cast_shadow, hidden || empty);
                             let (lo, hi) = im.placed_bounds(wm);
-                            let entry = scene::copy_row(scene::object_row(wm.transform_point3(glam::Vec3::ZERO), o.power, hi - lo, t.custom(i, o.custom), t.color(i)), emits && hidden);
+                            let entry = scene::copy_row(scene::copy_in_space(scene::object_row(wm, o.power, hi - lo, t.custom(i, o.custom), t.color(i)), m, i), emits && hidden);
                             w_objects.put(((o0 + i) * st * 16) as u64, bytemuck::cast_slice(&entry[..st]));
                             tables.objects[(o0 + i) * st..(o0 + i + 1) * st].copy_from_slice(&entry[..st]);
                             instances[r0 + i] = inst;
@@ -3310,9 +3406,9 @@ impl LiveCore {
                     if scene::rows_bits(&mine) & scene::INST_GLASS != 0 && scene::rows_cast(&mine, o.cast_shadow) && features & gpu::F_IGLASS == 0 {
                         more.set(more.get() | gpu::F_IGLASS);
                     }
-                    let inst = scene::Instance { mesh, world: m, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine), prev: 0, verts: 0 };
+                    let inst = scene::Instance { pdata: 0, mesh, world: m, object: object as u32, cast_shadow: scene::rows_cast(&mine, o.cast_shadow), name: o.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: 0, bits: scene::rows_bits(&mine), prev: 0, verts: 0 };
                     let (lo, hi) = im.placed_bounds(m);
-                    let entry = scene::object_row(m.transform_point3(glam::Vec3::ZERO), if unseen { 0.0 } else { o.power }, hi - lo, o.custom, [1.0; 3]);
+                    let entry = scene::object_row(m, if unseen { 0.0 } else { o.power }, hi - lo, o.custom, [1.0; 3]);
                     (at, Placed::Mesh(inst, mine), entry)
                 }
                 _ => return Err("not an object an edit places".into()),

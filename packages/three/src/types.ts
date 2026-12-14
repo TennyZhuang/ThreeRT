@@ -162,6 +162,10 @@ export interface MaterialDesc {
   alphaTest?: number;
   transparent?: boolean;
   shader?: { id: string; params: number[]; textures: (number | null)[] };
+  /** The material's meshes carry the geometry's vertex colours for its function to read; its colour is not multiplied by them. */
+  vertexColorData?: boolean;
+  /** A vertex function (registered as a function is, its code declared `fn vf_<name>`): it moves the vertices of a mesh of the material. */
+  vertex?: { id: string; params: number[] };
   unlit?: boolean;
   vertexColors?: boolean;
 }
@@ -217,6 +221,17 @@ export type ObjectDesc =
       procedural?: boolean;
       materials: number[];
       count: number;
+    }
+  | {
+      name: string;
+      parent: number | null;
+      castShadow: boolean;
+      movable?: boolean;
+      /** `count` quads that the particle function `emitter` places every frame, drawn with `material`. */
+      kind: "particles";
+      count: number;
+      emitter: { id: string; params: number[] };
+      material: number;
     };
 
 export interface SettingsDesc {
@@ -255,6 +270,10 @@ export interface PathEngine {
   writeStream?(name: string, width: number, height: number, data: Uint8Array | null, bitmapId?: number): boolean;
   shader(name: string, code: string, helpers: string): void;
   volumeFunction(name: string, code: string, helpers: string): void;
+  /** A particle function's WGSL (`fn pf_<name>`), which places the quads of the particles objects that name it. */
+  particleFunction(name: string, code: string, helpers: string): void;
+  /** A particles object's data for its particles: `rows` vec4 each, a particle after another (`pdata` in its function). */
+  particleData(id: number, rows: number, data: Float32Array): void;
   material(id: number, desc: MaterialDesc): void;
   object(id: number, desc: ObjectDesc): void;
   transform(id: number, trs: Float32Array): void;
@@ -305,8 +324,123 @@ export interface ThreeRTRendererParameters {
   exposureMode?: "manual" | "auto";
   /** Initial live rendering quality / denoiser / upscaler request. */
   rendering?: RenderingRequest;
-  /** Default radius in world units for `THREE.Points` converted into ray-traced micro-quads (default `0.025`). */
-  pointSizeScale?: number;
-  /** Default half-width in world units for `THREE.Line` / `THREE.LineSegments` converted into ray-traced ribbons (default `0.006`). */
-  lineThickness?: number;
+  /**
+   * What compiles a three.js node material (TSL) into a material function: `compileNodeMaterial` of
+   * `@threert/three/tsl`. Without it a node material is drawn as the standard material it extends.
+   */
+  nodeMaterials?: NodeMaterialCompiler | null;
 }
+
+/** What a frame's uniforms may ask of (three.js's own update callbacks take the same names). */
+export interface NodeMaterialFrame {
+  camera: import("three").Camera | null;
+  scene: import("three").Scene | null;
+  renderer: unknown;
+  material: import("three").Material | null;
+  /** The object whose parameters are asked for (a particle function's: each object has its own); null for a material's. */
+  object: import("three").Object3D | null;
+  time: number;
+}
+
+/** A node material's surface slots as a material function (`@threert/three/tsl`, docs/MATERIAL_FUNCTIONS.md). */
+export interface CompiledNodeMaterial {
+  /** The function's name: a hash of its code, so materials with the same nodes share one function. */
+  name: string;
+  /** The body of `fn mf_<name>(i: MatIn, m: Material, base: MatOut) -> MatOut` (`o` is the result). */
+  code: string;
+  /** Module-scope WGSL the body calls (`wgslFn` functions, the functions three.js generates). */
+  helpers: string;
+  /** The 32 parameter floats as the material's uniforms are now. */
+  params(frame: NodeMaterialFrame): number[];
+  /** The textures of the function's slots (at most 8). */
+  textures: import("three").Texture[];
+  /** The slots compiled. */
+  used: string[];
+  /**
+   * The slots left to the standard material, each with what it needed and a hit does not have. `alternative` where
+   * it is what the slot's nodes read (not the slot itself that the path tracer has no place for): the material can
+   * give the path tracer a node of its own around the one that reads it, `rayTraced(raster, traced)` of
+   * `@threert/three/nodes`.
+   */
+  dropped: { slot: string; needs: string[]; alternative?: boolean }[];
+  /** What is carried over as something close, not the same. */
+  approximations: string[];
+  /**
+   * The function writes the colour the material shows (an unlit type's colorNode, an outputNode, a fragmentNode):
+   * the material is sent as the engine's unlit one, its own colour as 1 (the unit of the function's).
+   */
+  shown: boolean;
+  /** A surface slot was compiled: `code` is a material function's body (false: the material has only a `vertex`). */
+  surface: boolean;
+  /**
+   * The material's positionNode as a vertex function of the engine's skinning pass (skin.wgsl): the body that sets
+   * `p`, the corner's new position in the mesh's own space, its helpers, and its 32 parameter floats as its
+   * uniforms are now. Null where the material has none, or it could not be compiled (`dropped`).
+   */
+  vertex: { name: string; code: string; helpers: string; params(frame: NodeMaterialFrame): number[] } | null;
+  /**
+   * The per-instance attributes the function reads, each where it is among an instance's four custom floats: the
+   * renderer sends them as the instances' custom data.
+   */
+  instanced: { name: string; at: number; size: number }[];
+  /** The function reads the geometry's vertex colours (`vertexColor()`): the renderer has the material's meshes carry them. */
+  vertexColors: boolean;
+  /**
+   * Where the material was compiled for an object drawn as quads that face the view (`NodeMaterialContext.particles`):
+   * the particle function that places them (particles.wgsl `pf_<name>`), three.js's sprite vertex stage with the
+   * material's positionNode, scaleNode and rotationNode. Null elsewhere.
+   */
+  particle: CompiledParticleFunction | null;
+}
+
+/**
+ * Where an object's quads are as a particle function of the engine (docs/MATERIAL_FUNCTIONS.md): a sprite node
+ * material's placement, or the points of a `THREE.Points`.
+ */
+export interface CompiledParticleFunction {
+  /** The function's name: a hash of its code. */
+  name: string;
+  /** The body of `fn pf_<name>(i: PIn, p: array<vec4<f32>, 8>) -> POut` (`o` is the result). */
+  code: string;
+  /** Module-scope WGSL the body calls. */
+  helpers: string;
+  /** The 32 parameter floats as the uniforms are now, for the object in `frame.object`. */
+  params(frame: NodeMaterialFrame): number[];
+  /** vec4s of data a particle has (`engine.particleData`): the attributes that are a value of each instance. 0: none. */
+  rows: number;
+  /**
+   * The data of `count` particles of the object, `rows` vec4 each. `element(k)`: which element of the attributes the
+   * k-th particle is (the points of an indexed geometry: its vertices through the index); the k-th without it.
+   */
+  data(object: import("three").Object3D, count: number, element?: (k: number) => number): Float32Array;
+  /** What `data` is made of, as a number that changes when it does (the attributes' versions). */
+  dataVersion(object: import("three").Object3D): string;
+  /**
+   * The material says where its quads are or what each shows: a placement slot is set, or its surface reads a value
+   * of each instance or object. False: every object of it is one quad placed as three.js's plain sprite is.
+   */
+  own: boolean;
+}
+
+/** What a compile is told of the object the material is on. */
+export interface NodeMaterialContext {
+  /**
+   * The geometry's attributes that are a value of each instance (`InstancedBufferAttribute`), by name, with their
+   * size: read at a hit from the instance's four custom floats (`CompiledNodeMaterial.instanced`).
+   */
+  instanced?: Record<string, number>;
+  /**
+   * The object is drawn as quads that face the view, placed by a particle function (a sprite node material on a
+   * sprite, a mesh or an instanced mesh): the material's placement is compiled too (`CompiledNodeMaterial.particle`),
+   * and what its surface reads of an instance or of the object is carried to the hit by that function.
+   * `center`: the object has a sprite's `center`. `rect`: the quad is its geometry's extent in x and y (a mesh's;
+   * a sprite's is one unit about its origin). `points`: the material is a points node material, whose quads have
+   * a size in pixels (its `sizeNode` or `size`, with `sizeAttenuation` as three.js has it) and no `center`.
+   * `vertices`: the object is a `THREE.Points`, a quad each vertex: every attribute of the geometry (all in
+   * `instanced`) is a value of each quad, a quad is where its `position` is unless a positionNode says, and those
+   * drawn are the geometry's `drawRange`.
+   */
+  particles?: { center: boolean; rect: boolean; points?: boolean; vertices?: boolean };
+}
+
+export type NodeMaterialCompiler = (material: import("three").Material, context?: NodeMaterialContext) => CompiledNodeMaterial;

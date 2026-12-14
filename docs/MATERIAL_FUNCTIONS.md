@@ -27,6 +27,11 @@ const mat = new MeshStandardMaterial({ name: "sign_ramen" });
 mat.shader = SIGN.with({ Intensity: 20 }, { SignTex: new Texture("assets/my-game/sign_ramen.png") });
 ```
 
+A three.js node material (TSL) becomes a material function without being written as one: `@threert/three/tsl`
+compiles its surface slots (`colorNode`, `roughnessNode`, `emissiveNode`, ...) into the body below, its uniforms into
+the parameters and its textures into the slots ([`packages/three/README.md`](../packages/three/README.md), "Node
+Materials (TSL) and WGSL").
+
 ## Standard library
 
 Most scenes need the same few materials, so `@threert/scene` ships them as Three-like constructors
@@ -62,7 +67,8 @@ sign.set({ intensity: 14 });   // parameters are read when a material is made; s
 ```
 
 `glow` × `intensity` is what an emissive library material lights its surroundings with: the renderer samples emitters
-by their base emissive, while the function does the actual emission. A material the library doesn't cover is a
+by their base emissive, while the function does the actual emission. (A material whose own emissive is zero is no
+light, whatever its function writes: what it emits is seen, and reaches other surfaces by their BSDF rays alone.) A material the library doesn't cover is a
 `MaterialFunction` of its own; the library's functions are worked examples.
 
 ## Contract
@@ -83,6 +89,9 @@ or only adjust a part.
 | `lod`, `depth` | log2 of the pixel's footprint on the surface (m): the mean of its width across the view and its length along it ("Detail smaller than a pixel" below; wider on the bounces the live view shortens); path vertex (0 = camera hit; skip expensive detail when > 0) |
 | `near` | seen directly or in mirror-like reflections (puddles, glass, chrome): where fine detail (normal maps, grime, windows) shows; false on diffuse / glossy bounces |
 | `power` | node power (`tx.write("nodes/<id>/power", p)` from gameplay; multiply emission by it) |
+| `object` | the object, for the helpers of its own space (below) |
+| `tri`, `bary` | the triangle among the scene's and where on it (its second and third corners' weights), for what its vertices carry (`vertex_color`) |
+| `inst` | the instance the hit is of, for what a particle's node gave it (`particle_row`) |
 | `custom` | per-instance data (UE `PerInstanceCustomData`): the node's `customData` (four floats, default 0; `engine.customData(id, v)` changes it live), for an `InstancedMesh`'s instance its `setCustomDataAt` data (else the mesh's `customData`), or for a particle its particle function's `o.custom` |
 
 | `MatOut` field | meaning |
@@ -91,7 +100,34 @@ or only adjust a part.
 | `emissive` | nits |
 | `normal` | world-space shading normal (`tangent_normal(i, tn)` converts a tangent-space normal) |
 | `opacity` | alpha-tested against the material's `alphaTest` |
-| `animated` | the shading here moves with time (wave normals): the live view keeps a short history, as it does for animated emission (default false) |
+| `animated` | the shading here moves with time (wave normals, a spark that fades by its particle's data): the live view keeps a short history, and an upscaler shows this frame's picture (default false). What a function that reads `i.time` emits is animated without it; a function that does not read the clock emits what it did the frame before, and the view keeps its history of it, as for a material that emits without a function |
+
+A function fills `MatOut` by its members' names; the order they are declared in is not part of the contract. A struct
+of your own (in `helpers`) does not end with a `bool`: put a member of a whole word after it, or keep the flag in a
+`u32`. A struct that ends inside a word, copied whole by a function that also writes its members, is one Metal's
+compiler has failed on (what a scene has then: "A function that does not compile", below).
+
+The object's own space (three.js `positionLocal`, `normalLocal`, `modelWorldMatrix`; UE `LocalPosition`,
+`TransformVector`): `object_matrix(i)` is the matrix that places the object in the world this frame (`object_matrix_inverse(i)` its
+inverse, `object_normal_matrix(i)` what takes a normal of the object's space to the world),
+`object_local_position(i)` and `object_local_normal(i)` the hit and its normal taken back by it, and
+`object_local_point(i, p)` / `object_local_vector(i, v)` any world point or direction. An instanced object's copies are
+in their node's space (a copy's own place is `i.op`). A scene keeps the matrices only where one of its functions calls
+one of these (7 vec4s an object in place of 3: `scene::object_stride`), so other scenes pay nothing.
+
+Which of an instanced object's copies the hit is on: `object_copy_index(i)`, from 0 (three.js `instanceIndex`; 0 for
+any other object). It is kept with the matrices above, in the scenes whose functions ask for either. A particle is a
+copy of its node in the same way: its index among the node's particles (`PIn.index`), in the node's space.
+
+The geometry's vertex colours at the hit: `vertex_color(i)`, linear; white where the mesh carries none. A mesh carries
+them where its material has `vertexColors` (three.js: its colour is multiplied by them) or `vertexColorData` (carried
+for the function alone).
+
+What a particle's node gave it, at a hit on the particle: `particle_row(i, row)`, the row its particle function reads
+with `pdata(i, row)` (below; `engine.particleData`), as it is this frame. Zero past the rows a particle has, and on
+what is not a particle. So what a particle is given and does not change with the view (a colour, a place along a
+line) is read where it is shaded, and `i.custom` (four floats, the particle function's `o.custom`) is left for what
+the function works out each frame.
 
 Parameters are written `$Name`: scalars pack four to a vec4 slot, vec4s take a slot each (8 slots in total). A
 texture name `$Tex` becomes its slot index. Helpers: `msample(m, i, slot, uv, uv_per_m)` (linear) /
@@ -167,25 +203,40 @@ vec4(0)); <code> return o; }`:
 |---|---|
 | `index`, `count` | the particle (0 .. count) and the node's count |
 | `time`, `dt` | scene clock and frame time (s) |
-| `cam`, `fwd` | camera position and forward |
+| `cam`, `fwd`, `up` | camera position, forward and up: `fwd` and `up` are the plane of the view, its right is `cross(i.fwd, i.up)` |
+| `pixel` | what a pixel of the output spans one metre in front of the camera (m): times a distance along `fwd`, a pixel's size there |
 | `rain`, `wetness` | the scene's weather (as in `MatIn`) |
 | `rand` | four uniform random numbers, fixed per particle |
-| `pivot` | the node's world position |
+| `matrix`, `pivot` | the node's world matrix, and its translation: the node's world position |
 | `custom` | the node's `customData`, live: a game sets it without a rebuild (a burst's start time, a wind gust) |
+| `rows` | the rows of data each particle of the node was given (0: none), read with `pdata(i, row)` |
 
 | `POut` field | meaning |
 |---|---|
 | `center` | world position |
 | `u`, `v` | the quad's half extents: uv.x grows along `u`, image up (uv.y = 0) is at +`v` |
 | `visible` | false collapses the quad |
-| `custom` | the material function's `i.custom` for this particle; `i.op` / `i.ob` are its center and bounds |
+| `custom` | the material function's `i.custom` for this particle; `i.op` / `i.ob` are its center and bounds (its rows of data it reads itself: `particle_row`) |
 
-Parameters are `$Name`, as in material functions. A particle function has no state: it is a function of time, the camera
-and its random numbers, so every client places the same particles and a frame can be re-rendered. A particle system is
+A quad that faces the view lies in its plane: `o.u = cross(i.fwd, i.up) * w; o.v = i.up * h;` (half extents, m). One
+of a size on screen takes `i.pixel`: `h = 0.5 * pixels * i.pixel * dot(o.center - i.cam, i.fwd)`.
+
+A node's particles can each be given data: `engine.particleData(id, rows, data)` with `rows` vec4 a particle (at most
+8) and `data` a `Float32Array` of 4 x `rows` numbers for each of the node's `count` particles, a particle after
+another. `pdata(i, row)` is the particle's row (zero past the rows it has), so a function can place each particle
+where the game says: `o.center = (i.matrix * vec4<f32>(pdata(i, 0u).xyz, 1.0)).xyz;`. Other numbers in the same rows
+are written in place, as often as every frame; rows appearing, or their number changing, rebuilds the scene; `rows`
+of 0 takes the data away. The data is the node's while its count is the same. The node's material function reads the
+same rows at a hit on a particle: `particle_row(i, row)` (above).
+
+Parameters are `$Name`, as in material functions. A particle function has no state: it is a function of time, the
+camera, its random numbers and what its node was given, so every client places the same particles and a frame can be
+re-rendered. A particle system is
 a mesh of its own, a quad a particle, and one instance of it; each particle has an object of its own. A compute pass
 (`renderer/shaders/particles.wgsl`) writes the mesh's vertices (positions, shading normal and tangent from `u` / `v`)
 and last frame's positions (motion vectors), then the system's BLAS and the TLAS are built again. Moving the node
-moves `i.pivot`. Offline renders
+changes `i.matrix` and `i.pivot` in place, and so does setting the node again with other parameters for its function
+and nothing else (another count, function or material rebuilds the scene). Offline renders
 place the particles once, at the scene time. Particles need hardware ray tracing (with software traversal they stay
 collapsed at the pivot) and cast no shadow by default.
 
@@ -760,6 +811,37 @@ Files are parsed once per file version (path, length, modification time). A rend
 other files (`World::files`). Layer A: `procedural/asset`, `procedural/asset-bits` (tests/render/data/proc-two-boxes.tpg),
 `procedural/data-rebuild-live` (data moved by a rebuild).
 
+## Vertex functions
+
+A vertex function moves the vertices of a mesh in the mesh's own space, before the mesh is placed in the world (UE
+world position offset, three.js `positionNode`). It is registered as a material function is, its code declared
+`fn vf_<name>`, and named by a material's `vertex` (`{ id, params }`, 32 parameter floats):
+
+```wgsl
+fn vf_wave(i: VertIn, mp: array<vec4<f32>, 8>) -> vec3<f32> {
+    return i.p + i.n * sin(i.p.x * 4.0 + i.time) * mp[0].x;
+}
+```
+
+`VertIn`: `p` and `n`, the corner's position and normal in the mesh's own space; `uv` (v down, as `MatIn.uv`);
+`time`, the scene's clock. `mp`: the material's `vertex.params`, 8 vec4.
+
+A mesh whose first material has one is a mesh of its own that deforms, as a posed skinned model's is: the function
+runs in the skinning pass (`shaders/skin.wgsl`), a vertex each, and the mesh's BLAS is built from what it wrote, so
+shadows, reflections and bounce light see the moved shape. It runs again each frame where its code reads `time`,
+and when its parameters change; a change of parameters compiles nothing. What it does not do yet:
+
+- It moves a script mesh (`Mesh` with a geometry). An instanced mesh, a model and particles are not moved.
+- Hardware traversal only: under software traversal the mesh keeps the shape its geometry has.
+- The normals are the geometry's: a function that bends the surface far leaves them as they were (three.js does the
+  same; the triangles' own normals, which shadows go by, are the moved shape's).
+- It has no textures.
+- The mesh's triangles that emit are sampled as lights where the geometry has them, and what the CPU keeps of the
+  mesh (picking) is that shape too. Its bounds are taken as far again as its size each way.
+- A scene's vertex functions are part of its skinning pass: a new one rebuilds the scene.
+
+`@threert/three/tsl` writes one from a node material's `positionNode`.
+
 ## Compilation and cost
 
 The scene binding sends each function to the engine once (`engine.shader(name, wgsl, helpers)`) and each binding with
@@ -770,3 +852,53 @@ of the live frame. The usual lever is cheaper evaluation at `i.depth > 0` (indir
 
 Names must be WGSL identifiers. Two different bodies with the same name are rejected, and an unknown `$Name` or an
 unbound texture slot is an error in the scene binding, before anything reaches the renderer.
+
+### A function that does not compile
+
+A scene's functions are the game's code in the engine's own modules: material, volume and geometry functions in the
+kernel, particle functions and particle programs in the particle passes, vertex functions in the skinning pass, grid
+programs in the grids' pass, post functions in the post effects' pass. One that does not compile costs the scene
+that function, and the others are drawn:
+
+| The function left out | What the scene has instead |
+|---|---|
+| a material function | its materials as their own numbers say (the standard material) |
+| a volume function | its volumes empty |
+| a geometry function | its objects not hit |
+| a particle function | its particles not drawn |
+| a particle program | its systems emitting nothing |
+| a vertex function | its meshes where their vertices are |
+| a grid program | its grids with the cells they have |
+| a post function | its pass leaving the picture as it is |
+
+The game's log has a line for each, with the compiler's reason (stderr `[game error]`, the log sink): `material
+function `wet` does not compile, so its materials are drawn without it: ...`. The function given code that compiles
+is taken as any change of a function's code is, in place.
+
+How (`renderer/src/gpu/checked.rs`): before the device is given a module with functions in it, the module's text is
+read by the device's own compiler with what the device lets a module use: parsed, validated, and given a pipeline's
+constants. A fault is laid on the function whose code or helpers declare what the compiler names or what the fault's
+place is in (a fault in the module's dispatch, where a function's parameters or result are not the contract's, on
+the function that line calls); helpers several functions have take each of them out when the fault is theirs, and
+stay for the others when it is one function's own code. The module is then made again without it, until it
+compiles. A fault that is no function's by these takes all of that module's functions out, and the log says so.
+
+What the device still refuses (a driver's own compiler, past what the check reads) is taken instead of ending the
+process: that module is made without the scene's functions, and the log says so.
+
+In a browser the check is WESL's reading alone (the kernel's and the post effects'): the browser's compiler is its
+own, and what it says of a module comes later, to its console.
+
+What a scene is built with is read from its functions' text, before there is a kernel to ask (`renderer/src/fn_text.rs`,
+the one place that reads it):
+
+| The function | The scene |
+|---|---|
+| calls `object_matrix`, `object_matrix_inverse`, `object_normal_matrix`, an `object_local_...` helper or `object_copy_index`, in its code or its helpers | keeps each object's matrix (the kernel's `F_OBJECT`) |
+| a volume function calls `vgrid` | has the grid's bindings (`F_GRID`) |
+| writes `o.opacity` / `o.emissive` (or uses `o` whole: an assignment, a pointer passed on) | has it in the alpha test's / the emitters' dispatch (the emitters': where a material that emits has the function) |
+| a vertex function reads a member `time` | runs it again each frame |
+| is declared `fn vf_<name>` | takes it as a vertex function (`fn mf_<name>`: a material function) |
+
+It is read as WGSL's tokens: a name in a comment, or inside a longer name, is not a use. It is not parsed further: a
+member `time` of anything counts.

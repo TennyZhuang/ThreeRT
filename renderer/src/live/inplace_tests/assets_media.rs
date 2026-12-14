@@ -1100,6 +1100,411 @@ fn a_translucent_particles_material_takes_another_function_in_place() {
     check("a function that comes with the edit", &mut live, &mut w);
 }
 
+/// The kernel's emitter sampling has the functions of the materials that emit alone (a function's code costs every
+/// path there, where it never runs too): a function that writes its emission on a material that does not emit is not
+/// in it. A material that comes to emit, an emitting one given another function, and one that emits no more: the
+/// kernel is made again with the functions of those that emit now, in place, and the picture is a build's of the
+/// edited world (the wall is lit by what the function says the panel emits, not by the material's own emission).
+#[test]
+fn the_emitter_sampling_has_the_functions_of_the_materials_that_emit() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    let json = |function: &str, emits: f32| serde_json::json!({ "name": "panel", "color": [0.0, 0.0, 0.0], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [1, 1, 1], "emissiveIntensity": emits, "doubleSided": true,
+        "shader": { "id": function, "params": [], "textures": [] } });
+    let panel = |function: &str, emits: f32| -> crate::desc::Material { serde_json::from_value(json(function, emits)).unwrap() };
+    // (What the material emits, in one colour: white without the function.)
+    let function = |name: &str, rgb: &str| format!("fn mf_{name}(i: MatIn, m: Material, base: MatOut) -> MatOut {{\n    var o = base;\n    o.emissive = base.emissive * vec3<f32>({rgb});\n    return o;\n}}\n");
+    let mut w = wall_world(3.0, json("green", 0.0));
+    w.set_shader("green", function("green", "0.02, 1.0, 0.02"), String::new());
+    w.set_shader("red", function("red", "1.0, 0.02, 0.02"), String::new());
+    // A panel close before the wall, turned to it; and a small tile of a material that does not emit with the other
+    // function (the scene has both).
+    w.set_object(11, "panel".into(), None, Kind::Mesh { geometry: 1, material: 3, own_blas: false, materials: vec![] }, true, false).unwrap();
+    w.set_transform(11, Vec3::new(0.0, 0.0, 0.5), glam::Quat::from_rotation_y(std::f32::consts::PI), Vec3::splat(0.25)).unwrap();
+    w.set_material(6, panel("red", 0.0));
+    w.set_object(12, "tile".into(), None, Kind::Mesh { geometry: 1, material: 6, own_blas: false, materials: vec![] }, true, false).unwrap();
+    w.set_transform(12, Vec3::new(-0.8, -0.8, 0.2), glam::Quat::IDENTITY, Vec3::splat(0.1)).unwrap();
+    let mut live = match open(&w) {
+        Ok(c) if c.g.hwrt => c,
+        Ok(_) => return eprintln!("skipped: no hardware RT"),
+        Err(e) => return eprintln!("skipped: {e}"),
+    };
+    w.take_changes();
+    let number = |c: &LiveCore, name: &str| c.sc.shaders.iter().position(|(id, _, _)| id == name).unwrap() as i32;
+    let (green, red) = (number(&live, "green"), number(&live, "red"));
+    // (The dispatch as the kernel has it: which functions the emitter sampling can meet.)
+    let sampled = |c: &LiveCore| -> Vec<bool> {
+        let dispatch = c.sc.up.kernel.functions.split_once("fn emissive_material_function(").unwrap().1;
+        ["green", "red"].iter().map(|name| dispatch.contains(&format!("mf_{name}(i, m, base)"))).collect()
+    };
+    assert!(live.sc.emitting_used.is_empty() && sampled(&live) == [false, false], "no material emits: {:?}", live.sc.emitting_used);
+    let dark = live.sc.up.kernel.hash;
+    let mut last = picture(&mut live, 24);
+    let mut check = |what: &str, live: &mut LiveCore, w: &mut World| {
+        assert!(!live.commit(w).unwrap(), "{what}: in place ({:?})", live.fallback);
+        let mut fresh = open(w).unwrap();
+        assert_eq!(fresh.sc.up.kernel.hash, live.sc.up.kernel.hash, "{what}: the kernel is a build's");
+        forget(live);
+        let (a, b) = (picture(live, 48), picture(&mut fresh, 48));
+        assert!(apart(&a, &b) < 0.5, "{what}: the picture is {:.2} steps from a build's", apart(&a, &b));
+        assert!(apart(&last, &b) > 0.5, "{what}: the picture is {:.2} steps from the one before", apart(&last, &b));
+        last = b;
+    };
+    w.set_material(3, panel("green", 40.0));
+    assert!(!w.changes.functions && !w.changes.structural, "a material that comes to emit: the material's change alone");
+    check("a material that comes to emit", &mut live, &mut w);
+    assert!(live.sc.emitting_used.iter().eq([&green]) && sampled(&live) == [true, false] && live.sc.up.kernel.hash != dark, "its function is the emitter sampling's: {:?}", live.sc.emitting_used);
+    w.set_material(3, panel("red", 40.0));
+    check("an emitting material given another function", &mut live, &mut w);
+    assert!(live.sc.emitting_used.iter().eq([&red]) && sampled(&live) == [false, true], "the function it has now: {:?}", live.sc.emitting_used);
+    w.set_material(3, panel("red", 0.0));
+    check("a material that emits no more", &mut live, &mut w);
+    assert!(live.sc.emitting_used.is_empty() && sampled(&live) == [false, false] && live.sc.up.kernel.hash == dark, "none again, the kernel the first: {:?}", live.sc.emitting_used);
+}
+
+/// A material function that does not compile costs the scene that function and nothing more: the scene opens, the
+/// material is drawn as its numbers say (as the scene where it has no function), and the other function is drawn.
+/// The function given code that compiles, and code that does not again, while the scene runs: the kernel is made
+/// again in place each time, and the picture is a build's.
+#[test]
+fn a_material_function_that_does_not_compile_costs_the_scene_that_function() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    let panel = |function: Option<&str>| -> crate::desc::Material {
+        let mut v = serde_json::json!({ "name": "panel", "color": [0.0, 0.0, 0.0], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [1, 1, 1], "emissiveIntensity": 2.0, "doubleSided": true });
+        if let Some(id) = function {
+            v["shader"] = serde_json::json!({ "id": id, "params": [], "textures": [] });
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    // (What a panel emits, in one colour: white without its function.)
+    let function = |name: &str, tint: &str| format!("fn mf_{name}(i: MatIn, m: Material, base: MatOut) -> MatOut {{\n    var o = base;\n    o.emissive = base.emissive * {tint};\n    return o;\n}}\n");
+    let (red, faulty) = (function("probe", "vec3<f32>(1.0, 0.02, 0.02)"), function("probe", "vec2<f32>(1.0, 0.02)"));
+    // Two panels before a black wall, facing the camera: the left one's function compiles (green); the right one's
+    // is `probe` (none: the material without a function).
+    let world = |probe: Option<&str>| {
+        let mut w = wall_world(3.0, serde_json::json!({ "name": "m", "color": [0.0, 0.0, 0.0], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": true }));
+        w.set_shader("green", function("green", "vec3<f32>(0.02, 1.0, 0.02)"), String::new());
+        if let Some(code) = probe {
+            w.set_shader("probe", code.to_string(), String::new());
+        }
+        w.set_material(5, panel(Some("green")));
+        w.set_material(6, panel(probe.map(|_| "probe")));
+        w.set_object(10, "wall".into(), None, Kind::Mesh { geometry: 1, material: 2, own_blas: false, materials: vec![] }, true, false).unwrap();
+        for (id, material, x) in [(11, 5, -0.5), (12, 6, 0.5)] {
+            w.set_object(id, "panel".into(), None, Kind::Mesh { geometry: 1, material, own_blas: false, materials: vec![] }, true, false).unwrap();
+            w.set_transform(id, Vec3::new(x, 0.0, 0.5), glam::Quat::IDENTITY, Vec3::splat(0.3)).unwrap();
+        }
+        w
+    };
+    let mut w = world(Some(&faulty));
+    let mut live = match open(&w) {
+        Ok(c) if c.g.hwrt => c,
+        Ok(_) => return eprintln!("skipped: no hardware RT"),
+        Err(e) => return eprintln!("skipped: {e}"),
+    };
+    w.take_changes();
+    let built = |probe: Option<&str>| picture(&mut open(&world(probe)).unwrap(), 48);
+    let (without, with) = (built(None), built(Some(&red)));
+    assert!(apart(&without, &with) > 0.5, "(the function changes the picture: {:.2} steps)", apart(&without, &with));
+    // (The panels' pixels: 0.3 m a side half, 2.5 m before a 50 degree camera, about 7 pixels each way from their
+    // centres, 12 pixels either side of the picture's. BGRA.)
+    let colour = |p: &[u8], x: usize| -> [f64; 3] {
+        let mean = |c: usize| (23..31).flat_map(|y| (x - 4..x + 4).map(move |px| (y * 96 + px) * 4 + c)).map(|k| p[k] as f64).sum::<f64>() / 64.0;
+        [mean(2), mean(1), mean(0)]
+    };
+    let opened = picture(&mut live, 48);
+    let (left, right) = (colour(&opened, 36), colour(&opened, 60));
+    let spread = |c: [f64; 3]| c.iter().cloned().fold(f64::MIN, f64::max) - c.iter().cloned().fold(f64::MAX, f64::min);
+    assert!(left[1] > left[0] + 60.0 && left[1] > left[2] + 60.0, "the function that compiles is drawn: the left panel green, {left:?}");
+    assert!(right.iter().all(|&c| c > 100.0) && spread(right) < 20.0, "the material whose function does not compile is drawn as its numbers say: the right panel white, {right:?}");
+    assert!(apart(&opened, &without) < 0.5, "the scene is drawn as the one where the material has no function: {:.2} steps from it", apart(&opened, &without));
+    let mut check = |what: &str, live: &mut LiveCore, w: &mut World, want: &[u8]| {
+        assert!(!live.commit(w).unwrap(), "{what}: in place ({:?})", live.fallback);
+        assert_eq!(open(w).unwrap().sc.up.kernel.hash, live.sc.up.kernel.hash, "{what}: the kernel is a build's");
+        forget(live);
+        let now = picture(live, 48);
+        assert!(apart(&now, want) < 0.5, "{what}: the picture is {:.2} steps from a build's", apart(&now, want));
+    };
+    w.set_shader("probe", red.clone(), String::new());
+    check("the function given code that compiles", &mut live, &mut w, &with);
+    w.set_shader("probe", faulty.clone(), String::new());
+    check("the function given code that does not compile", &mut live, &mut w, &without);
+}
+
+/// The passes beside the kernel that have a scene's functions in them (particle functions, particle programs, vertex
+/// functions, grid programs, post functions): a scene with one of each that does not compile opens, and is drawn as
+/// the scene where the faulty one does nothing (its particles not drawn, its system emitting nothing, its mesh not
+/// moved, its grid keeping its cells, its pass leaving the picture), the one of each kind that compiles doing its
+/// work beside it.
+#[test]
+fn a_function_of_another_pass_that_does_not_compile_costs_the_scene_that_function() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    let material = |vertex: Option<&str>| -> crate::desc::Material {
+        let mut v = serde_json::json!({ "name": "m", "color": [0.2, 0.6, 0.9], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [1, 1, 1], "emissiveIntensity": 1.0, "doubleSided": true });
+        if let Some(id) = vertex {
+            v["vertex"] = serde_json::json!({ "id": id, "params": [], "textures": [] });
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    let card = |name: &str, centre: &str| format!("fn pf_{name}(i: PIn, p: array<vec4<f32>, 8>) -> POut {{ return POut({centre}, vec3<f32>(0.15, 0.0, 0.0), vec3<f32>(0.0, 0.15, 0.0), true, vec4<f32>(0.0)); }}\n");
+    let emit = |name: &str, at: &str| format!("fn pe_{name}(i: EIn, p: array<vec4<f32>, 8>) -> PState {{ var s: PState; s.pos = {at}; s.life = 100000.0; s.color = vec4<f32>(1.0); s.size = 0.12; return s; }}\n");
+    let update = |name: &str| format!("fn pu_{name}(s: PState, i: UIn, p: array<vec4<f32>, 8>) -> PState {{ return s; }}\n");
+    let moved = |name: &str, by: &str| format!("fn vf_{name}(i: VertIn, mp: array<vec4<f32>, 8>) -> vec3<f32> {{ return i.p + {by}; }}\n");
+    let fill = |name: &str, to: &str| format!("fn gp_{name}(s_in: Cell, i: CIn, p: array<vec4<f32>, 8>) -> Cell {{ var s = s_in; s.a.x = {to}; return s; }}\n");
+    let post = |name: &str, by: &str| format!("fn post_{name}(c_in: vec3<f32>, i: PostIn, p: array<vec4<f32>, 8>) -> vec3<f32> {{ return c_in * {by}; }}\n");
+    // `faulty`: the scene with a function of each kind that does not compile; else the scene those functions are
+    // not in. `sound`: with the ones that compile (without: what they add is seen against it).
+    let scene = |faulty: bool, sound: bool| {
+        let mut w = world();
+        let mesh = |material| Kind::Mesh { geometry: 3, material, own_blas: false, materials: vec![] };
+        let particles = |emitter: &str| Kind::Particles { count: 1, emitter: emitter.into(), params: vec![], material: 20, emitter_area: 0.0 };
+        let system = |program: &str| Kind::GpuParticles { capacity: 1, program: program.into(), params: vec![], material: 20, emitter_area: 0.0, rate: 1000.0, collide: Default::default() };
+        let volume = |grid: u32| Kind::Volume { function: "smoke".into(), params: vec![4.0], shape: 0, majorant: 8.0, g: 0.0, homogeneous: false, animated: false, grid: Some(grid) };
+        w.set_material(20, material(None));
+        w.set_volume_fn("smoke", "fn vf_smoke(i: VIn, p: array<vec4<f32>, 8>) -> VOut {\n    var o = VOut(0.0, vec3<f32>(0.9, 0.6, 0.3), vec3<f32>(0.0));\n    o.extinction = p[0].x * vgrid(i, i.lp).x;\n    return o;\n}\n".into(), String::new());
+        let mut shaders = vec![];
+        if sound {
+            w.set_particle_fn("card", card("card", "vec3<f32>(-0.7, 0.6, 1.0)"), String::new());
+            w.set_object(30, "card".into(), None, particles("card"), true, false).unwrap();
+            w.set_particle_program("puff", emit("puff", "vec3<f32>(0.0, 0.6, 1.0)"), update("puff"), String::new());
+            w.set_object(32, "puff".into(), None, system("puff"), true, false).unwrap();
+            w.set_shader("lift", moved("lift", "vec3<f32>(0.0, 0.3, 0.0)"), String::new());
+            w.set_material(21, material(Some("lift")));
+            w.set_object(34, "lifted".into(), None, mesh(21), true, false).unwrap();
+            w.set_transform(34, Vec3::new(0.7, -0.9, 0.8), glam::Quat::IDENTITY, Vec3::splat(0.5)).unwrap();
+            w.set_grid_program("fill", fill("fill", "1.0"), String::new());
+            w.set_grid(1, [2, 2, 2], 1, Some(&[0.0; 8]), Some(("fill".into(), vec![]))).unwrap();
+            w.set_object(40, "filled".into(), None, volume(1), true, false).unwrap();
+            w.set_transform(40, Vec3::new(-0.6, -0.5, 1.2), glam::Quat::IDENTITY, Vec3::splat(0.5)).unwrap();
+            w.set_post_fn("tint", post("tint", "vec3<f32>(1.0, 0.7, 0.7)"), String::new());
+            shaders.push(serde_json::json!({ "id": "tint", "params": [] }));
+        }
+        // (What each faulty one has where it does nothing: a mesh where it is, a grid with the cells it was given.)
+        w.set_material(22, material(faulty.then_some("bad")));
+        w.set_object(35, "unmoved".into(), None, mesh(22), true, false).unwrap();
+        w.set_transform(35, Vec3::new(0.2, -0.6, 0.8), glam::Quat::IDENTITY, Vec3::splat(0.5)).unwrap();
+        w.set_grid(2, [2, 2, 2], 1, Some(&[0.5; 8]), faulty.then(|| ("bad".into(), vec![]))).unwrap();
+        w.set_object(41, "kept".into(), None, volume(2), true, false).unwrap();
+        w.set_transform(41, Vec3::new(0.0, 0.0, 1.2), glam::Quat::IDENTITY, Vec3::splat(0.5)).unwrap();
+        if faulty {
+            w.set_particle_fn("bad", card("bad", "vec2<f32>(0.3, 0.6)"), String::new());
+            w.set_object(31, "bad".into(), None, particles("bad"), true, false).unwrap();
+            w.set_particle_program("bad", emit("bad", "vec2<f32>(0.5, 0.6)"), update("bad"), String::new());
+            w.set_object(33, "bad".into(), None, system("bad"), true, false).unwrap();
+            w.set_shader("bad", moved("bad", "vec2<f32>(0.0, 0.3)"), String::new());
+            w.set_grid_program("bad", fill("bad", "vec2<f32>(1.0)"), String::new());
+            w.set_post_fn("bad", post("bad", "vec2<f32>(0.2)"), String::new());
+            shaders.push(serde_json::json!({ "id": "bad", "params": [] }));
+        }
+        w.set_settings(Settings { overrides: Some(serde_json::json!({ "post": { "shaders": shaders } })), ..w.settings.clone() });
+        w
+    };
+    let mut seen = |faulty: bool, sound: bool| -> Option<Vec<u8>> {
+        let mut live = open(&scene(faulty, sound)).ok().filter(|c| c.g.hwrt)?;
+        // (The programs run to where they stay, then the picture.)
+        picture(&mut live, 48);
+        forget(&mut live);
+        Some(picture(&mut live, 48))
+    };
+    let Some(with_faulty) = seen(true, true) else { return eprintln!("skipped: no hardware RT") };
+    let (without, bare) = (seen(false, true).unwrap(), seen(false, false).unwrap());
+    assert!(apart(&without, &bare) > 1.0, "(the functions that compile change the picture: {:.2} steps)", apart(&without, &bare));
+    assert!(apart(&with_faulty, &without) < 0.5, "the scene is drawn as the one without the functions that do not compile: {:.2} steps from it", apart(&with_faulty, &without));
+    // Where the faulty one is the only function its pass has, the pass is made with none.
+    let alone = seen(true, false).unwrap();
+    assert!(apart(&alone, &bare) < 0.5, "a pass whose only function does not compile: {:.2} steps from the scene without it", apart(&alone, &bare));
+}
+
+/// A translucent particle of an unlit material (three.js's sprites) shows its colour, lit by nothing: the same in the
+/// dark and under a sun, where one of a lit material is black in the dark and takes the light it stands in.
+#[test]
+fn a_translucent_particle_of_an_unlit_material_shows_its_colour() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    let scene = |unlit: bool, sun: f32| {
+        let mut w = wall_world(3.0, serde_json::json!({ "name": "card", "color": [0.2, 0.6, 0.1], "opacity": 1, "transparent": true, "unlit": unlit, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": true }));
+        let light = serde_json::from_value(serde_json::json!({ "type": "directional", "color": [1.0, 1.0, 1.0], "castShadow": true, "intensity": sun, "angularDiameter": 0.5 })).unwrap();
+        w.set_object(20, "sun".into(), None, Kind::Light(light), true, false).unwrap();
+        w.set_transform(20, Vec3::ZERO, glam::Quat::from_rotation_x(-0.5), Vec3::ONE).unwrap();
+        w.set_particle_fn("card", "fn pf_card(i: PIn, p: array<vec4<f32>, 8>) -> POut { return POut(vec3<f32>(0.0, 0.0, 0.5), vec3<f32>(0.3, 0.0, 0.0), vec3<f32>(0.0, 0.3, 0.0), true, vec4<f32>(0.0)); }".into(), String::new());
+        w.set_object(30, "card".into(), None, Kind::Particles { count: 1, emitter: "card".into(), params: vec![], material: 3, emitter_area: 0.0 }, true, false).unwrap();
+        // (The wall black: nothing bright around the card for the view's bloom to spread over it.)
+        w.set_object(10, "wall".into(), None, Kind::Mesh { geometry: 1, material: 2, own_blas: false, materials: vec![] }, true, false).unwrap();
+        w
+    };
+    // (The card's pixels: 0.3 m a side half, 2.5 m before a 50 degree camera, about 7 pixels each way from the centre.)
+    let card = [44, 23, 52, 31];
+    let mut seen = |unlit: bool, sun: f32| -> Option<f64> {
+        let mut live = match open(&scene(unlit, sun)) {
+            Ok(c) if c.g.hwrt => c,
+            Ok(_) => return None,
+            Err(_) => return None,
+        };
+        assert!(live.sc.up.translucent.is_some(), "the particle is the translucency pass's");
+        Some(region_mean(&picture(&mut live, 48), card))
+    };
+    let (Some(dark), Some(lit)) = (seen(true, 0.0), seen(true, 5.0)) else { return eprintln!("skipped: no hardware RT") };
+    assert!(dark > 20.0 && (dark - lit).abs() < 1.0, "an unlit card shows its colour in the dark as under the sun: {dark:.1} and {lit:.1} (of 255)");
+    let (control_dark, control_lit) = (seen(false, 0.0).unwrap(), seen(false, 5.0).unwrap());
+    assert!(control_dark < 1.0 && control_lit > control_dark + 20.0, "(a lit card is black in the dark and takes the sun's light: {control_dark:.1} and {control_lit:.1})");
+}
+
+/// A material function on a particle is told which of its node's particles it is on (`object_copy_index`) and the
+/// node's matrix as it is this frame (`object_matrix`): the node moved in place, the next frame's hits have its new
+/// matrix. On a surface of the scene and in the translucency pass.
+#[test]
+fn a_material_function_on_a_particle_is_told_which_particle_and_its_nodes_matrix() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    for transparent in [false, true] {
+        let mut w = wall_world(3.0, serde_json::json!({ "name": "card", "color": [1, 1, 1], "opacity": 1, "transparent": transparent, "unlit": true, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": true,
+            "shader": { "id": "which", "params": [], "textures": [] } }));
+        // The node's first particle shows how far the node is along x, its second along y.
+        w.set_shader("which", "fn mf_which(i: MatIn, m: Material, base: MatOut) -> MatOut {\n    var o = base;\n    let at = object_matrix(i)[3].xyz;\n    o.emissive = base.emissive * select(at.x, at.y, object_copy_index(i) == 1u);\n    return o;\n}\n".into(), String::new());
+        // (Two cards that stand where they are whatever the node does: left and right of the picture's centre.)
+        w.set_particle_fn("pair", "fn pf_pair(i: PIn, p: array<vec4<f32>, 8>) -> POut { return POut(vec3<f32>(-0.4 + 0.8 * f32(i.index), 0.0, 0.5), vec3<f32>(0.3, 0.0, 0.0), vec3<f32>(0.0, 0.3, 0.0), true, vec4<f32>(0.0)); }".into(), String::new());
+        w.set_object(30, "cards".into(), None, Kind::Particles { count: 2, emitter: "pair".into(), params: vec![], material: 3, emitter_area: 0.0 }, true, false).unwrap();
+        w.set_object(10, "wall".into(), None, Kind::Mesh { geometry: 1, material: 2, own_blas: false, materials: vec![] }, true, false).unwrap();
+        let mut live = match open(&w) {
+            Ok(c) if c.g.hwrt => c,
+            Ok(_) => return eprintln!("skipped: no hardware RT"),
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        w.take_changes();
+        assert_eq!(live.sc.up.translucent.is_some(), transparent, "the translucency pass's where its material blends");
+        // (A card is 0.3 m a side half, 2.5 m before a 50 degree camera: about 7 pixels each way from its centre, 9 from the picture's.)
+        let (left, right) = ([36, 23, 42, 31], [54, 23, 60, 31]);
+        let seen = |live: &mut LiveCore| {
+            forget(live);
+            let p = picture(live, 32);
+            (region_mean(&p, left), region_mean(&p, right))
+        };
+        let (a, b) = seen(&mut live);
+        assert!(a < 1.0 && b < 1.0, "transparent {transparent}: the node at the origin, both dark: {a:.1} and {b:.1} (of 255)");
+        w.set_transform(30, Vec3::new(1.0, 0.0, 0.0), glam::Quat::IDENTITY, Vec3::ONE).unwrap();
+        assert!(!live.commit(&mut w).unwrap(), "the node moved: in place ({:?})", live.fallback);
+        let (a, b) = seen(&mut live);
+        assert!(a > 100.0 && b < 1.0, "transparent {transparent}: the node along x: its first particle shows it, {a:.1} and {b:.1}");
+        w.set_transform(30, Vec3::new(0.0, 1.0, 0.0), glam::Quat::IDENTITY, Vec3::ONE).unwrap();
+        assert!(!live.commit(&mut w).unwrap(), "the node moved again: in place ({:?})", live.fallback);
+        let (a, b) = seen(&mut live);
+        assert!(a < 1.0 && b > 100.0, "transparent {transparent}: the node along y: its second, {a:.1} and {b:.1}");
+    }
+}
+
+/// A material function on a particle reads the rows its node gave that particle (`particle_row`: the rows its
+/// particle function places it by, `pdata`), as they are this frame: other numbers in them are in place, and the next
+/// frame's hits read those. A row past those a particle has is zero, and a system's rows are its own. On a surface of
+/// the scene and in the translucency pass.
+#[test]
+fn a_material_function_on_a_particle_reads_the_rows_its_node_gave_it() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    for transparent in [false, true] {
+        let mut w = wall_world(3.0, serde_json::json!({ "name": "card", "color": [1, 1, 1], "opacity": 1, "transparent": transparent, "unlit": true, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": true,
+            "shader": { "id": "rows", "params": [], "textures": [] } }));
+        // A card shows its second row's x: unless a row past the two it has is not zero.
+        w.set_shader("rows", "fn mf_rows(i: MatIn, m: Material, base: MatOut) -> MatOut {\n    var o = base;\n    o.emissive = base.emissive * particle_row(i, 1u).x * select(0.0, 1.0, all(particle_row(i, 2u) == vec4<f32>(0.0)));\n    return o;\n}\n".into(), String::new());
+        // (A card stands where its first row says: the two left and right of the picture's centre.)
+        w.set_particle_fn("at", "fn pf_at(i: PIn, p: array<vec4<f32>, 8>) -> POut { return POut(pdata(i, 0u).xyz, vec3<f32>(0.3, 0.0, 0.0), vec3<f32>(0.0, 0.3, 0.0), i.rows > 1u, vec4<f32>(0.0)); }".into(), String::new());
+        let particles = |count| Kind::Particles { count, emitter: "at".into(), params: vec![], material: 3, emitter_area: 0.0 };
+        // (A system before the cards' with a row a particle, which shows none: the cards' rows are not the first, and
+        // its row would light a card that read it.)
+        w.set_object(29, "before".into(), None, particles(3), true, false).unwrap();
+        w.set_particle_data(29, 1, &[9.0; 12]).unwrap();
+        w.set_object(30, "cards".into(), None, particles(2), true, false).unwrap();
+        w.set_particle_data(30, 2, &[-0.4, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0]).unwrap();
+        let mut live = match open(&w) {
+            Ok(c) if c.g.hwrt => c,
+            Ok(_) => return eprintln!("skipped: no hardware RT"),
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        w.take_changes();
+        assert_eq!(live.sc.up.translucent.is_some(), transparent, "the translucency pass's where its material blends");
+        let (left, right) = ([36, 23, 42, 31], [54, 23, 60, 31]);
+        let seen = |live: &mut LiveCore| {
+            forget(live);
+            let p = picture(live, 32);
+            (region_mean(&p, left), region_mean(&p, right))
+        };
+        let (a, b) = seen(&mut live);
+        assert!(a < 1.0 && b > 100.0, "transparent {transparent}: each card its own second row, the right one's lit: {a:.1} and {b:.1} (of 255)");
+        // Other numbers in the same rows: in place, read by the next frame's hits.
+        w.set_particle_data(30, 2, &[-0.4, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.4, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        assert!(!live.commit(&mut w).unwrap(), "other numbers in a node's rows: in place ({:?})", live.fallback);
+        let (a, b) = seen(&mut live);
+        assert!(a > 100.0 && b < 1.0, "transparent {transparent}: the rows as they are now, the left one's lit: {a:.1} and {b:.1}");
+    }
+}
+
+/// A material function that asks for its object's own space twice is compiled, on a surface of the scene and in the
+/// translucency pass, and shows what it says. Metal's compiler failed on this one on a translucent particle while
+/// `MatOut` ended inside a word (gpu/tests.rs `no_struct_ends_inside_a_word`): no pipeline, and the host aborted.
+#[test]
+fn a_material_function_that_asks_for_its_objects_space_twice_compiles() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    for transparent in [false, true] {
+        let mut w = wall_world(3.0, serde_json::json!({ "name": "card", "color": [1, 1, 1], "opacity": 1, "transparent": transparent, "unlit": true, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": true,
+            "shader": { "id": "twice", "params": [], "textures": [] } }));
+        // Red above a line of the object's own space, blue above a lower one: the card's middle is on neither.
+        w.set_shader("twice", "fn mf_twice(i: MatIn, m: Material, base: MatOut) -> MatOut {\n    var o = base;\n    o.emissive = vec3<f32>(step(0.1, object_local_point(i, i.wp).y), 0.0, step(-0.1, object_local_point(i, i.wp).y));\n    return o;\n}\n".into(), String::new());
+        w.set_particle_fn("card", "fn pf_card(i: PIn, p: array<vec4<f32>, 8>) -> POut { return POut(i.pivot + vec3<f32>(0.0, 0.0, 0.5), vec3<f32>(0.3, 0.0, 0.0), vec3<f32>(0.0, 0.3, 0.0), true, vec4<f32>(0.0)); }".into(), String::new());
+        w.set_object(30, "card".into(), None, Kind::Particles { count: 1, emitter: "card".into(), params: vec![], material: 3, emitter_area: 0.0 }, true, false).unwrap();
+        let mut live = match open(&w) {
+            Ok(c) if c.g.hwrt => c,
+            Ok(_) => return eprintln!("skipped: no hardware RT"),
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        assert_eq!(live.sc.up.translucent.is_some(), transparent, "the translucency pass's where its material blends");
+        let p = picture(&mut live, 32);
+        let mean = |[x0, y0, x1, y1]: [usize; 4], c: usize| (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| p[(y * 96 + x) * 4 + c] as f64).sum::<f64>() / ((x1 - x0) * (y1 - y0)) as f64;
+        // (The card is 14 pixels high about row 27, the lines 2.3 above and below it; the picture is BGRA8.)
+        let (top, middle, bottom) = ([44, 21, 52, 24], [44, 26, 52, 28], [44, 31, 52, 33]);
+        let seen = [top, middle, bottom].map(|r| (mean(r, 2), mean(r, 0)));
+        assert!(seen[0].0 > 100.0 && seen[0].1 > 100.0 && seen[1].0 < 40.0 && seen[1].1 > 100.0 && seen[2].0 < 40.0 && seen[2].1 < 40.0, "transparent {transparent}: red and blue at its top, blue in its middle, neither below: {seen:.1?} (of 255)");
+    }
+}
+
+/// What a material function emits moves with time where the function reads the clock, or says so itself: the camera
+/// hit's sample is marked animated there (its albedo's w is 2: the views keep a short history, and an upscaler shows
+/// this frame's picture). One that does not read the clock emits what it did the frame before, and its history is
+/// kept (w is 1), as for a material that emits without a function. Before, every function that emitted was marked:
+/// a line a pixel wide, drawn by one, was never accumulated by MetalFX, and broke into dashes at half resolution.
+#[test]
+fn what_a_function_emits_moves_with_time_only_where_it_reads_the_clock() {
+    let presets = crate::default_presets_dir();
+    let open = |w: &World| gpu::Gpu::new().and_then(|g| LiveCore::new(g, w, Path::new("."), &presets, 96, 54));
+    let glow = "vec3<f32>(2.0, 1.0, 0.5)";
+    let cases: [(&str, String, &str, f32); 6] = [
+        ("emits, no clock", format!("o.emissive = {glow};"), "", 1.0),
+        ("emits by the clock", format!("o.emissive = {glow} * (1.5 + sin(i.time));"), "", 2.0),
+        ("emits by a helper that reads the clock", format!("o.emissive = {glow} * beat(i);"), "fn beat(i: MatIn) -> f32 { return 1.5 + sin(i.time); }\n", 2.0),
+        ("reads the clock, emits nothing", "o.roughness = 0.6 + 0.2 * sin(i.time);".into(), "", 1.0),
+        ("says it is animated", "o.animated = true;".into(), "", 2.0),
+        ("the clock in a comment", format!("o.emissive = {glow}; // not i.time"), "", 1.0),
+    ];
+    for (what, body, helpers, mark) in cases {
+        let mut w = world();
+        w.set_shader("f", format!("fn mf_f(i: MatIn, m: Material, base: MatOut) -> MatOut {{\n    var o = base;\n    {body}\n    return o;\n}}\n"), helpers.into());
+        w.set_material(7, serde_json::from_value(serde_json::json!({ "name": "m", "color": [0.8, 0.8, 0.8], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": true, "shader": { "id": "f", "params": [], "textures": [] } })).unwrap());
+        w.set_object(10, "wall".into(), None, Kind::Mesh { geometry: 2, material: 7, own_blas: false, materials: vec![] }, true, false).unwrap();
+        let mut live = match open(&w) {
+            Ok(c) => c,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        live.fixed_dt = Some(1.0 / 60.0);
+        live.render(2, |_, _| {});
+        let (iw, ih) = live.internal_size();
+        let samples: Vec<[f32; 20]> = read_back(&live, &live.targets.accum, 0, (iw * ih) as u64 * gpu::SAMPLE_BYTES);
+        // (The wall fills the middle of the view; the panel and the lamp stand to its sides.)
+        let centre = samples[(ih / 2 * iw + iw / 2) as usize];
+        assert!((centre[7] - mark).abs() < 1e-3, "{what}: the sample's mark is {}, not {mark}", centre[7]);
+    }
+}
+
 /// Volumes come, change and go in place, in a scene that had none: a box of haze (a volume function the scene had
 /// not, the scene's first medium), a homogeneous glowing sphere whose function's name sorts before the first's (a
 /// build numbers them by name, the view in the order they came), a third (the table grows), the first set again

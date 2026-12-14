@@ -54,7 +54,10 @@ renderer.setAnimationLoop(() => {
   - `THREE.InstancedMesh` (`instanceMatrix` + optional `instanceColor`).
   - `THREE.SkinnedMesh` + `THREE.Skeleton` + `THREE.AnimationMixer` (real-time linear-blend skinning streamed to in-place dynamic BLAS rebuilds).
   - Morph targets (`morphAttributes.position`, `morphAttributes.normal`, `morphTargetInfluences`).
-  - `THREE.Points` (`PointsMaterial`) and `THREE.Line` / `LineSegments` / `LineLoop` (`LineBasicMaterial`), automatically tessellated into ray-traceable 3D micro-primitives.
+  - `THREE.Points` (`PointsMaterial`: `size`, `sizeAttenuation`, `color`, `map`, `vertexColors`, `opacity` / `transparent`, `alphaTest`; the geometry's index and `drawRange`), a quad each point of three.js's size, and a `PointsNodeMaterial`'s nodes on a `Points`, a sprite, a mesh or an instanced mesh. See [Points](#points).
+  - `THREE.Line` / `LineSegments` / `LineLoop` (`LineBasicMaterial`, `LineDashedMaterial`), one pixel of the picture wide as three.js draws them: `color`, `vertexColors`, dashes, `opacity` / `transparent`; the geometry's index and `drawRange`. See [Thin lines](#thin-lines).
+  - Fat lines, `LineSegments2` / `Line2` / `Wireframe` (examples/jsm/lines) with a `LineMaterial` or a `Line2NodeMaterial`: `linewidth` in pixels or in the world's units, round ends and joints, dashes, each end's colour. See [Fat lines](#fat-lines).
+  - `THREE.Sprite` (`SpriteMaterial`: `color`, `map`, `opacity` / `transparent`, `alphaTest`, `rotation`, `sizeAttenuation`; the sprite's `center`, its world position and scale), and a `SpriteNodeMaterial`'s quads on a sprite, a mesh or an instanced mesh, placed by its `positionNode`, `scaleNode` and `rotationNode` and drawn `count` times. See [Sprites](#sprites).
 - **Materials & textures**:
   - `MeshStandardMaterial` & `MeshPhysicalMaterial` (`color`, `roughness`, `metalness`, `ior`, `transmission`, `opacity`/`transparent`, `alphaTest`, `clearcoat`, `clearcoatRoughness`, `sheen`, `sheenColor`, `sheenRoughness`, `emissive`, `emissiveIntensity`, `side`, `flatShading`, and `map` / `normalMap` / `roughnessMap` / `metalnessMap` / `aoMap` / `emissiveMap` + UV `offset`/`repeat`/`rotation`).
   - `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshToonMaterial` gracefully mapped to physical equivalents.
@@ -64,6 +67,95 @@ renderer.setAnimationLoop(() => {
   - Equirectangular HDRI environments (`HDRLoader`, `EXRLoader`, `PMREMGenerator.fromEquirectangular`, `PMREMGenerator.fromScene(new RoomEnvironment())`), `scene.background`, `scene.backgroundIntensity`, `scene.environmentIntensity`, `scene.environmentRotation`.
   - `THREE.Fog` and `THREE.FogExp2`.
 - **Cameras**: `THREE.PerspectiveCamera` (`fov`, `aspect`, `near`, `far`, physical vertical aperture).
+
+## Sprites
+
+A sprite is a quad in the plane of the view, as three.js draws it: at the object's world position, of the size its world scale says (with `sizeAttenuation: false`, a size on screen), turned by the material's `rotation` about its `center`, showing the material's colour and map lit by nothing. A sprite whose material is `transparent` (three.js's default for `SpriteMaterial`) is blended over what is behind it; with `transparent: false`, or cut out by `alphaTest`, it is a surface of the scene as a mesh is, seen in reflections too.
+
+The sprites of one material are one particle system of the engine, which places their quads on the GPU every frame; a sprite is a row of that system's data. So:
+
+- A sprite that moves, turns, changes size or is hidden costs its row, written in place. So does one that comes or goes while its material's system has room.
+- The first sprite of a material, and a system that outgrows its room (16 sprites at first, doubling), build the scene again once. A system stays, hidden, when its last sprite goes.
+- Rays other than the camera's see the quads as they face the camera.
+
+Not drawn of a sprite: `alphaMap`, `depthTest: false` (a sprite is in the scene's depth, as everything is) and `depthWrite` (blended quads are composed by their depth; none hides another). `renderer.pick()` returns the point of a sprite it hits, without the object.
+
+### Quads placed by nodes
+
+A `SpriteNodeMaterial` says where its quads are: `positionNode` (in the object's space), `scaleNode` (times the object's world scale) and `rotationNode` (the material's `rotation` without one). three.js draws such an object as many times as its `count` says (a sprite's, a mesh's, an instanced mesh's; an `InstancedBufferGeometry`'s `instanceCount`), each time a quad in the plane of the view. Here those nodes are compiled into a particle function of the engine (with `@threert/three/tsl`): the object is a particle system of its own, a quad an instance, placed on the GPU every frame.
+
+```ts
+const sparks = new THREE.SpriteNodeMaterial({ transparent: false, alphaTest: 0.5 });
+const lifetime = range(0.4, 1);                                  // a value of each instance
+const life = time.mul(lifetime).mod(1).div(lifetime);
+sparks.positionNode = range(new THREE.Vector3(-1, 2, -1), new THREE.Vector3(1, 4, 1)).mul(life);
+sparks.scaleNode = range(0.05, 0.2);
+sparks.colorNode = vec4(mix(color(0xffc020), color(0x2060ff), life), 1);
+const fountain = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), sparks);
+fountain.count = 300;
+```
+
+- **What the nodes read.** `instanceIndex`; attributes that are a value of each instance (`instancedBufferAttribute(...)`, or an `InstancedBufferAttribute` of the geometry by name), up to 8 vec4 an instance; `range()`; `time`; uniforms; the object's `modelWorldMatrix`; the camera; and a value of each object (`userData(...)`, a uniform with `onObjectUpdate`). Each object's system has its own parameters, so the sprites of one material can each be turned and tinted by their own `userData`.
+- **What the surface reads of them.** What `colorNode` and `opacityNode` read of an instance or of the object is carried to the hit by the particle function: up to four floats a quad (a colour takes three, `range()` two for the object's seed).
+- **The quad.** A sprite's is one unit, held at its `center`. A mesh's is its geometry's extent in x and y, about the geometry's origin; an instanced mesh's instance matrices are not read, as three.js's sprite does not read them. A sprite casts no shadow, as in three.js; a mesh of quads does where its `castShadow` is set.
+- **What a change costs.** A uniform, a changed `userData`, the object's own movement and an attribute (`needsUpdate`) are sent in place. A new object of quads, and a change of its `count`, build the scene again once.
+- **One object or many.** A sprite whose material's nodes place nothing and read nothing of the object is a row of its material's system, as above. Every other object is a system of its own: many quads are one object with a `count` and attributes, not many sprites.
+- **Not compiled.** In a placement slot, a value of each corner (`positionLocal`, `uv()`: the function places a quad whole) and a texture: the quads are placed without that slot, and the renderer says so. A geometry that is not a quad is drawn as the quad of its extent. Storage buffers written by a compute pass are not read. A `PointsNodeMaterial`'s quads have a size in pixels: see [Points](#points).
+
+## Points
+
+A point is a square in the plane of the view, of the size three.js gives it:
+
+- `size` is in the renderer's logical pixels (`renderer.getSize()`, whatever the pixel ratio and whatever resolution is traced).
+- With `sizeAttenuation` (the default) under a perspective camera it is `size` times half the renderer's height over the point's depth, as three.js's `WebGLRenderer` has it: a point then spans `size` times the tangent of half the camera's `fov` in the world, at any distance. An orthographic camera attenuates nothing.
+- The object's matrix says where its points are, not how large they are.
+
+A `THREE.Points` is one particle system of the engine, a particle each vertex (each entry of the geometry's index where it has one), which places the squares on the GPU every frame. A `PointsMaterial` shows its `color` and `map` lit by nothing, times each point's own colour with `vertexColors` (and its alpha where the geometry's colours have four numbers); a `transparent` one is blended over what is behind it, any other is a surface of the scene, cut out by `alphaTest`, that casts a shadow where the object's `castShadow` is set.
+
+- **What a change costs.** Points that move or change colour (`needsUpdate` on `position` or `color`) send the system's rows, in place. The geometry's `drawRange`, the material's `size` and `sizeAttenuation`, the renderer's size and the camera's projection are the particle function's parameters, in place too. A new `Points`, and one whose geometry gets another number of vertices, build the scene again once.
+- **What a frame costs.** The squares are placed, and their acceleration structure built, every frame, because they follow the camera. On an Apple M4 at 1280 x 720: 100 000 points take 1.3 ms to place and 8.7 ms to build, a million 14 ms and 88 ms. A cloud of a million points is not a real-time one here.
+- Rays other than the camera's see the squares as they face the camera.
+
+Not drawn of a `Points`: `alphaMap`, `depthTest: false` and `depthWrite` (as of a [sprite](#sprites)), morph targets, and a second material (the first is used). Blended points are blended in linear light, as three.js's `WebGPURenderer` blends; its `WebGLRenderer` blends the display's values, so points of a low opacity look darker there.
+
+### A points node material
+
+A `PointsNodeMaterial` is compiled as a [sprite node material](#quads-placed-by-nodes) is (with `@threert/three/tsl`), with a point's size in place of a sprite's scale: `sizeNode` (the material's `size` without one) times `scaleNode`, in pixels, attenuated as above. `rotationNode` turns the square's corners before they are sized, as three.js has it: a point made wide by its `scaleNode` stays wide however it is turned. The material's `rotation`, the object's scale and a sprite's `center` are not a point's.
+
+- **On a `THREE.Points`**, a quad is a vertex: it is where its `position` is unless a `positionNode` says (which reads `positionLocal`), every attribute of the geometry is a value of each point (`attribute("scale", "float")`, `vertexColor()`), and the points drawn are the geometry's `drawRange`. At the surface `positionLocal` and `positionWorld` are the point's own place, the same all over its square; a colour node is multiplied by the vertex's colour on a material with `vertexColors`. A material none of whose nodes is compiled is read as a `PointsMaterial`.
+- **On a sprite, a mesh or an instanced mesh** it is three.js's way to points of a size with its WebGPU backend: the object is drawn `count` times, a quad each time, placed by `positionNode` (see [Quads placed by nodes](#quads-placed-by-nodes)). A mesh's quad is its geometry's extent, in units of the point's size.
+
+three.js's `WebGPURenderer` draws a `THREE.Points` one pixel wide whatever its material says, since WebGPU has no points of a size. Here a `Points` has its `size` and `sizeNode` with either kind of material, as three.js's `WebGLRenderer` gives a `PointsMaterial` its `size`.
+
+## Thin lines
+
+`THREE.Line`, `LineSegments` and `LineLoop` are drawn as three.js's renderers draw them: one pixel of the picture wide (a pixel of the renderer's size times its pixel ratio), near or far, whatever the material's `linewidth` says. three.js does not read it either; a line of a width is a [fat line](#fat-lines). three.js's helpers are such lines (`GridHelper`, `AxesHelper`, `BoxHelper`, `CameraHelper`, `SkeletonHelper`), and so they show here as they do there.
+
+- **The segments** are between the entries of the geometry's index, or its vertices: each to the next (`Line`), two by two (`LineSegments`), each to the next and the last to the first (`LineLoop`); of the geometry's `drawRange`, as three.js draws it.
+- **The material**: `color`, `opacity` / `transparent`, and `vertexColors` (the geometry's `color`, from one end of a segment to the other). A `LineDashedMaterial` is dashed by the geometry's `lineDistance` (`computeLineDistances()`) with its `scale`, `dashSize` and `gapSize`; without the distances the line is whole, as in three.js. Lit by nothing; a `transparent` one is blended over what is behind it, any other is a surface of the scene that casts a shadow where the object's `castShadow` is set.
+- **What a change costs.** Vertices that move, other colours or distances (`needsUpdate` on the attributes) send the object's rows, in place. The `drawRange`, the renderer's size and pixel ratio and the camera's projection are parameters, in place too (a `LineLoop`'s range, and a `LineSegments`' that starts at an odd entry, send the rows as well: other segments). A new line, and one whose geometry gets another number of vertices, build the scene again once.
+
+They are the same particle system as a fat line of a width in pixels: a quad each segment, placed every frame where the segment is on the screen. So rays other than the camera's see them as their quads face the camera, and at a render scale below 1 a line is narrower than a traced pixel: how whole it is drawn there is the reconstruction's doing.
+
+Not drawn of a thin line: a node material's nodes (`LineBasicNodeMaterial`, `LineDashedNodeMaterial`: `colorNode`, `opacityNode` and the others): the material is drawn by its properties, and the renderer says so once. `linewidth`. Any material of an array but the first.
+
+## Fat lines
+
+three.js's lines of a width (`LineSegments2`, `Line2`, `Wireframe`: a mesh whose geometry is a `LineSegmentsGeometry`) are drawn as three.js draws them, by what their material says: `color`, `linewidth`, `worldUnits`, `dashed`, `dashSize`, `gapSize`, `dashScale` (`scale` on a `Line2NodeMaterial`), `dashOffset`, `vertexColors`, `opacity` / `transparent`; and the geometry's `instanceCount`, the segments drawn. Lit by nothing; a `transparent` one is blended over what is behind it, any other is a surface of the scene that casts a shadow where the object's `castShadow` is set.
+
+- **A width in pixels** (the default) is in the renderer's logical pixels, whatever the pixel ratio and whatever resolution is traced. A segment is every pixel within half the width of it, so its ends are round and the segments of a `Line2` meet in a round joint. It is as wide at its far end as at its near one. A dashed line has no round ends: its dashes are cut square. A segment that reaches behind the camera is drawn as far as the near plane.
+- **A width in the world's units** (`worldUnits: true`) is the same from anywhere, and not the object's scale. Each segment is a round tube with half a ball at each end, geometry that stands in the scene: rays other than the camera's see it as it is. A dashed one is, as three.js draws it, a flat band with square ends that faces the view.
+- **Each end's colour** (`vertexColors`, the geometry's `setColors`): a `LineMaterial` goes from one to the other along the segment, a `Line2NodeMaterial` shows each over its half, which is how three.js's two renderers draw the same geometry.
+
+The segments of an object are one particle system of the engine, a quad each that is placed on the GPU every frame where the segment is on the screen and cut to its outline where it is shaded. The tubes of a width in the world's units are a mesh: 144 triangles a segment.
+
+- **What a change costs.** Segments that move, or other colours or distances along the line (`needsUpdate` on the geometry's attributes), send the system's rows, in place. `linewidth`, `instanceCount`, the dashes (`dashSize`, `gapSize`, `dashScale`, `dashOffset`), the renderer's size and the camera's projection are parameters, in place too: dashes that run along a line cost a material's parameters a frame. A new line, and one whose geometry gets another number of segments, build the scene again once. Tubes are made again, in place, when their segments, the number drawn, the width, the colours or the object's scale change.
+- **What a frame costs.** On an Apple M4 at 1280 x 720, in a scene that takes 17 ms a frame without them: 10 000 segments 3 pixels wide add 4 ms, 100 000 add 46 ms; 10 000 tubes add 17 ms, 100 000 (14 million triangles, 6 s to make) 48 ms. Lines by the hundred thousand are not real-time ones here.
+- Rays other than the camera's see a width in pixels as its quads face the camera.
+
+Not drawn of a fat line: a `Line2NodeMaterial`'s nodes (`colorNode`, `offsetNode`, `dashScaleNode`, `dashSizeNode`, `gapSizeNode` and the others): the material is drawn by its properties, and the renderer says so once. `alphaToCoverage`, and `resolution` (the renderer's size is what counts). Lines that blend are blended in linear light, each over what is behind it: three.js's `WebGLRenderer` blends the display's values, and its `WebGPURenderer` does not blend a line over another segment of the same object.
+
+`THREE.Line`, `LineSegments` and `LineLoop` are not these: [thin lines](#thin-lines), a pixel wide.
 
 ## Path-Tracing Addons
 
@@ -75,10 +167,87 @@ renderer.setAnimationLoop(() => {
 - **`renderer.pick(u, v)`**: hardware BVH ray query returning the hit `THREE.Object3D`, world point, normal, and distance.
 - **`renderer.setRendering(request)` / `renderer.getRenderingStatus()`**: live quality preset and neural/spatial denoiser & upscaler selection (`metalfx-denoised`, `dlss-rr`, `builtin`).
 
+## Node Materials (TSL) and WGSL
+
+A three.js node material's surface slots are compiled into a material function, which the path tracer runs at every
+ray hit. An application with node materials takes its renderer from `@threert/three/tsl`, the way three.js has its
+node materials and their renderer in `three/webgpu`:
+
+```ts
+import * as THREE from "three/webgpu";
+import { texture, uv, time, vec2, uniform, wgslFn, positionWorld, float, mix } from "three/tsl";
+import { ThreeRTRenderer } from "@threert/three/tsl";   // in place of THREE.WebGPURenderer
+
+const renderer = new ThreeRTRenderer();
+
+const speed = uniform(0.1);
+const sign = new THREE.MeshStandardNodeMaterial();
+sign.colorNode = texture(map, uv().add(vec2(time.mul(speed), 0)));       // a scrolling picture
+
+const stripes = wgslFn(`fn stripes(p: vec3<f32>, k: f32) -> f32 { return step(0.5, fract(p.y * k)); }`);
+const wall = new THREE.MeshStandardNodeMaterial();
+wall.roughnessNode = mix(float(0.8), float(0.15), stripes({ p: positionWorld, k: float(4) }));   // WGSL by hand
+
+speed.value = 0.25;   // a uniform's change is sent as a parameter: nothing is compiled again
+```
+
+It is the same renderer as `@threert/three`'s, with the compiler; that one goes without, so an application of
+standard materials does not load three.js's node system (433 KiB of 785, minified, in a one-box scene). The compiler
+can also be given by hand: `new ThreeRTRenderer({ nodeMaterials: compileNodeMaterial })`.
+
+The same materials draw in three.js's own `WebGPURenderer`, so one scene can be previewed by a rasterizer and path
+traced here. Custom shading is TSL and WGSL only: GLSL (`ShaderMaterial`, `RawShaderMaterial`, `onBeforeCompile`) is
+not translated.
+
+What is compiled is what says what the surface is; the lighting is the path tracer's:
+
+| | |
+|---|---|
+| Slots compiled | `colorNode` (and its alpha), `opacityNode`, `roughnessNode`, `metalnessNode`, `emissiveNode`, `normalNode` |
+| `positionNode` | the mesh's vertices moved in the mesh's own space, by a vertex function of the engine's skinning pass: the moved shape is what rays hit, so it casts and takes shadows and is seen in reflections. From `positionLocal`, `normalLocal`, `uv()`, `time`, uniforms and the nodes above without textures. On a plain mesh only: an instanced, skinned or morphed mesh and lines are drawn where their geometry is (the renderer says so once); of a sprite or points node material it is where each quad is ([Sprites](#quads-placed-by-nodes), [Points](#a-points-node-material)). The normals stay the geometry's, as in three.js |
+| Materials that show a colour | an unlit type (`MeshBasicNodeMaterial`, and the points and line types) shows its `colorNode`; any material with a `fragmentNode` or an `outputNode` shows that. They are the engine's unlit material: seen by the camera and in mirrors, lit by nothing, lighting nothing. An `outputNode` made from the lit colour (`output`) cannot be compiled |
+| Inputs at a hit | `positionWorld`, `normalWorld` / `normalView`, `positionViewDirection`, tangents, `uv()`, `time`, `cameraPosition`; the object's own space: `positionLocal`, `normalLocal`, `modelWorldMatrix`, `modelWorldMatrixInverse`, `modelNormalMatrix`, `modelPosition`, `modelScale` (an instanced mesh's copies are in the mesh's space, as in three.js); `instanceIndex`; the geometry's vertex colours (`vertexColor()`, `attribute("color")`; a colour node is multiplied by them on a material with `vertexColors`, as in three.js); on an instanced mesh, the attributes that are a value of each instance (`InstancedBufferAttribute`, read by name: `attribute("paint", "vec3")`), up to four floats an instance |
+| Nodes | math, `Fn` with `Loop` and `If`, `wgslFn`, MaterialX noise (`mx_*`), `texture()` with its repeat and offset, `normalMap()`, `matcapUV`, uniforms of float / integer / vector / colour / matrix type, and what three.js keeps of the material itself (`materialColor`, `materialRotation`, ...) |
+| Limits | 32 parameter floats (a matrix uniform takes a vec4 a column) and 8 textures a material |
+| Close, not the same | view space has the world's axes: products of two directions (a Fresnel term, a matcap) are what they were, `positionView.z` is not depth; an explicit mip level or texture gradient becomes the ray's own mip |
+| Left to the standard material | a slot that reads screen space (`screenUV`, `dFdx` / `fwidth`), a vertex attribute other than position, normal, uv and colour (`uv(1)`, custom attributes of each vertex), a fifth float of per-instance attributes (or any, on a mesh with `userData.instanceCustomData` of its own), the matrix made with the camera's (`modelViewMatrix`), a cube texture; a value of each object on a mesh (`userData(...)`, `range()`, a uniform with `onObjectUpdate`: a material's parameters are the material's, one set for every object it is on; quads that face the view have their own, see [Sprites](#quads-placed-by-nodes)) and an attribute given as a buffer (`bufferAttribute`; `instancedBufferAttribute` is read on such quads); `vertexNode`, `lightsNode`, `envNode`, `aoNode`, `backdropNode`; a `positionNode` that reads the mesh's place in the world or a texture; and a material type's other slots (the physical material's `clearcoatNode`) |
+
+A slot that cannot be compiled does not stop the others: the standard material shows in its place, the renderer warns
+once with what the slot needed, and `renderer.getNodeMaterialReport(material)` returns `{ used, dropped, approximations }`.
+Nothing is put in its place for the application: what the path tracer is to have there is the material's to say
+(`rayTraced`, below), and the warning names it where it is what the slot's nodes read (`dropped[].alternative`).
+A node material is compiled when it is first drawn and again when `material.needsUpdate` is set; materials with the
+same nodes share one function. Where `emissiveNode` is set the material's own `emissive` colour is not used, as in
+three.js. The compiler was written against three.js r187 (its `overrideNodes` and `inlineVaryings` context).
+
+### A node of the path tracer's own: `rayTraced`
+
+Where a rasterizer evaluates a material there is a pixel: the scene's depth and colour behind it, derivatives across
+the screen. A ray's hit has none of them. A material says itself what the path tracer has instead:
+
+```ts
+import { rayTraced } from "@threert/three/nodes";
+
+// Foam where the water is shallow: from the scene's depth in a rasterizer (viewportDepthTexture()), from the height
+// of the shore under the path tracer.
+water.colorNode = mix(deep, white, rayTraced(foamFromSceneDepth, foamFromHeight));
+```
+
+`rayTraced(raster, traced)` is its first node in three.js's own renderers and its second under `ThreeRTRenderer`.
+Which one is decided when the material is compiled, as Unreal's `RayTracingQualitySwitchReplace` and Unity's
+Raytracing Quality keyword are, so the node not taken is not built: it costs nothing, and no slot is left to the
+standard material for what it reads. Both nodes are needed, of the same type; it goes anywhere in any slot, a
+`positionNode` included. It is also how a material is made cheaper where every bounce of a path runs it.
+
+`@threert/three/nodes` loads three.js's node system and nothing of this renderer: an application imports it in a
+browser preview as it is. The fact the node reads is the builder's, `isRayTraced`, true where a material is compiled
+for the hits of rays; a function of the application's own can read it too:
+`Fn(([a, b], builder) => (builder.isRayTraced === true ? b : a))`.
+
 ## Architectural Boundaries
 
 Because `ThreeRTRenderer` evaluates global illumination over a unified hardware ray-tracing BVH rather than a rasterization draw-call pipeline:
 
-- Arbitrary GLSL/WGSL raster vertex/fragment shaders (`THREE.ShaderMaterial`, `THREE.RawShaderMaterial`, custom TSL node graphs) are not executed as raster draw calls; use `MeshPhysicalMaterial` or `attachMaterialFunction()` for custom procedural hit shading.
+- Raster vertex/fragment shaders (`THREE.ShaderMaterial`, `THREE.RawShaderMaterial`, `onBeforeCompile`) are not executed. Custom shading is a node material (TSL, with `wgslFn` for WGSL by hand), whose surface slots are compiled into a material function ([above](#node-materials-tsl-and-wgsl)), or `attachMaterialFunction()` for a function written for the path tracer alone.
 - Multi-pass offscreen raster ping-pong targets (`THREE.WebGLRenderTarget` screen-space reflection/refraction/shadow-map passes) are unnecessary and treated as no-ops because shadows, reflections, refractions, and indirect bounce lighting are solved natively by the path tracer.
 - `THREE.OrthographicCamera` approximates projection via narrow-FOV perspective framing until dedicated orthographic primary ray generation is enabled.

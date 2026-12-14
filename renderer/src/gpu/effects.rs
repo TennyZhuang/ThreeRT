@@ -20,6 +20,7 @@ pub struct TranslucentParams {
     pub misc: [f32; 4],
 }
 
+/// particles.wgsl `System`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct ParticleSystemGpu {
@@ -28,6 +29,30 @@ pub(super) struct ParticleSystemGpu {
     pub(super) c: [f32; 4],
     pub(super) p: [f32; 32],
     pub(super) d: [f32; 4],
+    pub(super) m: [f32; 16],
+}
+
+/// The camera as the particle pass is given it (particles.wgsl `PP`): where it is, its forward and up, and two sizes
+/// of a pixel one metre in front of it (m; 2 tan(fov / 2) / a height). `pixel`: a pixel of the output, a particle
+/// function's `PIn.pixel`. `traced_pixel`: a pixel of the translucency pass's grid (the traced pixels'), where that
+/// pass has one ray a pixel: a translucent particle thinner than two of them is drawn two wide and as much fainter
+/// (particles.wgsl `pixel_wide`); 0 where the pass has many rays a pixel (offline): the particles are drawn as they
+/// are.
+#[derive(Clone, Copy, Debug)]
+pub struct ParticleView {
+    pub pos: [f32; 3],
+    pub fwd: [f32; 3],
+    pub up: [f32; 3],
+    pub pixel: f32,
+    pub traced_pixel: f32,
+}
+
+impl ParticleView {
+    /// `height`: the output's; `traced_height`: the translucency pass's grid's where it has one ray a pixel (live).
+    pub fn new(pos: [f32; 3], fwd: [f32; 3], up: [f32; 3], tan_half_fov: f32, height: u32, traced_height: Option<u32>) -> Self {
+        let of = |h: u32| 2.0 * tan_half_fov / h.max(1) as f32;
+        ParticleView { pos, fwd, up, pixel: of(height), traced_pixel: traced_height.map_or(0.0, of) }
+    }
 }
 
 #[repr(C)]
@@ -108,23 +133,14 @@ pub struct GridsGpu {
     pub(super) step: std::cell::Cell<u32>,
 }
 
-/// grid_sim.wgsl with the scene's grid programs (`fn gp_<name>`) and their dispatch.
-pub(super) fn grid_sim_source(programs: &[(String, String, String)]) -> String {
+/// grid_sim.wgsl with the scene's grid programs (`fn gp_<name>`) and their dispatch: the programs `kept` says, by
+/// their numbers (a grid of another keeps its cells as they are).
+pub(super) fn grid_sim_source(programs: &[(String, String, String)], kept: &dyn Fn(usize) -> bool) -> String {
     let base = include_str!("../../shaders/grid_sim.wgsl");
     let mut f = String::new();
-    let mut seen = std::collections::HashSet::new();
-    for (_, _, helpers) in programs {
-        if !helpers.is_empty() && seen.insert(helpers.clone()) {
-            f.push_str(helpers);
-            f.push('\n');
-        }
-    }
-    for (_, code, _) in programs {
-        f.push_str(code);
-        f.push('\n');
-    }
+    code_of(programs, kept, &mut f);
     f.push_str("fn grid_program(f: u32, s: Cell, i: CIn, p: array<vec4<f32>, 8>) -> Cell {\n    switch f {\n");
-    for (k, (id, _, _)) in programs.iter().enumerate() {
+    for (k, (id, _, _)) in programs.iter().enumerate().filter(|&(k, _)| kept(k)) {
         f.push_str(&format!("        case {k}u {{ return gp_{id}(s, i, p); }}\n"));
     }
     f.push_str("        default { return s; }\n    }\n}\n");
@@ -146,7 +162,7 @@ pub(super) const SKIN_BLOCK: u32 = 64;
 pub(super) const SKIN_ROW: u32 = 32768;
 
 /// skin.wgsl `Job`: a mesh that deforms: its first triangle in the scene's and how many, its first triangle among the
-/// corners, its palette's first matrix.
+/// corners, its palette's first matrix, and the vertex function that moves its corners first, from 1 (0: none).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct SkinJob {
@@ -154,6 +170,36 @@ pub(super) struct SkinJob {
     pub(super) count: u32,
     pub(super) source: u32,
     pub(super) palette: u32,
+    pub(super) function: u32,
+    pub(super) spare: [u32; 3],
+}
+
+/// Bytes of a `SkinJob` in the jobs' table.
+const SKIN_JOB: u64 = std::mem::size_of::<SkinJob>() as u64;
+
+/// skin.wgsl with a scene's vertex functions (`Scene::vertex_fns`: name, code, helpers) in place of the one that moves
+/// nothing: their helpers, the functions, and `vertex_function`, which calls the one a job names (the first is 1).
+pub fn skin_wgsl(vertex_fns: &[(String, String, String)]) -> String {
+    skin_wgsl_of(vertex_fns, &|_| true)
+}
+
+/// `skin_wgsl` with the functions `kept` says, by their places in `vertex_fns` (a mesh of another is not moved by it).
+pub(super) fn skin_wgsl_of(vertex_fns: &[(String, String, String)], kept: &dyn Fn(usize) -> bool) -> String {
+    let template = include_str!("../../shaders/skin.wgsl");
+    if vertex_fns.is_empty() {
+        return template.to_string();
+    }
+    let (begin, end) = ("// @vertex-functions-begin", "// @vertex-functions-end");
+    let (a, b) = (template.find(begin).expect("skin.wgsl has the marker"), template.find(end).expect("skin.wgsl has the marker"));
+    let mut out = String::from(&template[..a]);
+    code_of(vertex_fns, kept, &mut out);
+    out.push_str("fn vertex_function(f: u32, i: VertIn, mp: array<vec4<f32>, 8>) -> vec3<f32> {\n    switch f {\n");
+    for (k, (name, _, _)) in vertex_fns.iter().enumerate().filter(|&(k, _)| kept(k)) {
+        out.push_str(&format!("        case {}u: {{ return vf_{name}(i, mp); }}\n", k + 1));
+    }
+    out.push_str("        default: { return i.p; }\n    }\n}\n");
+    out.push_str(&template[b..]);
+    out
 }
 
 /// leaf_gather.wgsl `Job`: a mesh: its first triangle in the scene's and how many, its first vertex.
@@ -231,19 +277,19 @@ impl SkinGpu {
                 self.palette_end - palette_len
             }
         };
-        let job = SkinJob { first, count, source: self.source_first[source as usize], palette };
+        let job = SkinJob { first, count, source: self.source_first[source as usize], palette, function: 0, spare: [0; 3] };
         if slot < self.jobs.len() {
             self.jobs[slot] = (job, palette_len);
         } else {
             self.jobs.push((job, palette_len));
         }
-        if self.jobs.len() as u64 * 16 > self.table.size() {
-            self.table = room("skin jobs", self.jobs.len() as u64 * 32);
+        if self.jobs.len() as u64 * SKIN_JOB > self.table.size() {
+            self.table = room("skin jobs", self.jobs.len() as u64 * SKIN_JOB * 2);
             let table: Vec<SkinJob> = self.jobs.iter().map(|j| j.0).collect();
             q.write_buffer(&self.table, 0, bytemuck::cast_slice(&table));
             grew = true;
         } else {
-            q.write_buffer(&self.table, slot as u64 * 16, bytemuck::bytes_of(&job));
+            q.write_buffer(&self.table, slot as u64 * SKIN_JOB, bytemuck::bytes_of(&job));
         }
         if self.palette_end as u64 * 48 > self.palette.size() {
             self.palette = room("skin palette", self.palette_end as u64 * 96);
@@ -291,30 +337,32 @@ pub struct GpuParticlesGpu {
     pub(super) light_sampled: Vec<(bool, u32)>,
 }
 
-/// gpu_particles.wgsl with the scene's particle programs (`fn pe_` / `pu_<name>`) and their dispatch.
-pub(super) fn gpu_particle_source(scene: &Scene) -> String {
+/// gpu_particles.wgsl with the scene's particle programs (`fn pe_` / `pu_<name>`) and their dispatch: the programs
+/// `kept` says, by their numbers (a system of another emits nothing).
+pub(super) fn gpu_particle_source(programs: &[(String, String, String, String)], kept: &dyn Fn(usize) -> bool) -> String {
     let base = include_str!("../../shaders/gpu_particles.wgsl");
     let mut f = String::new();
     let mut seen = std::collections::HashSet::new();
-    for (_, _, _, helpers) in &scene.particle_programs {
-        if !helpers.is_empty() && seen.insert(helpers.clone()) {
+    let programs = || programs.iter().enumerate().filter(|&(k, _)| kept(k));
+    for (_, (_, _, _, helpers)) in programs() {
+        if !helpers.is_empty() && seen.insert(helpers.as_str()) {
             f.push_str(helpers);
             f.push('\n');
         }
     }
-    for (_, emit, update, _) in &scene.particle_programs {
+    for (_, (_, emit, update, _)) in programs() {
         f.push_str(emit);
         f.push('\n');
         f.push_str(update);
         f.push('\n');
     }
     f.push_str("fn particle_emit(f: u32, i: EIn, p: array<vec4<f32>, 8>) -> PState {\n    switch f {\n");
-    for (k, (id, ..)) in scene.particle_programs.iter().enumerate() {
+    for (k, (id, ..)) in programs() {
         f.push_str(&format!("        case {k}u {{ return pe_{id}(i, p); }}\n"));
     }
     f.push_str("        default { var s: PState; s.pos = i.at; s.life = 0.0; return s; }\n    }\n}\n");
     f.push_str("fn particle_update(f: u32, s: PState, i: UIn, p: array<vec4<f32>, 8>) -> PState {\n    switch f {\n");
-    for (k, (id, ..)) in scene.particle_programs.iter().enumerate() {
+    for (k, (id, ..)) in programs() {
         f.push_str(&format!("        case {k}u {{ return pu_{id}(s, i, p); }}\n"));
     }
     f.push_str("        default { return s; }\n    }\n}\n");
@@ -323,23 +371,24 @@ pub(super) fn gpu_particle_source(scene: &Scene) -> String {
     format!("{RECORDS}{head}{f}{tail}")
 }
 
-/// particles.wgsl with the scene's particle functions (`fn pf_<name>`) and their dispatch.
-pub(super) fn particle_source(scene: &Scene) -> String {
+/// The scene's particle programs as their module's check sees them: each is its two functions.
+pub(super) fn gpu_particle_functions(programs: &[(String, String, String, String)]) -> Functions<'_> {
+    Functions {
+        kind: "particle program",
+        cost: "its systems emit nothing",
+        names: programs.iter().map(|(name, ..)| name.as_str()).collect(),
+        parts: programs.iter().map(|(name, emit, update, helpers)| Part { calls: vec![format!("pe_{name}"), format!("pu_{name}")], texts: vec![emit, update, helpers] }).collect(),
+    }
+}
+
+/// particles.wgsl with the scene's particle functions (`fn pf_<name>`) and their dispatch: the functions `kept` says,
+/// by their numbers (the particles of another are not drawn).
+pub(super) fn particle_source(fns: &[(String, String, String)], kept: &dyn Fn(usize) -> bool) -> String {
     let base = include_str!("../../shaders/particles.wgsl");
     let mut functions = String::new();
-    let mut seen = std::collections::HashSet::new();
-    for (_, _, helpers) in &scene.particle_fns {
-        if !helpers.is_empty() && seen.insert(helpers.clone()) {
-            functions.push_str(helpers);
-            functions.push('\n');
-        }
-    }
-    for (_, code, _) in &scene.particle_fns {
-        functions.push_str(code);
-        functions.push('\n');
-    }
+    code_of(fns, kept, &mut functions);
     functions.push_str("fn particle_function(f: u32, i: PIn, p: array<vec4<f32>, 8>) -> POut {\n    switch f {\n");
-    for (k, (id, _, _)) in scene.particle_fns.iter().enumerate() {
+    for (k, (id, _, _)) in fns.iter().enumerate().filter(|&(k, _)| kept(k)) {
         functions.push_str(&format!("        case {k}u {{ return pf_{id}(i, p); }}\n"));
     }
     functions.push_str("        default { return POut(i.pivot, vec3<f32>(0.0), vec3<f32>(0.0), false, vec4<f32>(0.0)); }\n    }\n}\n");
@@ -350,14 +399,11 @@ pub(super) fn particle_source(scene: &Scene) -> String {
 
 
 impl Gpu {
-    /// The particle pass (scene time, camera, frame time, rain, wetness), then the systems' BLASes and the TLAS rebuilt.
-    /// `pixel`: a pixel of the translucency pass's grid at one metre from the camera, m (2 tan(fov / 2) / its height):
-    /// a translucent particle thinner than two of them is drawn two wide and as much fainter (particles.wgsl `pixel_wide`).
-    /// 0 where the pass has many rays a pixel (offline): the particles are drawn as they are.
+    /// The particle pass (the camera, scene time, frame time, rain, wetness), then the systems' BLASes and the TLAS rebuilt.
     /// `pass_ts`: timestamps (q, q + 1) around the particle pass; `blas_ts`: (q, q + 1) around the BLAS build (the end of
     /// an empty pass before it, the beginning of one after it).
     #[allow(clippy::too_many_arguments)]
-    pub fn run_particles(&self, up: &Uploaded, cam: [f32; 3], fwd: [f32; 3], time: f32, dt: f32, rain: f32, wetness: f32, pixel: f32, e: &mut wgpu::CommandEncoder, pass_ts: Option<(&wgpu::QuerySet, u32)>, blas_ts: Option<(&wgpu::QuerySet, u32)>) {
+    pub fn run_particles(&self, up: &Uploaded, view: &ParticleView, time: f32, dt: f32, rain: f32, wetness: f32, e: &mut wgpu::CommandEncoder, pass_ts: Option<(&wgpu::QuerySet, u32)>, blas_ts: Option<(&wgpu::QuerySet, u32)>) {
         let (Some(p), Some(accel)) = (&up.particles, &up.accel) else { return };
         // Systems hidden in place: collapsed by last frame's pass, now idle (count 0); every system idle: no pass, no
         // BLAS builds (their quads stay collapsed).
@@ -387,7 +433,8 @@ impl Gpu {
             }
         }
         let first = if p.fresh.replace(false) { 1.0 } else { 0.0 };
-        let v = [cam[0], cam[1], cam[2], time, fwd[0], fwd[1], fwd[2], dt, rain, wetness, first, pixel];
+        let (cam, fwd, vu) = (view.pos, view.fwd, view.up);
+        let v = [cam[0], cam[1], cam[2], time, fwd[0], fwd[1], fwd[2], dt, rain, wetness, first, view.traced_pixel, vu[0], vu[1], vu[2], view.pixel];
         self.queue.write_buffer(&p.params, 0, bytemuck::cast_slice(&v));
         {
             let tw = pass_ts.map(|(q, i)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(i), end_of_pass_write_index: Some(i + 1) });
@@ -727,20 +774,47 @@ impl Gpu {
         }
     }
 
-    /// A particle node moved: its systems' pivot (`i.pivot`; c.w, the collapse flag, kept).
-    pub fn set_particle_pivot(&self, up: &Uploaded, node: u32, pivot: [f32; 3]) {
+    /// A particle node moved: its systems' matrix (`i.matrix`, and `i.pivot` with it).
+    pub fn set_particle_matrix(&self, up: &Uploaded, node: u32, matrix: &[f32; 16]) {
         let Some(p) = &up.particles else { return };
         for (k, _) in p.nodes.iter().enumerate().filter(|(_, n)| **n == node) {
-            let at = (k * std::mem::size_of::<ParticleSystemGpu>() + 32) as u64;
-            self.queue.write_buffer(&p.table, at, bytemuck::cast_slice(&pivot));
+            let at = (k * std::mem::size_of::<ParticleSystemGpu>() + std::mem::offset_of!(ParticleSystemGpu, m)) as u64;
+            self.queue.write_buffer(&p.table, at, bytemuck::cast_slice(matrix));
         }
+    }
+
+    /// A particle node was given other parameters for its function (`p`, 8 vec4): its systems' row of the table, read
+    /// by the next run.
+    pub fn set_particle_params(&self, up: &Uploaded, node: u32, params: &[f32; 32]) {
+        let Some(p) = &up.particles else { return };
+        for (k, _) in p.nodes.iter().enumerate().filter(|(_, n)| **n == node) {
+            let at = (k * std::mem::size_of::<ParticleSystemGpu>() + std::mem::offset_of!(ParticleSystemGpu, p)) as u64;
+            self.queue.write_buffer(&p.table, at, bytemuck::cast_slice(params));
+        }
+    }
+
+    /// A particle node's data changed (`World::set_particle_data`; `rows`: all of it, a particle after another): its
+    /// system's rows of the words' section, read by the pass's next run and by the frame's hits. A node the build has
+    /// no system of has nothing to write. False where the build has it with another number of rows (a rebuild's).
+    pub fn set_particle_data(&self, up: &Uploaded, node: u32, rows: &[[f32; 4]]) -> bool {
+        let Some(p) = &up.particles else { return true };
+        for (k, _) in p.nodes.iter().enumerate().filter(|(_, n)| **n == node) {
+            let (first, n) = p.data_rows[k];
+            if n as usize != rows.len() {
+                return false;
+            }
+            if n > 0 {
+                up.words.write(&self.queue, Stream::ParticleData, first as u64 * 16, bytemuck::cast_slice(rows));
+            }
+        }
+        true
     }
 
     /// System `k`'s particle count and flag in the table (a.y; c.w: 1 collapse, 2 first run, particles.wgsl).
     pub(super) fn write_particle_count(&self, p: &ParticleGpu, k: usize, count: u32, flag: f32) {
         let at = (k * std::mem::size_of::<ParticleSystemGpu>()) as u64;
-        self.queue.write_buffer(&p.table, at + 4, bytemuck::bytes_of(&count));
-        self.queue.write_buffer(&p.table, at + 44, bytemuck::bytes_of(&flag));
+        self.queue.write_buffer(&p.table, at + (std::mem::offset_of!(ParticleSystemGpu, a) + 4) as u64, bytemuck::bytes_of(&count));
+        self.queue.write_buffer(&p.table, at + (std::mem::offset_of!(ParticleSystemGpu, c) + 12) as u64, bytemuck::bytes_of(&flag));
     }
 
     /// A particle node shown or hidden by its own `visible`, in place: hidden, its systems' next pass collapses their
@@ -940,9 +1014,12 @@ impl Gpu {
             })
             .collect::<Vec<_>>();
         let pipeline = made.iter().any(|g| g.sim.is_some()).then(|| {
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("grid sim"), source: wgpu::ShaderSource::Wgsl(grid_sim_source(programs).into()) });
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("grid sim"), bind_group_layouts: &[Some(&self.grid_layout)], immediate_size: 0 });
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("grid sim"), layout: Some(&layout), module: &module, entry_point: Some("grid_sim"), compilation_options: Default::default(), cache: self.cache() })
+            let fns = Functions::of("grid program", "its grids keep their cells as they are", "gp_", programs);
+            made_of(d, &fns, &|kept| grid_sim_source(programs, kept), &|wgsl| self.compiler.takes(wgsl, &[]), &|wgsl| {
+                let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("grid sim"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+                d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("grid sim"), layout: Some(&layout), module: &module, entry_point: Some("grid_sim"), compilation_options: Default::default(), cache: self.cache() })
+            })
         });
         let programs = if pipeline.is_some() { programs.to_vec() } else { vec![] };
         Some(GridsGpu { atlas, pipeline, programs, grids: made, step: std::cell::Cell::new(0) })
@@ -1053,8 +1130,11 @@ impl Gpu {
     /// leaves again.
     pub(super) fn skin_pass(&self, scene: &Scene, vertices: &wgpu::Buffer, tree: Option<(&wgpu::Buffer, &wgpu::Buffer)>) -> SkinGpu {
         let d = &self.device;
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("skin"), source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/skin.wgsl").into()) });
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("skin"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: self.cache() });
+        let fns = Functions::of("vertex function", "its meshes are not moved by it", "vf_", &scene.vertex_fns);
+        let pipeline = made_of(d, &fns, &|kept| skin_wgsl_of(&scene.vertex_fns, kept), &|wgsl| self.compiler.takes(wgsl, &[]), &|wgsl| {
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("skin"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("skin"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: self.cache() })
+        });
         // The models' vertices one model after another (`indexed::Indexed::skins`).
         let ix = &scene.indexed;
         let mut source_first = vec![];
@@ -1067,7 +1147,8 @@ impl Gpu {
         let (mut jobs, mut matrices, mut blocks) = (vec![], 0u32, 0u32);
         for g in &scene.retained.skinned {
             let (first, count) = ix.meshes[g.mesh as usize];
-            jobs.push((SkinJob { first, count, source: source_first[g.source as usize], palette: matrices }, g.palette_len));
+            let function = g.function.as_ref().map_or(0, |f| f.index + 1);
+            jobs.push((SkinJob { first, count, source: source_first[g.source as usize], palette: matrices, function, spare: [0; 3] }, g.palette_len));
             matrices += g.palette_len;
             blocks += count.div_ceil(SKIN_BLOCK);
         }
@@ -1076,7 +1157,7 @@ impl Gpu {
         let init = |label: &str, bytes: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: storage });
         let room = |label: &str, size: u64, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16), usage, mapped_at_creation: false });
         let (b_corners, b_table) = (init("skin corners", bytemuck::cast_slice(&corners)), init("skin jobs", bytemuck::cast_slice(&table)));
-        let params = room("skin params", 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let params = room("skin params", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let (b_blocks, palette) = (room("skin blocks", blocks as u64 * 8, storage), room("skin palette", matrices as u64 * 48, storage));
         // (A scene without morph targets: a table of one vertex no corner names.)
         let table_of = |label: &str, bytes: &[u8]| init(label, if bytes.is_empty() { &[0u8; 32] } else { bytes });
@@ -1097,8 +1178,9 @@ impl Gpu {
 
     /// Skins the meshes of `work` (a job and its pose's palette each) on the GPU: their triangles, shading attributes
     /// and BLAS input, in a submit of its own (before the commit builds their BLASes). False: the scene has no such
-    /// pass, or a palette is not the job's size (nothing was written).
-    pub fn skin(&self, up: &Uploaded, work: &[(u32, Vec<crate::skin::PaletteRows>)]) -> bool {
+    /// pass, or a palette is not the job's size (nothing was written). `time`: the scene's clock, for the vertex
+    /// functions that read it.
+    pub fn skin(&self, up: &Uploaded, work: &[(u32, Vec<crate::skin::PaletteRows>)], time: f32) -> bool {
         let Some(s) = &up.skin else { return false };
         if work.iter().any(|(job, rows)| s.jobs.get(*job as usize).is_none_or(|j| j.1 as usize != rows.len())) {
             return false;
@@ -1115,6 +1197,7 @@ impl Gpu {
         let n = blocks.len() as u32;
         self.queue.write_buffer(&s.blocks, 0, bytemuck::cast_slice(&blocks));
         self.queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&[n, 0, 0, 0]));
+        self.queue.write_buffer(&s.params, 16, bytemuck::cast_slice(&[time, 0.0, 0.0, 0.0]));
         let mut e = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = e.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin"), timestamp_writes: None });

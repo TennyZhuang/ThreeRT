@@ -2,6 +2,7 @@
 //! lights).
 
 use crate::desc::{self, Light, Sky};
+use crate::fn_text;
 use crate::skin;
 use crate::world::{self, Kind, World};
 use anyhow::{anyhow, Context, Result};
@@ -23,26 +24,84 @@ pub const TRI_NO_SHADOW: u32 = 1;
 /// Alpha-tested triangle (cutout material): traversal runs an any-hit test.
 pub const TRI_MASKED: u32 = 2;
 /// vec4s per object in the objects table (pathtrace.wgsl `OBJECT_STRIDE`): (pivot, power), (bounds size, time of the
-/// last power edit; a translucent particle's: its shares of its drawn quad, particles.wgsl
-/// `pixel_wide`), per-instance data (`custom`); in a scene with instance colours (`Scene::tinted`, the kernel's
-/// F_TINT) a 4th, (colour, -): an instanced object's instance colour (`InstanceTable`), white otherwise. Other scenes
-/// keep the 3 and the kernel as they were.
-pub fn object_stride(tinted: bool) -> usize {
-    if tinted {
+/// The kernel's helpers that read the object table's matrix rows and a copy's index (geometry_surface.wgsl, under
+/// F_OBJECT): a scene with a material function that calls one, in its code or its helpers, is `Scene::object_space`.
+/// (`the_object_space_helpers_are_the_kernels` holds the list to the kernel's source.)
+pub const OBJECT_SPACE_HELPERS: [&str; 8] = [
+    "object_matrix",
+    "object_matrix_inverse",
+    "object_normal_matrix",
+    "object_local_point",
+    "object_local_vector",
+    "object_local_position",
+    "object_local_normal",
+    "object_copy_index",
+];
+
+/// Whether a volume function reads a grid (the kernel's `vgrid`, in its code or its helpers): the kernel of a scene
+/// with media then has the grid's bindings (F_GRID), on a node without a grid too (it reads zeros there).
+pub fn reads_grid(volume_fns: &[(String, String, String)]) -> bool {
+    fn_text::calls_any(fn_text::texts(volume_fns), &["vgrid"])
+}
+
+/// vec4s per object in the objects table (pathtrace.wgsl `OBJECT_STRIDE`): (pivot, power), (bounds size, time of the
+/// last power edit; a translucent particle's: its shares of its drawn quad, particles.wgsl `pixel_wide`),
+/// per-instance data (`custom`); in a scene with instance colours (`Scene::tinted`, the kernel's F_TINT) a 4th,
+/// (colour, -): an instanced object's instance colour (`InstanceTable`), white otherwise; in a scene with a material
+/// function that reads the object's own space (`Scene::object_space`, the kernel's F_OBJECT) the 4 and three more,
+/// the rows of the object's world matrix (`object_matrix`). Other scenes keep the 3 and the kernel as they were.
+pub fn object_stride(tinted: bool, object_space: bool) -> usize {
+    if object_space {
+        7
+    } else if tinted {
         4
     } else {
         3
     }
 }
 
-/// An object-table entry, its colour last (a table holds its first `object_stride` vec4s).
-pub type ObjectRow = [[f32; 4]; 4];
+/// An object-table entry, its colour and its world matrix's rows last (a table holds its first `object_stride` vec4s).
+pub type ObjectRow = [[f32; 4]; 7];
 
-/// An object-table entry: pivot (world position), power, world bounds size, per-instance data, colour (the time of the
-/// last power edit starts long ago).
-pub fn object_row(pivot: Vec3, power: f32, size: impl Into<Vec3>, custom: [f32; 4], color: [f32; 3]) -> ObjectRow {
+/// An object-table entry: pivot (the world position of its origin), power, world bounds size, per-instance data,
+/// colour, and the three rows of the matrix that places it in the world (the time of the last power edit starts long
+/// ago).
+pub fn object_row(world: impl Into<Mat4>, power: f32, size: impl Into<Vec3>, custom: [f32; 4], color: [f32; 3]) -> ObjectRow {
+    let world: Mat4 = world.into();
+    let pivot = world.transform_point3(Vec3::ZERO);
     let size: Vec3 = size.into();
-    [[pivot.x, pivot.y, pivot.z, power.max(0.0)], [size.x, size.y, size.z, -1.0e9], custom, [color[0], color[1], color[2], 0.0]]
+    let row = |k: usize| world.row(k).to_array();
+    [[pivot.x, pivot.y, pivot.z, power.max(0.0)], [size.x, size.y, size.z, -1.0e9], custom, [color[0], color[1], color[2], 0.0], row(0), row(1), row(2)]
+}
+
+/// An entry with the matrix of the space its object is in: an instanced object's copy has its own pivot and bounds,
+/// and its node's matrix (three.js: a copy is placed in the object's own space, which `positionLocal` and
+/// `modelWorldMatrix` are of).
+pub fn in_space(mut row: ObjectRow, space: impl Into<Mat4>) -> ObjectRow {
+    let space: Mat4 = space.into();
+    for k in 0..3 {
+        row[4 + k] = space.row(k).to_array();
+    }
+    row
+}
+
+/// An instanced object's copy's entry, or a particle's: its node's space (`in_space`), and which of the copies it is,
+/// from 0, after its colour (three.js `instanceIndex`; the kernel's `object_copy_index`. Any other object's is 0).
+pub fn copy_in_space(row: ObjectRow, space: impl Into<Mat4>, copy: usize) -> ObjectRow {
+    let mut row = in_space(row, space);
+    row[3][3] = copy as f32;
+    row
+}
+
+/// Writes the matrix rows of the entry at `at` in a table of `stride` vec4s an object, where its entries have them
+/// (`object_stride`): what moves an object in place writes its pivot and this.
+pub fn set_object_space(objects: &mut [[f32; 4]], at: usize, stride: usize, space: impl Into<Mat4>) {
+    if stride >= 7 {
+        let space: Mat4 = space.into();
+        for k in 0..3 {
+            objects[at + 4 + k] = space.row(k).to_array();
+        }
+    }
 }
 
 /// An instanced object's copy's entry: without power when the copy emits and is hidden (its emitters stay in the light
@@ -242,6 +301,18 @@ pub struct Instance {
     pub prev: u32,
     /// Its mesh's first vertex (`indexed::Indexed::meshes`): its triangles' indices count from it.
     pub verts: u32,
+    /// A particle system's instance: where the data its node was given for its particles is (`particle_rows_word`).
+    /// 0 otherwise.
+    pub pdata: u32,
+}
+
+/// Where a particle system's rows of `Scene::particle_data` are, as its instance's record has it (the kernel's
+/// `particle_row`): the rows a particle has (at most `world::MAX_PARTICLE_ROWS`) in the low `PARTICLE_ROWS_BITS`
+/// bits, the system's first row above them.
+pub const PARTICLE_ROWS_BITS: u32 = 4;
+pub fn particle_rows_word(first: u32, rows: u32) -> u32 {
+    debug_assert!(rows < 1 << PARTICLE_ROWS_BITS && first < 1 << (32 - PARTICLE_ROWS_BITS));
+    first << PARTICLE_ROWS_BITS | rows
 }
 
 /// Kernel record of an instance (`instances` binding): world matrix rows, normal matrix rows (inverse transpose),
@@ -257,15 +328,16 @@ pub struct GpuInstance {
 }
 
 impl Instance {
-    /// Kernel record with its mesh's first triangle at `first` in the GPU order. (n0.w is left free: a unit's record
-    /// takes it for its tree's root, units.rs `unit_record`. n1.w: its bits. n2.w: `prev`, as bits.)
+    /// Kernel record with its mesh's first triangle at `first` in the GPU order. (n0.w: `pdata`, as bits; a unit's
+    /// record takes it for its tree's root, units.rs `unit_record`: a particle system's instance is no unit. n1.w: its
+    /// bits. n2.w: `prev`, as bits.)
     pub fn gpu(&self, first: u32) -> GpuInstance {
         let w = self.world;
         let nm = glam::Mat3::from_mat4(w).inverse().transpose();
         let row = |r: usize| [w.x_axis[r], w.y_axis[r], w.z_axis[r], w.w_axis[r]];
         let nrow = |r: usize, w: f32| [nm.x_axis[r], nm.y_axis[r], nm.z_axis[r], w];
         let bits = f32::from_bits(self.bits | if mirrors(w) { INST_MIRRORED } else { 0 });
-        GpuInstance { m: [row(0), row(1), row(2)], n: [nrow(0, 0.0), nrow(1, bits), nrow(2, f32::from_bits(self.prev))], info: [first, self.object, self.verts, self.rows], p: [row(0), row(1), row(2)] }
+        GpuInstance { m: [row(0), row(1), row(2)], n: [nrow(0, f32::from_bits(self.pdata)), nrow(1, bits), nrow(2, f32::from_bits(self.prev))], info: [first, self.object, self.verts, self.rows], p: [row(0), row(1), row(2)] }
     }
     /// Model-space triangle `t` of its mesh in world space.
     pub fn tri(&self, t: &[Vec3A; 3]) -> [Vec3A; 3] {
@@ -414,7 +486,7 @@ impl ProcObject {
     /// Its object-table entry with this power, per-instance data and colour.
     pub fn entry(&self, power: f32, custom: [f32; 4], color: [f32; 3]) -> ObjectRow {
         let (wlo, whi) = self.world_bounds();
-        object_row(self.world.transform_point3(Vec3::ZERO), power, whi - wlo, custom, color)
+        object_row(self.world, power, whi - wlo, custom, color)
     }
 
     /// Its header (`PROC_HEADER` words) and material indices, for a header at region word `header` (materials right
@@ -658,6 +730,10 @@ pub struct Scene {
     /// Some object has instance colours (`InstanceTable::colors`): the kernel's F_TINT, 4 vec4s an object
     /// (`object_stride`).
     pub tinted: bool,
+    /// A material function reads the object's own space or which copy it is (it calls one of
+    /// `OBJECT_SPACE_HELPERS`): the kernel's F_OBJECT, 7 vec4s an object (`object_stride`), the last three its
+    /// world matrix's rows.
+    pub object_space: bool,
     /// The meshes (model-space triangles, attributes), one after another, and their placements.
     pub pool_tris: Vec<[Vec3A; 3]>,
     pub pool_attrs: Vec<GpuTriAttr>,
@@ -688,6 +764,8 @@ pub struct Scene {
     /// (name, WGSL code, helpers).
     pub particles: Vec<ParticleSystem>,
     pub particle_fns: Vec<(String, String, String)>,
+    /// The systems' data, a system after another (`ParticleSystem::data`): `rows` vec4 a particle.
+    pub particle_data: Vec<[f32; 4]>,
     /// Stateful GPU particles (`Kind::GpuParticles`; gpu.rs `GpuParticlesGpu`) and their programs (name, emit, update,
     /// helpers); the voxel occupancy grid they collide with.
     pub gpu_particles: Vec<GpuParticleSystem>,
@@ -700,6 +778,9 @@ pub struct Scene {
     /// Each medium's node (live pose / customData edits).
     pub media_nodes: Vec<u32>,
     pub volume_fns: Vec<(String, String, String)>,
+    /// Vertex functions (`World::vertex_fns`): name, code, helpers, in the order the skinning pass numbers them
+    /// (`VertexFunction::index`).
+    pub vertex_fns: Vec<(String, String, String)>,
     /// The density grids the media read (`Kind::Volume::grid`; gpu.rs `GridsGpu`), their programs (name, WGSL code,
     /// helpers), and the sources the game gave when the scene was built (setup's), for an offline render's first step.
     pub grids: Vec<GridBuild>,
@@ -732,7 +813,7 @@ impl Scene {
 
     /// vec4s an object in `objects` (`object_stride`).
     pub fn object_stride(&self) -> usize {
-        object_stride(self.tinted)
+        object_stride(self.tinted, self.object_space)
     }
 }
 
@@ -991,6 +1072,40 @@ pub struct Skinned {
     pub source: u32,
     pub palette_len: u32,
     pub mirrors: Vec<bool>,
+    /// Not a model's: a script mesh its material's vertex function moves (`VertexFunction`). It has no clip and no
+    /// file (`uri` is empty); its "pose" is the function's parameters and the clock.
+    pub function: Option<VertexFunction>,
+}
+
+/// What moves a script mesh's vertices (three.js `positionNode`; `desc::Material::vertex`): the function among the
+/// scene's (`Scene::vertex_fns`), the material whose parameters it takes each frame, whether it reads the clock (it
+/// is run each frame then, otherwise when its parameters change), and the parameters it was last run with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VertexFunction {
+    pub index: u32,
+    pub material: u32,
+    pub animated: bool,
+    pub sent: Option<Vec<f32>>,
+}
+
+/// The matrices of a vertex function's job in the skinning pass's palette: the one that places its corners (the
+/// identity: a script mesh is in its own space), then three rows of matrices' worth of floats, its 32 parameters.
+pub const VERTEX_PALETTE: u32 = 4;
+
+/// A vertex function's job's palette (`VERTEX_PALETTE`) with these parameters (those not given are 0).
+pub fn vertex_palette(params: &[f32]) -> Vec<skin::PaletteRows> {
+    let mut floats = [0.0f32; 36];
+    for (f, p) in floats.iter_mut().zip(params.iter().take(32)) {
+        *f = *p;
+    }
+    let mut rows = vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]];
+    rows.extend(floats.chunks_exact(12).map(|m| [[m[0], m[1], m[2], m[3]], [m[4], m[5], m[6], m[7]], [m[8], m[9], m[10], m[11]]]));
+    rows
+}
+
+/// A pose description that poses nothing (a mesh a vertex function moves has none).
+fn no_animation() -> desc::Animation {
+    serde_json::from_value(serde_json::json!({})).expect("every field of a pose has a default")
 }
 
 /// pathtrace.wgsl `Medium`: world -> local affine rows (the unit box / sphere's space), (function, shape or
@@ -1095,6 +1210,12 @@ pub struct ParticleSystem {
     pub seed: u32,
     /// The node's customData (the particle function's `i.custom`).
     pub custom: [f32; 4],
+    /// The node's world matrix, column-major (the particle function's `i.matrix`).
+    pub matrix: [f32; 16],
+    /// The data the node was given for its particles (`World::set_particle_data`): its first row of
+    /// `Scene::particle_data`, and the rows a particle has.
+    pub data: u32,
+    pub rows: u32,
     /// Hidden by its own `visible` (`World::hidden_built`): in the build, its pass idle until it is shown.
     pub hidden: bool,
 }
@@ -1380,7 +1501,8 @@ pub fn build_material(id: u32, m: &desc::Material, textures: &HashMap<u32, world
         params: [m.metalness, m.roughness, 0.5 * m.specular_intensity.unwrap_or(1.0), m.normal_scale.map(|s| s[0]).unwrap_or(1.0)],
         tex0: [slot(&m.map, true)?, slot(&m.normal_map, false)?, slot(&m.roughness_map, false)?, slot(&m.metalness_map, false)?],
         tex1: [slot(&m.emissive_map, true)?, slot(&m.ao_map, false)?, flags, 0],
-        uv: [repeat[0], repeat[1], slot(&m.transmission_map, false)? as f32 + 1.0, if m.vertex_colors { 1.0 } else { 0.0 }],
+        uv: [repeat[0], repeat[1], slot(&m.transmission_map, false)? as f32 + 1.0, // (1: the colour is multiplied by the vertex colours; 2: the mesh carries them for the material's function alone.)
+            if m.vertex_colors { 1.0 } else if m.vertex_color_data { 2.0 } else { 0.0 }],
         uv2: [offset[0], offset[1], 0.0, m.alpha_test.unwrap_or(0.0)],
         layer: [m.transmission.unwrap_or(0.0).clamp(0.0, 1.0), m.ior.unwrap_or(1.5).max(1.0), m.clearcoat.unwrap_or(0.0).clamp(0.0, 1.0), m.clearcoat_roughness.unwrap_or(0.0).clamp(0.0, 1.0)],
         mp: [[0.0; 4]; 8],
@@ -1687,10 +1809,12 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
     let mut camera: Option<CameraData> = None;
     let mut asset_materials: HashMap<(String, usize), u32> = HashMap::new();
     let mut particles: Vec<ParticleSystem> = vec![];
+    let mut particle_data: Vec<[f32; 4]> = vec![];
     let mut gpu_particles: Vec<GpuParticleSystem> = vec![];
     let particle_programs: Vec<(String, String, String, String)> = w.particle_programs.iter().map(|(k, (e, u, h))| (k.clone(), e.clone(), u.clone(), h.clone())).collect();
     let particle_fns: Vec<(String, String, String)> = w.particle_fns.iter().map(|(k, (c, h))| (k.clone(), c.clone(), h.clone())).collect();
     let volume_fns: Vec<(String, String, String)> = w.volume_fns.iter().map(|(k, (c, h))| (k.clone(), c.clone(), h.clone())).collect();
+    let vertex_fns: Vec<(String, String, String)> = w.vertex_fns.iter().map(|(k, (c, h))| (k.clone(), c.clone(), h.clone())).collect();
     let geometry_fns: Vec<(String, String, String)> = w.geometry_fns.iter().map(|(k, (c, h))| (k.clone(), c.clone(), h.clone())).collect();
     let mut procs: Vec<ProcObject> = vec![];
     let mut media: Vec<MediumGpu> = vec![];
@@ -1716,7 +1840,7 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
             Kind::Instanced { geometry, materials, procedural: false, .. } => Some((geometry, materials.iter().take(1).collect(), false)),
             _ => None,
         })
-        .filter(|(g, mats, _)| w.geometries.get(g).is_some_and(|g| !g.colors.is_empty()) && mats.iter().any(|k| w.materials.get(k).is_some_and(|m| m.vertex_colors)))
+        .filter(|(g, mats, _)| w.geometries.get(g).is_some_and(|g| !g.colors.is_empty()) && mats.iter().any(|k| w.materials.get(k).is_some_and(|m| m.vertex_colors || m.vertex_color_data)))
         .map(|(g, _, grouped)| (*g, grouped))
         .collect();
     let mut mesh_of: HashMap<(String, Option<Vec<String>>), Option<u32>> = HashMap::new();
@@ -1733,7 +1857,10 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
     let mut card: Option<u32> = None;
     // Instance colours anywhere: object entries of 4 vec4s, and the kernel's F_TINT.
     let tinted = w.instanced.iter().any(|(id, t)| t.colors.is_some() && w.shown(*id) && matches!(w.objects.get(id).map(|o| &o.kind), Some(Kind::Instanced { .. })));
-    let stride = object_stride(tinted);
+    // A material function that reads the object's own space: object entries with the object's world matrix, and the
+    // kernel's F_OBJECT. (Told by the helpers it calls, as a volume function's grid is by `vgrid`.)
+    let object_space = fn_text::calls_any(fn_text::texts(&shaders), &OBJECT_SPACE_HELPERS);
+    let stride = object_stride(tinted, object_space);
     for id in &order {
         let n = &w.objects[id];
         let m = worlds[id];
@@ -1752,9 +1879,37 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                 let gpu_mats = mesh_mats.iter().map(|k| retained.materials.get(k).copied().ok_or_else(|| anyhow!("object {}: unknown material {k}", n.name))).collect::<Result<Vec<u32>>>()?;
                 let grouped = by_groups(g, gpu_mats.len());
                 let key = (*geometry, grouped);
-                let mesh = match retained.own_mesh.get(&key) {
-                    Some(&k) => Some(k),
-                    None => {
+                // A mesh its material's vertex function moves (three.js `positionNode`; its first material's): a mesh
+                // of its own that deforms, as a posed skinned model's is, each corner placed by the function in the
+                // skinning pass (skin.wgsl), from the geometry's corners with one matrix, the identity. (An object of
+                // the same geometry without the function shares the geometry's mesh as before.)
+                let moved_by = w.materials.get(material).and_then(|m| m.vertex.as_ref()).and_then(|v| {
+                    let index = vertex_fns.iter().position(|(k, _, _)| *k == v.id)?;
+                    // (It reads the clock: `time` of its `VertIn`, under whatever name it holds that.)
+                    let animated = [&vertex_fns[index].1, &vertex_fns[index].2].iter().any(|t| fn_text::reads_member(t, "time"));
+                    Some(VertexFunction { index: index as u32, material: *material, animated, sent: None })
+                });
+                let mut moved_source = None;
+                let mesh = match (&moved_by, retained.own_mesh.get(&key)) {
+                    (Some(_), _) => {
+                        let d = section_mesh(g, grouped, pool_tris.len() as u32, sections.len() as u32, colored_meshes.contains(&key));
+                        (!d.tris.is_empty()).then(|| {
+                            let corner = |p: Vec3A, n: [f32; 4]| skin::SkinCorner { p: [p.x, p.y, p.z, 0.0], n: [n[0], n[1], n[2], 0.0], t: [0.0, 0.0, 0.0, f32::from_bits(skin::CORNER_NORMAL)], w: [1.0, 0.0, 0.0, 0.0] };
+                            skin_sources.push(d.tris.iter().zip(&d.attrs).map(|(t, a)| [corner(t[0], a.n0), corner(t[1], a.n1), corner(t[2], a.n2)]).collect());
+                            skin_rest.push(vertex_palette(&[]));
+                            moved_source = Some(skin_sources.len() as u32 - 1);
+                            // (The function may move it further than it stands: bounds as far as its size each way.)
+                            let pad = Vec3A::splat((d.mesh.hi - d.mesh.lo).length());
+                            meshes.push(InstMesh { lo: d.mesh.lo - pad, hi: d.mesh.hi + pad, deforms: true, ..d.mesh });
+                            sections.extend(d.sections);
+                            put_colors(&mut pool_vcolors, pool_tris.len(), d.colors);
+                            pool_tris.extend(d.tris);
+                            pool_attrs.extend(d.attrs);
+                            meshes.len() as u32 - 1
+                        })
+                    }
+                    (None, Some(&k)) => Some(k),
+                    (None, None) => {
                         let d = section_mesh(g, grouped, pool_tris.len() as u32, sections.len() as u32, colored_meshes.contains(&key));
                         (!d.tris.is_empty()).then(|| {
                             meshes.push(d.mesh);
@@ -1772,15 +1927,22 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                     let (m, gone) = placed_world(m, Vec3::ZERO);
                     let unseen = !shown || gone;
                     let (lo, hi) = meshes[mesh as usize].placed_bounds(m);
-                    let pivot = m.transform_point3(Vec3::ZERO);
                     let size = hi - lo;
                     let oi = (objects.len() / stride) as u32;
-                    objects.extend_from_slice(&object_row(pivot, if unseen { 0.0 } else { n.power }, size, n.custom, [1.0; 3])[..stride]);
+                    objects.extend_from_slice(&object_row(m, if unseen { 0.0 } else { n.power }, size, n.custom, [1.0; 3])[..stride]);
                     retained.edits_meshes |= *own_blas || n.driven;
                     *retained.proxy(*id) = Proxy { object: Some(oi), card: None, draw: Draw::Instance(InstanceRef { instance: instances.len() as u32, mesh: MeshKind::Own, moves: n.driven || w.movable(*id) }) };
                     let mine = section_rows(meshes[mesh as usize].sections(&sections), if grouped { &gpu_mats } else { std::slice::from_ref(&mat) }, &materials);
-                    instances.push(Instance { mesh, world: m, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
+                    instances.push(Instance { pdata: 0, mesh, world: m, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
                     rows.extend(mine);
+                    if let (Some(function), Some(source)) = (moved_by, moved_source) {
+                        let count = meshes[mesh as usize].count;
+                        let g = retained.skinned.len() as u32;
+                        retained.skinned.push(Skinned { mesh, uri: String::new(), nodes: None, animation: no_animation(), order: Arc::new((0..count).map(|k| (k, 0, k)).collect()), object: *id, instance: instances.len() as u32 - 1, source, palette_len: VERTEX_PALETTE, mirrors: vec![], function: Some(function) });
+                        if let Draw::Instance(r) = &mut retained.proxy(*id).draw {
+                            r.mesh = MeshKind::Skinned(g);
+                        }
+                    }
                 }
             }
             Kind::Instanced { geometry, procedural, materials: mats, capacity } if shown => {
@@ -1793,14 +1955,14 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                 let t = w.instanced.get(id).unwrap_or(&empty);
                 let sw = n.sway.map(|s| (s, w.sway_time));
                 let placed: Vec<(Mat4, bool)> = (0..*capacity as usize).map(|i| instance_world_swayed(m, t, i, sw)).collect();
-                let entry = |i: usize, wm: Mat4, size: Vec3| object_row(wm.transform_point3(Vec3::ZERO), n.power, size, t.custom(i, n.custom), t.color(i));
+                let entry = |i: usize, wm: Mat4, size: Vec3| copy_in_space(object_row(wm, n.power, size, t.custom(i, n.custom), t.color(i)), m, i);
                 if *procedural {
                     let object = (objects.len() / stride) as u32;
                     if let Some(p) = proc_object(w, *id, m, object, &retained.materials, assets)? {
                         retained.proxy(*id).draw = Draw::Instanced(InstancedPlace { first: procs.len() as u32, capacity: *capacity, object, mesh: None, drawn: t.count });
                         for (i, &(wm, hidden)) in placed.iter().enumerate() {
                             let q = ProcObject { world: wm, object: object + i as u32, sub: Some(i as u32), hidden, ..p.clone() };
-                            objects.extend_from_slice(&q.entry(n.power, t.custom(i, n.custom), t.color(i))[..stride]);
+                            objects.extend_from_slice(&copy_in_space(q.entry(n.power, t.custom(i, n.custom), t.color(i)), m, i)[..stride]);
                             procs.push(q);
                         }
                     }
@@ -1835,7 +1997,7 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                     for (i, &(wm, hidden)) in placed.iter().enumerate() {
                         let (lo, hi) = meshes[mesh as usize].placed_bounds(wm);
                         objects.extend_from_slice(&copy_row(entry(i, wm, Vec3::from(hi - lo)), emits && hidden)[..stride]);
-                        instances.push(Instance { mesh, world: wm, object: object + i as u32, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: Some(i as u32), hidden, masked: false, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
+                        instances.push(Instance { pdata: 0, mesh, world: wm, object: object + i as u32, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: Some(i as u32), hidden, masked: false, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
                         rows.extend(mine.iter().copied());
                     }
                 }
@@ -1950,13 +2112,12 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                             } else {
                                 rigid.instances.push((part.node, i));
                             }
-                            instances.push(Instance { mesh, world: w_n, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: !shown, masked: !shown, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
+                            instances.push(Instance { pdata: 0, mesh, world: w_n, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: !shown, masked: !shown, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
                             rows.extend(mine);
                         }
                     }
-                    let pivot = m.transform_point3(Vec3::ZERO);
                     let size = (ohi - olo).max(Vec3A::ZERO);
-                    objects.extend_from_slice(&object_row(pivot, if shown { n.power } else { 0.0 }, size, n.custom, [1.0; 3])[..stride]);
+                    objects.extend_from_slice(&object_row(m, if shown { n.power } else { 0.0 }, size, n.custom, [1.0; 3])[..stride]);
                     *retained.proxy(*id) = Proxy { object: Some(oi), card: None, draw: Draw::Rigid(rigid) };
                     continue;
                 }
@@ -2032,11 +2193,11 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                         let (lo, hi) = meshes[mesh as usize].placed_bounds(world);
                         let size = hi - lo;
                         let oi = (objects.len() / stride) as u32;
-                        objects.extend_from_slice(&object_row(pivot, if unseen { 0.0 } else { n.power }, size, n.custom, [1.0; 3])[..stride]);
+                        objects.extend_from_slice(&object_row(m, if unseen { 0.0 } else { n.power }, size, n.custom, [1.0; 3])[..stride]);
                         let i = instances.len() as u32;
-                        instances.push(Instance { mesh, world, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
+                        instances.push(Instance { pdata: 0, mesh, world, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
                         rows.extend(mine);
-                        retained.skinned.push(Skinned { mesh, uri: uri.clone(), nodes: nodes.clone(), animation: a.clone(), order: tri_order, object: *id, instance: i, source, palette_len: glb.palette_len() as u32, mirrors });
+                        retained.skinned.push(Skinned { mesh, uri: uri.clone(), nodes: nodes.clone(), animation: a.clone(), order: tri_order, object: *id, instance: i, source, palette_len: glb.palette_len() as u32, mirrors, function: None });
                         *retained.proxy(*id) = Proxy { object: Some(oi), card: None, draw: Draw::Instance(InstanceRef { instance: i, mesh: MeshKind::Skinned(retained.skinned.len() as u32 - 1), moves: true }) };
                         if functions.is_empty() {
                             retained.skinned_model.entry((uri.clone(), nodes.clone())).or_insert(retained.skinned.len() as u32 - 1);
@@ -2087,7 +2248,7 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                         let unseen = gone || !shown;
                         let (lo, hi) = im.placed_bounds(world);
                         let oi = (objects.len() / stride) as u32;
-                        objects.extend_from_slice(&object_row(pivot, if unseen { 0.0 } else { n.power }, hi - lo, n.custom, [1.0; 3])[..stride]);
+                        objects.extend_from_slice(&object_row(m, if unseen { 0.0 } else { n.power }, hi - lo, n.custom, [1.0; 3])[..stride]);
                         retained.proxy(*id).object = Some(oi);
                         // (Its proxy has the instance where the instance is all of it: a model with a second mesh is
                         // two instances, the build's to change, `Draw::Fixed`.)
@@ -2096,7 +2257,7 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                         }
                         for mesh in [mesh, im.over].into_iter().filter(|&k| k != NO_OVER) {
                             let mine = retained.mesh_rows[&mesh].clone();
-                            instances.push(Instance { mesh, world, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
+                            instances.push(Instance { pdata: 0, mesh, world, object: oi, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: unseen, masked: unseen, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
                             rows.extend(mine);
                         }
                         continue;
@@ -2120,10 +2281,10 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                     let (world, gone) = placed_world(card_world(m, *width, *height), pivot);
                     let (lo, hi) = meshes[mesh as usize].placed_bounds(world);
                     let oi = (objects.len() / stride) as u32;
-                    objects.extend_from_slice(&object_row(pivot, if gone { 0.0 } else { n.power }, hi - lo, n.custom, [1.0; 3])[..stride]);
+                    objects.extend_from_slice(&object_row(m, if gone { 0.0 } else { n.power }, hi - lo, n.custom, [1.0; 3])[..stride]);
                     *retained.proxy(*id) = Proxy { object: Some(oi), card: Some(mat), draw: Draw::Instance(InstanceRef { instance: instances.len() as u32, mesh: MeshKind::Card, moves: w.movable(*id) }) };
                     let mine = [row_of(mat, &materials)];
-                    instances.push(Instance { mesh, world, object: oi, cast_shadow: false, name: n.name.clone(), sub: None, hidden: gone, masked: gone, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
+                    instances.push(Instance { pdata: 0, mesh, world, object: oi, cast_shadow: false, name: n.name.clone(), sub: None, hidden: gone, masked: gone, first_emitter: 0, rows: rows.len() as u32, bits: rows_bits(&mine), prev: 0, verts: 0 });
                     rows.extend(mine);
                 }
                 _ => {}
@@ -2170,14 +2331,22 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                 for (k, v) in params.iter().take(32).enumerate() {
                     pf[k] = *v;
                 }
-                for _ in 0..*count {
-                    objects.extend_from_slice(&object_row(pivot, n.power, Vec3::ZERO, n.custom, [1.0; 3])[..stride]);
+                // (Each as a copy of the node: which of its particles it is, and the node's space, for the material
+                // functions that ask, `object_copy_index` and `object_matrix`. The pass keeps the matrix as the node
+                // moves.)
+                for k in 0..*count {
+                    objects.extend_from_slice(&copy_in_space(object_row(m, n.power, Vec3::ZERO, n.custom, [1.0; 3]), m, k as usize)[..stride]);
                 }
-                let mesh = particle_mesh(*count, pivot.into(), mat, object, !translucent && *emitter_area > 0.0, n, &materials, &mut Pool { tris: &mut pool_tris, attrs: &mut pool_attrs, meshes: &mut meshes, sections: &mut sections, instances: &mut instances, rows: &mut rows });
+                // (What the node was given for its particles, if it was: the pass reads it where it places them, a
+                // hit on one through its instance's record.)
+                let (data_rows, given) = w.particle_rows(*id);
+                let data = particle_data.len() as u32;
+                particle_data.extend_from_slice(given);
+                let mesh = particle_mesh(*count, pivot.into(), mat, object, !translucent && *emitter_area > 0.0, particle_rows_word(data, data_rows), n, &materials, &mut Pool { tris: &mut pool_tris, attrs: &mut pool_attrs, meshes: &mut meshes, sections: &mut sections, instances: &mut instances, rows: &mut rows });
                 // (A translucent system is the translucency pass's: its instance is in that pass's acceleration
                 // structure, not in the scene's.)
                 instances.last_mut().expect("the system's instance").hidden = translucent;
-                particles.push(ParticleSystem { mesh, emitter_area: *emitter_area, translucent, count: *count, object, func, params: pf, seed: *id, custom: n.custom, hidden: !shown });
+                particles.push(ParticleSystem { mesh, emitter_area: *emitter_area, translucent, count: *count, object, func, params: pf, seed: *id, custom: n.custom, matrix: m.to_cols_array(), data, rows: data_rows, hidden: !shown });
             }
             Kind::GpuParticles { capacity, program, params, material, emitter_area, rate, collide } if shown && *capacity > 0 => {
                 // As `Particles`: a mesh of quads collapsed at the node and one instance, each particle its own object.
@@ -2190,9 +2359,9 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
                     pf[k] = *v;
                 }
                 for _ in 0..*capacity {
-                    objects.extend_from_slice(&object_row(pivot, n.power, Vec3::ZERO, n.custom, [1.0; 3])[..stride]);
+                    objects.extend_from_slice(&object_row(m, n.power, Vec3::ZERO, n.custom, [1.0; 3])[..stride]);
                 }
-                let mesh = particle_mesh(*capacity, pivot.into(), mat, object, *emitter_area > 0.0, n, &materials, &mut Pool { tris: &mut pool_tris, attrs: &mut pool_attrs, meshes: &mut meshes, sections: &mut sections, instances: &mut instances, rows: &mut rows });
+                let mesh = particle_mesh(*capacity, pivot.into(), mat, object, *emitter_area > 0.0, 0, n, &materials, &mut Pool { tris: &mut pool_tris, attrs: &mut pool_attrs, meshes: &mut meshes, sections: &mut sections, instances: &mut instances, rows: &mut rows });
                 gpu_particles.push(GpuParticleSystem { mesh, emitter_area: *emitter_area, node: *id, capacity: *capacity, object, program: prog, params: pf, seed: *id, pivot: pivot.to_array(), rate: *rate, collide: collide.clone() });
             }
             Kind::Camera(c) if st.camera == Some(*id) => camera = Some(camera_data(m, c)),
@@ -2254,9 +2423,11 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
         preset,
         stats,
         tinted,
+        object_space,
         retained,
         particles,
         particle_fns,
+        particle_data,
         gpu_particles,
         particle_programs,
         voxel_occupancy: w.voxel_occupancy.clone(),
@@ -2264,6 +2435,7 @@ pub fn build(w: &World, assets: &Path, presets_dir: &Path, overrides: Option<&se
         media,
         media_nodes,
         volume_fns,
+        vertex_fns,
         grids,
         grid_programs,
         grid_sources: w.grid_sources.clone(),
@@ -2623,6 +2795,12 @@ pub fn emissive(g: &GpuMaterial) -> bool {
     g.emissive[..3].iter().any(|e| *e > 0.0)
 }
 
+/// The material functions of the materials that emit: those a triangle of the light list can have (`row_emits`),
+/// so those the kernel's emitter sampling can meet (`Kernel::material_functions`).
+pub fn emitting_functions(materials: &[GpuMaterial]) -> std::collections::BTreeSet<i32> {
+    materials.iter().filter(|m| emissive(m)).map(|m| m.tex1[3] - 1).filter(|&f| f >= 0).collect()
+}
+
 /// The class of a material, which an instance's row of it says (`row_of`): 0 opaque, 1 cutout (alpha-tested),
 /// 2 glass (shadow rays pass). A material function or emission is no class: the kernel places a
 /// function's inputs by the instance (`mat_in_at`), and the light list has an instance's emitters.
@@ -2650,8 +2828,10 @@ pub struct Pool<'a> {
 /// A particle system's mesh and its one instance (`ParticleSystem::mesh`): `count` quads collapsed at `pivot` until
 /// the pass places them, one section of material `mat`; the instance places nothing (the pass writes the vertices
 /// in the world), has the system's first object (`object`: one a particle) and, unless the lights are sampled by
-/// the system (`sampled`), a row that keeps the material's emission out of the light list. The mesh.
-fn particle_mesh(count: u32, pivot: Vec3A, mat: u32, object: u32, sampled: bool, n: &world::Object, materials: &[GpuMaterial], pool: &mut Pool) -> u32 {
+/// the system (`sampled`), a row that keeps the material's emission out of the light list. `pdata`: where the data
+/// its node was given for its particles is (`particle_rows_word`; 0: a system without). The mesh.
+#[allow(clippy::too_many_arguments)]
+fn particle_mesh(count: u32, pivot: Vec3A, mat: u32, object: u32, sampled: bool, pdata: u32, n: &world::Object, materials: &[GpuMaterial], pool: &mut Pool) -> u32 {
     let corners = [[Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(1.0, 0.0)], [Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 0.0)]];
     let first = pool.tris.len() as u32;
     for k in 0..count {
@@ -2667,7 +2847,7 @@ fn particle_mesh(count: u32, pivot: Vec3A, mat: u32, object: u32, sampled: bool,
     if !sampled {
         mine[0][3] = ROW_UNSAMPLED;
     }
-    pool.instances.push(Instance { mesh, world: Mat4::IDENTITY, object, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: pool.rows.len() as u32, bits: rows_bits(&mine) | INST_PARTICLES, prev: 0, verts: 0 });
+    pool.instances.push(Instance { pdata, mesh, world: Mat4::IDENTITY, object, cast_shadow: rows_cast(&mine, n.cast_shadow), name: n.name.clone(), sub: None, hidden: false, masked: false, first_emitter: 0, rows: pool.rows.len() as u32, bits: rows_bits(&mine) | INST_PARTICLES, prev: 0, verts: 0 });
     pool.rows.extend(mine);
     mesh
 }
@@ -2764,6 +2944,38 @@ mod spot_cone_tests {
 mod instance_tests {
     use super::*;
 
+    /// What a scene is built with is told by the helpers its functions call (`fn_text`): the names are the
+    /// kernel's own, every one of them, so a helper added there without its name here fails this.
+    #[test]
+    fn the_object_space_helpers_are_the_kernels() {
+        use fn_text::Token::{Ident, Punct};
+        let kernel: Vec<fn_text::Token> = fn_text::tokens(include_str!("../shaders/kernel/geometry_surface.wgsl")).collect();
+        // (What a material function is given to call: `fn object_<...>(i: MatIn ...`.)
+        let mut theirs: Vec<&str> = kernel
+            .windows(6)
+            .filter_map(|w| match w {
+                [Ident("fn"), Ident(name), Punct('('), Ident(_), Punct(':'), Ident("MatIn")] if name.starts_with("object_") => Some(*name),
+                _ => None,
+            })
+            .collect();
+        let mut ours = OBJECT_SPACE_HELPERS.to_vec();
+        theirs.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(theirs, ours, "geometry_surface.wgsl's `object_...(i: MatIn)` helpers and scene.rs OBJECT_SPACE_HELPERS");
+        let media = include_str!("../shaders/kernel/media_live_io.wgsl");
+        assert!(fn_text::tokens(media).collect::<Vec<_>>().windows(3).any(|w| w == [Ident("fn"), Ident("vgrid"), Punct('(')]), "the kernel's `vgrid`, which `reads_grid` looks for");
+    }
+
+    #[test]
+    fn a_grid_is_read_by_a_call_not_by_a_mention() {
+        let f = |code: &str, helpers: &str| vec![("fog".to_string(), code.to_string(), helpers.to_string())];
+        assert!(reads_grid(&f("o.extinction = vgrid(i, i.lp).x;", "")));
+        assert!(reads_grid(&f("o.extinction = density(i);", "fn density(i: VIn) -> f32 { return vgrid(i, i.lp).x; }")), "in a helper");
+        assert!(!reads_grid(&f("o.extinction = 1.0; // vgrid(i, i.lp) later", "")));
+        assert!(!reads_grid(&f("o.extinction = my_vgrid(i);", "fn my_vgrid(i: VIn) -> f32 { return 1.0; }")));
+        assert!(!reads_grid(&[]));
+    }
+
     /// The kernel's procedural data (pathtrace.wgsl `proc_box`, `surface_proc`, `trace_procs`): per object a header,
     /// then materials, boxes and data, the header pointing at each.
     /// Vertex colours per triangle as `corners` makes the triangles: sRGB 8-bit (0.5 linear -> 188), groups' skipped
@@ -2854,6 +3066,137 @@ mod instance_tests {
         assert_eq!(texture_image(&tex(0), assets).unwrap().0, kb);
     }
 
+    /// A scene with a material function that reads the object's own space holds each object's world matrix in its
+    /// entry (`object_stride` 7: after the colour, the matrix's three rows), an instanced object's copies their node's;
+    /// a scene whose functions do not keeps its entries of 3. No GPU.
+    #[test]
+    fn a_function_that_reads_the_objects_space_puts_its_matrix_in_the_table() {
+        let mut w = World::default();
+        w.set_material(1, serde_json::from_value(serde_json::json!({ "name": "m", "color": [1, 1, 1], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": false })).unwrap());
+        let g = world::Geometry { positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: vec![0.0, 0.0, 1.0].repeat(3), uvs: vec![0.0; 6], indices: vec![0, 1, 2], groups: vec![], colors: vec![] };
+        w.set_geometry(1, g).unwrap();
+        w.set_object(1, "mesh".into(), None, Kind::Mesh { geometry: 1, material: 1, own_blas: false, materials: vec![] }, true, false).unwrap();
+        let (at, turn, scale) = (Vec3::new(1.0, 2.0, 3.0), glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(2.0, 3.0, 4.0));
+        w.set_transform(1, at, turn, scale).unwrap();
+        let cam = serde_json::from_value(serde_json::json!({ "fov": 50, "near": 0.1, "far": 100, "exposure": { "mode": "manual", "ev100": 0 } })).unwrap();
+        w.set_object(9, "camera".into(), None, Kind::Camera(cam), true, false).unwrap();
+        w.set_settings(world::Settings { camera: Some(9), ..Default::default() });
+        w.set_shader("plain", "fn mf_plain(i: MatIn, m: Material, base: MatOut) -> MatOut { var o = base; o.roughness = 0.5; return o; }".into(), String::new());
+        let sc = build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap();
+        assert!(!sc.object_space);
+        assert_eq!((sc.object_stride(), sc.objects.len()), (3, 3), "as it was: (pivot, power), (bounds, time), custom");
+
+        let world = Mat4::from_scale_rotation_translation(scale, turn, at);
+        let rows = |o: &[[f32; 4]], m: Mat4| (0..3).all(|k| o[4 + k].iter().zip(m.row(k).to_array()).all(|(a, b)| (a - b).abs() < 1e-5));
+        // (In its body, or in a helper it calls.)
+        for (code, helpers) in [("o.base = object_local_position(i);", ""), ("o.base = own(i);", "fn own(i: MatIn) -> vec3<f32> { return object_matrix(i)[3].xyz; }")] {
+            w.set_shader("local", format!("fn mf_local(i: MatIn, m: Material, base: MatOut) -> MatOut {{ var o = base; {code} return o; }}"), helpers.into());
+            let sc = build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap();
+            assert!(sc.object_space);
+            assert_eq!((sc.object_stride(), sc.objects.len()), (7, 7));
+            assert_eq!(sc.objects[0][..3], [1.0, 2.0, 3.0], "its pivot is where its matrix puts its origin");
+            assert_eq!(sc.objects[3], [1.0, 1.0, 1.0, 0.0], "the colour's place is kept (white: no instance colours here)");
+            assert!(rows(&sc.objects[..7], world), "{:?} against {world:?}", &sc.objects[4..7]);
+        }
+
+        // An instanced object's copies: each its own pivot, all the matrix of the node they are placed in.
+        w.set_object(2, "copies".into(), None, Kind::Instanced { geometry: 1, procedural: false, materials: vec![1], capacity: 2 }, true, false).unwrap();
+        w.set_transform(2, Vec3::new(0.0, 5.0, 0.0), glam::Quat::IDENTITY, Vec3::splat(2.0)).unwrap();
+        let copies = [Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)), Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0))];
+        w.set_instances(2, 2, Some(copies.map(|m| m.to_cols_array()).concat()), None, None).unwrap();
+        let sc = build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap();
+        let first = sc.retained.instanced(2).unwrap().object as usize * 7;
+        let node = Mat4::from_scale_rotation_translation(Vec3::splat(2.0), glam::Quat::IDENTITY, Vec3::new(0.0, 5.0, 0.0));
+        assert_eq!((sc.objects[first][..3].to_vec(), sc.objects[first + 7][..3].to_vec()), (vec![2.0, 5.0, 0.0], vec![0.0, 5.0, 6.0]));
+        assert!(rows(&sc.objects[first..first + 7], node) && rows(&sc.objects[first + 7..first + 14], node));
+        // And which of the copies each is, after its colour (the kernel's `object_copy_index`); any other object: 0.
+        assert_eq!((sc.objects[first + 3][3], sc.objects[first + 7 + 3][3], sc.objects[3][3]), (0.0, 1.0, 0.0));
+        w.set_shader("local", "fn mf_local(i: MatIn, m: Material, base: MatOut) -> MatOut { var o = base; o.roughness = f32(object_copy_index(i)); return o; }".into(), String::new());
+        assert!(build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap().object_space, "a function that asks which copy it is");
+    }
+
+    /// A material with `vertexColorData` has its meshes carry the geometry's vertex colours, for its function to read,
+    /// without its colour being multiplied by them: the material says 2 where `vertexColors` says 1. No GPU.
+    #[test]
+    fn a_material_may_carry_vertex_colours_without_being_tinted_by_them() {
+        let mut w = World::default();
+        let mat = |extra: serde_json::Value| -> desc::Material {
+            let mut m = serde_json::json!({ "name": "m", "color": [1, 1, 1], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": false });
+            m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(m).unwrap()
+        };
+        w.set_material(1, mat(serde_json::json!({})));
+        w.set_material(2, mat(serde_json::json!({ "vertexColors": true })));
+        w.set_material(3, mat(serde_json::json!({ "vertexColorData": true })));
+        for id in 1..=3 {
+            let g = world::Geometry { positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: vec![0.0, 0.0, 1.0].repeat(3), uvs: vec![0.0; 6], indices: vec![0, 1, 2], groups: vec![], colors: vec![1.0, 0.0, 0.0].repeat(3) };
+            w.set_geometry(id, g).unwrap();
+            w.set_object(id, format!("o{id}"), None, Kind::Mesh { geometry: id, material: id, own_blas: false, materials: vec![] }, true, false).unwrap();
+        }
+        let cam = serde_json::from_value(serde_json::json!({ "fov": 50, "near": 0.1, "far": 100, "exposure": { "mode": "manual", "ev100": 0 } })).unwrap();
+        w.set_object(9, "camera".into(), None, Kind::Camera(cam), true, false).unwrap();
+        w.set_settings(world::Settings { camera: Some(9), ..Default::default() });
+        let sc = build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap();
+        let mesh = |id: u32| sc.meshes[sc.instances[sc.retained.instance(id).unwrap().instance as usize].mesh as usize];
+        assert_eq!([mesh(1).colored, mesh(2).colored, mesh(3).colored], [false, true, true]);
+        let says = |id: u32| sc.materials[sc.retained.materials[&id] as usize].uv[3];
+        assert_eq!([says(1), says(2), says(3)], [0.0, 1.0, 2.0]);
+    }
+
+    /// A script mesh whose material has a vertex function is a mesh of its own that deforms: its corners are the
+    /// skinning pass's, with one matrix (the identity), and its entry among the skinned says which function moves it
+    /// and whether the function reads the clock. An object of the same geometry without the function shares the
+    /// geometry's mesh as before. A material that names a function the scene has not is drawn as it stands. No GPU.
+    #[test]
+    fn a_mesh_with_a_vertex_function_is_a_mesh_of_its_own_that_deforms() {
+        let mut w = World::default();
+        let mat = |vertex: Option<&str>| -> desc::Material {
+            let mut m = serde_json::json!({ "name": "m", "color": [1, 1, 1], "opacity": 1, "metalness": 0, "roughness": 1, "emissive": [0, 0, 0], "emissiveIntensity": 0, "doubleSided": false });
+            if let Some(id) = vertex {
+                m["vertex"] = serde_json::json!({ "id": id, "params": [0.5, 2.0] });
+            }
+            serde_json::from_value(m).unwrap()
+        };
+        w.set_material(1, mat(None));
+        w.set_material(2, mat(Some("wave")));
+        w.set_material(3, mat(Some("still")));
+        w.set_material(4, mat(Some("unknown")));
+        let g = world::Geometry { positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0], normals: vec![0.0, 0.0, 1.0].repeat(4), uvs: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0], indices: vec![0, 1, 2, 2, 1, 3], groups: vec![], colors: vec![] };
+        w.set_geometry(1, g).unwrap();
+        for (id, material) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 1)] {
+            w.set_object(id, format!("o{id}"), None, Kind::Mesh { geometry: 1, material, own_blas: false, materials: vec![] }, true, false).unwrap();
+        }
+        let cam = serde_json::from_value(serde_json::json!({ "fov": 50, "near": 0.1, "far": 100, "exposure": { "mode": "manual", "ev100": 0 } })).unwrap();
+        w.set_object(9, "camera".into(), None, Kind::Camera(cam), true, false).unwrap();
+        w.set_settings(world::Settings { camera: Some(9), ..Default::default() });
+        // (A vertex function is told from a material function by its declaration; it is not the kernel's.)
+        w.set_shader("wave", "fn vf_wave(i: VertIn, mp: array<vec4<f32>, 8>) -> vec3<f32> { let vert = i; return vert.p + vert.n * sin(vert.time) * mp[0].x; }".into(), String::new());
+        w.set_shader("still", "fn vf_still(i: VertIn, mp: array<vec4<f32>, 8>) -> vec3<f32> { return i.p * mp[0].y; }".into(), String::new());
+        w.set_shader("plain", "fn mf_plain(i: MatIn, m: Material, base: MatOut) -> MatOut { return base; }".into(), String::new());
+        assert_eq!((w.vertex_fns.len(), w.shaders.len()), (2, 1));
+        let sc = build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap();
+        assert_eq!(sc.vertex_fns.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["still", "wave"]);
+        assert_eq!(sc.shaders.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["plain"]);
+        let moved: Vec<&Skinned> = sc.retained.skinned.iter().collect();
+        assert_eq!(moved.iter().map(|s| (s.object, s.function.as_ref().map(|f| (f.index, f.material, f.animated)))).collect::<Vec<_>>(), [(2, Some((1, 2, true))), (3, Some((0, 3, false)))]);
+        for s in &moved {
+            let m = sc.meshes[s.mesh as usize];
+            assert!(m.deforms && m.count == 2 && s.palette_len == VERTEX_PALETTE && s.uri.is_empty());
+            let corners = &sc.skin_sources[s.source as usize];
+            assert_eq!(corners.len(), 2);
+            assert!(corners.iter().flatten().all(|c| c.w == [1.0, 0.0, 0.0, 0.0] && c.p[3].to_bits() == 0 && c.n[..3] == [0.0, 0.0, 1.0] && c.t[3].to_bits() == skin::CORNER_NORMAL));
+            assert!(matches!(sc.retained.instance(s.object).map(|i| i.mesh), Some(MeshKind::Skinned(_))));
+            // (Its bounds: as far again as its size each way, for what the function does to it.)
+            assert!(m.lo.x < -1.0 && m.hi.x > 2.0);
+        }
+        // The meshes that deform are the pool's first; the three other objects share the geometry's one mesh.
+        assert_eq!(sc.meshes.iter().filter(|m| m.count > 0).count(), 3);
+        let own = |id: u32| sc.instances[sc.retained.instance(id).unwrap().instance as usize].mesh;
+        assert!(own(1) == own(4) && own(1) == own(5) && !sc.meshes[own(1) as usize].deforms);
+        assert!(matches!(sc.retained.instance(4).map(|i| i.mesh), Some(MeshKind::Own)), "a function the scene has not: the mesh as it stands");
+        assert_eq!(vertex_palette(&[0.5, 2.0]), vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], [[0.5, 2.0, 0.0, 0.0], [0.0; 4], [0.0; 4]], [[0.0; 4]; 3], [[0.0; 4]; 3]]);
+    }
+
     /// An instanced object: one shared mesh, an instance and an object entry per copy (capacity, not count), hidden
     /// past the count and where a matrix scales to 0; a copy may mirror the mesh.
     #[test]
@@ -2871,7 +3214,8 @@ mod instance_tests {
         let sc = build(&w, Path::new("."), &crate::default_presets_dir(), None).unwrap();
         assert_eq!((sc.meshes.len(), sc.instances.len(), sc.objects.len() / 4), (1, 4, 4), "tinted: 4 vec4s an object");
         assert_eq!(sc.instances.iter().map(|i| (i.sub, i.hidden)).collect::<Vec<_>>(), vec![(Some(0), false), (Some(1), false), (Some(2), true), (Some(3), true)]);
-        assert_eq!((sc.objects[4][0], sc.objects[4 + 3]), (1.0, [0.5, 0.5, 0.5, 0.0]));
+        // (After a copy's colour: which of the copies it is, `copy_in_space`.)
+        assert_eq!((sc.objects[4][0], sc.objects[4 + 3]), (1.0, [0.5, 0.5, 0.5, 1.0]));
         assert!(sc.tinted && sc.retained.instanced(2).unwrap().capacity == 4);
         let mut m = m.map(|m| m.to_cols_array()).concat();
         m[0] = -1.0;
@@ -3103,7 +3447,7 @@ mod instance_tests {
         assert_eq!((sc.meshes.len(), sc.instances.len()), (1, 3), "one mesh, an instance a placement");
         assert_eq!(sc.instances.iter().map(|i| (i.hidden, i.masked)).collect::<Vec<_>>(), [(false, false), (true, true), (true, true)]);
         assert!(sc.instances.iter().all(|i| i.world.is_finite() && glam::Mat3::from_mat4(i.world).determinant() != 0.0), "each stands somewhere");
-        let power = |id: u32| sc.objects[sc.retained.proxies[&id].object.unwrap() as usize * object_stride(sc.tinted)][3];
+        let power = |id: u32| sc.objects[sc.retained.proxies[&id].object.unwrap() as usize * sc.object_stride()][3];
         assert_eq!([power(1), power(2), power(3)], [1.0, 0.0, 0.0], "an unseen model's object has no power");
         assert!(matches!(sc.retained.proxies[&2].draw, Draw::Instance(_)), "it comes back as its instance does");
     }
@@ -3131,7 +3475,7 @@ mod instance_tests {
         let sc = build(&w, Path::new(".."), &crate::default_presets_dir(), None).unwrap();
         let object = |id: u32| sc.retained.proxies[&id].object.expect("an object entry");
         let of = |id: u32| sc.instances.iter().filter(|i| i.object == object(id)).map(|i| (i.hidden, i.masked)).collect::<Vec<_>>();
-        let power = |id: u32| sc.objects[object(id) as usize * object_stride(sc.tinted)][3];
+        let power = |id: u32| sc.objects[object(id) as usize * sc.object_stride()][3];
         assert_eq!((of(1), power(1)), (vec![(false, false)], 1.0), "the one that is shown");
         assert_eq!((of(2), power(2)), (vec![(true, true)], 0.0), "a hidden still model: an instance no ray sees, no power");
         assert_eq!((of(5), power(5)), (vec![(true, true)], 0.0), "one under a hidden group too");
@@ -3160,7 +3504,7 @@ mod instance_tests {
         let mut sc = build(&w, Path::new(".."), &crate::default_presets_dir(), None).unwrap();
         assert_eq!((sc.instances.len(), sc.retained.skinned.len()), (2, 2), "an instance a model, of a mesh of its own");
         assert!(sc.meshes.iter().all(|m| m.deforms) && sc.instances.iter().map(|i| (i.hidden, i.masked)).collect::<Vec<_>>() == [(false, false), (true, true)]);
-        let power = |id: u32| sc.objects[sc.retained.proxies[&id].object.unwrap() as usize * object_stride(sc.tinted)][3];
+        let power = |id: u32| sc.objects[sc.retained.proxies[&id].object.unwrap() as usize * sc.object_stride()][3];
         assert_eq!([power(1), power(2)], [1.0, 0.0], "the unseen one's object has no power");
         let a = sc.instances[0].clone();
         let m = sc.meshes[a.mesh as usize];

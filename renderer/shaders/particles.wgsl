@@ -6,8 +6,8 @@
 //
 // A particle function is a WGSL body (`ParticleFunction` in @threert/scene) run per particle:
 //     fn pf_<name>(i: PIn, p: array<vec4<f32>, 8>) -> POut { var o = POut(...); <code> return o; }
-// with its parameters in `p` ($Name in the DSL). It is a function of time, the camera and the particle's fixed random
-// numbers: no state, so every client places the same particles.
+// with its parameters in `p` ($Name in the DSL). It is a function of time, the camera, the particle's fixed random
+// numbers and the data its node was given for it (`pdata`): no state, so every client places the same particles.
 
 struct PIn {
     index: u32,       // particle index, 0 .. count
@@ -21,6 +21,11 @@ struct PIn {
     rand: vec4<f32>,  // four uniform random numbers, fixed per particle
     pivot: vec3<f32>, // the node's world position
     custom: vec4<f32>, // the node's per-instance data (`customData`; e.g. a burst's start time, set live by the game)
+    up: vec3<f32>,    // camera up: with `fwd` the plane of the view (its right is cross(fwd, up))
+    pixel: f32,       // what a pixel of the output spans one metre in front of the camera, m
+    matrix: mat4x4<f32>, // the node's world matrix (`pivot` is its translation)
+    data: u32,        // where this particle's rows of the node's data begin (read with `pdata`)
+    rows: u32,        // rows a particle has (0: the node has no data)
 };
 
 struct POut {
@@ -38,14 +43,17 @@ struct PP {
     // rain, wetness, first run (1: no last frame, motion vectors 0), a pixel of the translucency pass at one metre
     // from the camera, m (translucent.wgsl: of its grid, the traced pixels'; 0 offline, which has many rays a pixel)
     env: vec4<f32>,
+    up: vec4<f32>,    // up, what an output pixel spans one metre in front of the camera
 };
 
 // (`TriAttr`: records.wgsl.)
 
 // a: (its mesh's first vertex (four a particle), count, first object, function); b: (seed, where its vertices'
-// previous positions begin (the instance's, `scene::Instance::prev`), 1: the translucency pass draws it, -); c: the node's pivot, w: 1 collapse every particle (the system was just hidden), 2 its first run since it
-// was shown (no last frame: motion vectors 0) (gpu.rs `set_particles_hidden`); p: parameters; d: the node's customData.
-struct System { a: vec4<u32>, b: vec4<u32>, c: vec4<f32>, p: array<vec4<f32>, 8>, d: vec4<f32> };
+// previous positions begin (the instance's, `scene::Instance::prev`), its first row of `particle_data`, rows a
+// particle); c.x: 1 the translucency pass draws it; c.w: 1 collapse every particle (the system was just hidden), 2 its
+// first run since it was shown (no last frame: motion vectors 0) (gpu.rs `set_particles_hidden`); p: parameters; d:
+// the node's customData; m: the node's world matrix.
+struct System { a: vec4<u32>, b: vec4<u32>, c: vec4<f32>, p: array<vec4<f32>, 8>, d: vec4<f32>, m: mat4x4<f32> };
 
 @group(0) @binding(0) var<uniform> PPS: PP;
 @group(0) @binding(1) var<storage, read> systems: array<System>;
@@ -56,8 +64,13 @@ struct System { a: vec4<u32>, b: vec4<u32>, c: vec4<f32>, p: array<vec4<f32>, 8>
 @group(0) @binding(5) var<storage, read_write> objects: array<vec4<f32>>;
 // This pass's last positions of the particles' vertices (the previous positions' indexing).
 @group(0) @binding(7) var<storage, read_write> last: array<vec4<f32>>;
+// The data the nodes were given for their particles (`World::set_particle_data`): each system's rows, a particle after
+// another (`System::b`). The words' section of it (heap.rs `Stream::ParticleData`) as a buffer of its own: what the
+// kernel reads at a hit on a particle (`particle_row`).
+@group(0) @binding(8) var<storage, read> particle_data: array<vec4<f32>>;
 
-// vec4s an object in `objects` (scene.rs `object_stride`: 4 in a scene with instance colours), the pipeline's constant.
+// vec4s an object in `objects` (scene.rs `object_stride`: 4 in a scene with instance colours, 7 where its material
+// functions ask for an object's matrix), the pipeline's constant.
 override OBJECT_STRIDE: u32 = 3u;
 
 fn pcg(v: u32) -> u32 {
@@ -67,6 +80,12 @@ fn pcg(v: u32) -> u32 {
 }
 
 fn unit(h: u32) -> f32 { return f32(h >> 8u) * (1.0 / 16777216.0); }
+
+// Row `row` of the data the node was given for particle `i` (zero past the rows a particle has).
+fn pdata(i: PIn, row: u32) -> vec4<f32> {
+    if (row >= i.rows) { return vec4<f32>(0.0); }
+    return particle_data[i.data + row];
+}
 
 // @particle-functions-begin
 fn particle_function(f: u32, i: PIn, p: array<vec4<f32>, 8>) -> POut { return POut(i.pivot, vec3<f32>(0.0), vec3<f32>(0.0), false, vec4<f32>(0.0)); }
@@ -139,14 +158,20 @@ fn particles(@builtin(global_invocation_id) gid: vec3<u32>) {
     i.wetness = PPS.env.y;
     let h = pcg((s.b.x * 2654435761u) ^ pcg(k));
     i.rand = vec4<f32>(unit(pcg(h)), unit(pcg(h + 1u)), unit(pcg(h + 2u)), unit(pcg(h + 3u)));
-    i.pivot = s.c.xyz;
+    i.pivot = s.m[3].xyz;
     i.custom = s.d;
+    i.up = PPS.up.xyz;
+    i.pixel = PPS.up.w;
+    i.matrix = s.m;
+    // (A system whose rows are not all in the buffer has none.)
+    i.data = s.b.z + k * s.b.w;
+    i.rows = select(0u, s.b.w, s.b.z + s.a.y * s.b.w <= arrayLength(&particle_data));
     var o = particle_function(s.a.w, i, s.p);
     if (!o.visible || (s.c.w > 0.5 && s.c.w < 1.5)) {
         o.u = vec3<f32>(0.0);
         o.v = vec3<f32>(0.0);
     }
-    let layered = s.b.z == 1u;
+    let layered = s.c.x > 0.5;
     var kept = vec2<f32>(1.0);
     if (layered) {
         let q = pixel_wide(o.center, o.u, o.v);
@@ -179,4 +204,12 @@ fn particles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let shares = floor(kept.x * 4095.0 + 0.5) * 4096.0 + floor(kept.y * 4095.0 + 0.5);
     objects[oi + 1u] = vec4<f32>(2.0 * (abs(o.u) + abs(o.v)), select(objects[oi + 1u].w, shares, layered));
     objects[oi + 2u] = o.custom;
+    // (A scene whose material functions ask for an object's matrix keeps its rows last in the object: the node's, as
+    // it is this frame.)
+    if (OBJECT_STRIDE >= 7u) {
+        let rows = transpose(s.m);
+        objects[oi + 4u] = rows[0];
+        objects[oi + 5u] = rows[1];
+        objects[oi + 6u] = rows[2];
+    }
 }

@@ -14,17 +14,23 @@ import {
 } from "./addons.ts";
 import {
   deformationSignature,
-  extractLineGeometry,
   extractMeshGeometry,
-  extractPointsGeometry,
 } from "./geometry.ts";
+import { LINES, THIN_LINES, fatLineSegments, fatLineStyle, fatLineTubes, fatLineVersion, isFatLine, isThinLine, lineShape, thinLineSegments, thinLineStyle, tubeScale, type BuiltinMaterialShader, type LineStyle } from "./lines.ts";
+import { POINTS, POINT_COLORS, pointsDrawn } from "./points.ts";
+import { SpriteBatches } from "./sprites.ts";
 import { TextureSync, unwrapEquirectTexture } from "./textures.ts";
 import type {
   CameraDesc,
+  CompiledNodeMaterial,
+  CompiledParticleFunction,
   EnvironmentDesc,
   ExposureDesc,
   LightDesc,
   MaterialDesc,
+  NodeMaterialCompiler,
+  NodeMaterialContext,
+  NodeMaterialFrame,
   ObjectDesc,
   PathEngine,
   PickHit,
@@ -77,8 +83,61 @@ interface BoundNode {
   instMatVersion: number;
   instColVersion: number;
   instCustomVersion: number;
+  /** The versions of the per-instance attributes a node material reads, as they were last sent as custom data. */
+  instAttrVersion?: string;
+  /**
+   * Where the object is quads that a particle function places (`quadSystem`, `pointSystem`): how many, the
+   * function's parameters as they were last sent, and what its particles' data was made of.
+   */
+  quads?: { count: number; params: string; data: string };
   ownGeo: BoundGeometry | null;
   epoch: number;
+}
+
+/** A sprite as a node material is compiled for it: it has a `center`, and its quad is a unit about its origin. */
+const ON_SPRITE: NodeMaterialContext = { particles: { center: true, rect: false } };
+/** A sprite of a points node material: a quad of a size in pixels (three.js does not read a point's `center`). */
+const ON_POINT_SPRITE: NodeMaterialContext = { particles: { center: false, rect: false, points: true } };
+/** The slots of a line's node material (a `Line2NodeMaterial`, a `LineBasicNodeMaterial`, a `LineDashedNodeMaterial`) whose nodes it would be drawn by. */
+const LINE_NODE_SLOTS = ["colorNode", "opacityNode", "offsetNode", "dashScaleNode", "dashSizeNode", "gapSizeNode", "positionNode", "fragmentNode", "outputNode"] as const;
+
+/**
+ * What an object that is drawn as quads of its own particle system is made with (`ThreeRTRenderer.quadSystem`,
+ * `pointSystem`). `element`, `version`: which element of the geometry's attributes a particle is, where it is not
+ * the one of its number (the points of an indexed geometry), and what changes when that does.
+ */
+interface QuadSystem {
+  fn: CompiledParticleFunction;
+  count: number;
+  params: number[];
+  material: number;
+  element?: (k: number) => number;
+  version?: string;
+}
+
+/**
+ * How many instances three.js draws of an object: its geometry's where that is an instanced one (without a count of
+ * its own, as many as its shortest attribute of each instance has), else the object's `count` (a sprite's, a mesh's,
+ * an instanced mesh's), else one. None is none drawn.
+ */
+function drawnInstances(obj: THREE.Object3D): number {
+  const g = (obj as THREE.Mesh).geometry as THREE.InstancedBufferGeometry | undefined;
+  let n: number = 1;
+  if (g?.isInstancedBufferGeometry === true) {
+    n = g.instanceCount;
+    if (!Number.isFinite(n)) {
+      n = Infinity;
+      for (const a of Object.values(g.attributes)) {
+        const per = a as THREE.InstancedBufferAttribute;
+        if (per.isInstancedBufferAttribute === true) n = Math.min(n, per.count * per.meshPerAttribute);
+      }
+      if (!Number.isFinite(n)) n = 1;
+    }
+  } else {
+    const count = (obj as unknown as { count?: number }).count;
+    if (count !== undefined) n = count;
+  }
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 1;
 }
 
 const HOT_MATERIAL_FLOATS = 16;
@@ -153,8 +212,6 @@ export class ThreeRTRenderer {
   exposureMode: "manual" | "auto";
   preset: PresetName;
   presetOverrides: Record<string, unknown> | undefined;
-  pointSizeScale: number;
-  lineThickness: number;
 
   /** Accepted for `THREE.WebGLRenderer` / `THREE.WebGPURenderer` compatibility; path tracing always traces shadows. */
   readonly shadowMap = {
@@ -199,11 +256,23 @@ export class ThreeRTRenderer {
   private epoch = 0;
   private boundScene: THREE.Scene | null = null;
   private readonly nodes = new Map<THREE.Object3D, BoundNode>();
+  /** The scene's sprites, as the engine's particle systems. */
+  private readonly sprites: SpriteBatches;
   private readonly byName = new Map<string, THREE.Object3D>();
   private readonly nameFloor = new Map<string, number>();
   private readonly sharedGeos = new Map<string, BoundGeometry>();
   private readonly materials = new Map<string, BoundMaterial>();
   private readonly shaderCode = new Map<string, string>();
+  /**
+   * What compiles a three.js node material (TSL) into a material function (`compileNodeMaterial` of
+   * `@threert/three/tsl`), or null: a node material is then drawn as the standard material it extends.
+   */
+  nodeMaterials: NodeMaterialCompiler | null;
+  /** A node material's function by the material's uuid, compiled once a `material.version`; null where none came of it. */
+  private readonly nodeShaders = new Map<string, { version: number; compiled: CompiledNodeMaterial | null; report: CompiledNodeMaterial | null }>();
+  private readonly unmovedWarned = new Set<string>();
+  private readonly lineNodesWarned = new Set<string>();
+  private readonly nodeFrame: NodeMaterialFrame = { camera: null, scene: null, renderer: this, material: null, object: null, time: 0 };
   private readonly volumeCode = new Map<string, string>();
   private defaultMaterialId: number | null = null;
   private unlitWhiteMaterialId: number | null = null;
@@ -233,8 +302,7 @@ export class ThreeRTRenderer {
     this.presetOverrides = parameters.presetOverrides;
     this.explicitExposureMode = parameters.exposureMode !== undefined;
     this.exposureMode = parameters.exposureMode ?? "manual";
-    this.pointSizeScale = parameters.pointSizeScale ?? 0.025;
-    this.lineThickness = parameters.lineThickness ?? 0.006;
+    this.nodeMaterials = parameters.nodeMaterials ?? null;
 
     const g = globalThis as { innerWidth?: number; innerHeight?: number; devicePixelRatio?: number };
     if (typeof g.innerWidth === "number" && g.innerWidth > 0) this.width = g.innerWidth;
@@ -243,6 +311,7 @@ export class ThreeRTRenderer {
 
     this.domElement = parameters.canvas ?? createFallbackCanvas(this.width, this.height);
     this.textures = new TextureSync(this.engine, () => this.allocId());
+    this.sprites = new SpriteBatches(this.engine, () => this.allocId());
 
     if (parameters.rendering) {
       this.setRendering(parameters.rendering);
@@ -388,6 +457,9 @@ export class ThreeRTRenderer {
 
   /** Synchronizes `scene` and `camera` to the path-tracing engine without triggering a frame present. */
   syncScene(scene: THREE.Scene, camera: THREE.Camera): SyncStats {
+    this.nodeFrame.camera = camera;
+    this.nodeFrame.scene = scene;
+    this.nodeFrame.time = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
     if (this.boundScene && this.boundScene !== scene) {
       this.resetBoundScene();
     }
@@ -402,6 +474,7 @@ export class ThreeRTRenderer {
 
     let triangleTotal = 0;
     let drawCalls = 0;
+    const sprites: THREE.Sprite[] = [];
     let atmosphereNode: ThreeRTSkyAtmosphere | null = null;
     scene.traverseVisible((o) => {
       if (!atmosphereNode && o instanceof ThreeRTSkyAtmosphere) atmosphereNode = o;
@@ -412,7 +485,12 @@ export class ThreeRTRenderer {
       const effectiveVisible = inheritedVisible && obj.visible;
       const bound = this.bindNode(obj, parentId, effectiveVisible, stats);
       bound.epoch = epoch;
-      if (effectiveVisible && bound.ownGeo) {
+      if (bound.quads) {
+        if (effectiveVisible && bound.quads.count > 0) {
+          triangleTotal += 2 * bound.quads.count;
+          drawCalls++;
+        }
+      } else if (effectiveVisible && bound.ownGeo) {
         triangleTotal += bound.ownGeo.triangleCount;
         drawCalls++;
       } else if (effectiveVisible && (obj as THREE.InstancedMesh).isInstancedMesh) {
@@ -429,6 +507,10 @@ export class ThreeRTRenderer {
           }
         }
         drawCalls++;
+      } else if (effectiveVisible && (obj as THREE.Sprite).isSprite && drawnInstances(obj) > 0) {
+        sprites.push(obj as THREE.Sprite);
+        triangleTotal += 2;
+        drawCalls++;
       }
       for (let i = 0; i < obj.children.length; i++) {
         visit(obj.children[i]!, bound.id, effectiveVisible);
@@ -444,6 +526,13 @@ export class ThreeRTRenderer {
       camBound = this.bindNode(camera, null, true, stats);
       camBound.epoch = epoch;
     }
+
+    // The frame's sprites: each of them a row of its material's particle system (sprites.ts).
+    for (const sprite of sprites) {
+      const material = sprite.material ? this.syncMaterial(sprite.material, false, stats, false, this.spriteContext(sprite.material)) : this.getUnlitWhiteMaterial();
+      this.sprites.add(sprite, material, epoch);
+    }
+    this.sprites.commit(epoch, stats);
 
     // Remove any previously bound nodes no longer present in `scene`
     for (const [obj, b] of this.nodes) {
@@ -517,10 +606,12 @@ export class ThreeRTRenderer {
       this.engine.remove(b.id);
     }
     this.nodes.clear();
+    this.sprites.clear();
     this.byName.clear();
     this.nameFloor.clear();
     this.sharedGeos.clear();
     this.materials.clear();
+    this.nodeShaders.clear();
     this.textures.clear();
     this.defaultMaterialId = null;
     this.unlitWhiteMaterialId = null;
@@ -550,7 +641,7 @@ export class ThreeRTRenderer {
     stats: SyncStats,
   ): BoundNode {
     let b = this.nodes.get(obj);
-    const { desc, kindKey, ownGeo, lightKey, cameraKey } = this.classifyObject(obj, parentId, b, stats);
+    const { desc, kindKey, ownGeo, lightKey, cameraKey, quads } = this.classifyObject(obj, parentId, b, stats);
 
     if (!b || b.kindKey !== kindKey || b.parent !== parentId) {
       const isNew = !b;
@@ -584,20 +675,33 @@ export class ThreeRTRenderer {
       desc.name = b.name;
       desc.parent = parentId;
       this.engine.object(b.id, desc);
+      // (An object made again keeps being shown or hidden, its power and its customData, in the engine: what was
+      // sent of them still holds.)
       b.hasMatrixSent = false;
-      b.visible = true;
-      b.power = 1;
-      b.customKey = "0,0,0,0";
       b.lightKey = desc.kind === "light" ? lightKey : "";
       b.cameraKey = desc.kind === "camera" ? cameraKey : "";
       b.instCount = -1;
       b.instMatVersion = -1;
       b.instColVersion = -1;
       b.instCustomVersion = -1;
+      // (Its particles' data is for the count it was made with: sent again.)
+      b.quads = quads ? { count: quads.count, params: quads.params.join(","), data: "" } : undefined;
       if (isNew) stats.created++;
       else stats.updated++;
     } else {
       b.ownGeo = ownGeo;
+      if (quads && b.quads && desc.kind === "particles") {
+        // The function's parameters as its uniforms are this frame: the object set again with them alone, which
+        // the engine takes in place.
+        const params = quads.params.join(",");
+        if (params !== b.quads.params) {
+          b.quads.params = params;
+          desc.name = b.name;
+          desc.parent = parentId;
+          this.engine.object(b.id, desc);
+          stats.updated++;
+        }
+      }
       if (desc.kind === "light" && lightKey !== b.lightKey) {
         b.lightKey = lightKey;
         this.engine.light(b.id, desc.light);
@@ -645,8 +749,19 @@ export class ThreeRTRenderer {
       }
     }
 
-    // `InstancedMesh` matrices & colors
-    if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+    // The attributes that are a value of each instance (of each point), as its particles' rows of data.
+    if (quads && b.quads && quads.fn.rows > 0 && quads.count > 0) {
+      const data = `${quads.fn.name}:${quads.count}:${quads.fn.dataVersion(obj)}:${quads.version ?? ""}`;
+      if (data !== b.quads.data) {
+        b.quads.data = data;
+        this.engine.particleData(b.id, quads.fn.rows, quads.fn.data(obj, quads.count, quads.element));
+        stats.updated++;
+      }
+    }
+
+    // `InstancedMesh` matrices & colors (quads that face the view are not placed by them: three.js's sprite vertex
+    // stage does not read an instance's matrix)
+    if ((obj as THREE.InstancedMesh).isInstancedMesh && !b.quads) {
       this.syncInstancedMesh(obj as THREE.InstancedMesh, b, stats);
     }
 
@@ -752,6 +867,20 @@ export class ThreeRTRenderer {
     stats.updated++;
   }
 
+  /**
+   * An instanced mesh's attributes that are a value of each instance (`InstancedBufferAttribute`), by name, with
+   * their size: what a node material on it may read at a hit. None where the mesh has custom data of its own
+   * (`userData.instanceCustomData`): the instances' four custom floats are that then.
+   */
+  private instancedAttributes(im: THREE.InstancedMesh): Record<string, number> | undefined {
+    if (this.nodeMaterials === null || im.userData?.instanceCustomData) return undefined;
+    const out: Record<string, number> = {};
+    for (const [name, a] of Object.entries(im.geometry.attributes)) {
+      if ((a as THREE.InstancedBufferAttribute).isInstancedBufferAttribute === true) out[name] = a.itemSize;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
   private syncInstancedMesh(im: THREE.InstancedMesh, b: BoundNode, stats: SyncStats): void {
     const capacity = im.instanceMatrix.count;
     const count = Math.max(0, Math.min(capacity, im.count | 0));
@@ -759,8 +888,14 @@ export class ThreeRTRenderer {
     const colChanged = im.instanceColor ? im.instanceColor.version !== b.instColVersion : false;
     const udCustom = im.userData?.instanceCustomData as { version?: number; array?: Float32Array } | undefined;
     const customChanged = udCustom?.array ? (udCustom.version ?? 0) !== b.instCustomVersion : false;
+    // The per-instance attributes its node material reads (`CompiledNodeMaterial.instanced`): the instances' custom data.
+    const on = this.instancedAttributes(im);
+    const first = Array.isArray(im.material) ? im.material[0] : im.material;
+    const layout = on && first ? (this.nodeShaders.get(`${first.uuid}|${JSON.stringify({ instanced: on })}`)?.compiled?.instanced ?? []) : [];
+    const attrVersion = layout.map((l) => `${l.name}:${l.at}:${(im.geometry.getAttribute(l.name) as THREE.BufferAttribute | undefined)?.version ?? -1}`).join(",");
+    const attrChanged = layout.length > 0 && attrVersion !== b.instAttrVersion;
 
-    if (!matChanged && !colChanged && !customChanged && count === b.instCount) return;
+    if (!matChanged && !colChanged && !customChanged && !attrChanged && count === b.instCount) return;
 
     const mats = matChanged
       ? im.instanceMatrix.array instanceof Float32Array
@@ -773,10 +908,20 @@ export class ThreeRTRenderer {
           ? im.instanceColor.array
           : new Float32Array(im.instanceColor.array)
         : null;
-    const cust =
+    let cust =
       customChanged && udCustom?.array && udCustom.array.length === capacity * 4
         ? udCustom.array
         : null;
+    if (attrChanged) {
+      cust = new Float32Array(capacity * 4);
+      for (const l of layout) {
+        const a = im.geometry.getAttribute(l.name);
+        for (let k = 0; k < Math.min(capacity, a.count); k++) {
+          for (let c = 0; c < l.size; c++) cust[k * 4 + l.at + c] = a.getComponent(k, c);
+        }
+      }
+      b.instAttrVersion = attrVersion;
+    }
 
     b.instCount = count;
     if (matChanged) b.instMatVersion = im.instanceMatrix.version;
@@ -792,7 +937,7 @@ export class ThreeRTRenderer {
     parentId: number | null,
     existing: BoundNode | undefined,
     stats: SyncStats,
-  ): { desc: ObjectDesc; kindKey: string; ownGeo: BoundGeometry | null; lightKey: string; cameraKey: string } {
+  ): { desc: ObjectDesc; kindKey: string; ownGeo: BoundGeometry | null; lightKey: string; cameraKey: string; quads?: QuadSystem } {
     const movable = obj.userData?.movable === true || !obj.matrixAutoUpdate ? true : undefined;
     const base = {
       name: existing?.name ?? "",
@@ -820,10 +965,44 @@ export class ThreeRTRenderer {
       return { desc, kindKey, ownGeo: null, lightKey: "", cameraKey: "" };
     }
 
-    // 2. `THREE.InstancedMesh`
+    // 2. Quads the view places: a particle system of the object's own. Those a material's nodes place (a sprite
+    // node material's), the points of a `THREE.Points`, the segments of a fat line whose width is in pixels (or
+    // which is dashed), and those of a `THREE.Line`, a `LineSegments` or a `LineLoop`.
+    const quads = this.quadSystem(obj, stats) ?? this.pointSystem(obj, stats) ?? this.lineSystem(obj, stats);
+    // (None of them drawn: a node that shows nothing.)
+    if (quads && quads.count === 0) return { desc: { ...base, kind: "group" }, kindKey: `quads:none:${base.castShadow}`, ownGeo: null, lightKey: "", cameraKey: "", quads };
+    if (quads) {
+      const desc: ObjectDesc = {
+        ...base,
+        // (three.js draws no sprite into a shadow map; a mesh of quads is drawn into one as any mesh.)
+        castShadow: (obj as THREE.Sprite).isSprite === true ? false : obj.castShadow === true,
+        kind: "particles",
+        count: quads.count,
+        emitter: { id: quads.fn.name, params: quads.params },
+        material: quads.material,
+      };
+      const kindKey = `quads:${quads.fn.name}:${quads.count}:${quads.material}:${desc.castShadow}`;
+      return { desc, kindKey, ownGeo: null, lightKey: "", cameraKey: "", quads };
+    }
+
+    // 3. A fat line whose width is in the world's units (one without dashes: a dashed one is `lineSystem`'s): a tube
+    //    each segment, geometry of the object's own.
+    if (isFatLine(obj)) {
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      const style = fatLineStyle(mat, obj.geometry);
+      const ownGeo = this.syncTubeGeometry(obj, style, existing?.ownGeo ?? null, stats);
+      // (None of its segments drawn, or of no width: a node that shows nothing.)
+      if (!ownGeo) return { desc: { ...base, kind: "group" }, kindKey: `tubes:none:${base.castShadow}`, ownGeo: null, lightKey: "", cameraKey: "" };
+      const matId = mat ? this.syncMaterial(mat, style.colors !== "none", stats) : this.getUnlitWhiteMaterial();
+      const desc: ObjectDesc = { ...base, castShadow: obj.castShadow === true, kind: "mesh", geometry: ownGeo.id, material: matId };
+      return { desc, kindKey: `tubes:${ownGeo.id}:${matId}:${desc.castShadow}`, ownGeo, lightKey: "", cameraKey: "" };
+    }
+
+    // 4. `THREE.InstancedMesh`
     if ((obj as THREE.InstancedMesh).isInstancedMesh) {
       const im = obj as THREE.InstancedMesh;
-      const mats = this.syncObjectMaterials(im.material, im.geometry, stats);
+      const instanced = this.instancedAttributes(im);
+      const mats = this.syncObjectMaterials(im.material, im.geometry, stats, false, instanced ? { instanced } : undefined);
       const flat = this.anyFlatShading(im.material);
       const geoId = this.syncSharedGeometry(im.geometry, mats.length > 1, flat, stats);
       if (geoId !== null) {
@@ -840,10 +1019,13 @@ export class ThreeRTRenderer {
       }
     }
 
-    // 3. `THREE.Mesh` & `THREE.SkinnedMesh`
+    // 5. `THREE.Mesh` & `THREE.SkinnedMesh`
     if ((obj as THREE.Mesh).isMesh) {
       const mesh = obj as THREE.Mesh;
-      const mats = this.syncObjectMaterials(mesh.material, mesh.geometry, stats);
+      // (A positionNode moves the vertices of a mesh whose geometry stands: one that is skinned, morphed or sent again
+      // as it changes is moved on the CPU already, and is not put through the engine's vertex function too.)
+      const stands = !(mesh as THREE.SkinnedMesh).isSkinnedMesh && !(mesh.morphTargetInfluences && mesh.morphTargetInfluences.length > 0 && mesh.geometry.morphAttributes.position?.length) && mesh.userData?.dynamicGeometry !== true && (mesh.geometry.getAttribute("position") as THREE.BufferAttribute | undefined)?.usage !== THREE.DynamicDrawUsage && (mesh.geometry.getAttribute("position") as THREE.BufferAttribute | undefined)?.usage !== THREE.StreamDrawUsage;
+      const mats = this.syncObjectMaterials(mesh.material, mesh.geometry, stats, stands);
       const flat = this.anyFlatShading(mesh.material);
       const skinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh ? (mesh as THREE.SkinnedMesh) : null;
       const hasMorphs = Boolean(
@@ -886,60 +1068,6 @@ export class ThreeRTRenderer {
           const kindKey = `mesh:${geoId}:${mats.join(",")}:${base.castShadow}:${isDynamic}`;
           return { desc, kindKey, ownGeo: null, lightKey: "", cameraKey: "" };
         }
-      }
-    }
-
-    // 4. `THREE.Points`
-    if ((obj as THREE.Points).isPoints) {
-      const pts = obj as THREE.Points;
-      const pMat = (Array.isArray(pts.material) ? pts.material[0] : pts.material) as THREE.PointsMaterial | undefined;
-      const halfSize = Math.max(1e-4, ((pMat?.size ?? 0.05) * this.pointSizeScale) * 0.5);
-      const matId = pMat ? this.syncMaterial(pMat, Boolean(pts.geometry.getAttribute("color")), stats) : this.getUnlitWhiteMaterial();
-      const ownGeo = this.syncPointsOrLineGeometry(
-        pts.geometry,
-        `pts:${halfSize.toFixed(5)}`,
-        existing?.ownGeo ?? null,
-        () => extractPointsGeometry(pts.geometry, halfSize),
-        stats,
-      );
-      if (ownGeo) {
-        const desc: ObjectDesc = {
-          ...base,
-          castShadow: obj.castShadow === true,
-          kind: "mesh",
-          geometry: ownGeo.id,
-          material: matId,
-          ...(ownGeo.posVersion >= 0 && this.isDynamicGeometry(pts.geometry) ? { dynamicGeometry: true } : {}),
-        };
-        const kindKey = `points:${ownGeo.id}:${matId}:${desc.castShadow}`;
-        return { desc, kindKey, ownGeo, lightKey: "", cameraKey: "" };
-      }
-    }
-
-    // 5. `THREE.Line` / `THREE.LineSegments` / `THREE.LineLoop`
-    if ((obj as THREE.Line).isLine) {
-      const line = obj as THREE.Line;
-      const lMat = (Array.isArray(line.material) ? line.material[0] : line.material) as THREE.LineBasicMaterial | undefined;
-      const halfWidth = Math.max(1e-4, this.lineThickness * (lMat?.linewidth ?? 1) * 0.5);
-      const matId = lMat ? this.syncMaterial(lMat, Boolean(line.geometry.getAttribute("color")), stats) : this.getUnlitWhiteMaterial();
-      const ownGeo = this.syncPointsOrLineGeometry(
-        line.geometry,
-        `line:${halfWidth.toFixed(5)}:${(line as THREE.LineSegments).isLineSegments ? "seg" : (line as THREE.LineLoop).isLineLoop ? "loop" : "strip"}`,
-        existing?.ownGeo ?? null,
-        () => extractLineGeometry(line, halfWidth),
-        stats,
-      );
-      if (ownGeo) {
-        const desc: ObjectDesc = {
-          ...base,
-          castShadow: obj.castShadow === true,
-          kind: "mesh",
-          geometry: ownGeo.id,
-          material: matId,
-          ...(this.isDynamicGeometry(line.geometry) ? { dynamicGeometry: true } : {}),
-        };
-        const kindKey = `line:${ownGeo.id}:${matId}:${desc.castShadow}`;
-        return { desc, kindKey, ownGeo, lightKey: "", cameraKey: "" };
       }
     }
 
@@ -1103,58 +1231,6 @@ export class ThreeRTRenderer {
     };
   }
 
-  private syncPointsOrLineGeometry(
-    g: THREE.BufferGeometry,
-    tag: string,
-    prev: BoundGeometry | null,
-    build: () => ReturnType<typeof extractPointsGeometry>,
-    stats: SyncStats,
-  ): BoundGeometry | null {
-    const pos = g.getAttribute("position") as THREE.BufferAttribute | undefined;
-    if (!pos || pos.count === 0) return null;
-    const col = g.getAttribute("color") as THREE.BufferAttribute | undefined;
-    const idx = g.getIndex();
-    const posV = pos.version;
-    const colV = col?.version ?? -1;
-    const idxV = idx?.version ?? -1;
-
-    if (
-      prev &&
-      prev.deformSig === tag &&
-      prev.posVersion === posV &&
-      prev.colVersion === colV &&
-      prev.idxVersion === idxV
-    ) {
-      return prev;
-    }
-
-    const extracted = build();
-    if (!extracted) return null;
-    const id = prev?.id ?? this.allocId();
-    this.engine.geometry(
-      id,
-      extracted.positions,
-      extracted.normals,
-      extracted.uvs,
-      extracted.indices,
-      extracted.groups,
-      extracted.colors,
-    );
-    if (prev) stats.updated++;
-    return {
-      id,
-      posVersion: posV,
-      normVersion: -1,
-      uvVersion: -1,
-      colVersion: colV,
-      idxVersion: idxV,
-      drawStart: g.drawRange.start,
-      drawCount: g.drawRange.count,
-      deformSig: tag,
-      triangleCount: (extracted.indices.length / 3) | 0,
-    };
-  }
-
   private getDefaultMaterial(): number {
     if (this.defaultMaterialId !== null) return this.defaultMaterialId;
     const id = this.allocId();
@@ -1190,37 +1266,64 @@ export class ThreeRTRenderer {
     return id;
   }
 
+  /** `moves`: the object is a mesh whose vertices a material's positionNode may move (`syncMaterial`). */
   private syncObjectMaterials(
     material: THREE.Material | THREE.Material[] | undefined,
     geometry: THREE.BufferGeometry,
     stats: SyncStats,
+    moves = false,
+    on?: NodeMaterialContext,
   ): number[] {
     if (!material) return [this.getDefaultMaterial()];
     const hasGeoColors = Boolean(geometry.getAttribute("color"));
     if (Array.isArray(material)) {
       if (material.length === 0) return [this.getDefaultMaterial()];
       const list = geometry.groups.length > 0 ? material : material.slice(0, 1);
-      return list.map((m) => (m ? this.syncMaterial(m, hasGeoColors, stats) : this.getDefaultMaterial()));
+      return list.map((m) => (m ? this.syncMaterial(m, hasGeoColors, stats, moves, on) : this.getDefaultMaterial()));
     }
-    return [this.syncMaterial(material, hasGeoColors, stats)];
+    return [this.syncMaterial(material, hasGeoColors, stats, moves, on)];
   }
 
-  private syncMaterial(mat: THREE.Material, geometryHasVertexColors: boolean, stats: SyncStats): number {
+  /**
+   * `moves`: the material is on a mesh whose vertices its positionNode may move (a plain mesh: not an instanced,
+   * skinned or morphed one, nor points or lines). Elsewhere the material is sent without its vertex function.
+   */
+  private syncMaterial(mat: THREE.Material, geometryHasVertexColors: boolean, stats: SyncStats, moves = false, on?: NodeMaterialContext, builtin: BuiltinMaterialShader | null = null): number {
     const useVertexColors = Boolean(mat.vertexColors && geometryHasVertexColors);
-    const cacheKey = `${mat.uuid}:${useVertexColors ? 1 : 0}`;
+    // A three.js node material (TSL): its surface slots as a material function (`on`: what the object it is on
+    // gives it, the per-instance attributes of an instanced mesh, or quads that a particle function places). A
+    // line's material is read by its properties, a node material too (`lineSystem`): a fat line's, and any material
+    // on a thin line, which its function cuts to the line (`builtin.line`).
+    const line = (mat as { isLineMaterial?: boolean }).isLineMaterial === true || (mat as { isLine2NodeMaterial?: boolean }).isLine2NodeMaterial === true || builtin?.line === true;
+    const nodeShader = line ? null : this.nodeMaterialShader(mat, on);
+    // (A function that reads the vertex colours of a material without `vertexColors`: its meshes carry them.)
+    const carriesColors = !useVertexColors && geometryHasVertexColors && nodeShader?.vertexColors === true;
+    const cacheKey = `${mat.uuid}:${useVertexColors ? 1 : 0}${moves ? ":moves" : ""}${carriesColors ? ":colors" : ""}${builtin ? `:${builtin.name}${builtin.variant ?? ""}` : ""}${on ? ":" + JSON.stringify(on) : ""}`;
     const existing = this.materials.get(cacheKey);
 
     const std = mat as THREE.MeshPhysicalMaterial;
     const phong = mat as THREE.MeshPhongMaterial;
     const basic = mat as THREE.MeshBasicMaterial;
+    const nodeType = mat as { isMeshBasicNodeMaterial?: boolean; isPointsNodeMaterial?: boolean; isLineBasicNodeMaterial?: boolean; isSpriteNodeMaterial?: boolean };
+    // A material that shows its colour, lit by nothing: three.js's unlit types, their node-material counterparts,
+    // and a node material whose function writes the colour it shows (an outputNode, a fragmentNode).
     const isUnlit =
       basic.isMeshBasicMaterial === true ||
+      (mat as THREE.SpriteMaterial).isSpriteMaterial === true ||
       (mat as THREE.PointsMaterial).isPointsMaterial === true ||
-      (mat as THREE.LineBasicMaterial).isLineBasicMaterial === true;
+      (mat as THREE.LineBasicMaterial).isLineBasicMaterial === true ||
+      nodeType.isMeshBasicNodeMaterial === true ||
+      nodeType.isPointsNodeMaterial === true ||
+      nodeType.isLineBasicNodeMaterial === true ||
+      nodeType.isSpriteNodeMaterial === true ||
+      line ||
+      nodeShader?.shown === true;
 
-    const color: Vec3 = std.color ? colorToVec3(std.color) : [1, 1, 1];
-    const emissive: Vec3 = std.emissive ? colorToVec3(std.emissive) : [0, 0, 0];
-    const emissiveIntensity = typeof std.emissiveIntensity === "number" ? std.emissiveIntensity : 1;
+    // Where a node says the emission or the colour shown, three.js does not use the material's own emissive colour
+    // or colour and map: they are sent as 1, the unit the function's own value is in.
+    const color: Vec3 = nodeShader?.shown ? [1, 1, 1] : std.color ? colorToVec3(std.color) : [1, 1, 1];
+    const emissive: Vec3 = nodeShader?.emits ? [1, 1, 1] : std.emissive ? colorToVec3(std.emissive) : [0, 0, 0];
+    const emissiveIntensity = nodeShader?.emits ? 1 : typeof std.emissiveIntensity === "number" ? std.emissiveIntensity : 1;
 
     let roughness = 0.5;
     let metalness = 0.0;
@@ -1245,12 +1348,14 @@ export class ThreeRTRenderer {
     const ior = typeof std.ior === "number" ? std.ior : 1.5;
     const specularIntensity = typeof std.specularIntensity === "number" ? std.specularIntensity : 1.0;
     const opacity = typeof mat.opacity === "number" ? mat.opacity : 1.0;
-    const alphaTest = typeof mat.alphaTest === "number" ? mat.alphaTest : 0;
+    // (A function of this layer's that says where the surface is: what does not blend is cut by it.)
+    const cut = builtin?.cutout === true && mat.userData?.[MATERIAL_SHADER_KEY] === undefined;
+    const alphaTest = cut && mat.transparent !== true ? 0.5 : typeof mat.alphaTest === "number" ? mat.alphaTest : 0;
     const doubleSided = mat.side === THREE.DoubleSide || mat.side === THREE.BackSide || isUnlit;
     const normalScale: Vec2 = std.normalScale ? [std.normalScale.x, std.normalScale.y] : [1, 1];
 
     // Synchronize referenced textures first (picks up dynamic CanvasTexture / DataTexture `.version` updates too)
-    const mapId = this.textures.syncTexture(std.map ?? null, true)?.id;
+    const mapId = nodeShader?.shown ? undefined : this.textures.syncTexture(std.map ?? null, true)?.id;
     const normalMapId = isUnlit ? undefined : this.textures.syncTexture(std.normalMap ?? null, false)?.id;
     const roughnessMapId = isUnlit ? undefined : this.textures.syncTexture(std.roughnessMap ?? null, false)?.id;
     const metalnessMapId = isUnlit ? undefined : this.textures.syncTexture(std.metalnessMap ?? null, false)?.id;
@@ -1263,8 +1368,10 @@ export class ThreeRTRenderer {
 
     const mapKeys = `${mapId ?? ""}:${normalMapId ?? ""}:${roughnessMapId ?? ""}:${metalnessMapId ?? ""}:${aoMapId ?? ""}:${emissiveMapId ?? ""}:${transmissionMapId ?? ""}`;
 
-    // Optional attached ThreeRT WGSL `MaterialFunction`
-    const attachedShader = mat.userData?.[MATERIAL_SHADER_KEY] as AttachedMaterialShader | undefined;
+    // Optional attached ThreeRT WGSL `MaterialFunction` (one attached by hand is the material's, before its nodes'),
+    // else this layer's own for what the material is on (`builtin`: what shows a point's own colour on a
+    // `THREE.Points` whose material shows its geometry's, what cuts a fat line's quads to its segments).
+    const attachedShader = (mat.userData?.[MATERIAL_SHADER_KEY] as AttachedMaterialShader | undefined) ?? nodeShader?.shader ?? builtin ?? undefined;
     let shaderDesc: MaterialDesc["shader"] | undefined;
     let shaderKey = "";
     if (attachedShader) {
@@ -1276,6 +1383,16 @@ export class ThreeRTRenderer {
         textures: shaderTexIds,
       };
       shaderKey = `${attachedShader.name}:${attachedShader.params.join(",")}:${shaderTexIds.join(",")}`;
+    }
+    // A node material's positionNode: the vertex function that moves its meshes' vertices, and its parameters now.
+    const vertexFn = moves ? (nodeShader?.vertex ?? null) : null;
+    if (nodeShader?.vertex && !moves && !this.unmovedWarned.has(mat.uuid)) {
+      this.unmovedWarned.add(mat.uuid);
+      console.warn(`ThreeRTRenderer: positionNode of the node material "${mat.name || mat.type}" moves the vertices of a plain mesh only: an instanced, skinned or morphed mesh, points and lines are drawn where their geometry is.`);
+    }
+    if (vertexFn) {
+      this.ensureVertexShader(vertexFn);
+      shaderKey += `|${vertexFn.name}:${vertexFn.params.join(",")}`;
     }
 
     const hot = this.matHotScratch;
@@ -1331,8 +1448,10 @@ export class ThreeRTRenderer {
       ...(alphaTest > 0 ? { alphaTest } : {}),
       ...(mat.transparent ? { transparent: true } : {}),
       ...(shaderDesc ? { shader: shaderDesc } : {}),
+      ...(vertexFn ? { vertex: { id: vertexFn.name, params: vertexFn.params } } : {}),
       ...(isUnlit ? { unlit: true } : {}),
       ...(useVertexColors ? { vertexColors: true } : {}),
+      ...(carriesColors ? { vertexColorData: true } : {}),
     };
 
     this.engine.material(id, desc);
@@ -1355,6 +1474,243 @@ export class ThreeRTRenderer {
       });
     }
     return id;
+  }
+
+  /**
+   * A three.js node material as it was compiled for what it is on (`on`), compiled once a `material.version`: with
+   * a slot compiled (`compiled`, else null), and as it came of the compiler (`report`). Null for any other material
+   * and without a compiler (`nodeMaterials`).
+   */
+  private nodeMaterialCompiled(mat: THREE.Material, on?: NodeMaterialContext): { compiled: CompiledNodeMaterial | null; report: CompiledNodeMaterial | null } | null {
+    if (this.nodeMaterials === null || (mat as { isNodeMaterial?: boolean }).isNodeMaterial !== true) return null;
+    const key = on ? `${mat.uuid}|${JSON.stringify(on)}` : mat.uuid;
+    let bound = this.nodeShaders.get(key);
+    if (!bound || bound.version !== mat.version) {
+      let compiled: CompiledNodeMaterial | null = null;
+      try {
+        compiled = this.nodeMaterials(mat, on);
+      } catch (err) {
+        console.warn(`ThreeRTRenderer: the node material "${mat.name || mat.type}" could not be compiled (${String((err as Error)?.message ?? err)}): its standard material is drawn.`);
+      }
+      for (const d of compiled?.dropped ?? []) {
+        // (What a slot's nodes read and a hit does not have is the material's to stand in for: the warning names the way.)
+        const way = d.alternative === true ? ` Where the path tracer is to have a node of its own in its place: rayTraced(raster, traced) of "@threert/three/nodes".` : "";
+        // (A slot that says where quads are is their particle function's: without it they are placed as a plain sprite is.)
+        const without = compiled?.particle && /^(position|scale|rotation|size)Node$/.test(d.slot) ? "the quads are placed without it" : "the standard material shows there";
+        console.warn(`ThreeRTRenderer: ${d.slot} of the node material "${mat.name || mat.type}" is not compiled (it needs ${d.needs.join("; ")}): ${without}.${way}`);
+      }
+      bound = { version: mat.version, compiled: compiled !== null && compiled.used.length > 0 ? compiled : null, report: compiled };
+      this.nodeShaders.set(key, bound);
+    }
+    return bound;
+  }
+
+  /**
+   * What a sprite's material is compiled for: a sprite node material, whose placement is its particle function's
+   * (a points node material is one, with quads of a size in pixels).
+   */
+  private spriteContext(mat: THREE.Material): NodeMaterialContext | undefined {
+    const t = mat as { isSpriteNodeMaterial?: boolean; isPointsNodeMaterial?: boolean };
+    if (this.nodeMaterials === null || t.isSpriteNodeMaterial !== true) return undefined;
+    return t.isPointsNodeMaterial === true ? ON_POINT_SPRITE : ON_SPRITE;
+  }
+
+  /**
+   * The particle system an object is drawn as, where its material is a sprite node material that says where its
+   * quads are: three.js draws `count` quads that face the view, each placed by the material's vertex stage, which
+   * is here a particle function of the engine with the object's own parameters and its instances' attributes as
+   * the particles' data. A sprite, a mesh or an instanced mesh (the geometry gives the quad its extent; an
+   * instance's matrix is not read, as three.js's sprite vertex stage does not read it).
+   *
+   * Null for anything else, and for a sprite that is one quad placed as a plain sprite is (no placement slot, and
+   * nothing its surface reads of the instance or the object): that one is a row of its material's system (sprites.ts).
+   */
+  private quadSystem(obj: THREE.Object3D, stats: SyncStats): QuadSystem | null {
+    const sprite = (obj as THREE.Sprite).isSprite === true;
+    if (!sprite && (obj as THREE.Mesh).isMesh !== true) return null;
+    const m = (obj as THREE.Mesh).material;
+    const mat = Array.isArray(m) ? m[0] : m;
+    const onSprite = mat ? this.spriteContext(mat) : undefined;
+    if (!mat || onSprite === undefined) return null;
+    const geometry = (obj as THREE.Mesh).geometry;
+    const instanced: Record<string, number> = {};
+    if (!sprite) {
+      for (const [name, a] of Object.entries(geometry.attributes)) {
+        if ((a as THREE.InstancedBufferAttribute).isInstancedBufferAttribute === true) instanced[name] = a.itemSize;
+      }
+    }
+    const on: NodeMaterialContext = sprite ? onSprite : { particles: { ...onSprite.particles!, center: false, rect: true }, ...(Object.keys(instanced).length > 0 ? { instanced } : {}) };
+    const fn = this.nodeMaterialCompiled(mat, on)?.report?.particle ?? null;
+    if (fn === null) return null;
+    const count = drawnInstances(obj);
+    if (sprite && count <= 1 && !fn.own) return null;
+    if (count === 0) return { fn, count, params: [], material: -1 };
+    const material = this.syncMaterial(mat, false, stats, false, on);
+    this.ensureParticleFunction(fn);
+    this.nodeFrame.material = mat;
+    this.nodeFrame.object = obj;
+    const params = fn.params(this.nodeFrame);
+    this.nodeFrame.object = null;
+    return { fn, count, params, material };
+  }
+
+  /**
+   * The particle system a `THREE.Points` is drawn as: a quad each point that faces the view, of three.js's size (the
+   * material's `size` in pixels, attenuated as its WebGL renderer has it). A particle is an entry of the geometry's
+   * index, else a vertex: where it is, and its colour where the material shows the geometry's, are its rows of
+   * data, sent again as the attributes change; which are drawn (`drawRange`) is the function's parameters. So
+   * neither is a scene built again.
+   *
+   * A points node material's nodes are compiled as on a sprite (`quadSystem`), with every attribute of the geometry
+   * a value of each point; any other material is read as a `PointsMaterial`.
+   */
+  private pointSystem(obj: THREE.Object3D, stats: SyncStats): QuadSystem | null {
+    if ((obj as THREE.Points).isPoints !== true) return null;
+    const points = obj as THREE.Points;
+    const geometry = points.geometry;
+    const mat = Array.isArray(points.material) ? points.material[0] : points.material;
+    const drawn = pointsDrawn(geometry);
+    let fn: CompiledParticleFunction | null = null;
+    let on: NodeMaterialContext | undefined;
+    if (mat && this.spriteContext(mat)?.particles?.points === true) {
+      const attributes: Record<string, number> = {};
+      for (const [name, a] of Object.entries(geometry.attributes)) {
+        if (a.itemSize >= 1 && a.itemSize <= 4) attributes[name] = a.itemSize;
+      }
+      on = { particles: { center: false, rect: false, points: true, vertices: true }, instanced: attributes };
+      // (A node material none of whose nodes is compiled is read as a `PointsMaterial`: its `size`, `color`, `map`.)
+      const report = this.nodeMaterialCompiled(mat, on)?.report ?? null;
+      fn = report !== null && report.used.length > 0 ? report.particle : null;
+      if (fn === null) on = undefined;
+    }
+    // (The geometry's colours are the material's to show or not, as three.js has it.)
+    const colors = fn === null && mat?.vertexColors === true && geometry.getAttribute("color") !== undefined;
+    fn ??= POINTS[colors ? 1 : 0];
+    const count = drawn.capacity;
+    if (count === 0) return { fn, count, params: [], material: -1 };
+    const material = mat ? this.syncMaterial(mat, false, stats, false, on, colors ? POINT_COLORS : null) : this.getUnlitWhiteMaterial();
+    this.ensureParticleFunction(fn);
+    this.nodeFrame.material = mat ?? null;
+    this.nodeFrame.object = obj;
+    const params = fn.params(this.nodeFrame);
+    this.nodeFrame.object = null;
+    return { fn, count, params, material, element: drawn.vertex, version: drawn.version };
+  }
+
+  /**
+   * The particle system a line the view places is drawn as: a quad each segment, placed every frame where the
+   * segment is on the screen and cut to its outline there by the material's function (lines.ts).
+   *
+   * A fat line (three.js's `LineSegments2`, `Line2`, `Wireframe`: a mesh of a `LineSegmentsGeometry`), one whose
+   * width is in pixels and a dashed one of the world's units. A particle is a segment of the geometry: its ends,
+   * their distances along the line and their colours are its rows of data, sent again as the attributes change; how
+   * many are drawn (`instanceCount`), the width and the camera are the function's parameters, and the dashes the
+   * material function's.
+   *
+   * A thin line (a `THREE.Line`, a `LineSegments`, a `LineLoop`), one pixel of the picture wide as three.js draws
+   * it. A particle is a segment between two of the geometry's vertices, as the object's kind joins them: where they
+   * are, their `lineDistance` and their `color` are its rows, and which are drawn (`drawRange`) the function's
+   * parameters.
+   *
+   * So none of them is a scene built again. Null for any other object, and for a fat line of the world's units
+   * without dashes (geometry: `syncTubeGeometry`).
+   */
+  private lineSystem(obj: THREE.Object3D, stats: SyncStats): QuadSystem | null {
+    const thin = isThinLine(obj);
+    if (!thin && !isFatLine(obj)) return null;
+    const geometry = obj.geometry;
+    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    this.warnLineNodes(mat);
+    const style = thin ? thinLineStyle(mat, geometry, this.pixelRatio) : fatLineStyle(mat, geometry);
+    // (A width in the world's units without dashes: tubes, `classifyObject`.)
+    if (style.worldUnits && !style.dashed) return null;
+    const fn = (thin ? THIN_LINES : LINES)[style.colors === "none" ? 0 : 1];
+    const count = thin ? thinLineSegments(obj).capacity : fatLineSegments(geometry).capacity;
+    if (count === 0) return { fn, count, params: [], material: -1 };
+    const material = mat ? this.syncMaterial(mat, false, stats, false, undefined, lineShape(style, mat.transparent === true)) : this.getUnlitWhiteMaterial();
+    this.ensureParticleFunction(fn);
+    this.nodeFrame.material = mat ?? null;
+    this.nodeFrame.object = obj;
+    const params = fn.params(this.nodeFrame);
+    this.nodeFrame.object = null;
+    return { fn, count, params, material, version: `${geometry.id}` };
+  }
+
+  /** A line's node material is drawn by its properties: said once of one that has nodes of its own. */
+  private warnLineNodes(mat: THREE.Material | undefined): void {
+    const node = mat as { isLine2NodeMaterial?: boolean; isLineBasicNodeMaterial?: boolean; isLineDashedNodeMaterial?: boolean } | undefined;
+    if (!mat || !node || this.lineNodesWarned.has(mat.uuid)) return;
+    const fat = node.isLine2NodeMaterial === true;
+    if (!fat && node.isLineBasicNodeMaterial !== true && node.isLineDashedNodeMaterial !== true) return;
+    const set = LINE_NODE_SLOTS.filter((slot) => (mat as unknown as Record<string, unknown>)[slot] != null);
+    if (set.length === 0) return;
+    this.lineNodesWarned.add(mat.uuid);
+    console.warn(`ThreeRTRenderer: ${set.join(", ")} of the line material "${mat.name || mat.type}" ${set.length > 1 ? "are" : "is"} not compiled: a line is drawn by its material's properties (color, ${fat ? "linewidth, " : ""}the dashes, vertexColors, opacity).`);
+  }
+
+  /**
+   * The geometry of a fat line whose width is in the world's units: a tube each segment drawn (lines.ts
+   * `fatLineTubes`), made again when its segments, how many are drawn, its width, its colours' or the object's scale
+   * change. Null where nothing of it is drawn.
+   */
+  private syncTubeGeometry(obj: THREE.Mesh, style: LineStyle, prev: BoundGeometry | null, stats: SyncStats): BoundGeometry | null {
+    const tag = `tubes:${obj.geometry.id}:${fatLineVersion(obj.geometry)}:${fatLineSegments(obj.geometry).drawn}:${style.linewidth}:${style.colors}:${tubeScale(obj)}`;
+    if (prev && prev.deformSig === tag) return prev;
+    const extracted = fatLineTubes(obj, style);
+    if (!extracted) return null;
+    const id = prev?.id ?? this.allocId();
+    this.engine.geometry(id, extracted.positions, extracted.normals, extracted.uvs, extracted.indices, extracted.groups, extracted.colors);
+    if (prev) stats.updated++;
+    return { id, posVersion: -1, normVersion: -1, uvVersion: -1, colVersion: -1, idxVersion: -1, drawStart: 0, drawCount: Infinity, deformSig: tag, triangleCount: (extracted.indices.length / 3) | 0 };
+  }
+
+  /** Registers a particle function with the engine once (its code is the body of `fn pf_<name>`: particles.wgsl). */
+  private ensureParticleFunction(f: CompiledParticleFunction): void {
+    const wgsl = `fn pf_${f.name}(i: PIn, p: array<vec4<f32>, 8>) -> POut {\n    var o = POut(i.pivot, vec3<f32>(0.0), vec3<f32>(0.0), false, vec4<f32>(0.0));\n${f.code}    return o;\n}\n`;
+    const key = `particle:${f.name}`;
+    if (this.shaderCode.get(key) === wgsl) return;
+    this.shaderCode.set(key, wgsl);
+    this.engine.particleFunction(f.name, wgsl, f.helpers);
+  }
+
+  /**
+   * The material function of a three.js node material, with its parameters as its uniforms are this frame; null for
+   * any other material, without a compiler (`nodeMaterials`), and where no slot could be compiled.
+   */
+  private nodeMaterialShader(mat: THREE.Material, on?: NodeMaterialContext): { shader: AttachedMaterialShader | null; emits: boolean; shown: boolean; vertexColors: boolean; vertex: { name: string; code: string; helpers: string; params: number[] } | null } | null {
+    const c = this.nodeMaterialCompiled(mat, on)?.compiled ?? null;
+    if (c === null) return null;
+    this.nodeFrame.material = mat;
+    const textures: (THREE.Texture | null)[] = new Array<THREE.Texture | null>(8).fill(null);
+    for (let k = 0; k < Math.min(8, c.textures.length); k++) textures[k] = c.textures[k]!;
+    return {
+      // (A material with only a positionNode has no material function.)
+      shader: c.surface ? { name: c.name, code: c.code, helpers: c.helpers, params: c.params(this.nodeFrame), textures } : null,
+      emits: c.used.includes("emissiveNode"),
+      shown: c.shown,
+      vertexColors: c.vertexColors,
+      vertex: c.vertex ? { name: c.vertex.name, code: c.vertex.code, helpers: c.vertex.helpers, params: c.vertex.params(this.nodeFrame) } : null,
+    };
+  }
+
+  /**
+   * What became of a node material when it was last compiled: the slots compiled (`used`), those left to the
+   * standard material with what each needed (`dropped`), and what is close but not the same (`approximations`).
+   * Null before the material has been drawn, for a material that is not a node material, and without a compiler.
+   */
+  getNodeMaterialReport(material: THREE.Material): Pick<CompiledNodeMaterial, "used" | "dropped" | "approximations"> | null {
+    // (As it is on a plain mesh; else as on the first instanced mesh it was drawn on.)
+    const r = (this.nodeShaders.get(material.uuid) ?? [...this.nodeShaders].find(([k]) => k.startsWith(material.uuid + "|"))?.[1])?.report;
+    return r ? { used: [...r.used], dropped: r.dropped.map((d) => ({ ...d, needs: [...d.needs] })), approximations: [...r.approximations] } : null;
+  }
+
+  /** Registers a vertex function with the engine once (its code declared `fn vf_<name>`: the skinning pass's). */
+  private ensureVertexShader(v: { name: string; code: string; helpers: string }): void {
+    const wgsl = `fn vf_${v.name}(i: VertIn, mp: array<vec4<f32>, 8>) -> vec3<f32> {\n    var p = i.p;\n${v.code}\n    return p;\n}\n`;
+    const key = `vertex:${v.name}`;
+    if (this.shaderCode.get(key) === wgsl) return;
+    this.shaderCode.set(key, wgsl);
+    this.engine.shader(v.name, wgsl, v.helpers);
   }
 
   private ensureMaterialShader(s: AttachedMaterialShader): void {

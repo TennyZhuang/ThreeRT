@@ -119,6 +119,11 @@
         r.opacity *= c.a;
     }
     r.emissive = emission(m, uv, tl) * obj_power(a);
+    // three.js's unlit materials (MAT_UNLIT), as the kernel's surfaces show them: their colour, lit by nothing.
+    if (has(F_UNLIT) && (m.tex1.z & MAT_UNLIT) != 0) {
+        r.emissive = r.base;
+        r.base = vec3<f32>(0.0);
+    }
     if (has(F_FUNC) && m.tex1.w > 0) {
         var i = mat_in_at(ti, inst, 0u, b.x, b.y, view, lod);
         i.uvd = ud;

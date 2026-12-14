@@ -163,6 +163,17 @@ pub enum Kind {
     Instanced { geometry: u32, procedural: bool, materials: Vec<u32>, capacity: u32 },
 }
 
+/// What a `Particles` node was given for its particles (`World::set_particle_data`, checked there): `rows` vec4 a
+/// particle, a particle after another, as its particle function reads them (particles.wgsl `pdata`).
+#[derive(Clone, Debug, Default)]
+pub struct ParticleData {
+    pub rows: u32,
+    pub data: Arc<Vec<[f32; 4]>>,
+}
+
+/// Rows a particle has at most of its node's data.
+pub const MAX_PARTICLE_ROWS: u32 = 8;
+
 /// The instances of an `Instanced` object (`World::set_instances`, checked there): the first `count` of its
 /// `capacity` are drawn. Matrices are column-major 4 x 4 (three.js `instanceMatrix`), relative to the node; colours
 /// (three.js `instanceColor`, linear rgb) multiply the material's base colour; per-instance data replaces the node's
@@ -348,6 +359,9 @@ pub struct Changes {
     /// Objects created (or re-created) in this batch: the rebuild builds them where they are, so setting their
     /// transform is not a move.
     pub created: HashSet<u32>,
+    /// Groups that came in this batch with nothing under them. A group draws nothing, and what comes under one of
+    /// these comes in the batch too and is placed where it is when the batch is taken: their transform is not a move.
+    pub new_groups: HashSet<u32>,
     /// Geometry edits the live view can apply in place (live/edits.rs `edit_geometry`), when nothing else is structural:
     /// geometries replaced, objects created (or re-created with other geometry or materials) and objects removed,
     /// whose objects carry their own BLAS (procedural meshes, `own_blas` meshes). The live view falls back to a
@@ -358,6 +372,10 @@ pub struct Changes {
     /// Instanced objects whose instances changed (table, node transform, power, customData): rewritten in place
     /// (live/edits.rs `update_instanced`).
     pub instanced: HashSet<u32>,
+    /// Particle nodes whose data changed, its rows the same (`World::set_particle_data`): written in place.
+    pub particle_data: HashSet<u32>,
+    /// Particle nodes set again with other parameters for their function, and nothing else: written in place.
+    pub particle_params: HashSet<u32>,
     /// Density grids created in this batch (their volume objects may not exist yet: `World::set_grid` keeps them).
     pub grids_new: BTreeSet<u32>,
     /// Materials created in this batch that bring no texture and no material function: the live view adds them in
@@ -368,7 +386,7 @@ pub struct Changes {
 
 impl Changes {
     pub fn any(&self) -> bool {
-        self.structural || !self.shown.is_empty() || !self.new_materials.is_empty() || !self.materials.is_empty() || !self.textures.is_empty() || self.functions || self.volume_functions || self.post_functions || self.media || !self.lights.is_empty() || !self.powers.is_empty() || !self.customs.is_empty() || self.environment || self.altitude || self.camera || self.sun || self.view || self.settings || !self.poses.is_empty() || !self.moved.is_empty() || !self.instanced.is_empty() || self.edits()
+        self.structural || !self.shown.is_empty() || !self.new_materials.is_empty() || !self.materials.is_empty() || !self.textures.is_empty() || self.functions || self.volume_functions || self.post_functions || self.media || !self.lights.is_empty() || !self.powers.is_empty() || !self.customs.is_empty() || self.environment || self.altitude || self.camera || self.sun || self.view || self.settings || !self.poses.is_empty() || !self.moved.is_empty() || !self.instanced.is_empty() || !self.particle_data.is_empty() || !self.particle_params.is_empty() || self.edits()
     }
     /// Geometry edits are pending (`geometries`, `added`, `removed`).
     pub fn edits(&self) -> bool {
@@ -418,6 +436,9 @@ pub struct World {
     pub grid_sources: BTreeMap<u32, Vec<f32>>,
     /// Volume functions by name: (WGSL code, helpers) (pathtrace.wgsl `vf_<name>`).
     pub volume_fns: BTreeMap<String, (String, String)>,
+    /// Vertex functions (`set_shader` with code declared `fn vf_<name>`; `desc::Material::vertex`): name -> (code,
+    /// helpers). They are the skinning pass's (skin.wgsl), not the kernel's.
+    pub vertex_fns: BTreeMap<String, (String, String)>,
     /// Post functions by name: (WGSL code, helpers) (post_fx.wgsl `post_<name>`).
     pub post_fns: BTreeMap<String, (String, String)>,
     /// Geometry functions by name: (WGSL code, helpers) (pathtrace.wgsl `gf_<name>`).
@@ -425,6 +446,8 @@ pub struct World {
     pub proc_geometries: HashMap<u32, Arc<ProcGeometry>>,
     /// The instances of each `Kind::Instanced` object.
     pub instanced: HashMap<u32, InstanceTable>,
+    /// What each `Kind::Particles` node was given for its particles.
+    pub particle_data: HashMap<u32, ParticleData>,
     /// Current scene time applied by `apply_sway`, used to lean each copy of a swaying `Kind::Instanced` object around
     /// its own world pivot (`scene::instance_world_swayed`).
     pub sway_time: f32,
@@ -453,10 +476,12 @@ impl Default for World {
             grid_programs: BTreeMap::new(),
             grid_sources: BTreeMap::new(),
             volume_fns: BTreeMap::new(),
+            vertex_fns: BTreeMap::new(),
             post_fns: BTreeMap::new(),
             geometry_fns: BTreeMap::new(),
             proc_geometries: HashMap::new(),
             instanced: HashMap::new(),
+            particle_data: HashMap::new(),
             sway_time: 0.0,
             environment: desc::Environment { sky: desc::Sky::Color { color: [0.0; 3], intensity: 0.0, sky_light_intensity: 1.0 }, fog: None, background: None, wetness: 0.0, rain: 0.0, cloud_cover: 0.0 },
             settings: Settings::default(),
@@ -507,6 +532,12 @@ fn mark_structural(c: &mut Changes, line: u32) {
         eprintln!("world: structural at world.rs:{line}");
     }
     c.structural = true;
+}
+
+/// Whether a function's code is a vertex function's (`World::set_shader`): what it declares is `fn vf_<name>`
+/// (a material function's is `fn mf_<name>`).
+pub fn is_vertex_fn(code: &str) -> bool {
+    crate::fn_text::declared(code).is_some_and(|name| name.starts_with("vf_"))
 }
 
 impl World {
@@ -590,6 +621,14 @@ impl World {
     /// Creates or replaces a material function. In place (`Changes::functions`): the scene's kernel is made with it
     /// while the frames go on, and a material of it is drawn as it is without a function until then.
     pub fn set_shader(&mut self, name: &str, code: String, helpers: String) {
+        // A vertex function: it moves a mesh's vertices in the skinning pass, which a scene is built with (a rebuild).
+        if is_vertex_fn(&code) {
+            if !self.vertex_fns.get(name).is_some_and(|(c, h)| *c == code && *h == helpers) {
+                self.vertex_fns.insert(name.to_string(), (code, helpers));
+                mark_structural(&mut self.changes, line!());
+            }
+            return;
+        }
         if self.shaders.get(name).is_some_and(|(c, h)| *c == code && *h == helpers) {
             return;
         }
@@ -602,11 +641,13 @@ impl World {
             // Its parameters, its textures (a texture the scene has not is placed in the pages then) and its function,
             // in place. `transparent` moves particles between the scene and the translucency pass, `vertexColors`
             // decides which triangles carry colours: a rebuild.
-            Some(old) if old.transparent == m.transparent && old.vertex_colors == m.vertex_colors => {
+            // (Which vertex function moves its meshes says which meshes deform: a rebuild. Its parameters are read each
+            // frame.)
+            Some(old) if old.transparent == m.transparent && old.vertex_colors == m.vertex_colors && old.vertex_color_data == m.vertex_color_data && old.vertex.as_ref().map(|v| &v.id) == m.vertex.as_ref().map(|v| &v.id) => {
                 self.changes.materials.insert(id);
             }
             // A new one that is not a particle's: in place, its textures and its function with it.
-            None if !m.transparent && !m.vertex_colors => {
+            None if !m.transparent && !m.vertex_colors && !m.vertex_color_data && m.vertex.is_none() => {
                 self.changes.new_materials.insert(id);
             }
             _ => {
@@ -660,6 +701,15 @@ impl World {
             }
             _ => false,
         };
+        // A particles node given other parameters for its function, and nothing else (the same particles, function,
+        // material and light area, the same parent and shadow flag): its row of the pass's table says them, in place
+        // (live/edits.rs `commit`).
+        let reparametered = match (self.objects.get(&id), &kind) {
+            (Some(o), Kind::Particles { count, emitter, material, emitter_area, .. }) => {
+                matches!(&o.kind, Kind::Particles { count: c, emitter: e, material: m, emitter_area: a, .. } if c == count && e == emitter && m == material && a == emitter_area) && o.parent == parent && o.cast_shadow == cast_shadow && (o.movable || !movable)
+            }
+            _ => false,
+        };
         match &kind {
             Kind::Instanced { capacity, .. } => {
                 if self.instanced.get(&id).is_some_and(|t| t.matrices.len() != *capacity as usize * 16) {
@@ -669,6 +719,10 @@ impl World {
             _ => {
                 self.instanced.remove(&id);
             }
+        }
+        // (A particles node's data is for its count of particles: another count, or another kind of object, has none.)
+        if !matches!(&kind, Kind::Particles { count, .. } if self.particle_data.get(&id).is_some_and(|d| d.data.len() == *count as usize * d.rows as usize)) {
+            self.particle_data.remove(&id);
         }
         // A light that is the light table's alone, new or set again as one under the same parent: its entry, in
         // place. A new group draws nothing.
@@ -702,9 +756,18 @@ impl World {
             self.changes.added.insert(id);
         } else if rematerialed {
             self.changes.instanced.insert(id);
+        } else if reparametered {
+            self.changes.particle_params.insert(id);
         } else if relit {
             self.changes.lights.insert(id);
         } else if grouped {
+            // (A group that objects named as their parent before it came: where they are changes with it, which no
+            // edit says: the rebuild's.)
+            if self.kids.get(&id).is_some_and(|&n| n > 0) {
+                mark_structural(&mut self.changes, line!());
+            } else {
+                self.changes.new_groups.insert(id);
+            }
         } else if filmed {
             self.changes.camera |= self.settings.camera == Some(id);
         } else if misted {
@@ -832,8 +895,9 @@ impl World {
 
     /// Records that an object's transform changed: in place where it can be, otherwise a rebuild.
     fn note_move(&mut self, id: u32) {
-        // An object added in place in this batch is placed where it is then (live/edits.rs `edit_geometry`).
-        if self.changes.added.contains(&id) {
+        // An object added in place in this batch is placed where it is then (live/edits.rs `edit_geometry`), and so is
+        // what came under a group of this batch.
+        if self.changes.added.contains(&id) || self.changes.new_groups.contains(&id) {
             return;
         }
         let is_camera = self.settings.camera == Some(id);
@@ -870,6 +934,9 @@ impl World {
         } else if matches!(o.kind, Kind::Volume { .. }) && self.leaf(id) {
             // A volume is its entry of the media table: placed again.
             self.changes.media = true;
+        } else if matches!(o.kind, Kind::Particles { .. }) && self.leaf(id) {
+            // A particles node is its matrix in the pass's table, which the next pass places by (live/edits.rs `commit`).
+            self.changes.moved.insert(id);
         } else {
             // Fixed geometry moved: from now on it is movable. A mesh, a still model, or a group, is its instances' to move
             // (`Changes::started`); anything else rebuilds once, to set its triangles apart.
@@ -1059,6 +1126,43 @@ impl World {
         Ok(())
     }
 
+    /// A particles node's data for its particles: `rows` vec4 each (4 x `rows` numbers a particle, for its `count`
+    /// particles, a particle after another), which its particle function reads (particles.wgsl `pdata`); no rows takes
+    /// it away. Game code is untrusted: the size is checked, a number that is not finite is 0. Other numbers in the
+    /// same rows are written in place (live/edits.rs `commit`); another number of rows is a rebuild.
+    pub fn set_particle_data(&mut self, id: u32, rows: u32, data: &[f32]) -> Result<()> {
+        let o = self.objects.get(&id).ok_or_else(|| anyhow!("unknown object {id}"))?;
+        let Kind::Particles { count, .. } = o.kind else { return Err(anyhow!("object {}: not a particles node", o.name)) };
+        if rows > MAX_PARTICLE_ROWS {
+            return Err(anyhow!("object {}: {rows} rows a particle exceed the {MAX_PARTICLE_ROWS} a particle has at most", o.name));
+        }
+        if data.len() != count as usize * rows as usize * 4 {
+            return Err(anyhow!("object {}: particle data must be {} numbers for each of the {count} particles", o.name, rows * 4));
+        }
+        let was = self.particle_data.get(&id).map_or(0, |d| d.rows);
+        if rows == 0 {
+            self.particle_data.remove(&id);
+        } else {
+            let finite = |x: f32| if x.is_finite() { x } else { 0.0 };
+            let v = data.chunks_exact(4).map(|c| [finite(c[0]), finite(c[1]), finite(c[2]), finite(c[3])]).collect();
+            self.particle_data.insert(id, ParticleData { rows, data: Arc::new(v) });
+        }
+        // (A node set again in this batch too: where that is in place, its other parameters, the rows are written
+        // as any other time; where it is a rebuild, the build takes them.)
+        if was != rows {
+            mark_structural(&mut self.changes, line!());
+        } else if rows > 0 {
+            self.changes.particle_data.insert(id);
+        }
+        Ok(())
+    }
+
+    /// What a particles node was given for its particles, as its build takes it: the rows a particle has, and all of
+    /// them (none: it was given nothing).
+    pub fn particle_rows(&self, id: u32) -> (u32, &[[f32; 4]]) {
+        self.particle_data.get(&id).map_or((0, &[][..]), |d| (d.rows, &d.data[..]))
+    }
+
     pub fn set_light(&mut self, id: u32, l: desc::Light) -> Result<()> {
         // Its entry in the light table, in place: another kind of light or another shadow flag too (the table is
         // sorted again). A rect light's card that comes or goes is triangles, and the atmosphere's sun is the sky's:
@@ -1171,6 +1275,7 @@ impl World {
         if doomed.iter().zip(&lit).all(|(d, lit)| self.objects.get(d).is_some_and(|o| edits_in_place(&o.kind) || alone(o) || matches!(o.kind, Kind::Group) || *lit || spare(d, o) || mist(o))) {
             for (d, lit) in doomed.iter().zip(&lit) {
                 self.instanced.remove(d);
+                self.particle_data.remove(d);
                 if *lit {
                     self.take_object(*d);
                     self.changes.lights.insert(*d);
@@ -1183,7 +1288,7 @@ impl World {
                 // What else this batch changed of it goes with it (a pose, a move, its visibility: there is nothing
                 // left to pose, and the renderer would rebuild for an object it cannot find).
                 let c = &mut self.changes;
-                for set in [&mut c.poses, &mut c.moved, &mut c.started, &mut c.shown, &mut c.powers, &mut c.customs, &mut c.instanced] {
+                for set in [&mut c.poses, &mut c.moved, &mut c.started, &mut c.shown, &mut c.powers, &mut c.customs, &mut c.instanced, &mut c.particle_data, &mut c.particle_params, &mut c.new_groups] {
                     set.remove(d);
                 }
             }
@@ -1194,6 +1299,7 @@ impl World {
         }
         for &d in &doomed {
             self.instanced.remove(&d);
+            self.particle_data.remove(&d);
             if self.take_object(d).is_some() {
                 mark_structural(&mut self.changes, line!());
             }
@@ -1518,7 +1624,7 @@ mod tests {
         w.remove(1);
         let c = w.take_changes();
         assert!(!c.structural && c.removed.contains(&1), "removed in place");
-        for (what, set) in [("poses", &c.poses), ("moved", &c.moved), ("shown", &c.shown), ("started", &c.started), ("powers", &c.powers), ("customs", &c.customs), ("instanced", &c.instanced)] {
+        for (what, set) in [("poses", &c.poses), ("moved", &c.moved), ("shown", &c.shown), ("started", &c.started), ("powers", &c.powers), ("customs", &c.customs), ("instanced", &c.instanced), ("particle_data", &c.particle_data), ("particle_params", &c.particle_params)] {
             assert!(!set.contains(&1), "{what}: nothing of the object removed");
         }
         assert!(c.poses.contains(&2) && c.moved.contains(&2) && c.shown.contains(&2), "the other's changes are kept");
@@ -1836,6 +1942,46 @@ mod tests {
         assert!(w.take_changes().structural, "a movable ancestor");
     }
 
+    /// A group that comes in a batch draws nothing: placing it, and what comes under it in the batch, is no rebuild,
+    /// in whatever order they are placed; from the next batch on it moves as a group that stood still does. One that
+    /// comes after an object that named it as its parent changes where that object is: a rebuild.
+    #[test]
+    fn a_group_that_comes_with_a_transform_is_not_a_rebuild() {
+        let tri = Geometry { positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: vec![0.0; 9], uvs: vec![0.0; 6], indices: vec![0, 1, 2], groups: vec![], colors: vec![] };
+        let mesh = || Kind::Mesh { geometry: 1, material: 1, own_blas: false, materials: vec![] };
+        let at = |w: &mut World, id: u32, p: Vec3| w.set_transform(id, p, Quat::IDENTITY, Vec3::ONE).unwrap();
+        let mut w = World::default();
+        w.set_material(1, mat());
+        w.set_geometry(1, tri).unwrap();
+        w.set_object(9, "floor".into(), None, mesh(), true, false).unwrap();
+        assert!(w.take_changes().structural, "the first commit builds the scene");
+        w.set_object(2, "group".into(), None, Kind::Group, true, false).unwrap();
+        at(&mut w, 2, Vec3::Y);
+        w.set_object(3, "inner".into(), Some(2), Kind::Group, true, false).unwrap();
+        at(&mut w, 3, Vec3::X);
+        w.set_object(4, "mesh".into(), Some(3), mesh(), true, false).unwrap();
+        at(&mut w, 4, Vec3::Z);
+        // (Placed again, after what came under it.)
+        at(&mut w, 2, Vec3::new(0.0, 2.0, 0.0));
+        let c = w.take_changes();
+        assert!(!c.structural && c.added.contains(&4) && c.moved.is_empty() && c.started.is_empty() && c.promoted.is_empty() && !w.objects[&2].movable, "{c:?}");
+        assert_eq!(w.world_matrix(4).w_axis.truncate(), Vec3::new(1.0, 2.0, 1.0), "where the batch's taker places the mesh");
+        at(&mut w, 2, Vec3::ZERO);
+        let c = w.take_changes();
+        assert!(!c.structural && c.moved.contains(&2) && c.started.contains(&2) && w.objects[&2].movable, "the next batch: a still group's first move ({c:?})");
+        // A group that goes in the batch it came in leaves nothing of that: another object of its number is placed as
+        // any is.
+        w.set_object(7, "brief".into(), None, Kind::Group, true, false).unwrap();
+        w.remove(7);
+        assert!(w.changes.new_groups.is_empty());
+        // A parent that comes after its child.
+        w.set_object(6, "child".into(), Some(5), mesh(), true, false).unwrap();
+        assert!(!w.take_changes().structural, "a mesh whose parent is not there yet is placed as one without");
+        w.set_object(5, "late".into(), None, Kind::Group, true, false).unwrap();
+        at(&mut w, 5, Vec3::X);
+        assert!(w.take_changes().structural, "its parent comes: where the mesh is changes with it");
+    }
+
     /// Instanced objects: their table checked; the table, the node's transform, power and customData change in place;
     /// colours appearing rebuild (a kernel feature).
     #[test]
@@ -1867,6 +2013,93 @@ mod tests {
         assert!(w.take_changes().structural, "an instanced mesh's geometry");
         w.remove(2);
         assert!(w.instanced.is_empty());
+    }
+
+    /// A particles node's data for its particles: its size checked; its rows appearing, or their number changing, is a
+    /// rebuild; other numbers in the same rows, and the node moving, are in place; it goes with the node, and with
+    /// the node's count.
+    #[test]
+    fn a_particles_nodes_data_changes_in_place() {
+        let particles = |count| Kind::Particles { count, emitter: "f".into(), params: vec![], material: 1, emitter_area: 0.0 };
+        let mut w = World::default();
+        w.set_material(1, mat());
+        w.set_object(2, "cards".into(), None, particles(2), true, false).unwrap();
+        w.set_object(3, "group".into(), None, Kind::Group, true, false).unwrap();
+        assert!(w.set_particle_data(9, 1, &[0.0; 8]).is_err(), "no such object");
+        assert!(w.set_particle_data(3, 1, &[0.0; 8]).is_err(), "not a particles node");
+        assert!(w.set_particle_data(2, 1, &[0.0; 4]).is_err(), "rows for 1 of 2");
+        assert!(w.set_particle_data(2, MAX_PARTICLE_ROWS + 1, &vec![0.0; 2 * 4 * (MAX_PARTICLE_ROWS as usize + 1)]).is_err(), "rows past the most a particle has");
+        assert_eq!(w.particle_rows(2), (0, &[][..]), "given nothing yet");
+        w.set_particle_data(2, 1, &[1.0, f32::NAN, 3.0, 4.0, 5.0, 6.0, f32::INFINITY, 8.0]).unwrap();
+        assert!(w.take_changes().structural, "the first commit builds the scene");
+        assert_eq!(w.particle_rows(2), (1, &[[1.0, 0.0, 3.0, 4.0], [5.0, 6.0, 0.0, 8.0]][..]));
+        w.set_particle_data(2, 1, &[2.0; 8]).unwrap();
+        w.set_transform(2, Vec3::Y, Quat::IDENTITY, Vec3::ONE).unwrap();
+        let c = w.take_changes();
+        assert!(!c.structural && c.particle_data.contains(&2) && c.moved.contains(&2) && !w.objects[&2].movable, "other numbers, and a move: {c:?}");
+        w.set_particle_data(2, 2, &[0.0; 16]).unwrap();
+        assert!(w.take_changes().structural, "another number of rows");
+        w.set_particle_data(2, 2, &[1.0; 16]).unwrap();
+        w.set_object(2, "cards".into(), None, particles(2), true, false).unwrap();
+        assert!(!w.take_changes().structural && w.particle_rows(2).0 == 2, "the node set again with the same count keeps its data");
+        // (Other parameters and other numbers in one batch, in either order: both are written.)
+        let reparametered = Kind::Particles { count: 2, emitter: "f".into(), params: vec![1.0], material: 1, emitter_area: 0.0 };
+        w.set_object(2, "cards".into(), None, reparametered, true, false).unwrap();
+        w.set_particle_data(2, 2, &[3.0; 16]).unwrap();
+        let c = w.take_changes();
+        assert!(!c.structural && c.particle_params.contains(&2) && c.particle_data.contains(&2), "set again with other parameters, then other numbers: {c:?}");
+        w.set_particle_data(2, 2, &[4.0; 16]).unwrap();
+        w.set_object(2, "cards".into(), None, particles(2), true, false).unwrap();
+        let c = w.take_changes();
+        assert!(!c.structural && c.particle_params.contains(&2) && c.particle_data.contains(&2) && w.particle_rows(2).1[0] == [4.0; 4], "other numbers, then set again with other parameters: {c:?}");
+        w.set_object(2, "cards".into(), None, particles(3), true, false).unwrap();
+        assert_eq!(w.particle_rows(2).0, 0, "another count: the data was for the other");
+        w.set_particle_data(2, 1, &[0.0; 12]).unwrap();
+        w.set_particle_data(2, 0, &[]).unwrap();
+        assert!(w.take_changes().structural && w.particle_data.is_empty(), "no rows: taken away");
+        w.set_particle_data(2, 1, &[0.0; 12]).unwrap();
+        w.take_changes();
+        w.set_particle_data(2, 1, &[1.0; 12]).unwrap();
+        w.remove(2);
+        assert!(w.particle_data.is_empty() && w.take_changes().structural, "it goes with the node (a rebuild, as a particles node's removal is)");
+    }
+
+    /// A particles node set again with other parameters for its function, and nothing else, is not a rebuild: what
+    /// the build made of it stands, and the pass's table takes the parameters. Anything else of it set again is.
+    #[test]
+    fn a_particles_node_given_other_parameters_is_not_a_rebuild() {
+        let particles = |count, emitter: &str, params: &[f32], material, emitter_area| Kind::Particles { count, emitter: emitter.into(), params: params.to_vec(), material, emitter_area };
+        let mut w = World::default();
+        w.set_material(1, mat());
+        w.set_material(2, mat());
+        w.set_object(5, "group".into(), None, Kind::Group, true, false).unwrap();
+        w.set_object(2, "cards".into(), None, particles(2, "f", &[1.0], 1, 0.0), false, false).unwrap();
+        assert!(w.take_changes().structural, "the first commit builds the scene");
+        w.set_object(2, "cards".into(), None, particles(2, "f", &[2.0, 3.0], 1, 0.0), false, false).unwrap();
+        let c = w.take_changes();
+        assert!(!c.structural && c.particle_params.contains(&2) && c.any(), "other parameters: {c:?}");
+        assert!(matches!(&w.objects[&2].kind, Kind::Particles { params, .. } if params == &[2.0, 3.0]), "the node has them");
+        let again: [(&str, Kind, Option<u32>, bool); 6] = [
+            ("another count", particles(3, "f", &[2.0, 3.0], 1, 0.0), None, false),
+            ("another function", particles(3, "g", &[2.0, 3.0], 1, 0.0), None, false),
+            ("another material", particles(3, "g", &[2.0, 3.0], 2, 0.0), None, false),
+            ("a light area", particles(3, "g", &[2.0, 3.0], 2, 0.5), None, false),
+            ("another parent", particles(3, "g", &[2.0, 3.0], 2, 0.5), Some(5), false),
+            ("a shadow", particles(3, "g", &[2.0, 3.0], 2, 0.5), Some(5), true),
+        ];
+        for (what, kind, parent, cast_shadow) in again {
+            w.set_object(2, "cards".into(), parent, kind.clone(), cast_shadow, false).unwrap();
+            let c = w.take_changes();
+            assert!(c.structural && c.particle_params.is_empty(), "{what}: {c:?}");
+            // (And as it now is, with other parameters again: in place.)
+            let Kind::Particles { count, emitter, material, emitter_area, .. } = kind else { unreachable!() };
+            w.set_object(2, "cards".into(), parent, particles(count, &emitter, &[9.0], material, emitter_area), cast_shadow, false).unwrap();
+            assert!(!w.take_changes().structural, "{what}, then other parameters");
+        }
+        // A node that goes takes its pending change with it (its removal is the rebuild).
+        w.set_object(2, "cards".into(), Some(5), particles(3, "g", &[4.0], 2, 0.5), true, false).unwrap();
+        w.remove(2);
+        assert!(w.take_changes().structural);
     }
 
     /// three.js's background (F_BACKGROUND) and the fog's shape (F_FOG, F_VOLUME) are kernel features: appearing or
