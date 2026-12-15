@@ -120,6 +120,7 @@ struct LiveParams {
 @group(0) @binding(24) var<storage, read_write> refl_res: array<vec4<f32>>;
 // Per traced pixel: where its surface point was the previous frame, as a world-space offset (w > 0.5: moving).
 // On a joint pane the magnitude of w also carries the camera ray's transmission key (first_hit).
+// With sky behind that pane, xyz instead guide the sampled reflection (path length, normal, surface key).
 @group(0) @binding(25) var<storage, read> motion_in: array<vec4<f32>>;
 // Directional lights' direct light (the sun: nearly deterministic) at camera hits per traced pixel: no denoiser
 // (`compose` adds it as it is, UE lights directly).

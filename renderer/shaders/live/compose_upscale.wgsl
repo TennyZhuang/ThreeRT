@@ -62,16 +62,41 @@ fn pane_specular(q: u32, xy: vec2<u32>, centre: vec3<f32>, valid: bool, ceiling:
     return vec4<f32>(mix(old.rgb, now, response), sign_w * (2.0 * retained + rough));
 }
 
+// During motion a short history needs more samples. Gather diffuse mesh
+// light only across the same reflected surface. Include zero samples:
+// testing a draw's brightness here would bias partial shadows.
+fn pane_sky_gather(xy: vec2<u32>, guide: vec4<f32>, centre: vec3<f32>, ceiling: f32) -> vec3<f32> {
+    let n = unpack4x8snorm(u32(guide.y)).xyz;
+    var sum = 2.0 * centre;
+    var weight = 2.0;
+    for (var k = 0; k < 9; k++) {
+        if (k == 4) { continue; }
+        let p = vec2<i32>(xy) + vec2<i32>(k % 3 - 1, k / 3 - 1);
+        if (any(p < vec2<i32>(0)) || any(p >= vec2<i32>(L.isz.xy))) { continue; }
+        let j = u32(p.y) * L.isz.x + u32(p.x);
+        let g = motion_in[j];
+        if (any(g.zw != guide.zw) || abs(g.x - guide.x) > 0.05 * guide.x ||
+            dot(n, unpack4x8snorm(u32(g.y)).xyz) < 0.94) { continue; }
+        if (sample_px[j].color.w != 0.0 || sample_px[j].albedo.w >= 0.0 || medium_share(j) > 0.0) { continue; }
+        let s = finite_or_zero(sample_px[j].spec.rgb / L.misc2.w);
+        sum += s * min(1.0, ceiling / max(lum(s), 1e-8));
+        weight += 1.0;
+    }
+    return sum / weight;
+}
+
 // Over sky the only random reflection term is diffuse mesh lighting.
 // Clamping its mean to the current samples loses energy whenever the
 // brighter parts of a large emitter were missed. Keep a separate mean
 // in slot 1. Encode 16 * frames + run length exactly in half precision,
 // positive for consecutive hits and negative for consecutive misses.
-fn pane_sky_light(q: u32, current: vec3<f32>, valid: bool) -> vec4<f32> {
-    let lit = any(current > vec3<f32>(0.0));
+fn pane_sky_light(q: u32, current: vec3<f32>, valid: bool, speed: f32) -> vec4<f32> {
+    // Keep the centre's evidence independent of the neighbours even
+    // when their samples have already reduced the variance of current.
+    let lit = any(sample_px[q].spec.rgb > vec3<f32>(0.0));
     let sign_w = select(-1.0, 1.0, lit);
     let fresh = vec4<f32>(current, sign_w * 17.0);
-    if (!valid) { return fresh; }
+    if (!valid || speed >= 3.0) { return fresh; }
     let old = spec_load(1u, q);
     let frames = floor(abs(old.w) / 16.0);
     if (frames < 1.0) { return fresh; }
@@ -92,9 +117,14 @@ fn pane_sky_light(q: u32, current: vec3<f32>, valid: bool) -> vec4<f32> {
         }
         if (agreed >= 3u) { return fresh; }
     }
+    // Bound the mean displacement of a same-pixel history to one traced
+    // pixel. Carry its reduced length across a stop or a reversal.
     let count = min(frames + 1.0, 24.0);
+    let motion = max(speed / (speed + 1.0), smoothstep(2.0, 3.0, speed));
+    let response = max(1.0 / count, motion);
+    let retained = min(count, ceil(1.0 / response));
     let streak = select(1.0, min(run + 1.0, 15.0), same);
-    return vec4<f32>(mix(old.rgb, current, 1.0 / count), sign_w * (16.0 * count + streak));
+    return vec4<f32>(mix(old.rgb, current, response), sign_w * (16.0 * retained + streak));
 }
 
 // The frame at render resolution: each traced sample's colour (its own albedo times the denoised irradiance, the
@@ -156,7 +186,13 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
         var spec_valid = false;
         let tint = abs(mv.w);
         if (pane && !object_moves && tag < 1.5) {
-            let key = u32(max(tint - 1.0, 0.0));
+            var key = u32(max(tint - 1.0, 0.0));
+            if (t == 0.0 && mv.x > 0.0) {
+                // Include reflected surface identity and coarse view depth
+                // in the history test where the sky's own depth is zero.
+                let plane = mv.x * dot(dir, L.cur.fwd.xyz);
+                key ^= (u32(mv.z) ^ (bitcast<u32>(plane) >> 20u)) & 4095u;
+            }
             // Jitter can move the hit by several percent on a stationary
             // grazing surface. Compare the distance to its tangent plane
             // along the fixed pixel-centre ray. Bound the correction for
@@ -221,8 +257,18 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
             let speed = length(vel * vec2<f32>(L.isz.xy) / vec2<f32>(L.size.xy));
             record = pane_specular(q, gid.xy, spec, spec_valid, ceiling, speed, tint);
             spec = record.rgb;
-        } else if (pane && t == 0.0) {
-            record = pane_sky_light(q, spec, spec_valid && !moving_camera);
+        } else if (pane && t == 0.0 && mv.x > 0.0) {
+            var speed = 0.0;
+            if (moving_camera) {
+                // For a planar pane the reflected hit's virtual image is
+                // along the camera ray at the full reflected path length.
+                // Leave the actual sky motion and depth unchanged.
+                let pv = prev_pixel(L.cur.pos.xyz + dir * mv.x);
+                spec_valid = spec_valid && pv.z > 0.0;
+                speed = length((sp - 0.5 - pv.xy) * vec2<f32>(L.isz.xy) / vec2<f32>(L.size.xy));
+                spec = pane_sky_gather(gid.xy, mv, spec, ceiling);
+            }
+            record = pane_sky_light(q, spec, spec_valid, speed);
             spec = record.rgb;
         }
         spec_store(1u, q, record);

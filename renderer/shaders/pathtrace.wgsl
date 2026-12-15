@@ -106,7 +106,7 @@ fn glass_hit_lighting(s: Surface, lb: Lobes, v: vec3<f32>) -> vec3<f32> {
 
 // Emission and deterministic lighting stay sharp. A second image has no
 // independent motion vectors or normals for a denoiser to track.
-struct PaneLight { sharp: vec3<f32>, moving: bool, bounced: vec3<f32> };
+struct PaneLight { sharp: vec3<f32>, moving: bool, bounced: vec3<f32>, guide: vec3<f32> };
 const PANE_SHARP: u32 = 0u;       // Output-grid guide over a lit surface.
 const PANE_SKY: u32 = 1u;         // No transmitted surface to filter against. Use the specular lobe centre.
 const PANE_FILTERED: u32 = 2u;    // Lighting is denoised.
@@ -227,6 +227,7 @@ fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32, mode: u32) -
     let s = surface(o, d, h, width);
     var rad = select(s.emissive, vec3<f32>(0.0), s.card && !s.front);
     var bounced = vec3<f32>(0.0);
+    var guide = vec3<f32>(0.0);
     if (!s.card && !pane_emission_only(s)) {
         let lb = path_lobes(s, max(dot(s.n, -d), 1e-4), mode == PANE_FILTERED);
         // With output-grid guides, evaluate the static term there exactly
@@ -245,6 +246,16 @@ fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32, mode: u32) -
         if ((matte || mode == PANE_SKY) && output) {
             var ambient = e.rgb * confidence;
             let diffuse = lb.diffuse * lb.kd * (1.0 - lb.e_coat);
+            if (mode == PANE_SKY && P.motion.y > 1.5 && P.misc.w < 0.5 &&
+                any(diffuse > vec3<f32>(0.0)) && emitters_on()) {
+                // The zero high byte lets a float store all three normal components
+                // exactly as packed. Compare surfaces independently of the light draw.
+                let n = pack4x8snorm(vec4<f32>(s.n, 0.0));
+                let material = pack4x8unorm(vec4<f32>(s.base, s.metallic));
+                let section = (h.part << 7u) | cache_dir_code(s.ng);
+                let key = pcg(pcg(h.inst ^ pcg(section)) ^ material) & 0xffffffu;
+                guide = vec3<f32>(h.t, f32(n), f32(key));
+            }
             if (confidence < 1.0 && env_sampled() && (matte || any(diffuse > vec3<f32>(0.0)))) {
                 let o_s = offset_origin(s.p, s.ng);
                 ambient += (1.0 - confidence) * env_radiance(s.n) * sky_tr(o_s, s.n, rng_dim(D_ENV_VIS));
@@ -285,7 +296,7 @@ fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32, mode: u32) -
     if (P.motion.x > 0.5 && has(F_INST) && h.inst != NO_INST) {
         moving = moving || pane_motion(instance_at(h.inst));
     }
-    return PaneLight(rad, moving, bounced);
+    return PaneLight(rad, moving, bounced, guide);
 }
 fn glass_fresnel_refl(o_pane: vec3<f32>, r_vec: vec3<f32>, pane_t: f32, cone_a: f32, mode: u32) -> PaneLight {
     let r_len = length(r_vec);
@@ -1143,6 +1154,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     e0 += r_c.bounced;
                 } else if (mode == PANE_SKY || P.motion.y <= 1.5) {
                     spec0 = r_c.bounced;
+                }
+                // No transmitted hit has motion over sky. Keep the transmission
+                // key in w, and use xyz for the reflected path's length, normal
+                // and surface key. The first sample supplies the frame's guide.
+                if (r_c.guide.x > 0.0 && motion_len() >= w * h) {
+                    motion_store(pix, vec4<f32>(f.hit.t + r_c.guide.x, r_c.guide.yz, motion_load(pix).w));
                 }
                 // A parallel slab may move while the transmitted surface stands still.
                 // Only moving *bent* refraction invalidates the builtin surface history.

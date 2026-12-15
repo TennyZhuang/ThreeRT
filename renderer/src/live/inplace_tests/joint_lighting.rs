@@ -699,6 +699,38 @@ fn joint_pane_reflects_a_lambertian_panel_lit_by_an_emissive_rectangle() {
         assert!((rgb.z / expected.z - 1.0).abs() < 0.10, "point control {rgb:?} vs {expected:?}");
         assert!((rgb.y / expected.y - 1.0).abs() < 0.20, "emitter {rgb:?} vs {expected:?}");
     }
+
+    // Slide 9 cm either way, up to 0.46 traced pixels per frame on the virtual panel.
+    // The right crop stays over sky. Its left edge at the absorber is 4 pixels
+    // (11.6 cm) right of centre before translation, even at the limit of jitter.
+    let camera = live.cam;
+    let mut previous = [0.0_f32; 48];
+    let mut moving = Vec3::ZERO;
+    let mut delta = 0.0;
+    for frame in 0..96 {
+        let x = 0.09 * (2.0 * PI * (frame % 32) as f32 / 32.0).sin();
+        live.set_camera(Camera { pos: camera.pos + Vec3::X * x, ..camera });
+        // Settle for one period. Keep its last sample for the first difference.
+        if frame < 31 { live.render(1, |_, _| {}); continue; }
+        let pixels = crop(&mut live, PROBE, 12);
+        let sky = pixels.chunks_exact(24).skip(12).take(6).flat_map(|row| &row[16..]);
+        for (pixel, last) in sky.zip(&mut previous) {
+            if frame >= 32 {
+                moving += *pixel;
+                delta += (pixel.y - *last).powi(2);
+            }
+            *last = pixel.y;
+        }
+    }
+    let n = 64.0 * 48.0;
+    moving /= n;
+    let rms = (delta / n).sqrt() / moving.y.max(1e-6);
+    eprintln!("moving sky reflection {moving:?}, relative green delta RMS {rms:.4}");
+    // Across this slide both analytic means change by <1%. Green's relative
+    // frame-difference RMS is about 0.057 with jitter alone. Allow sampling noise.
+    assert!((moving.z / expected.z - 1.0).abs() < 0.10, "moving point control {moving:?} vs {expected:?}");
+    assert!((moving.y / expected.y - 1.0).abs() < 0.20, "moving emitter {moving:?} vs {expected:?}");
+    assert!(rms < 0.50, "moving sky reflection flicker, relative delta RMS {rms}");
 }
 
 #[test]
