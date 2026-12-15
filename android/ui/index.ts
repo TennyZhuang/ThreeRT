@@ -1,5 +1,6 @@
 import { Library, type Boot, type ShellEvent } from "./library.ts";
 import { view, type Pocket } from "./view.ts";
+import { cover } from "./art.ts";
 
 // The shell and games have separate realms. Data crosses the Android bridge
 // as JSON; the library never evaluates any code from the catalog.
@@ -22,9 +23,28 @@ host.addEventListener?.("resize", () => {
   tree = view(host.ui, { ...host.__boot, width, height }, library);
   library.dirty = true;
 });
-host.__shellEvent = event => library.event(event);
+// The second screen, when present, follows the focused title and settings.
+let reported = "";
+// The native menu draws the same prints as the tiles. The boot lists the covers
+// it lacks; it asks for them one at a time, from just after the first draw, so
+// start-up never waits and the library still only renders when something changes.
+const covers = [...(host.__boot.covers ?? [])];
+function nextCover() {
+  const slug = covers.shift();
+  if (!slug) return;
+  cover(slug).then(
+    image => host.__androidPost(JSON.stringify({ type: "cover", slug, image })),
+    error => { console.warn(`Cover ${slug}: ${error}`); nextCover(); },
+  );
+}
+host.__shellEvent = event => event.type === "cover" ? nextCover() : library.event(event);
 host.frame = () => {
   if (!library.dirty) return;
   tree.draw();
   library.dirty = false;
+  const focus = JSON.stringify(library.focus());
+  if (focus !== reported) {
+    reported = focus;
+    host.__androidPost(focus);
+  }
 };

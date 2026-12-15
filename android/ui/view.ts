@@ -154,7 +154,8 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     if (!compact) panel(box(pad + 167, top + 12, 1, 22), line);
     const space = qualityBox.x - x - 10;
     const source = text(box(x, compact ? top + 24 : top, space, compact ? 20 : 46), 2, dull);
-    update(source, boot.catalog.provider || "Library", space, compact ? [0, 7] : [2, 1]);
+    // ThreeRT is the player; each title names its source below.
+    update(source, "Library", space, compact ? [0, 7] : [2, 1]);
   }
 
   const tiles = Array.from({ length: Math.min(pageSize, library.games.length) }, (_, i) => {
@@ -330,14 +331,15 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
       });
     }
     update(title, game?.title || "No games", detailWidth, [4, 3, 2, 1, 0]);
+    const from = boot.catalog.sources?.find(s => s.id === game?.source)?.name;
     const info = game ? [
-      game.author, game.genre && game.genre[0].toUpperCase() + game.genre.slice(1),
+      from, game.author, game.genre && game.genre[0].toUpperCase() + game.genre.slice(1),
       game.players != null && game.players + " players in 7 days",
     ].filter(Boolean).join("   ·   ") : "";
     update(meta, info, detailWidth, [0, 7]);
     ui.setProp(hint, prop.color, library.message ? accent : ivory);
     const guideHint = game?.roomRequired ? "A opens the official lobby in your browser · B closes this guide"
-      : "L3 / Back exits a game · B closes this guide"
+      : "L3 / Back opens the game menu · B closes this guide"
         + (library.canBenchmark ? " · Y always tests at a fixed " + library.resolution + "p" : "");
     ui.setText(hint, library.message || (library.guide ? guideHint : game ? gameHint(game) : ""));
     ui.setProp(external, prop.display, opensBrowser ? 0 : 1);

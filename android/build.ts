@@ -64,9 +64,21 @@ for(const game of games) {
   if(!plan || plan.sha256!==game.entrySha256||!plan.path) throw Error('Rebuild module plans for '+game.slug);
   if(game.roomRequired)game.badge='Room required';
 }
-games.push({slug:'showcase',title:'Orbit Foundry',genre:'Sample',author:'ThreeRT',hint:'Left stick or drag to orbit · A changes the light',badge:'Offline'},
-  {slug:'open',title:'Open project',genre:'Local',author:'On device',hint:'Choose a bundled .js scene from your device',badge:'Local'});
-writeFileSync(join(assets,'catalog.json'),JSON.stringify({provider:catalog.provider,games}));
+// ThreeRT is the player; sources supply titles. Meshy Land ships as an
+// included source, so the library is full on first launch with no setup.
+const sourceId='meshy.land';
+for(const game of games)game.source=sourceId;
+games.push({slug:'showcase',title:'Orbit Foundry',genre:'Sample',author:'ThreeRT',hint:'Left stick or drag to orbit · A changes the light',badge:'Offline',source:'threert'},
+  {slug:'open',title:'Open project',genre:'Local',author:'On device',hint:'Choose a bundled .js scene from your device',badge:'Local',source:'device'});
+const asOf=catalog.asOf?new Date(catalog.asOf):undefined;
+const updated=asOf?asOf.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}):'';
+const sources=[
+  {id:sourceId,name:catalog.provider,kind:'included',url:catalog.source,updated,collection:'Most played this week',
+    description:'Three.js games published on Meshy Land, checked for ThreeRT.'},
+  {id:'threert',name:'ThreeRT',kind:'builtin',description:'A sample scene that runs offline.'},
+  {id:'device',name:'This device',kind:'local',description:'Open a self-contained JavaScript project from Files.'},
+];
+writeFileSync(join(assets,'catalog.json'),JSON.stringify({provider:catalog.provider,sources,games}));
 if (flags.has('--js-only')) process.exit(0);
 if (!flags.has('--reuse-native')) {
   exec('cargo','--config',androidWgpuConfig(),'build','--locked','--profile',profile,'--manifest-path',join(root,'native/Cargo.toml'),'--target','aarch64-linux-android');

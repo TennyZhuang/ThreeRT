@@ -396,5 +396,14 @@ export function installDocument(html:string) {
       if(e.event==='input'||e.event==='change')el.dispatchEvent(new Event(e.event,{bubbles:true}));
     }else g.__pad?.(e);
   };
+  // The game menu's touchpad (companion.ts) points and clicks through the
+  // same hit testing and pointer capture as touch does.
+  g.__domBridge={
+    pick(x:number,y:number){
+      const hit=chosen(x,y);
+      return hit===doc.body||hit?.localName==='canvas'?primary??hit:hit;
+    },
+    captures,
+  };
   return {doc,flush,primary:()=>primary};
 }

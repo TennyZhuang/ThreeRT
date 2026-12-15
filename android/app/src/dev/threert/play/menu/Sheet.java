@@ -1,0 +1,194 @@
+package dev.threert.play.menu;
+
+import android.content.Context;
+import android.graphics.*;
+import android.text.TextPaint;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.FrameLayout;
+
+/**
+ * The menu on a single screen: a side sheet over the right of the game, with
+ * a scrim over the rest. The game keeps running beside it (as a handheld's
+ * quick-access menu does); the sheet's Pause button stops it until the sheet
+ * closes.
+ *
+ * Its layer also carries the corner handle that opens the sheet by touch and
+ * short hints, such as where the controller went on a dual-screen device.
+ * The layer passes every other touch through to the game.
+ */
+final class Sheet {
+    private final Menu menu;
+    final FrameLayout layer;
+    final MenuView view;
+    private final View scrim, handle;
+    private final FrameLayout panel;
+    private final Hint hint;
+    boolean open;
+    private final Runnable fadeHandle = () -> fadeHandle(.38f);
+
+    Sheet(Menu menu) {
+        this.menu = menu;
+        Context c = menu.activity;
+        layer = new FrameLayout(c);
+        layer.setClipChildren(false);
+        // Takes key focus while the menu holds the controller (see Host.grab), without a highlight.
+        layer.setFocusable(true);
+        layer.setFocusableInTouchMode(true);
+        layer.setDefaultFocusHighlightEnabled(false);
+
+        scrim = new View(c);
+        scrim.setBackgroundColor(Theme.alpha(0xff000000, .42f));
+        scrim.setVisibility(View.GONE);
+        scrim.setOnClickListener(v -> close(true));
+        layer.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+
+        panel = new FrameLayout(c) {
+            @Override protected void onMeasure(int w, int h) {
+                // About three-fifths of the screen, so the game stays in view beside it.
+                int width = MeasureSpec.getSize(w), parent = ((View) getParent()).getWidth();
+                int want = Math.round(Math.max(Theme.dp(c, 380), Math.min(Theme.dp(c, 560), parent * .6f)));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(want, parent > 0 ? parent : width), MeasureSpec.EXACTLY), h);
+            }
+        };
+        panel.setBackground(Theme.panel(c, Theme.BG, Theme.LINE, 0));
+        panel.setClickable(true);
+        panel.setElevation(Theme.dp(c, 12));
+        panel.setVisibility(View.GONE);
+        view = new MenuView(c, menu, false);
+        panel.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        layer.addView(panel, new FrameLayout.LayoutParams(-2, -1, Gravity.END));
+
+        handle = new Handle(c);
+        handle.setOnClickListener(v -> show());
+        int s = Theme.px(c, 44), m = Theme.px(c, 10);
+        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(s, s, Gravity.TOP | Gravity.END);
+        hp.setMargins(m, m, m, m);
+        handle.setVisibility(View.GONE);
+        layer.addView(handle, hp);
+
+        hint = new Hint(c);
+        FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        tp.topMargin = Theme.px(c, 16);
+        hint.setAlpha(0);
+        layer.addView(hint, tp);
+    }
+
+    private boolean inGame() { return menu.mode == Menu.Mode.LOADING || menu.mode == Menu.Mode.PLAYING; }
+
+    /** Shows the handle on a single screen during a game; hides everything otherwise. */
+    void sync() {
+        boolean want = inGame() && !menu.docked() && !open;
+        if (want && handle.getVisibility() != View.VISIBLE) {
+            handle.setVisibility(View.VISIBLE);
+            fadeHandle(1);
+            handle.removeCallbacks(fadeHandle);
+            handle.postDelayed(fadeHandle, 3500);
+        } else if (!want) handle.setVisibility(View.GONE);
+        if (open && (!inGame() || menu.docked())) close(false);
+    }
+
+    private void fadeHandle(float to) { handle.animate().alpha(to).setDuration(400).start(); }
+
+    void show() {
+        if (open || !inGame() || menu.docked()) return;
+        open = true;
+        view.render();
+        handle.setVisibility(View.GONE);
+        scrim.setVisibility(View.VISIBLE);
+        panel.setVisibility(View.VISIBLE);
+        scrim.setAlpha(0);
+        scrim.animate().alpha(1).setDuration(200).start();
+        panel.post(() -> {
+            panel.setTranslationX(panel.getWidth());
+            panel.animate().translationX(0).setDuration(280).setInterpolator(Theme.EMPHASIZED).start();
+        });
+        menu.engage(true);
+    }
+
+    void close(boolean animate) {
+        if (!open) return;
+        open = false;
+        menu.engage(false);
+        view.stop();
+        // Like a pause menu: closing the sheet never leaves the game frozen behind it.
+        if (menu.paused) menu.host.command("resume");
+        if (animate) {
+            scrim.animate().alpha(0).setDuration(180).withEndAction(() -> { if (!open) scrim.setVisibility(View.GONE); }).start();
+            panel.animate().translationX(panel.getWidth()).setDuration(220).setInterpolator(Theme.EASE)
+                .withEndAction(() -> { if (!open) panel.setVisibility(View.GONE); }).start();
+        } else {
+            scrim.setVisibility(View.GONE);
+            panel.setVisibility(View.GONE);
+        }
+        sync();
+    }
+
+    /** A short note at the top of the main screen. */
+    void toast(String text) {
+        hint.text = text;
+        hint.requestLayout();
+        hint.invalidate();
+        hint.animate().cancel();
+        hint.setTranslationY(-Theme.dp(layer.getContext(), 8));
+        hint.animate().alpha(1).translationY(0).setStartDelay(0).setDuration(180).withEndAction(() ->
+            hint.animate().alpha(0).setStartDelay(2600).setDuration(300).start()).start();
+    }
+
+    /** The corner handle: the mark on a dark disc, faded once the game is under way. */
+    private static final class Handle extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean pressed;
+
+        Handle(Context c) {
+            super(c);
+            setContentDescription("Game menu");
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> { pressed = true; setAlpha(1); invalidate(); }
+                case MotionEvent.ACTION_UP -> { pressed = false; invalidate(); Theme.tick(this); performClick(); }
+                case MotionEvent.ACTION_CANCEL -> { pressed = false; invalidate(); }
+                default -> {}
+            }
+            return true;
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), d = Theme.dp(getContext(), 1);
+            fill.setColor(Theme.alpha(pressed ? Theme.PRESSED : Theme.BG, .78f));
+            c.drawCircle(w / 2, h / 2, w / 2, fill);
+            fill.setStyle(Paint.Style.STROKE);
+            fill.setStrokeWidth(d);
+            fill.setColor(Theme.alpha(Theme.IVORY, .16f));
+            c.drawCircle(w / 2, h / 2, w / 2 - d / 2, fill);
+            fill.setStyle(Paint.Style.FILL);
+            Theme.mark(c, fill, w * .22f, h * .22f, w * .56f);
+        }
+    }
+
+    private static final class Hint extends View {
+        String text = "";
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint ink;
+
+        Hint(Context c) {
+            super(c);
+            ink = Theme.ink(c, Theme.MEDIUM, 14, Theme.IVORY);
+        }
+
+        @Override protected void onMeasure(int w, int h) {
+            float d = Theme.dp(getContext(), 1);
+            setMeasuredDimension(Math.round(ink.measureText(text) + 36 * d), Math.round(40 * d));
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            fill.setColor(Theme.alpha(Theme.RAISED, .94f));
+            c.drawRoundRect(0, 0, w, h, h / 2, h / 2, fill);
+            c.drawText(text, Theme.dp(getContext(), 18), Theme.centerBaseline(ink, h / 2), ink);
+        }
+    }
+}

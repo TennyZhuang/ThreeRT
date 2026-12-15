@@ -1,6 +1,6 @@
 # ThreeRT handheld library
 
-The launcher is a PocketJS guest. It receives the selected catalog from the Android Activity, displays its provider in the header and creates its own offline artwork. Selecting an item shows the source title, creator and controls. Meshy Land is the default provider. Orbit Foundry is the built-in sample. Open project launches a self-contained JavaScript file selected through Android Files.
+The launcher is a PocketJS guest. It receives the catalog from the Android Activity and creates its own offline artwork. Titles come from sources: Meshy Land is included, the built-in sample comes from ThreeRT and local files from This device. Each title's details name its source. Selecting an item shows the title, creator and controls. Open project launches a self-contained JavaScript file selected through Android Files.
 
 | Input | Library action |
 |---|---|
@@ -11,7 +11,7 @@ The launcher is a PocketJS guest. It receives the selected catalog from the Andr
 | **L1** and **R1** | Cycle the render height through 540p, 720p, 900p and 1080p. Tap either side of the resolution control to step. |
 | **Y** or **Benchmark** | Measure ThreeRT at the selected fixed resolution, including when Auto is selected. For room-only titles and local files, pressing **Y** explains why there is no automated trial. |
 | **B** | Dismiss a message, close the controls guide or exit the library. |
-| **L3** or Android Back | Return from a game to the library. |
+| **L3** or Android Back | In a game, open the [game menu](../MENU.md). Its **Library** button returns to the library. |
 
 **Auto** adapts the internal resolution up to the selected height. **Performance** uses a lightweight preset at a fixed height. **Detail** retains the source effects at that same height. The saved setting and launch key remain `original`. These settings apply to the native catalog games. The local project, offline sample and external lobby use their own graphics settings.
 

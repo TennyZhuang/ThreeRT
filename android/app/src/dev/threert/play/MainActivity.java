@@ -10,9 +10,10 @@ import android.widget.*;
 import android.util.Log;
 import java.io.*;
 import org.json.*;
+import dev.threert.play.menu.Menu;
 import static dev.threert.play.Support.*;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements Menu.Host {
     private FrameLayout root;
     private SessionNotice notice;
     private RuntimeSurface runtime;
@@ -28,6 +29,14 @@ public final class MainActivity extends Activity {
     private boolean direct;
     private int height=720;
     private boolean stopped;
+    // The game menu: on a second screen when there is one, otherwise a side sheet.
+    Menu menu;
+    private boolean userPaused;
+    private boolean coversAsked;
+    private View cursor;
+    private JSONObject lastGame;
+    private boolean lastBench;
+    private byte[] lastCode;
     private static final int OPEN=71;
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -51,13 +60,23 @@ public final class MainActivity extends Activity {
                 FrameLayout.LayoutParams bounds=(FrameLayout.LayoutParams)root.getLayoutParams();
                 bounds.width=library ? w : Math.min(w,Math.round(h*16f/9f));
                 bounds.height=library ? h : Math.min(h,Math.round(w*9f/16f));
+                if(cursor!=null){
+                    FrameLayout.LayoutParams c=(FrameLayout.LayoutParams)cursor.getLayoutParams();
+                    c.width=bounds.width;c.height=bounds.height;
+                }
                 super.onMeasure(widthSpec,heightSpec);
             }
         };
         window.setBackgroundColor(0xff101218);
         window.addView(root,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        menu=new Menu(this,this);
+        menu.intent(getIntent());
+        cursor=menu.cursorLayer();
+        window.addView(cursor,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        window.addView(menu.overlayLayer(),new FrameLayout.LayoutParams(-1,-1));
         setContentView(window);
         catalog=parse(text(this,"catalog.json"));
+        menu.catalog(catalog);
         height=resolution(store.getInt("resolution",720));
         selected=store.getString("selected","");
         quality=store.getString("quality","auto");
@@ -96,6 +115,7 @@ public final class MainActivity extends Activity {
     }
     private void clean() {
         pad.clear();
+        userPaused=false;
         if(runtime!=null){runtime.dispose();runtime=null;}
         if(web!=null){web.close();web=null;}
         root.removeAllViews();
@@ -106,8 +126,13 @@ public final class MainActivity extends Activity {
         library=true;
         target="native";
         direct=false;
-        boot=json("catalog",catalog,"selected",selected,"quality",quality,"resolution",height);
+        boot=json("catalog",catalog,"selected",selected,"quality",quality,"resolution",height,"covers",menu.missingCovers());
+        coversAsked=false;
         nativeSurface(null);
+        int index=0;
+        JSONArray games=catalog.optJSONArray("games");
+        for(int i=0;games!=null&&i<games.length();i++)if(games.optJSONObject(i).optString("slug").equals(selected))index=i;
+        menu.library(json("index",index,"slug",selected,"quality",quality,"resolution",height,"busy",false,"message",""));
     }
     private void nativeSurface(byte[] local) {
         runtime=new RuntimeSurface(this,owner,boot,local);
@@ -125,6 +150,7 @@ public final class MainActivity extends Activity {
             return;
         }
         clean();library=false;
+        lastGame=game;lastBench=bench;lastCode=code;
         String url=game.optString("playUrl","https://threert.invalid/"+selected+"/index.html");
         if(code!=null)url="https://threert.invalid/local/"+sha256(code)+"/index.html";
         if(!direct)store.edit().putString("selected",selected).putInt("resolution",height).putString("quality",quality).apply();
@@ -173,7 +199,10 @@ public final class MainActivity extends Activity {
             "presentWorker",useWorker,
             "prefetch",usePrefetch,
             "presentation",debug,
-            "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"));
+            "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"),
+            "companion",true);
+        menu.session(boot);
+        if(code!=null)menu.source("project.js",code);
         trace("Launch "+selected+" "+backend+" "+height+"p"+(bench?" test":""));
         if(Development.ENABLED&&backend.equals("web")) {
             put(boot,"probe",getIntent().getStringExtra("debug"));
@@ -210,18 +239,28 @@ public final class MainActivity extends Activity {
     void problem(String problem) {
         if(stopped||terminal())return;
         Log.e(TAG,"Page error "+problem);
+        menu.ended("Session error",problem,true);
         JSONObject game=find(selected);
         end(SessionNotice.failure(this,game==null?"ThreeRT":game.optString("title"),problem));
     }
     void drew() {
         if(notice==null||terminal())return;
+        if(!library)menu.started();
         root.removeView(notice);
         notice=null;
     }
     void message(JSONObject msg,boolean fromLibrary) {
         if(stopped||fromLibrary!=library||terminal())return;
         String type=msg.optString("type");
+        if(type.equals("companion")){menu.guest(msg);return;}
         if(library) {
+            if(type.equals("focus")){
+                menu.focus(msg);
+                // The first report follows the library's first draw: ask for the menu's covers then.
+                if(!coversAsked&&menu.missingCovers().length()>0){coversAsked=true;input(json("type","cover"));}
+                return;
+            }
+            if(type.equals("cover")){menu.cover(msg.optString("slug"),msg.optString("image"));input(json("type","cover"));return;}
             if(type.equals("exit")) {finish();return;}
             if(!type.equals("launch"))return;
             JSONObject game=find(msg.optString("slug"));
@@ -244,6 +283,7 @@ public final class MainActivity extends Activity {
         } else if(type.equals("status")) {
             trace("Status "+msg.optString("message"));
             if(notice!=null)notice.stage(msg.optString("message"));
+            menu.stage(msg.optString("message"));
         }
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -264,10 +304,13 @@ public final class MainActivity extends Activity {
     }
     void interrupted(JSONObject session) {
         if(stopped||session!=boot||terminal())return;
+        menu.ended("Benchmark interrupted","No complete measurement is available for this run.",false);
         end(SessionNotice.interrupted(this,session));
     }
     void result(JSONObject session,JSONObject msg) {
         if(stopped||session!=boot||terminal())return;
+        menu.ended("Benchmark complete",String.format(java.util.Locale.ROOT,"%.1f fps average  ·  P95 %.1f ms  ·  %d frames  ·  %d × %d",
+            msg.optDouble("fps"),msg.optDouble("p95"),msg.optInt("count"),msg.optInt("backingWidth"),msg.optInt("backingHeight")),false);
         end(SessionNotice.result(this,session,msg));
     }
     void input(JSONObject m) {
@@ -285,8 +328,10 @@ public final class MainActivity extends Activity {
         else if(web!=null)web.control(m);
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        // While the game menu holds the controller, it gets every key first.
+        if(menu.key(event))return true;
         int k=event.getKeyCode();
-        if(k==KeyEvent.KEYCODE_BACK || k==KeyEvent.KEYCODE_BUTTON_MODE ||
+        if(k==KeyEvent.KEYCODE_BACK || k==KeyEvent.KEYCODE_BUTTON_MODE || (!library && k==KeyEvent.KEYCODE_MENU) ||
                 ((!library||terminal()) && k==KeyEvent.KEYCODE_BUTTON_THUMBL)) {
             if(event.getAction()==KeyEvent.ACTION_UP)onBackPressed();
             return true;
@@ -297,14 +342,17 @@ public final class MainActivity extends Activity {
         return pad.key(event)||super.dispatchKeyEvent(event);
     }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        return pad.move(event,library)||super.dispatchGenericMotionEvent(event);
+        return menu.motion(event)||pad.move(event,library)||super.dispatchGenericMotionEvent(event);
     }
     @Override public void onBackPressed(){
-        if(!library||terminal()){library();return;}
+        if(terminal()){library();return;}
+        // In a game, Back opens the game menu; leaving is one of its actions.
+        if(!library){if(!menu.summon())library();return;}
         if(runtime==null || !runtime.ready()){finish();return;}
         input(json("type","button","code","back","down",true));
     }
     @Override protected void onPause(){
+        menu.pause();
         pad.clear();
         if(runtime!=null)runtime.pause(true);
         if(web!=null)web.suspend();
@@ -312,15 +360,51 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        menu.resume();
         if(terminal())return;
-        if(runtime!=null)runtime.pause(false);
+        if(runtime!=null&&!userPaused)runtime.pause(false);
         if(web!=null)web.onResume();
     }
     @Override protected void onDestroy(){
         stopped=true;
+        menu.destroy();
         devices.unregisterInputDeviceListener(pad);
         clean();
         thread.quitSafely();
         super.onDestroy();
+    }
+    // ---- Game menu ------------------------------------------------------------
+    @Override public void send(JSONObject event){
+        if(stopped||terminal())return;
+        if(runtime!=null)runtime.deliver(event,null);
+    }
+    @Override public void command(String action){
+        if(stopped)return;
+        switch(action){
+            case "library"->library();
+            case "restart"->{if(!library&&lastGame!=null)launch(lastGame,lastBench,lastCode);}
+            case "pause","resume"->{
+                // Never during a measurement: pausing would interrupt it.
+                if(library||runtime==null||terminal()||boot.optBoolean("benchmark"))return;
+                userPaused=action.equals("pause");
+                runtime.pause(userPaused);
+                menu.paused(userPaused);
+            }
+            default->{}
+        }
+    }
+    @Override public void grab(){
+        pad.release();
+        // Leave touch mode now, or Android spends the first D-pad press doing
+        // it. Focus the menu's own layer: a focused HUD WebView would draw its
+        // focus box over the page.
+        View layer=menu.overlayLayer();
+        if(layer.isInTouchMode())layer.requestFocusFromTouch();else layer.requestFocus();
+    }
+    void frameSample(long vsync,long[] stats,int height,int target,int thermal){menu.frame(vsync,stats,height,target,thermal);}
+    void source(JSONObject info,byte[] body){
+        if(body==null)return;
+        String mime=info.optString("mime"),url=info.optString("url");
+        if(mime.contains("javascript")||url.endsWith(".js")||url.endsWith(".mjs"))menu.source(url,body);
     }
 }

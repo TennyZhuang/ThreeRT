@@ -15,6 +15,17 @@ export interface Game {
   rank?: number;
   roomRequired?: boolean;
   multiplayer?: boolean;
+  /** The id of the source that lists this title. */
+  source?: string;
+}
+
+/** Where titles come from. ThreeRT is the player; Meshy Land is an included source. */
+export interface Source {
+  id: string;
+  name: string;
+  kind?: "included" | "builtin" | "local";
+  url?: string;
+  description?: string;
 }
 export const qualities = ["auto", "performance", "original"] as const;
 export type Quality = typeof qualities[number];
@@ -22,8 +33,10 @@ export type Quality = typeof qualities[number];
 export interface Boot {
   width: number;
   height: number;
-  catalog: { provider: string; games: Game[] };
+  catalog: { provider?: string; sources?: Source[]; games: Game[] };
   selected?: string;
+  /** Titles whose cover the native game menu still needs (see art.ts cover). */
+  covers?: string[];
   resolution?: number;
   quality?: Quality;
 }
@@ -31,11 +44,28 @@ export interface Boot {
 export type ShellEvent =
   | { type: "button"; code: string; down: boolean }
   | { type: "touch"; id?: number; x: number; y: number; phase: "down" | "move" | "up" | "cancel" }
-  | { type: "status"; busy: boolean; message: string };
+  | { type: "status"; busy: boolean; message: string }
+  /** The menu wants the next cover (see index.ts). */
+  | { type: "cover" }
+  // From the second screen: pick a title or change a launch setting directly.
+  | { type: "set"; selected?: number; quality?: Quality; resolution?: number };
 
 export type Request =
   | { type: "launch"; slug: string; renderer: "native"; quality: Quality; resolution: number; benchmark: boolean }
-  | { type: "exit" };
+  | { type: "exit" }
+  | Focus;
+
+/** What the second screen mirrors. Posted whenever it changes. */
+export interface Focus {
+  type: "focus";
+  index: number;
+  slug: string;
+  quality: Quality;
+  resolution: number;
+  busy: boolean;
+  message: string;
+  guide: boolean;
+}
 
 const heights = [540, 720, 900, 1080];
 export const columns = 4;
@@ -73,7 +103,24 @@ export class Library {
   get game() { return this.games[this.selected]; }
   get canBenchmark() { return !!this.game && !this.game.roomRequired && this.game.slug !== "open"; }
 
+  focus(): Focus {
+    return { type: "focus", index: this.selected, slug: this.game?.slug ?? "", quality: this.quality,
+      resolution: this.resolution, busy: this.busy, message: this.message, guide: this.guide };
+  }
+
   event(e: ShellEvent): void {
+    if (e.type === "set") {
+      if (this.busy) return;
+      if (Number.isInteger(e.selected) && e.selected! >= 0 && e.selected! < this.games.length) {
+        this.selected = e.selected!;
+        this.message = "";
+      }
+      if (e.quality && qualities.includes(e.quality)) this.quality = e.quality;
+      if (e.resolution && heights.includes(e.resolution)) this.resolution = e.resolution;
+      this.pressed = undefined;
+      this.dirty = true;
+      return;
+    }
     if (e.type === "status") {
       this.pressed = undefined;
       this.message = e.message;

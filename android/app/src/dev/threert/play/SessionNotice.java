@@ -179,7 +179,7 @@ final class SessionNotice extends View {
         pen.setColor(ORANGE);
         c.drawArc(74,452,94,472,start,106,false,pen);
         text(c,detail,108,469,530,18,IVORY,MEDIUM);
-        text(c,"L3 / Back   ·   Library",718,469,190,17,MUTED,MEDIUM);
+        text(c,"L3 / Back   ·   Menu",718,469,190,17,MUTED,MEDIUM);
         if(animate)postInvalidateDelayed(32);
     }
 

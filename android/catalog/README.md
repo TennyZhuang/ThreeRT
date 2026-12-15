@@ -1,6 +1,6 @@
 # Meshy Land catalog for ThreeRT
 
-Meshy Land is the default source of hosted projects in the Android library. The five solo titles run in ThreeRT with the native WebGPU renderer. The sixth tile opens a multiplayer lobby in the system browser. Local projects and the built-in scene work independently of this catalog.
+Meshy Land is an included source of hosted projects in the Android library: it ships with the app and needs no setup. The packaged `catalog.json` lists it under `sources`, and each title names its source (see [the game menu](../MENU.md#library-and-sources)). The five solo titles run in ThreeRT with the native WebGPU renderer. The sixth tile opens a multiplayer lobby in the system browser. Local projects and the built-in scene work independently of this catalog.
 
 ## Selection and controls
 

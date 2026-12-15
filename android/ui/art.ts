@@ -219,6 +219,20 @@ function orbit(c: Context) {
   disk(c, 151, 20, 11, white);
 }
 
+function paint(c: Context, slug: string) {
+  if (slug.startsWith("christmas-crunchy-candy")) candy(c);
+  else if (slug.startsWith("demolition-derby")) racing(c);
+  else if (slug.startsWith("snowball-showdown")) snow(c);
+  else if (slug.startsWith("ent-neck")) anatomy(c);
+  else if (slug.startsWith("neon-air-hockey")) hockey(c);
+  else if (slug.startsWith("8-seconds")) chrono(c);
+  else if (slug === "open") {
+    wash(c, "#242933", "#303540");
+    line(c, "#ced3dc", 9, 219, 128, 293, 128);
+    line(c, "#ced3dc", 9, 256, 91, 256, 165);
+  } else orbit(c);
+}
+
 // All paths belong to this shell, including the mark from site/brand/mark.svg.
 export function artwork(slug: string) {
   const icon = slug === "mark" || slug === "external", w = icon ? 128 : 512, h = icon ? 128 : 256;
@@ -240,19 +254,28 @@ export function artwork(slug: string) {
     c.beginPath();
     c.roundRect(0, 0, 512, 256, [20, 20, 0, 0]);
     c.clip();
-    if (slug.startsWith("christmas-crunchy-candy")) candy(c);
-    else if (slug.startsWith("demolition-derby")) racing(c);
-    else if (slug.startsWith("snowball-showdown")) snow(c);
-    else if (slug.startsWith("ent-neck")) anatomy(c);
-    else if (slug.startsWith("neon-air-hockey")) hockey(c);
-    else if (slug.startsWith("8-seconds")) chrono(c);
-    else if (slug === "open") {
-      wash(c, "#242933", "#303540");
-      line(c, "#ced3dc", 9, 219, 128, 293, 128);
-      line(c, "#ced3dc", 9, 256, 91, 256, 165);
-    } else orbit(c);
+    paint(c, slug);
   }
   const pixels = c.getImageData(0, 0, w, h).data;
   canvas.width = 1;
   return { pixels, w, h };
+}
+
+/**
+ * The same print as a small square-cornered JPEG, for the native game menu's
+ * feed. The menu rounds the corners itself; the two screens show one picture.
+ * The prints are opaque, and Android's PNG encoder stores pixels uncompressed,
+ * so JPEG keeps each message about a tenth of the size.
+ */
+export async function cover(slug: string, width = 256) {
+  const canvas = new OffscreenCanvas(width, width / 2);
+  const c = canvas.getContext("2d")!;
+  c.scale(width / 512, width / 512);
+  paint(c, slug);
+  const blob: Blob | Uint8Array = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 });
+  const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(await blob.arrayBuffer());
+  canvas.width = 1;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
 }
