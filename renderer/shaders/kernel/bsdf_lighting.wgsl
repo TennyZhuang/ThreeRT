@@ -714,6 +714,19 @@ fn jspec_on() -> bool {
     if (!LIVE || !approx(A_PATH_REG) || P.motion.y <= 0.5 || P.misc.w >= 0.5 || (P.ltile2.w & 16u) == 0u) { return false; }
     return res_len() >= 9u * (P.ltile2.w >> 7u) + JSPEC_VECS * P.size.x * P.size.y;
 }
+
+// Through a clear pane the joint resolve has only a few matching rays at
+// grazing angles. Give a narrow specular lobe a fair share of them. Use this
+// same mixture for BSDF sampling and the direct pass's competing light pdf.
+fn path_lobes(s: Surface, nov: f32, pane: bool) -> Lobes {
+    var lb = lobes(s, nov);
+    if (has(F_GLASS) && pane && s.roughness < MIRROR_ROUGHNESS && s.transmission <= 0.0 && lb.coat <= 0.0 &&
+        any(lb.e_spec > vec3<f32>(1e-4)) && jspec_on()) {
+        lb.p_spec = max(lb.p_spec, 0.5 * (1.0 - smoothstep(0.20, MIRROR_ROUGHNESS, s.roughness)));
+    }
+    return lb;
+}
+
 fn jspec_none(pix: u32) {
     let at = jspec_at(pix);
     res_store(at, vec4<f32>(0.0));
@@ -858,6 +871,10 @@ fn shade_local_sample(s: Surface, lb: Lobes, v: vec3<f32>, o: vec3<f32>, vol: bo
     return ShadeOut(false, vec3<f32>(0.0));
 }
 
+// A punctual highlight on a glossy surface behind a pane has no sampling
+// noise when it is evaluated exhaustively and its shadow ray is hard.
+// Keep it out of the joint reconstruction's history of scattered rays.
+var<private> pane_punctual: bool = false;
 fn local_lights(s: Surface, lb: Lobes, v: vec3<f32>, o: vec3<f32>, x: vec3<f32>, vol: bool, d: vec3<f32>, rd: u32) -> vec3<f32> {
     let nd = P.counts2.x;
     let nl = P.counts.x - nd;
@@ -896,8 +913,14 @@ fn local_lights(s: Surface, lb: Lobes, v: vec3<f32>, o: vec3<f32>, x: vec3<f32>,
                 if (any(f > vec3<f32>(0.0))) {
                     let vis = light_vis(li.ext.w >= 0.5, light_origin(s, o, ls.l), ls.sl, ls.dist * 0.999, rng_sub(rd ^ 0x40000000u, i));
                     if (any(vis > vec3<f32>(0.0))) {
-                        sum += ls.c * f * tr3(vis);
-                        dl_spec += ls.c * f * tr3(vis) * split_frac;
+                        let contribution = ls.c * f * tr3(vis);
+                        let highlight = contribution * split_frac;
+                        sum += contribution;
+                        dl_spec += highlight;
+                        if (pane_punctual && li.dir.w <= 0.0 && u32(li.pos.w) != 3u) {
+                            dl_det += highlight;
+                            dl_det_spec += highlight;
+                        }
                     }
                 }
             }
@@ -1067,14 +1090,16 @@ fn eval_emitter_cand(x: vec3<f32>, n: vec3<f32>, idx: u32, b: vec2<f32>, w_area:
     return r;
 }
 
-fn shade_emitter_sample(s: Surface, lb: Lobes, v: vec3<f32>, o: vec3<f32>, es: ES) -> ShadeOut {
+// bsdf_share is the fraction of the complementary BSDF estimate in the result.
+// With no such estimate the light sample carries the entire integral.
+fn shade_emitter_sample(s: Surface, lb: Lobes, v: vec3<f32>, o: vec3<f32>, es: ES, bsdf_share: f32) -> ShadeOut {
     if (es.pdf_w > 0.0) {
         let f = eval_bsdf(s, lb, v, es.l);
         if (any(f > vec3<f32>(0.0))) {
             let vis = emitter_tr(light_origin(s, o, es.l), es.l, es.dist * 0.999, rng_dim(D_EMIT_VIS));
             if (vis > 0.0) {
                 let frac = split_frac;
-                let wgt = light_mis(es.pdf_w, s, lb, v, es.l) * tr1(vis);
+                let wgt = mix(1.0, light_mis(es.pdf_w, s, lb, v, es.l), bsdf_share) * tr1(vis);
                 let r = es.le * f * wgt * es.w;
                 dl_spec += r * frac;
                 return ShadeOut(true, r);

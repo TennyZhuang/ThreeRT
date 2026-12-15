@@ -41,110 +41,233 @@ fn glass_chain_alone(s: Surface) -> bool {
         && s.metallic <= 0.01 && s.coat <= 0.01 && !s.card && !in_hmedia(s.p - s.ng * 1e-3);
 }
 
-// Evaluate analytic lights at their centres (hard shadows). Builtin output-grid guides
-// see this reflection directly, so a random light or shadow sample would go unfiltered.
-// Skip whole groups of local lights outside their range, as in local_lights().
+// Evaluate analytic sources at their centres (hard shadows), skipping distant
+// groups as in local_lights(). Keep each light's diffuse and specular response
+// even after the irradiance cache warms up.
 fn glass_hit_lighting(s: Surface, lb: Lobes, v: vec3<f32>) -> vec3<f32> {
     let o = offset_origin(s.p, s.ng);
     let nd = P.counts2.x;
-    // A moving micro-normal can repeatedly sweep a tiny light across a perfectly sharp
-    // outer reflection. At one sample per pixel integrate this secondary specular
-    // response as diffuse irradiance times its directional albedo (as in cache_end).
-    // This keeps the energy and the light's specular control without point glints.
-    let diff = lb.diffuse * lb.kd * (1.0 - lb.e_coat);
-    let spec = max(cache_reflectance(lb) - diff, vec3<f32>(0.0));
+    // Keep the secondary roughness floor for punctual lights. A sampled image of
+    // the environment and emissive geometry below uses the actual roughness.
+    let floor_alpha = 0.16 * 0.16;
+    var spread = lb;
     var sum = vec3<f32>(0.0);
-    var i = 0u;
-    loop {
-        if (i >= P.counts.x) { break; }
-        if (i >= nd && (i - nd) % LIGHT_GROUP == 0u) {
-            let bounds = light_group_at((i - nd) / LIGHT_GROUP);
+    // Process directional lights together, then one bounded group at a
+    // time. Lanes that reject a group rejoin at the same light index.
+    var first = 0u;
+    while (first < P.counts.x) {
+        let local = first >= nd;
+        var end = nd;
+        if (local) {
+            end = min(first + LIGHT_GROUP, P.counts.x);
+            let bounds = light_group_at((first - nd) / LIGHT_GROUP);
             if (distance(s.p, bounds.xyz) > bounds.w) {
-                i += LIGHT_GROUP;
+                first = end;
                 continue;
             }
         }
-        let index = i;
-        i += 1u;
-        let li = light_at(index);
-        if (all(li.color.rgb <= vec3<f32>(0.0))) { continue; }
-        var radiance = li.color.rgb;
-        var dir = -li.dir.xyz;
-        var reach = INF;
-        var radius2 = max(1.0 - li.dir.w * li.dir.w, 0.0);
-        if (index >= nd) {
-            let ls = local_light(li, s.p, vec2<f32>(0.5));
-            radiance = ls.c;
-            dir = ls.l;
-            let delta = li.pos.xyz - s.p;
-            let distance2 = max(dot(delta, delta), 1e-8);
-            reach = 0.999 * sqrt(distance2);
-            // A rectangle's projected area expressed as an equivalent disk radius squared.
-            let disk2 = 4.0 * length(li.ext.xyz) * li.dir.w * max(dot(li.dir.xyz, -dir), 0.0) / PI;
-            radius2 = select(li.dir.w * li.dir.w, disk2, u32(li.pos.w) == 3u) / distance2;
+        for (var index = first; index < end; index++) {
+            let li = light_at(index);
+            if (all(li.color.rgb <= vec3<f32>(0.0))) { continue; }
+            var radiance = li.color.rgb;
+            var dir = -li.dir.xyz;
+            var reach = INF;
+            var radius2 = max(1.0 - li.dir.w * li.dir.w, 0.0);
+            if (local) {
+                let delta = li.pos.xyz - s.p;
+                let distance2 = max(dot(delta, delta), 1e-8);
+                if (li.color.w > 0.0 && distance2 > li.color.w * li.color.w) { continue; }
+                if (!two_sided(lb) && (dot(delta, s.ng) <= 0.0 || dot(delta, s.n) <= 0.0)) { continue; }
+                let ls = local_light(li, s.p, vec2<f32>(0.5));
+                if (all(ls.c <= vec3<f32>(0.0))) { continue; }
+                radiance = ls.c;
+                dir = ls.l;
+                reach = 0.999 * sqrt(distance2);
+                radius2 = li.dir.w * li.dir.w / distance2;
+                if (u32(li.pos.w) == 3u) {
+                    // A rectangle's projected area expressed as an equivalent disk radius squared.
+                    radius2 = 4.0 * length(li.ext.xyz) * li.dir.w * max(dot(li.dir.xyz, -dir), 0.0) / (PI * distance2);
+                }
+            }
+            // Fold the source's angular radius into the lobe. The half vector sweeps half
+            // the angle of the light; add the squared spreads in slope space. Keeping the
+            // normalized GGX lobe avoids turning a finite light into an arbitrarily hot point.
+            spread.a2 = min(1.0, max(lb.a2, floor_alpha * floor_alpha) + 0.25 * radius2);
+            spread.coat_alpha = sqrt(min(1.0, max(lb.coat_alpha * lb.coat_alpha, floor_alpha * floor_alpha) + 0.25 * radius2));
+            let c = radiance * eval_bsdf_k(s, spread, v, dir, li.x.y);
+            if (any(c > vec3<f32>(0.0))) {
+                sum += c * light_vis(li.ext.w >= 0.5, o, dir, reach, rng_sub(rng_dim(D_LOCAL), index));
+            }
         }
-        // Fold the source's angular radius into the lobe. The half vector sweeps half
-        // the angle of the light; add the squared spreads in slope space. Keeping the
-        // normalized GGX lobe avoids turning a finite light into an arbitrarily hot point.
-        var spread = lb;
-        spread.a2 = min(1.0, lb.a2 + 0.25 * radius2);
-        spread.coat_alpha = sqrt(min(1.0, lb.coat_alpha * lb.coat_alpha + 0.25 * radius2));
-        var c = vec3<f32>(0.0);
-        if (s.anim || s.past) {
-            c = radiance * (diff + spec * li.x.y) * (max(dot(s.ng, dir), 0.0) / PI);
-        } else {
-            c = radiance * eval_bsdf_k(s, spread, v, dir, li.x.y);
-        }
-        if (any(c > vec3<f32>(0.0))) {
-            sum += c * light_vis(li.ext.w >= 0.5, o, dir, reach, rng_sub(rng_dim(D_LOCAL), index));
-        }
+        first = end;
     }
     return sum;
 }
 
-// Emission and sky are sharp. Reflected hit lighting can be noisy even on a flat,
-// stationary pane (a changing normal under a point light, or cache updates).
+// Emission and deterministic lighting stay sharp. A second image has no
+// independent motion vectors or normals for a denoiser to track.
 struct PaneLight { sharp: vec3<f32>, moving: bool, bounced: vec3<f32> };
+const PANE_SHARP: u32 = 0u;       // Output-grid guide over a lit surface.
+const PANE_SKY: u32 = 1u;         // No transmitted surface to filter against. Use the specular lobe centre.
+const PANE_FILTERED: u32 = 2u;    // Lighting is denoised.
 fn pane_motion(r: Instance) -> bool {
     return (has(F_DEFORM) && (bitcast<u32>(r.n1.w) & INST_DEFORMS) != 0u)
         || any(r.p0 != r.m0) || any(r.p1 != r.m1) || any(r.p2 != r.m2);
 }
-fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> PaneLight {
+// Only a clocked or recently edited secondary hit needs this check.
+// Keep the extra state out of material evaluation on the other paths.
+fn pane_edit(h: Hit, past: bool) -> bool {
+    if (!has(F_INST) || h.inst == NO_INST) { return past; }
+    let inst = instance_at(h.inst);
+    if (has(F_PART) && (bitcast<u32>(inst.n1.w) & INST_PARTICLES) != 0u) { return past; }
+    let info = inst.info;
+    let stamp = object_at(info.y * OBJECT_STRIDE + 1u).w;
+    if (stamp >= P.before.x && P.time.x > P.before.x) { return true; }
+    if (!past || is_proc(h)) { return past; }
+    return material_at(row_word(info.w, h.part, 0u) & ROW_MATERIAL).uv2.z > 0.5;
+}
+// A pane only asks the cache for broad illumination. Sample one trained
+// parent level instead of evaluating the full hierarchy at every hit.
+// Without adaptive interpolation, retain a warm local indirect estimate.
+fn pane_cache(s: Surface, indirect: bool) -> vec4<f32> {
+    let level = i32(floor(cache_raw_lvl(s.p)));
+    if (indirect && !cache_adaptive()) {
+        let e = cache_entry(cache_key_lvl(s.p, s.ng, level), true);
+        if (e.w >= CACHE_WARM) { return e; }
+    }
+    let coarse = level + select(2, 1, cache_adaptive());
+    return cache_sample_plane_d(s.p, s.ng, coarse, cache_dir_code(s.ng), indirect);
+}
+// An unlit display is visible to mirror paths, but its material has no
+// scattering lobes. Keep its emission and skip lighting and cache work.
+fn pane_emission_only(s: Surface) -> bool {
+    return s.coat == 0.0 && s.transmission == 0.0 && s.specular == 0.0 && all(s.base == vec3<f32>(0.0));
+}
+fn pane_mesh_light(s: Surface, v: vec3<f32>, lb: Lobes, filtered: bool, matte: bool, confidence: f32) -> vec3<f32> {
+    if (!emitters_on()) { return vec3<f32>(0.0); }
+    // The cache's indirect term includes a cosine ray's share of mesh light,
+    // scaled by its confidence. Over sky the centre ray covers only specular,
+    // so the diffuse light sample has no competing ray.
+    let sample_lobes = filtered && !matte;
+    var response = lb;
+    var scale = vec3<f32>(1.0);
+    if (!sample_lobes) {
+        response = white_lobes();
+        scale = select(lb.diffuse * lb.kd * (1.0 - lb.e_coat), cache_reflectance(lb), matte);
+        if (all(scale <= vec3<f32>(0.0))) { return vec3<f32>(0.0); }
+    }
+    mis_x = offset_origin(s.p, s.ng);
+    mis_n = select(s.n, vec3<f32>(0.0), two_sided(response));
+    let es = sample_emitter(mis_x, mis_n, rng_dim(D_EMIT));
+    let share = select(confidence, 1.0, sample_lobes);
+    return scale * shade_emitter_sample(s, response, v, mis_x, es, share).rgb;
+}
+// Trace the glossy surface's own BSDF. Reading a cosine average at this
+// hit would paint bright cache cells onto the pane and lose highlights.
+fn pane_scatter(s: Surface, d: vec3<f32>, lb: Lobes, width: f32, filtered: bool) -> vec3<f32> {
+    let v = -d;
+    let diff = lb.diffuse * lb.kd * (1.0 - lb.e_coat);
+    var weight = max(cache_reflectance(lb) - diff, vec3<f32>(0.0));
+    var l = reflect(d, s.n);
+    var origin = offset_origin(s.p, s.ng);
+    var pdf = 0.0;
+    if (filtered) {
+        l = sample_bsdf(s, lb, v);
+        if (sampled_trans && !lb.rough_t) {
+            weight = lb.tint / max(lb.p_trans, 1e-6);
+        } else {
+            pdf = pdf_bsdf(s, lb, v, l);
+            if (pdf <= 0.0) { return vec3<f32>(0.0); }
+            weight = eval_bsdf(s, lb, v, l) / pdf;
+        }
+        if (dot(l, s.ng) < 0.0) { origin = offset_origin(s.p, -s.ng); }
+    } else if (dot(l, s.ng) <= 0.0) { return vec3<f32>(0.0); }
+    if (all(weight <= vec3<f32>(0.0))) { return vec3<f32>(0.0); }
+    cur_depth = 2u;
+    // As in main, a diffuse ray cannot see a display that emits only to
+    // the camera and its sharp specular paths.
+    mirror_path = !filtered || (s.roughness < MIRROR_ROUGHNESS && (sampled_spec || sampled_trans));
+    let h = trace(origin, l, INF, TRACE_CLOSEST);
+    let miss = h.tri == 0xffffffffu;
+    var rad = vec3<f32>(0.0);
+    if (miss) {
+        rad = env_radiance(l);
+    } else {
+        let alpha = select(1.0, s.roughness * s.roughness, sampled_spec || sampled_trans || !filtered);
+        let next = surface(origin, l, h, width + 2.0 * alpha * h.t);
+        if ((next.front || !next.card) && any(next.emissive > vec3<f32>(0.0))) {
+            rad = next.emissive;
+            if (pdf > 0.0) { rad *= emit_mis(h, l, pdf); }
+        }
+        if (filtered && cache_on() && !next.card && next.transmission <= 0.0 && !pane_emission_only(next)) {
+            let e = pane_cache(next, false);
+            if (e.w > 0.0) {
+                let response = cache_reflectance(lobes(next, max(dot(next.n, -l), 1e-4)));
+                rad += response * (smoothstep(0.0, 4.0 * CACHE_WARM, e.w) * e.rgb);
+            }
+        }
+    }
+    cur_depth = 1u;
+    if (has(F_FOG) && P.fog.x > 0.0) {
+        let tr = max(exp(-fog_depth(origin, l, 0.0, select(h.t, 2.0e4, miss))), 1.0 - P.fog_color.w);
+        rad = mix(P.fog_color.rgb, rad, tr);
+    }
+    if (has(F_AERIAL) && !miss) {
+        let tr = aerial_tr(origin, l, h.t);
+        rad = rad * tr + (1.0 - tr) * aerial_light(l);
+    }
+    return weight * rad;
+}
+
+fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32, mode: u32) -> PaneLight {
     // Read the reflected hit's actual emission (including a shader, an unlit display
     // or a particle), normal and BSDF at the reflected footprint.
     cur_depth = 1u;
     mirror_path = true;
-    var s = surface(o, d, h, width);
+    let s = surface(o, d, h, width);
     var rad = select(s.emissive, vec3<f32>(0.0), s.card && !s.front);
     var bounced = vec3<f32>(0.0);
-    if (!s.card) {
-        // Use geometric irradiance on a moving reflected surface, including for the
-        // sky. Otherwise keep its material response with surface()'s roughness floor.
-        let moving_detail = s.anim || s.past;
-        if (moving_detail) { s.n = s.ng; }
-        s.roughness = max(s.roughness, 0.16);
-        s.coat_rough = max(s.coat_rough, 0.16);
-        let lb = lobes(s, max(dot(s.n, -d), 1e-4));
-        let albedo = cache_reflectance(lb);
-        // cache_train() includes the sky in indirect, and the emitter samples in direct.
-        // With emitters or many lights, let a trained cache supply the whole irradiance.
-        // Otherwise keep its indirect term only, preserving the lights' specular detail.
-        let whole = !moving_detail && (emitters_on() || P.counts.x - P.counts2.x > RIS_EXACT);
-        var irradiance = vec4<f32>(0.0);
-        if (cache_on()) { irradiance = cache_get_cone(s, !whole, width); }
-        let confidence = smoothstep(0.0, CACHE_WARM, irradiance.w);
-        let analytic = select(1.0, 1.0 - confidence, whole);
-        var lighting = albedo * (confidence * irradiance.rgb);
-        if (analytic > 0.0) { lighting += analytic * glass_hit_lighting(s, lb, -d); }
-        // Until training reaches this surface (also when disabled), approximate the
-        // cosine-weighted sky by its central direction, with visibility.
-        if (confidence < 1.0 && env_sampled()) {
-            let sky = env_radiance(s.n) * sky_tr(offset_origin(s.p, s.ng), s.n, rng_dim(D_ENV_VIS));
-            lighting += (1.0 - confidence) * albedo * sky;
+    if (!s.card && !pane_emission_only(s)) {
+        let lb = path_lobes(s, max(dot(s.n, -d), 1e-4), mode == PANE_FILTERED);
+        // With output-grid guides, evaluate the static term there exactly
+        // once. Animated normals need filtering with the sampled lighting.
+        let stable = mode == PANE_SKY || !(s.anim || s.past);
+        let output = mode != PANE_FILTERED || P.cache.w < 0.5;
+        let matte = cache_on() && mode != PANE_SKY && s.roughness >= 0.55
+            && s.metallic <= 0.0 && s.transmission <= 0.0 && lb.coat <= 0.0;
+        // Broad diffuse surfaces can use the cache's smooth indirect
+        // lighting directly. Keep the analytic lights separate even here.
+        // Even with separate output guides the traced emitter draw needs the
+        // same cache weight used to evaluate indirect light at this surface.
+        var e = vec4<f32>(0.0);
+        if (matte && (output || emitters_on())) { e = pane_cache(s, true); }
+        let confidence = smoothstep(0.0, CACHE_WARM, e.w);
+        if ((matte || mode == PANE_SKY) && output) {
+            var ambient = e.rgb * confidence;
+            let diffuse = lb.diffuse * lb.kd * (1.0 - lb.e_coat);
+            if (confidence < 1.0 && env_sampled() && (matte || any(diffuse > vec3<f32>(0.0)))) {
+                let o_s = offset_origin(s.p, s.ng);
+                ambient += (1.0 - confidence) * env_radiance(s.n) * sky_tr(o_s, s.n, rng_dim(D_ENV_VIS));
+            }
+            rad += select(diffuse, cache_reflectance(lb), matte) * ambient;
         }
-        // The renderer's indirect firefly budget applies only to bounced light.
-        // A directly reflected lamp or display keeps its full emission.
-        bounced = lighting * min(1.0, P.misc.x / max(luminance(lighting), 1e-8));
+        // Walk the light groups together for static and animated hits.
+        // Only their destination differs when both are on the traced grid.
+        if (select(mode == PANE_FILTERED, output, stable)) {
+            let analytic = glass_hit_lighting(s, lb, -d);
+            if (stable) { rad += analytic; } else { bounced += analytic; }
+        }
+        if (mode != PANE_SHARP) {
+            RNG_PATH = 2u;
+            let filtered = mode == PANE_FILTERED;
+            bounced += pane_mesh_light(s, -d, lb, filtered, matte, confidence);
+            if (!matte) {
+                let scattered = pane_scatter(s, d, lb, width, filtered);
+                if (filtered) { bounced += scattered; }
+                else { rad += scattered; }
+            }
+            RNG_PATH = 0u;
+        }
     }
     cur_depth = 0u;
     mirror_path = false;
@@ -164,7 +287,7 @@ fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> PaneLight
     }
     return PaneLight(rad, moving, bounced);
 }
-fn glass_fresnel_refl(o_pane: vec3<f32>, r_vec: vec3<f32>, pane_t: f32, cone_a: f32) -> PaneLight {
+fn glass_fresnel_refl(o_pane: vec3<f32>, r_vec: vec3<f32>, pane_t: f32, cone_a: f32, mode: u32) -> PaneLight {
     let r_len = length(r_vec);
     if (!has(F_GLASS) || !approx(A_PATH_REG) || P.jitter.z > 0.5 || r_len <= 1e-3) { return PaneLight(); }
     let r_dir = r_vec / r_len;
@@ -183,10 +306,12 @@ fn glass_fresnel_refl(o_pane: vec3<f32>, r_vec: vec3<f32>, pane_t: f32, cone_a: 
         // A reflected normal map must be filtered over the traced pixel, even when the
         // transmitted image is using a sharper, output-grid texture LOD.
         let pixel = max(cone_a, 2.0 * P.cam_pos.w / f32(P.size.y));
-        result = glass_refl_shade(o_glass, r_dir, rh, pixel * (pane_t + rh.t));
+        result = glass_refl_shade(o_glass, r_dir, rh, pixel * (pane_t + rh.t), mode);
     }
     result.sharp *= r_len;
     result.bounced *= r_len;
+    // Apply the indirect clamp in camera units after the Fresnel split.
+    result.bounced *= min(1.0, P.misc.x / max(luminance(result.bounced), 1e-8));
     if (non_finite(result.sharp)) { result.sharp = vec3<f32>(0.0); }
     if (non_finite(result.bounced)) { result.bounced = vec3<f32>(0.0); }
     return result;
@@ -509,6 +634,15 @@ fn first_hit(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (chain > 0u) {
         if ((f.c.flags & CHAIN_GLASS) != 0u) {
             if (mv.w > 0.5) { mv = vec4<f32>(rot_ray_frame(mv.xyz, sd, cr.d), mv.w); }
+            if (P.motion.y > 1.5) {
+                // Joint compose compares the transmission of camera rays, even
+                // when both see the same surface. Four bits per channel, zero
+                // reserved for full absorption. Quantize only the comparison,
+                // never the light. The sign keeps the motion test (w > 0.5).
+                let tint = vec3<u32>(ceil(15.0 * sqrt(clamp(f.c.weight, vec3<f32>(0.0), vec3<f32>(1.0)))));
+                let key = tint.x | (tint.y << 4u) | (tint.z << 8u);
+                mv.w = select(-1.0, 1.0, mv.w > 0.5) * f32(key + 1u);
+            }
         } else {
             mv = vec4<f32>(xf * mv.xyz, mv.w);
         }
@@ -812,7 +946,8 @@ fn guides(
             }
         }
         if (glass_chain) {
-            let pane = glass_fresnel_refl(cr.o + cr.d * pane_t, glass_rvec, pane_t, cone_a);
+            let mode = select(PANE_SHARP, PANE_SKY, hit.tri == 0xffffffffu);
+            let pane = glass_fresnel_refl(cr.o + cr.d * pane_t, glass_rvec, pane_t, cone_a, mode);
             e0 += pane.sharp + pane.bounced;
         }
     }
@@ -876,6 +1011,14 @@ fn guides(
     if (non_finite(vec3<f32>(first_t))) { first_t = 0.0; }
     direct_store(guide_at(pix), vec4<f32>(e0 + sun, first_t));
     direct_store(guide_at(pix) + 1u, vec4<f32>(albedo, dir_pack(normal)));
+}
+
+// Recover incident light for either reflection gather. A pane can absorb a
+// colour completely. Distinguish that missing measurement from a dark surface
+// (reflection_sample). Dividing by a vanishing throughput amplifies roundoff.
+fn ray_incident(light: vec3<f32>, weight: vec3<f32>, chain_flags: u32) -> vec3<f32> {
+    let missing = select(0.0, -1.0, has(F_GLASS) && (chain_flags & CHAIN_GLASS) != 0u);
+    return select(light / max(weight, vec3<f32>(1e-6)), vec3<f32>(missing), weight < vec3<f32>(1e-6));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -952,12 +1095,73 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var cone_a = 2.0 * P.cam_pos.w / lod_height();
 
     mirror_path = false;
-    // A live frame's mirror chain (`first_hit` followed it, `Chain`): `chain`, its mirrors, each taking one of the
-    // path's bounces; `way`, the distance to its last one.
+    // The outer reflection needs its own scattering ray, emitter sample and
+    // material evaluations. Finish it before carrying the transmitted path's
+    // BSDF, ray reuse and lighting state through the bounce loop.
+    var hit: Hit;
     var chain = 0u;
     var chain_flags = 0u;
+    var narrow_pane = false;
     var way = 0.0;
     var last = P.counts.z;
+    if (LIVE) {
+        let f = first_load(pix);
+        hit = f.hit;
+        if (has_chain_room() && f.chain > 0u) {
+            let c = chain_load(pix, f.chain);
+            chain = f.chain;
+            chain_flags = c.flags;
+            way = c.way;
+            let is_glass_ch = (c.flags & CHAIN_GLASS) != 0u;
+            // A straight transparent chain has already paid for its
+            // visibility and attenuation. Preserve the scattering
+            // budget at the surface it shows. Otherwise two bounces
+            // stop before the room's indirect lighting is evaluated.
+            if (!is_glass_ch || (chain_flags & CHAIN_BENT_GLASS) != 0u) { last -= min(chain, last); }
+            if (is_glass_ch) { last = max(1u, last); }
+            radiance += c.light;
+            e0 += c.light;
+            thr *= c.weight;
+            cone_w = cone_a * way;
+            o = c.o;
+            if (is_glass_ch) {
+                d = c.xf[0];
+                // Deterministic outer-pane Fresnel reflection split: trace one reflection ray off the front pane
+                // and add its own emission and lighting, eliminating 1-spp coin-flip flicker.
+                let mode = select(PANE_FILTERED, PANE_SKY, c.seen.tri == 0xffffffffu);
+                let r_c = glass_fresnel_refl(cr.o + cr.d * f.hit.t, c.xf[1], f.hit.t, cone_a, mode);
+                radiance += r_c.sharp + r_c.bounced;
+                e0 += r_c.sharp;
+                // Builtin filters this in its specular pass. Joint combines
+                // both signals before denoising, so leave this side's
+                // stochastic light in the colour residual. Its specular
+                // slot then holds just the surface seen through the pane.
+                // Over sky, the joint specular slot has no transmitted
+                // surface. Keep sampled mesh light there, separate from
+                // the visible sky and sharp reflection in the overlay.
+                if (mode == PANE_SKY && P.motion.y <= 1.5) {
+                    e0 += r_c.bounced;
+                } else if (mode == PANE_SKY || P.motion.y <= 1.5) {
+                    spec0 = r_c.bounced;
+                }
+                // A parallel slab may move while the transmitted surface stands still.
+                // Only moving *bent* refraction invalidates the builtin surface history.
+                // The output guides see their own reflection: track/judge compare its
+                // actual light, even for a stationary bright strip under a clocked normal.
+                let bent_pane = (chain_flags & CHAIN_BENT_GLASS) != 0u;
+                let moving_pane = (chain_flags & CHAIN_MOVING_GLASS) != 0u;
+                let changing_pane = moving_pane || (chain_flags & CHAIN_CLOCK_GLASS) != 0u;
+                anim = bent_pane && changing_pane;
+                if (P.motion.y > 1.5) {
+                    // Joint reconstruction also accumulates the reflected overlay itself.
+                    anim = anim || moving_pane || r_c.moving;
+                }
+            } else {
+                d = transpose(c.xf) * d;
+            }
+            hit = c.seen;
+        }
+    }
     let ir_active = ireuse_on();
     var ir_eligible = false;
     var ir_has_hit = false;
@@ -975,63 +1179,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var ir_withheld = vec3<f32>(0.0);
     for (var depth = 0u; depth <= last; depth++) {
         cur_depth = depth;
-        var hit = Hit(INF, 0xffffffffu, 0.0, 0.0, NO_INST, 0u);
-        if (LIVE && depth == 0u) {
-            // A live frame's camera hit is its first pass's (`first_hit`). Where a mirror chain follows it, the path
-            // starts at the surface the chain shows, with what the chain left of the light and added to it: that
-            // surface has what a camera hit has below (the guides, the light seen directly, the signals' split).
-            let f = first_load(pix);
-            hit = f.hit;
-            if (has_chain_room() && f.chain > 0u) {
-                let c = chain_load(pix, f.chain);
-                chain = f.chain;
-                chain_flags = c.flags;
-                way = c.way;
-                let is_glass_ch = (c.flags & CHAIN_GLASS) != 0u;
-                last = select(last - min(chain, last), max(1u, select(0u, last - chain, last > chain)), is_glass_ch);
-                radiance += c.light;
-                e0 += c.light;
-                thr *= c.weight;
-                cone_w = cone_a * way;
-                o = c.o;
-                if (is_glass_ch) {
-                    d = c.xf[0];
-                    // Deterministic outer-pane Fresnel reflection split: trace one reflection ray off the front pane
-                    // and add its own emission and lighting, eliminating 1-spp coin-flip flicker.
-                    let r_c = glass_fresnel_refl(cr.o + cr.d * f.hit.t, c.xf[1], f.hit.t, cone_a);
-                    radiance += r_c.sharp + r_c.bounced;
-                    e0 += r_c.sharp;
-                    // With joint reconstruction the reflected hit's lighting belongs in the
-                    // signal to be denoised. The deterministic overlay still gets the actual
-                    // lamp or display. Output-grid guides compose both on their own.
-                    if (P.motion.y > 1.5 && c.seen.tri != 0xffffffffu) {
-                        spec0 = r_c.bounced;
-                    } else {
-                        e0 += r_c.bounced;
-                    }
-                    // A parallel slab may move while the transmitted surface stands still.
-                    // Only moving *bent* refraction invalidates the builtin surface history.
-                    // The output guides see their own reflection: track/judge compare its
-                    // actual light, even for a stationary bright strip under a clocked normal.
-                    let bent_pane = (chain_flags & CHAIN_BENT_GLASS) != 0u;
-                    let moving_pane = (chain_flags & CHAIN_MOVING_GLASS) != 0u;
-                    let changing_pane = moving_pane || (chain_flags & CHAIN_CLOCK_GLASS) != 0u;
-                    anim = bent_pane && changing_pane;
-                    if (P.motion.y > 1.5) {
-                        // Joint reconstruction also accumulates the reflected overlay itself.
-                        anim = anim || moving_pane || r_c.moving;
-                        if (!bent_pane && changing_pane) {
-                            changed = clamp(luminance(r_c.sharp) * P.misc.y, 0.0, 1.0);
-                        }
-                    }
-                } else {
-                    d = transpose(c.xf) * d;
-                }
-                hit = c.seen;
-            }
-        } else {
-            hit = trace(o, d, INF, TRACE_CLOSEST);
-        }
+        if (!LIVE || depth > 0u) { hit = trace(o, d, INF, TRACE_CLOSEST); }
         // Ray tracing off: the camera ray above was the last one traced for this pixel.
         if (depth == 0u) { rays_off = LIVE && P.jitter.z > 0.5; }
         if (has(F_FOG) && P.fog.x > 0.0) {
@@ -1153,12 +1301,32 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             albedo = select(s.base, s.emissive / max(max(s.emissive.r, max(s.emissive.g, s.emissive.b)), 1e-6), s.card);
             normal = s.n;
-            anim = anim || s.anim;
+            // A clocked normal can be stationary or move by a fraction of the
+            // lobe width. Use its measured change below for a transmitted surface,
+            // keeping the unconditional reactive flag for animated emission.
+            let pane_lit = P.motion.y > 1.5 && (chain_flags & CHAIN_GLASS) != 0u;
+            if (pane_lit && s.roughness < MIRROR_ROUGHNESS) {
+                // For local ray sharing the lobe must be narrow on both
+                // the surface and its normal map. A single texel tipped
+                // toward grazing does not make the whole footprint grazing.
+                let nov_max = max(dot(s.n, -d), dot(s.ng, -d));
+                // Off axis, the largest angular step per pixel is the image
+                // plane pitch divided by the unnormalized ray length.
+                let pitch = 2.0 * P.cam_pos.w * dot(P.cam_fwd.xyz, cr.d) / f32(h);
+                narrow_pane = narrow_pane_lobe(s.roughness, nov_max, pitch);
+            }
+            anim = anim || (s.anim && (!pane_lit || any(s.emissive > vec3<f32>(0.0))));
             // (What an edit or the clock has changed of what shows here since the frame before: the first sample's to say.)
             if (LIVE && s.past && P.misc.w < 0.5) { changed = max(changed, shown_change(s, o, d, hit, width)); }
             rough0 = s.roughness;
         }
-        if (depth == 1u && spec_lobe) { spec_t = hit.t; }
+        if (depth == 1u && spec_lobe) {
+            spec_t = hit.t;
+            // An edited emitter still has a surface when its new radiance
+            // is zero. Report the edit even when this path returned black.
+            if (has(F_GLASS) && P.motion.y > 1.5 && (chain_flags & CHAIN_GLASS) != 0u &&
+                rough0 < MIRROR_ROUGHNESS && (s.anim || s.past) && pane_edit(hit, s.past)) { changed = 1.0; }
+        }
         // Emission (one-sided for rect light cards)
         if (any(s.emissive > vec3<f32>(0.0)) && (s.front || !s.card)) {
             var wgt = 1.0;
@@ -1171,10 +1339,33 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let lum = luminance(c);
                 if (lum > clamp_v) { c *= clamp_v / lum; }
             }
-            if (depth == 0u || (LIVE && P.motion.y > 0.5 && delta_path)) { e0 += c; }
+            // Past a clear chain even a very smooth transmitted surface draws a
+            // random lobe. Its emitter belongs to that lobe's resolve, never also
+            // to the deterministic pane overlay.
+            let resolved_pane = P.motion.y > 1.5 && (chain_flags & CHAIN_GLASS) != 0u;
+            if (depth == 0u || (LIVE && P.motion.y > 0.5 && delta_path && !resolved_pane)) { e0 += c; }
             radiance += c;
         }
         if (s.card) { break; }
+        if (depth > 0u && (chain_flags & CHAIN_GLASS) != 0u && pane_emission_only(s)) { break; }
+        // A ray returning to glass may scatter again only within the
+        // original budget. It can still see light through a clear sheet.
+        // Take that straight path at its actual transmission, avoiding
+        // another random reflection or a singular highlight at the sheet.
+        if (has(F_GLASS) && depth > 0u && (chain_flags & CHAIN_GLASS) != 0u && s.transmission > 0.0) {
+            let budget = P.counts.z - min(chain, P.counts.z);
+            if (depth >= budget && depth < last && s.thin && glass_chain_alone(s)) {
+                let f = fresnel_dielectric_thin(max(dot(s.n, -d), 1e-4), s.ior);
+                thr *= s.base * (s.transmission * (1.0 - s.metallic) * (1.0 - f));
+                if (all(thr <= vec3<f32>(0.0))) { break; }
+                behind_glass = true;
+                cone_w = width;
+                cone_a += 2.0 * s.roughness * s.roughness;
+                o = offset_origin(s.p, -s.ng);
+                continue;
+            }
+            last = min(last, max(depth, budget));
+        }
         @if(!last_direct && !last_sun) if (depth == last) { break; }
         @if(last_sun && !last_direct) if (depth == last) {
             // gpu.rs `KernelSwitches::last_sun`: the last vertex's light from the directional lights alone.
@@ -1321,12 +1512,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         let v = -d;
         let nov = max(dot(s.n, v), 1e-4);
-        let lb = lobes(s, nov);
+        let lb = path_lobes(s, nov, depth == 0u && (chain_flags & CHAIN_GLASS) != 0u);
         if (apart && depth == 0u) {
             dl_part = DL_REST;
             if (P.misc.w < 0.5) { surf_store(pix, s, thr, chain); }
         }
+        pane_punctual = LIVE && P.motion.y > 1.5 && depth == 0u && (chain_flags & CHAIN_GLASS) != 0u
+            && s.roughness < MIRROR_ROUGHNESS && !media_shadows();
         var dl = thr * direct_light(s, lb, v);
+        pane_punctual = false;
         dl_part = DL_ALL;
         if (depth > 0u && !straight) {
             let lum = luminance(dl);
@@ -1376,6 +1570,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 refl_l = l;
                 refl_pdf = pdf_spec(s, lb, v, l);
                 refl_w = wgt;
+                // The receiver supplies the transmission for both resolves.
+                // Strip it from each shared ray, also the contribution deferred
+                // to finish(). Keep blocked channels zero through its f16 pack.
+                if (has(F_GLASS) && (chain_flags & CHAIN_GLASS) != 0u && (resolve_on() || jspec_on())) {
+                    let transmission = chain_load(pix, chain).weight;
+                    refl_w = select(refl_w * transmission, vec3<f32>(0.0), transmission < vec3<f32>(PANE_CHANNEL_FLOOR));
+                }
             }
             if (ir_active && !rays_off && chain == 0u && P.cam_right.w <= 0.0 && !s.card && !glass0 && hit.t > 1e-4) {
                 let p_diff = (1.0 - lb.p_coat - lb.p_trans) * (1.0 - lb.p_spec);
@@ -1462,7 +1663,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             normal = c.xf * normal;
             refl_l = c.xf * refl_l;
         }
-        if (P.motion.y > 0.5) {
+        if (P.motion.y > 0.5 || (c.flags & CHAIN_GLASS) != 0u) {
             guide_diffuse *= c.weight;
             refl_e *= c.weight;
         }
@@ -1512,7 +1713,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (j_resolve) {
                 var li = vec3<f32>(0.0);
                 if (refl_pdf > 0.0) {
-                    li = select((radiance - rad0) / refl_w, vec3<f32>(0.0), refl_w < vec3<f32>(1e-6));
+                    li = ray_incident(radiance - rad0, refl_w, chain_flags);
                 } else {
                     li = dropped;
                 }
@@ -1525,7 +1726,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Radiance along the specular ray: what the path gathered after it, over the ray's weight.
             var li = vec3<f32>(0.0);
             if (resolve && refl_pdf > 0.0) {
-                li = select((radiance - rad0) / refl_w, vec3<f32>(0.0), refl_w < vec3<f32>(1e-6));
+                li = ray_incident(radiance - rad0, refl_w, chain_flags);
             }
             if (non_finite(li)) { li = vec3<f32>(0.0); }
             // A sample that took the diffuse lobe leaves its specular share (dropped) for the resolve to return when no
@@ -1546,7 +1747,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // In a raw frame the sign marks a pane over a lit surface or sky for rc_joint_inputs.
             // The light behind the pane needs denoising even when the reflection is brighter.
             let mixed = P.motion.y > 1.5 && (split || first_t == 0.0) && (chain_flags & CHAIN_GLASS) != 0u;
-            accum[pix] = Pixel(vec4<f32>(diff, first_t), vec4<f32>(albedo, select(anim_tag, -anim_tag, mixed)), vec4<f32>(normal, jit), vec4<f32>(e0, rough0), vec4<f32>(spec, spec_t));
+            let pane_tag = anim_tag + select(0.0, NARROW_PANE_FLAG, narrow_pane);
+            accum[pix] = Pixel(vec4<f32>(diff, first_t), vec4<f32>(albedo, select(anim_tag, -pane_tag, mixed)), vec4<f32>(normal, jit), vec4<f32>(e0, rough0), vec4<f32>(spec, spec_t));
         } else {
             var px = accum[pix];
             px.color = vec4<f32>(px.color.rgb + diff, px.color.w);

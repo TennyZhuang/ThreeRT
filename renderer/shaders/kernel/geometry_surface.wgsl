@@ -819,9 +819,6 @@ fn cutouts_opaque() -> bool {
     return approx(A_CUTOUT_PATHS) && cur_depth >= 1u && !mirror_path;
 }
 
-// A path stays mirror-like (`mirror_path`) through specular samples off surfaces smoother than this.
-const MIRROR_ROUGHNESS: f32 = 0.3;
-
 // Whether a cutout let the last shadow ray through (the shadow rays' functions clear it, `trace` sets it).
 var<private> shadow_hole: bool = false;
 

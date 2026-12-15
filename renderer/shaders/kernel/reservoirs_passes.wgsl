@@ -1170,8 +1170,9 @@ fn direct(@builtin(global_invocation_id) gid: vec3<u32>) {
     lt_list = at.list;
     lt_list_n = at.list_n;
     if (has(F_LISTS)) { lt_fb = LT_NONE; }
-    let v = direct_view(at, pix, gid.xy).xyz;
-    let lb = lobes(at.s, max(dot(at.s.n, v), 1e-4));
+    let dv = direct_view(at, pix, gid.xy);
+    let v = dv.xyz;
+    let lb = path_lobes(at.s, max(dot(at.s.n, v), 1e-4), at.chain && dv.w == 0.0);
     var c = vec3<f32>(0.0);
     dl_spec = vec3<f32>(0.0);
     var took_reservoirs = false;
@@ -1259,7 +1260,13 @@ fn guide_hit(origin: vec3<f32>, dir: vec3<f32>, footprint: f32, through_glass: b
         let x0 = P.cam_pos.xyz + d0 * px.color.w;
         let v0 = -d0;
         let nov0 = max(dot(n0, v0), 1e-4);
-        let rad = clamp(r_clamp * 24.0, 1.0, 10.0);
+        // At rest the local gather feeds a temporal mean. In motion
+        // wider lobes benefit from uncorrelated spiral taps so a rare
+        // return does not light a whole block of neighbouring pixels.
+        let pane = has(F_GLASS) && px.albedo.w < 0.0 && rough < MIRROR_ROUGHNESS
+            && (P.ltile2.x == 0u || px.albedo.w < -NARROW_PANE_FLAG
+                || (all(P.cam_pos == P.lt_cam[0]) && all(P.cam_fwd == P.lt_cam[1]) && all(P.cam_right.xyz == P.lt_cam[2].xyz)));
+        let rad = reflection_radius(r_clamp);
         let rot = f32((q * 2654435761u + P.size.z * 40503u) >> 8u) / 16777216.0 * (2.0 * PI);
         var sum_s = vec3<f32>(0.0);
         var wsum_s = 0.0;
@@ -1268,7 +1275,10 @@ fn guide_hit(origin: vec3<f32>, dir: vec3<f32>, footprint: f32, through_glass: b
         var own_s = vec3<f32>(0.0);
         for (var k = 0u; k <= 8u; k++) {
             var tc = vec2<i32>(gid.xy);
-            if (k > 0u) {
+            if (pane && k > 0u) {
+                let tap = i32(k) - select(1, 0, k > 4u);
+                tc += vec2<i32>(tap % 3 - 1, tap / 3 - 1);
+            } else if (k > 0u) {
                 let rk = rad * sqrt((f32(k) - 0.5) / 8.0);
                 let ak = f32(k) * 2.3999632 + rot;
                 tc += vec2<i32>(round(vec2<f32>(cos(ak), sin(ak)) * rk));
@@ -1276,26 +1286,39 @@ fn guide_hit(origin: vec3<f32>, dir: vec3<f32>, footprint: f32, through_glass: b
             if (tc.x < 0 || tc.y < 0 || tc.x >= i32(iw) || tc.y >= i32(ih)) { continue; }
             let j = u32(tc.y) * iw + u32(tc.x);
             let ja = jspec_at(j);
-            let rj = res_load(ja);
+            let ray = res_load(ja);
+            // A zero slot kept its entire sample (coat or transmission). Adding
+            // nearby rays to it would count its specular path twice.
+            if (px.albedo.w < 0.0 && k == 0u && ray.w == 0.0) { break; }
+            let rj = reflection_sample(ray, specular.rgb);
             if (k == 0u && rj.w < 0.0) { own_s = rj.rgb; }
             if (rj.w <= 0.0) { continue; }
             let gj = res_load(ja + 1u);
             let tj = gj.x;
             if (k > 0u && (tj <= 0.0 || abs(tj - px.color.w) > 0.05 * px.color.w + 0.02 || dot(dir_unpack(gj.y), n0) < 0.9)) { continue; }
-            var l = dir_unpack(gj.z);
             let st = gj.w;
-            if (k > 0u && st > 0.0 && st < 1.0e3) {
-                let ndcj = ((vec2<f32>(tc) + P.jitter.xy) / vec2<f32>(P.size.xy) * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
-                let dj = normalize(P.cam_fwd.xyz + P.cam_right.xyz * ndcj.x * P.cam_pos.w * P.cam_fwd.w + P.cam_up.xyz * ndcj.y * P.cam_pos.w);
-                let xj = P.cam_pos.xyz + dj * tj;
-                l = normalize(xj + l * st - x0);
+            var wt = 1.0;
+            if (pane) {
+                if (k > 0u) {
+                    if (abs(accum[j].emit.w - rough) > 0.10) { continue; }
+                    let offset = tc - vec2<i32>(gid.xy);
+                    wt = select(0.25, 0.5, any(offset == vec2<i32>(0)));
+                }
+            } else {
+                var l = dir_unpack(gj.z);
+                if (k > 0u && st > 0.0 && st < 1.0e3) {
+                    let ndcj = ((vec2<f32>(tc) + P.jitter.xy) / vec2<f32>(P.size.xy) * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
+                    let dj = normalize(P.cam_fwd.xyz + P.cam_right.xyz * ndcj.x * P.cam_pos.w * P.cam_fwd.w + P.cam_up.xyz * ndcj.y * P.cam_pos.w);
+                    let xj = P.cam_pos.xyz + dj * tj;
+                    l = normalize(xj + l * st - x0);
+                }
+                let nol = dot(n0, l);
+                if (nol <= 0.0) { continue; }
+                let h = normalize(v0 + l);
+                let a2_k = select(a2, max(a2, 2.5e-5), k > 0u);
+                wt = d_ggx(a2_k, max(dot(n0, h), 0.0)) * vis_smith_joint_approx(a2_k, nov0, nol) * nol / rj.w;
+                if (!(wt > 0.0)) { continue; }
             }
-            let nol = dot(n0, l);
-            if (nol <= 0.0) { continue; }
-            let h = normalize(v0 + l);
-            let a2_k = select(a2, max(a2, 2.5e-5), k > 0u);
-            let wt = d_ggx(a2_k, max(dot(n0, h), 0.0)) * vis_smith_joint_approx(a2_k, nov0, nol) * nol / rj.w;
-            if (!(wt > 0.0) || non_finite(rj.rgb)) { continue; }
             sum_s += rj.rgb * wt;
             wsum_s += wt;
             if (st > 0.0 && st < 1.0e3) {
@@ -1307,7 +1330,9 @@ fn guide_hit(origin: vec3<f32>, dir: vec3<f32>, footprint: f32, through_glass: b
         let resolved_s = select(vec3<f32>(0.0), specular.rgb * (sum_s / max(wsum_s, 1e-3)), wsum_s > 1e-3);
         let add_s = mix(own_s, resolved_s, blend_s);
         if (!non_finite(add_s)) { spec_rgb += max(add_s, vec3<f32>(0.0)); }
-        if (hit_d <= 0.0 && twsum_s > 1e-3) { hit_d = tsum_s / twsum_s; }
+        // Behind clear glass there is no second guide trace. Give the joint
+        // denoiser the same neighbourhood's distance as its lighting estimate.
+        if ((hit_d <= 0.0 || pane) && twsum_s > 1e-3) { hit_d = tsum_s / twsum_s; }
     }
     // (Not behind a mirror/glass chain: there the pixel's guides are already the surface shown.)
     if (px.color.w > 0.0 && rough < MIRROR_ROUGHNESS && P.jitter.z == 0.0 && (!has_chain_room() || first_load(q).chain == 0u) &&
