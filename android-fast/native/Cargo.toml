@@ -1,0 +1,20 @@
+[package]
+name = "threert_fast"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pocketjs-core = { path = "../../pocketjs/engine/core" }
+pocket-render = { path = "../../pocketjs/engine/render" }
+pocket-spec = { path = "../../pocketjs/engine/spec" }
+pocket-drivers = { path = "../../pocketjs/engine/drivers" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
