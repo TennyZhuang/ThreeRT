@@ -79,8 +79,8 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     ui.setProp(id, prop.font, slot);
     ui.setText(id, value);
   }
-  function texture(image: number, slug: string) {
-    const art = artwork(slug);
+  function texture(image: number, slug: string, corners?: number[]) {
+    const art = artwork(slug, corners);
     // PocketJS IMG header. The linear sampling flag keeps artwork sharp at
     // fractional surface scales without nearest-neighbor stair stepping.
     const entry = new Uint8Array(8 + art.pixels.byteLength);
@@ -117,6 +117,9 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   const brandX = pad + 45;
   const mark = texture(node(2, box(pad - 2, top + 3, 40, 40)), "mark");
   text(box(brandX, top, 115, compact ? 26 : 46), compact ? 4 : 5, ivory, "ThreeRT");
+  // On a single screen the mark opens the native menu (Sources, Settings), as L3 does.
+  // A second screen shows that menu all the time.
+  if (!boot.dual) target(box(pad - 6, top, brandX + 115 - pad, 46), "menu");
 
   const resW = compact ? 134 : 154;
   const resolutionBox = box(W - pad - resW, top, resW, 44);
@@ -127,12 +130,16 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   target({ ...resolutionBox, w: resW / 2 }, "l1");
   target({ ...resolutionBox, x: resolutionBox.x + resW / 2, w: resW / 2 }, "r1");
 
-  const guideW = compact ? 112 : 136;
-  const guideBox = box(resolutionBox.x - buttonGap - guideW, top, guideW, 44);
-  const selector = panel(guideBox, card, 10);
-  key("X", compact ? 8 : 12, 10, selector);
-  const guideLabel = text(box(34, 0, guideW - 40, 44), compact ? 2 : 3, ivory, "", true, selector);
-  target(guideBox, "x");
+  // With a second screen, the selected title's controls are always in view: no Controls button.
+  const guideW = boot.dual ? 0 : compact ? 112 : 136;
+  const guideBox = box(resolutionBox.x - (guideW ? buttonGap + guideW : 0), top, guideW, 44);
+  let guideLabel = 0;
+  if (guideW) {
+    const selector = panel(guideBox, card, 10);
+    key("X", compact ? 8 : 12, 10, selector);
+    guideLabel = text(box(34, 0, guideW - 40, 44), compact ? 2 : 3, ivory, "", true, selector);
+    target(guideBox, "x");
+  }
 
   const qualityW = compact ? 160 : 184;
   const qualityBox = box(guideBox.x - buttonGap - qualityW, top, qualityW, 44);
@@ -142,7 +149,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   const mode = text(box(66, 18, qualityW - 72, 22), 2, ivory, "", true, quality);
   target(qualityBox, "select");
 
-  const pages = Math.ceil(library.games.length / pageSize);
+  const pages = boot.dual ? 1 : Math.ceil(library.games.length / pageSize);
   let nav = 0;
   if (pages > 1) {
     const x = compact ? brandX : pad + 158;
@@ -157,6 +164,17 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     // ThreeRT is the player; each title names its source below.
     update(source, "Library", space, compact ? [0, 7] : [2, 1]);
   }
+
+  function drawHeader() {
+    ui.setText(height, library.resolution + "p");
+    update(mode, qualityNames[library.quality], qualityW - 74, [3, 2, 1, 0]);
+  }
+  function free() {
+    ui.destroyNode(root);
+    ui.freeTexture(mark);
+    library.targets.length = 0;
+  }
+  if (boot.dual) return stage();
 
   const tiles = Array.from({ length: Math.min(pageSize, library.games.length) }, (_, i) => {
     const r = box(pad + (i % columns) * (cardWidth + gap),
@@ -286,8 +304,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     lastPage = library.page;
     if (nav) ui.setText(nav, "‹     " + (lastPage + 1) + " / " + pages + "     ›");
     ui.setText(guideLabel, library.guide ? "Library" : "Controls");
-    ui.setText(height, library.resolution + "p");
-    update(mode, qualityNames[library.quality], qualityW - 74, [3, 2, 1, 0]);
+    drawHeader();
     const game = library.game;
     ui.setProp(guide, prop.display, library.guide ? 0 : 1);
     const opensBrowser = game && lobby(game);
@@ -333,7 +350,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     update(title, game?.title || "No games", detailWidth, [4, 3, 2, 1, 0]);
     const from = boot.catalog.sources?.find(s => s.id === game?.source)?.name;
     const info = game ? [
-      from, game.author, game.genre && game.genre[0].toUpperCase() + game.genre.slice(1),
+      from, game.author !== from && game.author, game.genre && game.genre[0].toUpperCase() + game.genre.slice(1),
       game.players != null && game.players + " players in 7 days",
     ].filter(Boolean).join("   ·   ") : "";
     update(meta, info, detailWidth, [0, 7]);
@@ -352,11 +369,140 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   return {
     draw,
     dispose() {
-      ui.destroyNode(root);
-      ui.freeTexture(mark);
+      free();
       ui.freeTexture(link);
       for (const tile of tiles) if (tile.handle >= 0) ui.freeTexture(tile.handle);
-      library.targets.length = 0;
     },
   };
+
+  /**
+   * The main screen of a dual-screen handheld. The second screen lists the
+   * titles, so this screen shows only the selected one: its print, source,
+   * how to start and its controls. One list on two screens keeps the D-pad
+   * meaning one thing: up and down move through the list on the lower screen.
+   */
+  function stage() {
+    const foot = H >= 515 ? 92 : 84;
+    const y0 = header + 4, y1 = H - foot;
+    const leftW = Math.round((W - pad * 2) * (compact ? 0.46 : 0.5));
+    const artW = Math.min(leftW, (y1 - y0 - 96) * 2), artH = Math.floor(artW / 2);
+    const art = node(2, box(pad, y0, artW, artH));
+    const badge = panel(box(pad + 10, y0 + 10, 44, 24), abgr(0x171923), 6);
+    const badgeName = text(box(0, 0, 44, 24), 7, ivory, "", true, badge);
+    const introY = y0 + artH + 18;
+    const intro = text(box(pad, introY, artW, y1 - introY - 8), compact ? 0 : 2, dull);
+    ui.setProp(intro, prop.lineHeight, compact ? 18 : 21);
+    ui.setProp(intro, prop.wrap, 1);
+
+    const x = pad + leftW + (compact ? 22 : 34), w = W - pad - x;
+    const kicker = text(box(x, y0, w, 18), 7, accent);
+    const title = text(box(x, y0 + 22, w, 80), 6, ivory);
+    const meta = text(box(x, y0 + 104, w, 22), 2, dull);
+    panel(box(x, y0 + 138, w, 1), line);
+    const rowsY = y0 + 150, rowH = 30;
+    const bindingW = Math.round(w * 0.36);
+    const rows = Array.from({ length: Math.max(0, Math.min(6, Math.floor((y1 - rowsY) / rowH))) }, (_, i) => {
+      const y = rowsY + i * rowH;
+      const binding = text(box(x, y, bindingW - 8, rowH), 1, dull);
+      const detail = text(box(x + bindingW, y, w - bindingW, rowH), 2, ivory);
+      const bar = panel(box(x, y + rowH - 1, w, 1), abgr(0x24272e));
+      return { binding, detail, bar };
+    });
+
+    const base = H - foot + Math.floor((foot - 54) / 2) - 6;
+    const playBox = box(W - pad - 132, base, 132, 54);
+    const benchBox = box(playBox.x - 165, base, 153, 54);
+    const hintW = benchBox.x - pad - 20;
+    const hint = text(box(pad, base, hintW, 54), 1, dull);
+    const test = panel(benchBox, card, 10);
+    key("Y", 12, 15, test);
+    text(box(39, 0, 110, 54), 2, ivory, "Benchmark", true, test);
+    target(benchBox, "y");
+    const play = panel(playBox, accent, 10);
+    key("A", 14, 15, play, bg, accent);
+    const playText = text(box(40, 0, 82, 54), 3, bg, "", true, play);
+    const external = node(2, box(104, 19, 16, 16), play);
+    const link = texture(external, "external");
+    target(playBox, "a");
+
+    // A long name takes two lines at the large size before it shrinks.
+    function headline(name: string) {
+      name = name.replace(/\s+/g, " ").trim();
+      for (const slot of [6, 5]) {
+        if (ui.measureText(name, slot) <= w) return set(name, slot, 1);
+        const words = name.split(" ");
+        for (let i = words.length - 1; i > 0; i--) {
+          const a = words.slice(0, i).join(" "), b = words.slice(i).join(" ");
+          if (ui.measureText(a, slot) <= w && ui.measureText(b, slot) <= w) return set(a + "\n" + b, slot, 2);
+        }
+      }
+      ui.setProp(title, prop.lineHeight, 80);
+      update(title, name, w, [5, 4, 3]);
+      function set(value: string, slot: number, lines: number) {
+        ui.setProp(title, prop.font, slot);
+        ui.setProp(title, prop.lineHeight, lines === 1 ? 80 : 40);
+        ui.setText(title, value);
+      }
+    }
+
+    let shown = "", handle = -1;
+    function draw() {
+      drawHeader();
+      const game = library.game;
+      const slug = game?.slug ?? "";
+      if (slug !== shown) {
+        shown = slug;
+        if (handle >= 0) ui.freeTexture(handle);
+        handle = game ? texture(art, slug, [24, 24, 24, 24]) : -1;
+        ui.setProp(art, prop.display, game ? 0 : 1);
+        const sources = boot.catalog.sources ?? [];
+        const source = sources.find(s => s.id === game?.source);
+        const listed = game ? library.games.filter(g => g.source === game.source) : [];
+        const at = listed.indexOf(game!) + 1;
+        update(kicker, source ? (source.name + (listed.length > 1 ? "   ·   " + at + " of " + listed.length : "")).toUpperCase() : "",
+          w, [7]);
+        headline(game ? game.title : "No titles");
+        update(meta, game ? [game.author !== source?.name && game.author, game.genre && game.genre[0].toUpperCase() + game.genre.slice(1),
+          game.players != null && game.players + " players this week"].filter(Boolean).join("   ·   ") : "", w, [2, 0]);
+        const help = game ? guideFor(game) : { intro: "Turn on a source on the lower screen.", rows: [] as [string, string][] };
+        ui.setText(intro, help.intro);
+        rows.forEach(({ binding, detail, bar }, i) => {
+          const row = help.rows[i];
+          for (const id of [binding, detail, bar]) ui.setProp(id, prop.display, row ? 0 : 1);
+          if (!row) return;
+          const offset = row[0] ? bindingW : 0;
+          update(binding, row[0], bindingW - 8, [1, 7]);
+          ui.setProp(detail, prop.left, x + offset);
+          ui.setProp(detail, prop.width, w - offset);
+          update(detail, row[1], w - offset, [2, 0]);
+        });
+        const tag = game?.badge || (game?.roomRequired ? "Room required" : "");
+        ui.setProp(badge, prop.display, tag ? 0 : 1);
+        if (tag) {
+          const bw = Math.min(artW - 20, Math.ceil(ui.measureText(tag, 7)) + 18);
+          ui.setProp(badge, prop.width, bw);
+          ui.setProp(badgeName, prop.width, bw);
+          update(badgeName, tag, bw - 12, [7]);
+        }
+      }
+      const opensBrowser = game && lobby(game);
+      ui.setProp(hint, prop.color, library.message ? accent : dull);
+      update(hint, library.message || (game?.roomRequired ? gameHint(game)
+        : "Up and down choose a title  ·  Left and right change the source"), hintW, [1, 0, 7]);
+      ui.setProp(external, prop.display, opensBrowser ? 0 : 1);
+      ui.setProp(playText, prop.width, opensBrowser ? 62 : 82);
+      ui.setProp(test, prop.opacity, library.canBenchmark && !library.busy ? 1 : 0.45);
+      ui.setProp(play, prop.opacity, game && !library.busy ? 1 : 0.45);
+      ui.setText(playText, game?.roomRequired ? "Lobby" : slug === "open" ? "Browse" : "Play");
+    }
+
+    return {
+      draw,
+      dispose() {
+        free();
+        ui.freeTexture(link);
+        if (handle >= 0) ui.freeTexture(handle);
+      },
+    };
+  }
 }

@@ -234,7 +234,8 @@ function paint(c: Context, slug: string) {
 }
 
 // All paths belong to this shell, including the mark from site/brand/mark.svg.
-export function artwork(slug: string) {
+/** A print as RGBA pixels. Library tiles round the top corners; the dual-screen stage rounds all four. */
+export function artwork(slug: string, corners: number[] = [20, 20, 0, 0]) {
   const icon = slug === "mark" || slug === "external", w = icon ? 128 : 512, h = icon ? 128 : 256;
   const canvas = new OffscreenCanvas(w, h);
   const c = canvas.getContext("2d")!;
@@ -252,7 +253,7 @@ export function artwork(slug: string) {
     c.stroke(new Path2D("M11.59 32 L32 12.36 L38.81 39.86 Z"));
   } else {
     c.beginPath();
-    c.roundRect(0, 0, 512, 256, [20, 20, 0, 0]);
+    c.roundRect(0, 0, 512, 256, corners);
     c.clip();
     paint(c, slug);
   }

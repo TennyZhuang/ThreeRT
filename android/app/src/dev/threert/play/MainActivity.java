@@ -126,11 +126,15 @@ public final class MainActivity extends Activity implements Menu.Host {
         library=true;
         target="native";
         direct=false;
-        boot=json("catalog",catalog,"selected",selected,"quality",quality,"resolution",height,"covers",menu.missingCovers());
+        // The library lists the titles of the sources the user shows. With a second
+        // screen, the list is there and this screen shows the selected title.
+        JSONObject shown=menu.libraryCatalog();
+        boot=json("catalog",shown,"selected",selected,"quality",quality,"resolution",height,"covers",menu.missingCovers(),
+            "dual",menu.dualScreen());
         coversAsked=false;
         nativeSurface(null);
         int index=0;
-        JSONArray games=catalog.optJSONArray("games");
+        JSONArray games=shown.optJSONArray("games");
         for(int i=0;games!=null&&i<games.length();i++)if(games.optJSONObject(i).optString("slug").equals(selected))index=i;
         menu.library(json("index",index,"slug",selected,"quality",quality,"resolution",height,"busy",false,"message",""));
     }
@@ -255,6 +259,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(type.equals("companion")){menu.guest(msg);return;}
         if(library) {
             if(type.equals("focus")){
+                put(boot,"selected",msg.optString("slug"));
                 menu.focus(msg);
                 // The first report follows the library's first draw: ask for the menu's covers then.
                 if(!coversAsked&&menu.missingCovers().length()>0){coversAsked=true;input(json("type","cover"));}
@@ -262,6 +267,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             }
             if(type.equals("cover")){menu.cover(msg.optString("slug"),msg.optString("image"));input(json("type","cover"));return;}
             if(type.equals("exit")) {finish();return;}
+            if(type.equals("menu")) {menu.summon();return;}
             if(!type.equals("launch"))return;
             JSONObject game=find(msg.optString("slug"));
             if(game==null)return;
@@ -324,6 +330,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         // A publisher can present its own splash or menu before the first
         // WebGPU frame. Its first CSS layout also retires our loading view.
         if(!library&&notice!=null&&"layout".equals(m.optString("type")))drew();
+        // A second screen holds the library's list: the D-pad moves through it there.
+        if(library&&"button".equals(m.optString("type"))&&menu.libraryStep(m.optString("code"),m.optBoolean("down")))return;
         if(runtime!=null)runtime.deliver(m,null);
         else if(web!=null)web.control(m);
     }
@@ -331,6 +339,11 @@ public final class MainActivity extends Activity implements Menu.Host {
         // While the game menu holds the controller, it gets every key first.
         if(menu.key(event))return true;
         int k=event.getKeyCode();
+        // In the library, L3 and the menu buttons open the menu: Sources and Settings.
+        if(library&&!terminal()&&(k==KeyEvent.KEYCODE_BUTTON_THUMBL||k==KeyEvent.KEYCODE_MENU||k==KeyEvent.KEYCODE_BUTTON_MODE)){
+            if(event.getAction()==KeyEvent.ACTION_UP)menu.summon();
+            return true;
+        }
         if(k==KeyEvent.KEYCODE_BACK || k==KeyEvent.KEYCODE_BUTTON_MODE || (!library && k==KeyEvent.KEYCODE_MENU) ||
                 ((!library||terminal()) && k==KeyEvent.KEYCODE_BUTTON_THUMBL)) {
             if(event.getAction()==KeyEvent.ACTION_UP)onBackPressed();
@@ -376,6 +389,12 @@ public final class MainActivity extends Activity implements Menu.Host {
     // ---- Game menu ------------------------------------------------------------
     @Override public void send(JSONObject event){
         if(stopped||terminal())return;
+        // The library restarts from boot when its surface comes back: keep boot current.
+        if(library&&boot!=null){
+            String type=event.optString("type");
+            if(type.equals("catalog")){put(boot,"catalog",event.opt("catalog"));put(boot,"selected",event.optString("selected"));}
+            else if(type.equals("layout"))put(boot,"dual",event.optBoolean("dual"));
+        }
         if(runtime!=null)runtime.deliver(event,null);
     }
     @Override public void command(String action){

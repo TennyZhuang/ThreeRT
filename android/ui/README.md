@@ -1,6 +1,8 @@
 # ThreeRT handheld library
 
-The launcher is a PocketJS guest. It receives the catalog from the Android Activity and creates its own offline artwork. Titles come from sources: Meshy Land is included, the built-in sample comes from ThreeRT and local files from This device. Each title's details name its source. Selecting an item shows the title, creator and controls. Open project launches a self-contained JavaScript file selected through Android Files.
+The launcher is a PocketJS guest. It receives the catalog from the Android Activity and creates its own offline artwork. Titles come from sources: Meshy Land is the default source, the built-in sample comes from ThreeRT and local files from This device (see [Sources](../MENU.md#sources)). Each title's details name its source. Selecting an item shows the title, creator and controls. Open project launches a self-contained JavaScript file selected through Android Files.
+
+On a single screen the library is a grid. On a dual-screen handheld the second screen lists the titles and this screen shows the selected one: its print, source and position, how to start and its controls. The D-pad then moves through the second screen's list: up and down by title, left and right by source. The table below describes the grid; [the game menu](../MENU.md#library) describes the dual-screen library.
 
 | Input | Library action |
 |---|---|
@@ -11,7 +13,7 @@ The launcher is a PocketJS guest. It receives the catalog from the Android Activ
 | **L1** and **R1** | Cycle the render height through 540p, 720p, 900p and 1080p. Tap either side of the resolution control to step. |
 | **Y** or **Benchmark** | Measure ThreeRT at the selected fixed resolution, including when Auto is selected. For room-only titles and local files, pressing **Y** explains why there is no automated trial. |
 | **B** | Dismiss a message, close the controls guide or exit the library. |
-| **L3** or Android Back | In a game, open the [game menu](../MENU.md). Its **Library** button returns to the library. |
+| **L3**, the menu button or the ThreeRT mark | Open the [menu](../MENU.md) with **Sources** and **Settings**. In a game, **L3** or Android Back opens the game menu. Its **Library** button returns to the library. |
 
 **Auto** adapts the internal resolution up to the selected height. **Performance** uses a lightweight preset at a fixed height. **Detail** retains the source effects at that same height. The saved setting and launch key remain `original`. These settings apply to the native catalog games. The local project, offline sample and external lobby use their own graphics settings.
 
@@ -30,6 +32,7 @@ node android/ui/preview.ts
 DPR=1 W=640 H=480 node android/ui/preview.ts right right right select x
 DPR=1 W=864 H=540 node android/ui/preview.ts right x
 DPR=1 W=1200 H=540 node android/ui/preview.ts down right x
+DUAL=1 node android/ui/preview.ts down down down
 ```
 
-The preview writes `out/ui/library.png` and checks that the frame is populated and the next idle frame leaves the scene unchanged. It uses the packaged catalog in `out/android/assets/catalog.json` when present and falls back to `android/catalog/land.json` before the first Android build. Pass button names in order or a quoted JSON event for touch and status checks.
+The preview writes `out/ui/library.png` and checks that the frame is populated and the next idle frame leaves the scene unchanged. `DUAL=1` lays out the main screen of a dual-screen handheld. It uses the packaged catalog in `out/android/assets/catalog.json` when present and falls back to `android/catalog/sources.json` and `land.json` before the first Android build. Pass button names in order or a quoted JSON event for touch and status checks.

@@ -12,7 +12,7 @@ import android.widget.FrameLayout;
  * The menu on a single screen: a side sheet over the right of the game, with
  * a scrim over the rest. The game keeps running beside it (as a handheld's
  * quick-access menu does); the sheet's Pause button stops it until the sheet
- * closes.
+ * closes. In the library it holds Sources and Settings.
  *
  * Its layer also carries the corner handle that opens the sheet by touch and
  * short hints, such as where the controller went on a dual-screen device.
@@ -77,6 +77,8 @@ final class Sheet {
 
     private boolean inGame() { return menu.mode == Menu.Mode.LOADING || menu.mode == Menu.Mode.PLAYING; }
 
+    private boolean available() { return inGame() || menu.mode == Menu.Mode.LIBRARY; }
+
     /** Shows the handle on a single screen during a game; hides everything otherwise. */
     void sync() {
         boolean want = inGame() && !menu.docked() && !open;
@@ -86,13 +88,13 @@ final class Sheet {
             handle.removeCallbacks(fadeHandle);
             handle.postDelayed(fadeHandle, 3500);
         } else if (!want) handle.setVisibility(View.GONE);
-        if (open && (!inGame() || menu.docked())) close(false);
+        if (open && (!available() || menu.docked())) close(false);
     }
 
     private void fadeHandle(float to) { handle.animate().alpha(to).setDuration(400).start(); }
 
     void show() {
-        if (open || !inGame() || menu.docked()) return;
+        if (open || !available() || menu.docked()) return;
         open = true;
         view.render();
         handle.setVisibility(View.GONE);

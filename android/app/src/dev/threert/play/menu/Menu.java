@@ -21,10 +21,12 @@ import org.json.*;
  *
  * <ul>
  * <li>On a dual-screen handheld (Retroid Pocket Duo, AYN Thor) it lives on the
- * second screen: always visible, always touchable, and in the library it is
- * the touch companion of the main screen's library.</li>
+ * second screen: always visible, always touchable. In the library it holds
+ * the list of titles and the main screen shows the selected one, so the
+ * D-pad means one thing on both screens ({@link #libraryStep}).</li>
  * <li>On a single screen it is a side sheet over the game, opened by Back,
- * L3, the menu button or the handle in the corner.</li>
+ * L3, the menu button or the handle in the corner. In the library, L3, the
+ * menu button or the ThreeRT mark opens it on Sources and Settings.</li>
  * </ul>
  *
  * Either way the same pages appear (touchpad or keys, controls, performance,
@@ -57,6 +59,8 @@ public final class Menu implements DisplayManager.DisplayListener {
     final Sheet sheet;
     private SecondScreen screen;
     private boolean resumed, enabled = true, engaged;
+    /** The layout the library guest was last told: true once it shows the selected title beside the second screen's list. */
+    private boolean libraryDual;
     private final Set<Integer> swallow = new HashSet<>();
     private int stickX, stickY;
 
@@ -135,6 +139,19 @@ public final class Menu implements DisplayManager.DisplayListener {
             }
         }
         sheet.sync();
+        // The library lays out for the screens it has. Only while resumed: pausing
+        // dismisses the second screen for a moment, and the library is hidden then.
+        if (resumed && mode == Mode.LIBRARY && libraryDual != (screen != null)) {
+            libraryDual = screen != null;
+            host.send(json("layout", "dual", libraryDual));
+        }
+    }
+
+    /** Whether the menu will sit on a second screen. Asked before the library boots, while the
+     * Activity is still starting; {@link #sync} tells the library when it changes. */
+    public boolean dualScreen() {
+        libraryDual = enabled && target() != null;
+        return libraryDual;
     }
 
     public void resume() { resumed = true; sync(); }
@@ -161,7 +178,47 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     // ---- Shell state ------------------------------------------------------
 
-    public void catalog(JSONObject json) { catalog = new Catalog(json); }
+    public void catalog(JSONObject json) { catalog = new Catalog(json, hiddenSources()); }
+
+    /** The catalog for the library guest: the titles of the sources the user shows. */
+    public JSONObject libraryCatalog() { return catalog.shown(); }
+
+    private Set<String> hiddenSources() {
+        return new HashSet<>(activity.getSharedPreferences("menu", Activity.MODE_PRIVATE)
+            .getStringSet("hiddenSources", Collections.emptySet()));
+    }
+
+    /** Shows or hides a source's titles on both screens. The last shown source stays. */
+    void showSource(String id, boolean on) {
+        Set<String> hidden = new HashSet<>(catalog.hidden);
+        if (on) hidden.remove(id);
+        else {
+            hidden.add(id);
+            boolean any = false;
+            for (Catalog.Source s : catalog.sources) any |= !hidden.contains(s.id()) && catalog.count(s.id()) > 0;
+            if (!any) return;
+        }
+        setHidden(hidden);
+    }
+
+    /** Back to the sources the app ships with: every source shown. */
+    void restoreSources() { setHidden(Collections.emptySet()); }
+
+    private void setHidden(Set<String> hidden) {
+        if (hidden.equals(catalog.hidden)) return;
+        activity.getSharedPreferences("menu", Activity.MODE_PRIVATE).edit().putStringSet("hiddenSources", new HashSet<>(hidden)).apply();
+        String slug = focus.optString("slug");
+        catalog.hide(hidden);
+        int index = catalog.indexOf(slug);
+        if (index < 0) index = 0;
+        JSONObject game = catalog.game(index);
+        slug = game == null ? "" : game.optString("slug");
+        try {
+            focus = new JSONObject(focus.toString()).put("index", index).put("slug", slug);
+        } catch (JSONException ignored) {}
+        if (mode == Mode.LIBRARY) host.send(json("catalog", "catalog", catalog.shown(), "selected", slug));
+        for (MenuView v : views()) v.catalogChanged();
+    }
 
     /** Titles the library guest should paint a cover for; empty once all have one. */
     public JSONArray missingCovers() { return catalog.missingCovers(); }
@@ -188,6 +245,10 @@ public final class Menu implements DisplayManager.DisplayListener {
         sheet.close(false);
         resetSession();
         render();
+        // Hold key focus on the menu's layer, as the menu does when it takes the
+        // controller. With nothing focused, Android spends the first D-pad press
+        // after a touch on leaving touch mode, and the library misses it.
+        sheet.layer.requestFocus();
     }
 
     /** The library guest reports its selection and settings after each change. */
@@ -198,6 +259,8 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     public void session(JSONObject boot) {
         session = boot;
+        sheet.close(false);
+        engage(false);
         mode = Mode.LOADING;
         stage = "Starting runtime";
         paused = false;
@@ -344,15 +407,34 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     // ---- The controller ------------------------------------------------------------
 
-    /** Back, L3 or the menu button in a game. Opens the menu, or hands the
-     * second screen the controller. False outside a game. */
+    /** Back, L3 or the menu button in a game; L3, the menu button or the mark in the
+     * library. Opens the menu, or hands the second screen the controller. False
+     * when there is no menu to open. */
     public boolean summon() {
-        if (mode != Mode.LOADING && mode != Mode.PLAYING) return false;
+        boolean library = mode == Mode.LIBRARY;
+        if (!library && mode != Mode.LOADING && mode != Mode.PLAYING) return false;
         if (screen != null) {
             engage(!engaged);
-            if (engaged) sheet.toast("Controller on the lower screen  ·  B returns to the game");
+            if (engaged) sheet.toast("Controller on the lower screen  ·  B returns to " + (library ? "the library" : "the game"));
         } else if (sheet.open) sheet.close(true);
         else sheet.show();
+        return true;
+    }
+
+    /**
+     * A direction pressed in the library on a dual-screen handheld. The second
+     * screen holds the only list of titles, so the D-pad follows its layout:
+     * up and down step through the list, left and right through the source
+     * filter above it. The main screen shows whatever the list selects. True
+     * when the list took the direction (press and release alike).
+     */
+    public boolean libraryStep(String code, boolean down) {
+        if (mode != Mode.LIBRARY || screen == null || screen.view == null || engaged) return false;
+        int dx = code.equals("left") ? -1 : code.equals("right") ? 1 : 0;
+        int dy = code.equals("up") ? -1 : code.equals("down") ? 1 : 0;
+        if (dx == 0 && dy == 0) return false;
+        // While a title opens, the library ignores selections; so does the list.
+        if (down && !focus.optBoolean("busy")) screen.view.libraryStep(dx, dy);
         return true;
     }
 

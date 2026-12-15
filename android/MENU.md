@@ -4,8 +4,8 @@ ThreeRT has one native game menu for every handheld. On a dual-screen handheld s
 
 | Device | In the library | In a game |
 |---|---|---|
-| Dual screen | The second screen shows **Library**, **Sources** and **Settings** beside the main screen's library. | The second screen shows **Touchpad**, **Controls**, **Stats** and **Console**. |
-| Single screen | The main screen's library | A side sheet with **Keys**, **Controls**, **Stats** and **Console**. Keys appears once the game's source names keys. |
+| Dual screen | The second screen lists the titles (**Library**) and has **Sources** and **Settings**. The main screen shows the selected title. | The second screen shows **Touchpad**, **Controls**, **Stats** and **Console**. |
+| Single screen | The main screen's library. **L3**, the menu button or the ThreeRT mark opens a side sheet with **Sources** and **Settings**. | A side sheet with **Keys**, **Controls**, **Stats** and **Console**. Keys appears once the game's source names keys. |
 
 New tools, such as in-app creation, join as further pages on the menu's rail.
 
@@ -18,6 +18,8 @@ In a game, press **Back**, **L3** or the controller's menu button.
 
 The second screen's window never takes focus, so touching it does not take the controller from the game.
 
+In the library, **L3** and the menu buttons open the menu too: the sheet on a single screen, or the controller on the second screen. **Back** still leaves the library.
+
 | Key | In the menu |
 |---|---|
 | D-pad, left stick, arrow keys | Move the focus ring |
@@ -27,31 +29,54 @@ The second screen's window never takes focus, so touching it does not take the c
 
 The header has **Pause**, **Restart** and **Library**. Pause stops the game; closing the sheet resumes it. It is not offered during a benchmark. **Library** asks for a second press before it leaves the game. Holding Select still returns to the library directly.
 
-## Library and sources
+## Library
 
-ThreeRT is the player. Sources supply titles, as a package source does for a package manager. **Meshy Land** is an included source: it ships with the app, so the library is full on first launch and needs no setup. The offline sample comes from the **ThreeRT** source, and **Open project** from **This device**. Every title shows its source on both screens.
+On a dual-screen handheld there is one list of titles, on the second screen. The main screen shows the title selected there: its print, source and position, how to start, its controls, and **Benchmark** and **Play**. With one list, the D-pad means the same thing whichever screen you look at.
 
-On a dual-screen handheld, the second screen in the library has three pages.
+| Input in the library | Dual screen | Single screen |
+|---|---|---|
+| D-pad or left stick up and down | Previous or next title in the second screen's list | Move through the grid by row |
+| D-pad or left stick left and right | Previous or next source filter above the list | Previous or next title |
+| Touch | Tap a title in the list to select it, tap it again to play | Tap a tile to select it, tap it again to play |
+| **A**, **Y**, **Select**, **L1**, **R1** | Play, Benchmark, quality and render height, as on a single screen | |
+| **X** | Not used: the controls are always on the main screen | Show or hide the selected title's controls |
 
-- **Library** filters by source and lists titles under their source. The list scrolls and flings like an Android list, and only visible rows are drawn, so a source can list many titles. The current source's heading stays at the top. Tap a title to select it on the main screen, and tap it again to play. The bar below shows the selected title with **Play**, **Benchmark** and the launch settings. Selections on either screen appear on the other.
-- **Sources** lists each source with its kind (Included, Built in or Local), address, title count and last update. Tap a source to see only its titles.
+The second screen in the library has three pages.
+
+- **Library** filters by source and lists titles under their source. The list scrolls and flings like an Android list, and only visible rows are drawn, so a source can list many titles. The current source's heading stays at the top. The bar below shows the selected title with **Play**, **Benchmark** and the launch settings.
+- **Sources** lists the sources. See below.
 - **Settings** holds the launch quality and render height that the main screen's header also changes.
 
-`build.ts` writes the sources into `catalog.json`.
+If the second screen goes away, the main screen returns to the grid. If it comes back, the main screen shows the selected title again.
+
+## Sources
+
+ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **Meshy Land** is the default source: it ships with the app, so the library is full on first launch and nothing needs to be set up. The offline sample comes from the **ThreeRT** source, and **Open project** from **This device**.
+
+The default source stays out of the way. The first screen is the library, with no setup step and no source prompt. Meshy Land appears as the source line of its titles, as **Default source** in its heading in the list, and on the **Sources** page.
+
+**Sources** lists each source with a fan of its covers, its kind (**Default**, **Built in** or **Local**), address, title count and last update.
+
+- A switch shows or hides the source's titles on both screens. The last shown source cannot be turned off. The choice persists.
+- **Show every source** appears when a source is hidden and turns them all back on.
+- On the second screen, tap a source to list only its titles.
+
+A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exactly one source is `default`. A source either names a hosted `catalog` file, whose titles need [module plans](catalog/README.md), or lists its `games` inline.
 
 ```json
 {
   "sources": [
-    {"id": "meshy.land", "name": "Meshy Land", "kind": "included", "url": "https://meshy.land/",
-     "updated": "Dec 13, 2026", "collection": "Most played this week", "description": "…"},
-    {"id": "threert", "name": "ThreeRT", "kind": "builtin", "description": "…"},
-    {"id": "device", "name": "This device", "kind": "local", "description": "…"}
-  ],
-  "games": [{"slug": "…", "title": "…", "source": "meshy.land"}]
+    {"id": "meshy.land", "name": "Meshy Land", "kind": "included", "default": true, "url": "https://meshy.land/",
+     "catalog": "land.json", "collection": "Most played this week", "description": "…"},
+    {"id": "threert", "name": "ThreeRT", "kind": "builtin", "description": "…", "games": [{"slug": "showcase", "…": "…"}]},
+    {"id": "device", "name": "This device", "kind": "local", "description": "…", "games": [{"slug": "open", "…": "…"}]}
+  ]
 }
 ```
 
-A catalog without `sources` reads as one source named by its `provider` field.
+`build.ts` writes the packaged `catalog.json`: the `sources`, then every title with its `source`, grouped by source in this order. A catalog without `sources` reads as one source named by its `provider` field.
+
+Sources are fixed at build time. A user cannot add a source by address yet. Hosted titles need module plans made by `tools/prepare.ts`, so a source added at run time would have to publish plans with its titles.
 
 Each feed row shows a 2:1 cover beside the title. Each source card shows a fan of its first three covers. A cover is the same print as the title's tile on the main screen. The library guest paints each cover once at 256 × 128 and posts it as a JPEG; the menu keeps it for the rest of the session. Until a cover arrives, a wash in the genre's tint holds its place.
 
@@ -99,7 +124,7 @@ The Java half is in `app/src/dev/threert/play/menu`. The guest half is `runtime/
 | `SecondScreen`, `Sheet` | The hosts: a non-focusable `Presentation` on the second display, or a side sheet with a scrim, corner handle and hints on the main screen |
 | `MenuView` | The menu itself: rail, header and pages, the same for both hosts |
 | `Rail`, `Nav` | The navigation rail and key navigation. `Nav` moves a focus ring between `Nav.Target`s by geometry. Composite controls move inside themselves first. |
-| `Catalog`, `Feed`, `LibraryPages` | Sources, the virtualized feed and the library pages |
+| `Catalog`, `Feed`, `LibraryPages` | Sources and which are shown, the virtualized feed and the library pages |
 | `Touchpad`, `KeyDeck`, `Legend`, `PerfView` | The game pages |
 | `Theme`, `Widgets` | The palette, type, mark, icons and controller glyphs, and the shared buttons, chips, segmented control, stepper and scroll pane |
 | `Cursor` | The pointer overlay on the main screen. It never takes input. |
@@ -111,8 +136,10 @@ The menu talks to the game and the library through the existing bridge.
 |---|---|
 | Game → menu | `{type: "companion", console: [[level, text], ...], dropped}`, `{type: "companion", pointerLock}` |
 | Menu → game | `{type: "companion", op: "pointer", phase, x, y, dx, dy, buttons, button, locked}`, `op: "wheel"`, `op: "key"` |
-| Library → menu | `{type: "focus", index, slug, quality, resolution, busy, message}` after each change; `{type: "cover", slug, image}` (base64 JPEG) for each title listed in the boot's `covers` |
-| Menu → library | `{type: "set", selected, quality, resolution}`. Play and Benchmark are sent as the **A** and **Y** buttons. |
+| Library → menu | `{type: "focus", index, slug, quality, resolution, busy, message}` after each change; `{type: "cover", slug, image}` (base64 JPEG) for each title listed in the boot's `covers`; `{type: "menu"}` when the mark is tapped |
+| Menu → library | `{type: "set", selected, quality, resolution}`. Play and Benchmark are sent as the **A** and **Y** buttons. `{type: "layout", dual}` when the second screen comes or goes; `{type: "catalog", catalog, selected}` when the shown sources change. |
+
+The library boots with `dual` and with the titles of shown sources only, so an `index` names the same title on both screens. With a second screen, the Activity hands the library's D-pad presses to the second screen's list (`Menu.libraryStep`) instead of the library.
 
 Pointer coordinates use the 960 × 540 logical space of the main screen and are scaled to the page's `innerWidth` and `innerHeight`.
 
@@ -120,7 +147,7 @@ Pointer coordinates use the 960 × 540 logical space of the main screen and are 
 
 To port a desktop three.js app, start with the page as it is. The touchpad and keycaps cover mouse-and-keyboard input, and the menu needs nothing from the page. Add a [catalog profile](catalog/README.md) for controller bindings. Keys bound there leave the keycaps, and the bindings appear on the Controls tab.
 
-To add a page, give it an id in `MenuView.items()`, build its view in `MenuView`, and implement `Nav.Target` on its controls for key navigation. To ship your own titles, add a source to the catalog and set `source` on its titles. To change the look, edit `Theme`.
+To add a page, give it an id in `MenuView.items()`, build its view in `MenuView`, and implement `Nav.Target` on its controls for key navigation. To ship your own titles, add a source to [`catalog/sources.json`](catalog/sources.json), or make yours the `default` source in place of Meshy Land. To change the look, edit `Theme`.
 
 ## Switches and checks
 
@@ -155,4 +182,4 @@ Candy was about 2 % slower with the second screen. The two rounds without it dif
 - There is no text entry in the menu. Pages that need typing still need an on-screen or physical keyboard.
 - Two-finger scroll, pinch, the pointer-lock look mode and **Esc Release** have not been checked on the device. `adb input` cannot send multi-touch, and a title that requests pointer lock was not tested. The guest side has unit tests.
 - The key scan finds literal key names. Keys built at run time, or read from `keyCode`, are not found.
-- On a single screen the menu is not available in the library, where the main screen's library already holds the same settings.
+- Sources come with the build. There is no way to add a source by address on the device.
