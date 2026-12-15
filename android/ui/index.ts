@@ -13,15 +13,18 @@ const host = globalThis as typeof globalThis & {
 };
 
 const library = new Library(host.__boot, request => host.__androidPost(JSON.stringify(request)));
-let { width, height } = host.__boot;
-let tree = view(host.ui, host.__boot, library);
-host.addEventListener?.("resize", () => {
-  if (width === host.innerWidth && height === host.innerHeight) return;
-  width = host.innerWidth;
-  height = host.innerHeight;
+let boot = host.__boot;
+let tree = view(host.ui, boot, library);
+// The layout follows the surface size, the second screen and the shown sources.
+function rebuild(next: Partial<Boot>) {
+  boot = { ...boot, ...next };
   tree.dispose();
-  tree = view(host.ui, { ...host.__boot, width, height }, library);
+  tree = view(host.ui, boot, library);
   library.dirty = true;
+}
+host.addEventListener?.("resize", () => {
+  if (boot.width === host.innerWidth && boot.height === host.innerHeight) return;
+  rebuild({ width: host.innerWidth, height: host.innerHeight });
 });
 // The second screen, when present, follows the focused title and settings.
 let reported = "";
@@ -37,7 +40,12 @@ function nextCover() {
     error => { console.warn(`Cover ${slug}: ${error}`); nextCover(); },
   );
 }
-host.__shellEvent = event => event.type === "cover" ? nextCover() : library.event(event);
+host.__shellEvent = event => {
+  if (event.type === "cover") return nextCover();
+  library.event(event);
+  if (event.type === "layout" && event.dual !== !!boot.dual) rebuild({ dual: event.dual });
+  else if (event.type === "catalog") rebuild({ catalog: event.catalog });
+};
 host.frame = () => {
   if (!library.dirty) return;
   tree.draw();

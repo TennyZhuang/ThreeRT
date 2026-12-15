@@ -2,27 +2,38 @@ package dev.threert.play.menu;
 
 import android.graphics.Bitmap;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * The library as sources of titles. ThreeRT is the player; a source supplies
- * titles, as a package source does for a package manager. Meshy Land is an
- * included source: it ships with the app and needs no setup. The built-in
- * sample and local files are sources too, so every title says where it
- * comes from and new sources slot in beside them.
+ * titles, as a package source does for a package manager. Meshy Land is the
+ * default source: it ships with the app (android/catalog/sources.json) and
+ * needs no setup, so the library is full on first launch. The built-in sample
+ * and local files are sources too, so every title says where it comes from
+ * and new sources slot in beside them.
  *
- * catalog.json: {sources: [{id, name, kind, url, description, collection,
- * updated}], games: [{slug, title, source, …}]}. A catalog without sources
- * reads as one source named by its old "provider" field.
+ * The user can hide a source's titles from the Sources page. {@link #games}
+ * lists the shown titles, in the order both screens list them; the library
+ * guest gets the same list ({@link #shown()}), so an index means the same
+ * title on both screens. {@link #all} keeps every title for the Sources page.
+ *
+ * catalog.json: {sources: [{id, name, kind, default, url, description,
+ * collection, updated}], games: [{slug, title, source, …}]}. A catalog
+ * without sources reads as one source named by its old "provider" field.
  */
 final class Catalog {
-    record Source(String id, String name, String kind, String url, String description, String collection, String updated) {
-        /** "Included", "Built in" or "Local". */
+    record Source(String id, String name, String kind, boolean isDefault, String url, String description,
+                  String collection, String updated) {
+        /** "Default", "Included", "Built in" or "Local". */
         String kindLabel() {
+            if (isDefault) return "Default";
             return switch (kind) {
                 case "builtin" -> "Built in";
                 case "local" -> "Local";
@@ -37,22 +48,71 @@ final class Catalog {
     }
 
     final List<Source> sources = new ArrayList<>();
-    final JSONArray games;
+    /** Every title, from every source. */
+    final JSONArray all;
+    /** The titles of shown sources: what both screens list. */
+    JSONArray games = new JSONArray();
+    /** Sources whose titles the user hid. */
+    final Set<String> hidden = new java.util.HashSet<>();
+    private final JSONObject json;
     /** Cover prints by slug. The library guest paints them (see android/ui/art.ts cover). */
     private final Map<String, Bitmap> covers = new HashMap<>();
 
-    Catalog(JSONObject json) {
+    Catalog(JSONObject json) { this(json, Collections.emptySet()); }
+
+    Catalog(JSONObject json, Set<String> hidden) {
+        this.json = json == null ? new JSONObject() : json;
         JSONArray list = json == null ? null : json.optJSONArray("games");
-        games = list == null ? new JSONArray() : list;
+        all = list == null ? new JSONArray() : list;
         JSONArray s = json == null ? null : json.optJSONArray("sources");
         for (int i = 0; s != null && i < s.length(); i++) {
             JSONObject o = s.optJSONObject(i);
             if (o == null || o.optString("id").isEmpty()) continue;
             sources.add(new Source(o.optString("id"), o.optString("name", o.optString("id")), o.optString("kind", "included"),
-                o.optString("url"), o.optString("description"), o.optString("collection"), o.optString("updated")));
+                o.optBoolean("default"), o.optString("url"), o.optString("description"), o.optString("collection"),
+                o.optString("updated")));
         }
         if (sources.isEmpty())
-            sources.add(new Source("default", json == null ? "Library" : json.optString("provider", "Library"), "included", "", "", "", ""));
+            sources.add(new Source("default", json == null ? "Library" : json.optString("provider", "Library"), "included",
+                true, "", "", "", ""));
+        hide(hidden);
+    }
+
+    /** Hides these sources' titles and shows every other source's. */
+    void hide(Set<String> ids) {
+        Set<String> want = new java.util.HashSet<>(ids);
+        hidden.clear();
+        for (Source s : sources) if (want.contains(s.id())) hidden.add(s.id());
+        // Shown titles grouped by source in source order: the order the second screen's feed lists them.
+        games = new JSONArray();
+        for (Source src : sources) {
+            if (hidden.contains(src.id())) continue;
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject g = all.optJSONObject(i);
+                if (g != null && sourceId(g).equals(src.id())) games.put(g);
+            }
+        }
+    }
+
+    /** The catalog for the library guest: every source, and the titles of shown sources. */
+    JSONObject shown() {
+        JSONObject out = new JSONObject();
+        try {
+            for (java.util.Iterator<String> it = json.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!k.equals("games")) out.put(k, json.opt(k));
+            }
+            out.put("games", games);
+        } catch (JSONException ignored) {}
+        return out;
+    }
+
+    boolean shows(String sourceId) { return !hidden.contains(sourceId); }
+
+    /** The default source, which fills the library on first launch. */
+    Source defaultSource() {
+        for (Source s : sources) if (s.isDefault()) return s;
+        return sources.get(0);
     }
 
     int size() { return games.length(); }
@@ -71,24 +131,25 @@ final class Catalog {
 
     Source sourceOf(JSONObject game) { return source(sourceId(game)); }
 
+    /** How many titles a source lists, shown or not. */
     int count(String sourceId) {
         int n = 0;
-        for (int i = 0; i < games.length(); i++) if (sourceId(games.optJSONObject(i)).equals(sourceId)) n++;
+        for (int i = 0; i < all.length(); i++) if (sourceId(all.optJSONObject(i)).equals(sourceId)) n++;
         return n;
     }
 
     /** A source's first titles, in catalog order. */
     List<JSONObject> first(String sourceId, int limit) {
         List<JSONObject> out = new ArrayList<>();
-        for (int i = 0; i < games.length() && out.size() < limit; i++)
-            if (sourceId(games.optJSONObject(i)).equals(sourceId)) out.add(games.optJSONObject(i));
+        for (int i = 0; i < all.length() && out.size() < limit; i++)
+            if (sourceId(all.optJSONObject(i)).equals(sourceId)) out.add(all.optJSONObject(i));
         return out;
     }
 
-    /** Sources that list at least one title, in catalog order. */
+    /** Shown sources that list at least one title, in catalog order. */
     List<Source> active() {
         List<Source> out = new ArrayList<>();
-        for (Source s : sources) if (count(s.id()) > 0) out.add(s);
+        for (Source s : sources) if (shows(s.id()) && count(s.id()) > 0) out.add(s);
         return out;
     }
 
@@ -99,15 +160,17 @@ final class Catalog {
 
     Bitmap cover(String slug) { return covers.get(slug); }
 
-    void cover(String slug, Bitmap art) { if (indexOf(slug) >= 0) covers.put(slug, art); }
+    void cover(String slug, Bitmap art) {
+        for (int i = 0; i < all.length(); i++) if (all.optJSONObject(i).optString("slug").equals(slug)) covers.put(slug, art);
+    }
 
-    /** Slugs that have no cover yet, for the library guest to paint. */
+    /** Slugs that have no cover yet, for the library guest to paint: shown titles first. */
     JSONArray missingCovers() {
         JSONArray out = new JSONArray();
-        for (int i = 0; i < games.length(); i++) {
-            String slug = games.optJSONObject(i).optString("slug");
-            if (!slug.isEmpty() && !covers.containsKey(slug)) out.put(slug);
-        }
+        java.util.LinkedHashSet<String> slugs = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < games.length(); i++) slugs.add(games.optJSONObject(i).optString("slug"));
+        for (int i = 0; i < all.length(); i++) slugs.add(all.optJSONObject(i).optString("slug"));
+        for (String slug : slugs) if (!slug.isEmpty() && !covers.containsKey(slug)) out.put(slug);
         return out;
     }
 

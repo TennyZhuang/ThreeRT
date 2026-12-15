@@ -1,6 +1,6 @@
 # ThreeRT for Android
 
-This experimental ARM64 host runs three.js r187 on JavaScriptCore and presents a [native raster renderer](../raster/README.md) on Vulkan. The PocketJS library offers the offline Orbit Foundry sample, a local project picker and titles from Meshy Land, an included source.
+This experimental ARM64 host runs three.js r187 on JavaScriptCore and presents a [native raster renderer](../raster/README.md) on Vulkan. The PocketJS library offers the offline Orbit Foundry sample, a local project picker and titles from Meshy Land, the default source (set in [`catalog/sources.json`](catalog/sources.json)).
 
 - [Build, sign and install](SETUP.md), including the [development key](SETUP.md#development-signing) and [JavaScriptCore build](JSC.md).
 - [Try a local project](examples/README.md) or learn the [library controls](ui/README.md). Only run code you trust.

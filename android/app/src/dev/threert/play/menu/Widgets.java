@@ -112,6 +112,100 @@ final class Widgets {
         }
     }
 
+    /** An on/off switch in the Material shape: a track with a thumb that grows when on. */
+    static final class Toggle extends View implements Nav.Target {
+        boolean on, enabled = true;
+        /** False when a composite owner (a source card) moves the ring onto it instead. */
+        boolean navigable = true;
+        /** Called with the new state after a tap or A. */
+        java.util.function.Consumer<Boolean> onChange;
+        private float t; // 0 off … 1 on, animated
+        private boolean pressed;
+        private ValueAnimator anim;
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Toggle(Context c, String description) {
+            super(c);
+            setContentDescription(description);
+        }
+
+        /** Sets the state without calling onChange. */
+        void set(boolean value, boolean enabled, boolean animate) {
+            this.enabled = enabled;
+            if (value != on) {
+                on = value;
+                if (anim != null) anim.cancel();
+                if (animate && isAttachedToWindow()) {
+                    anim = ValueAnimator.ofFloat(t, on ? 1 : 0).setDuration(180);
+                    anim.setInterpolator(Theme.EASE);
+                    anim.addUpdateListener(a -> { t = (float) a.getAnimatedValue(); invalidate(); });
+                    anim.start();
+                } else t = on ? 1 : 0;
+            }
+            invalidate();
+        }
+
+        private void flip() {
+            if (!enabled) return;
+            Theme.tick(this);
+            set(!on, true, true);
+            if (onChange != null) onChange.accept(on);
+        }
+
+        @Override public void press() { flip(); }
+        @Override public boolean focusable() { return enabled && navigable; }
+        @Override public float radius(Context c) { return Theme.dp(c, 16); }
+        @Override public void part(RectF out) { track(out); }
+
+        void track(RectF out) {
+            float d = Theme.dp(getContext(), 1), w = 52 * d, h = 32 * d;
+            float x = (getWidth() - w) / 2, y = (getHeight() - h) / 2;
+            out.set(x, y, x + w, y + h);
+        }
+
+        @Override protected void onMeasure(int w, int h) {
+            setMeasuredDimension(Theme.px(getContext(), 64), Theme.px(getContext(), 48));
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> { pressed = enabled; invalidate(); }
+                case MotionEvent.ACTION_UP -> {
+                    boolean inside = e.getX() >= 0 && e.getY() >= 0 && e.getX() <= getWidth() && e.getY() <= getHeight();
+                    if (pressed && inside) flip();
+                    pressed = false; invalidate();
+                }
+                case MotionEvent.ACTION_CANCEL -> { pressed = false; invalidate(); }
+                default -> {}
+            }
+            return true;
+        }
+
+        private final RectF r = new RectF();
+
+        @Override protected void onDraw(Canvas c) {
+            float d = Theme.dp(getContext(), 1);
+            track(r);
+            float rad = r.height() / 2;
+            int onTrack = enabled ? Theme.ACCENT : Theme.alpha(Theme.ACCENT, .4f);
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(Theme.mix(enabled ? Theme.RAISED : Theme.SURFACE, onTrack, t));
+            c.drawRoundRect(r, rad, rad, fill);
+            if (t < 1) {
+                fill.setStyle(Paint.Style.STROKE);
+                fill.setStrokeWidth(2 * d);
+                fill.setColor(Theme.alpha(enabled ? Theme.FAINT : Theme.GHOST, 1 - t));
+                c.drawRoundRect(r.left + d, r.top + d, r.right - d, r.bottom - d, rad - d, rad - d, fill);
+                fill.setStyle(Paint.Style.FILL);
+            }
+            // The thumb travels and grows from 16 dp off to 24 dp on (28 dp while pressed).
+            float size = pressed ? 28 * d : (16 + 8 * t) * d;
+            float cx = r.left + rad + (r.width() - 2 * rad) * t, cy = r.centerY();
+            fill.setColor(t > .5f ? (enabled ? Theme.ACCENT_INK : Theme.alpha(Theme.ACCENT_INK, .6f)) : enabled ? Theme.MUTED : Theme.GHOST);
+            c.drawCircle(cx, cy, size / 2, fill);
+        }
+    }
+
     /** One choice out of a few, like Android's segmented button. */
     static final class Segmented extends View implements Nav.Target {
         final String[] labels;

@@ -19,21 +19,27 @@ export interface Game {
   source?: string;
 }
 
-/** Where titles come from. ThreeRT is the player; Meshy Land is an included source. */
+/** Where titles come from. ThreeRT is the player; Meshy Land is the default source. */
 export interface Source {
   id: string;
   name: string;
   kind?: "included" | "builtin" | "local";
+  /** The source a build ships with to fill the library on first launch (android/catalog/sources.json). */
+  default?: boolean;
   url?: string;
   description?: string;
 }
 export const qualities = ["auto", "performance", "original"] as const;
 export type Quality = typeof qualities[number];
 
+export interface Catalog { provider?: string; sources?: Source[]; games: Game[] }
+
 export interface Boot {
   width: number;
   height: number;
-  catalog: { provider?: string; sources?: Source[]; games: Game[] };
+  catalog: Catalog;
+  /** A second screen lists the titles; this screen then shows the selected one (see view.ts stage). */
+  dual?: boolean;
   selected?: string;
   /** Titles whose cover the native game menu still needs (see art.ts cover). */
   covers?: string[];
@@ -48,11 +54,17 @@ export type ShellEvent =
   /** The menu wants the next cover (see index.ts). */
   | { type: "cover" }
   // From the second screen: pick a title or change a launch setting directly.
-  | { type: "set"; selected?: number; quality?: Quality; resolution?: number };
+  | { type: "set"; selected?: number; quality?: Quality; resolution?: number }
+  /** A second screen came or went. */
+  | { type: "layout"; dual: boolean }
+  /** The shown sources changed: the titles to list, keeping the selection by slug when it is still listed. */
+  | { type: "catalog"; catalog: Catalog; selected?: string };
 
 export type Request =
   | { type: "launch"; slug: string; renderer: "native"; quality: Quality; resolution: number; benchmark: boolean }
   | { type: "exit" }
+  /** Open the native menu: Sources and Settings beside a single screen's library. */
+  | { type: "menu" }
   | Focus;
 
 /** What the second screen mirrors. Posted whenever it changes. */
@@ -81,6 +93,8 @@ export class Library {
   games: Game[];
   selected: number;
   guide = false;
+  /** The second screen holds the list. Directions step through it one title at a time. */
+  dual: boolean;
   resolution: number;
   quality: Quality;
   busy = false;
@@ -93,6 +107,7 @@ export class Library {
 
   constructor(boot: Boot, post: (request: Request) => void) {
     this.games = boot.catalog.games;
+    this.dual = !!boot.dual;
     this.selected = Math.max(0, this.games.findIndex(game => game.slug === boot.selected));
     this.resolution = heights.includes(boot.resolution ?? 0) ? boot.resolution! : 720;
     this.quality = boot.quality === "original" || boot.quality === "performance" ? boot.quality : "auto";
@@ -109,6 +124,21 @@ export class Library {
   }
 
   event(e: ShellEvent): void {
+    if (e.type === "layout") {
+      this.dual = e.dual;
+      this.guide = false;
+      this.pressed = undefined;
+      this.dirty = true;
+      return;
+    }
+    if (e.type === "catalog") {
+      const slug = e.selected ?? this.game?.slug;
+      this.games = e.catalog.games;
+      this.selected = Math.max(0, this.games.findIndex(game => game.slug === slug));
+      this.pressed = undefined;
+      this.dirty = true;
+      return;
+    }
     if (e.type === "set") {
       if (this.busy) return;
       if (Number.isInteger(e.selected) && e.selected! >= 0 && e.selected! < this.games.length) {
@@ -148,6 +178,10 @@ export class Library {
   private command(action: string | number) {
     if (this.busy) return;
     this.dirty = true;
+    if (action === "menu") {
+      this.post({ type: "menu" });
+      return;
+    }
     if (action === "b" || action === "back") {
       if (this.message) this.message = "";
       else if (this.guide) this.guide = false;
@@ -164,6 +198,12 @@ export class Library {
       }
       action = "a";
     }
+    if (this.dual && (action === "up" || action === "down" || action === "left" || action === "right")) {
+      // The second screen's list normally takes these (Menu.libraryStep). If one
+      // arrives here, step through the same order the list shows.
+      if (n) this.selected = Math.max(0, Math.min(n - 1, this.selected + (action === "up" || action === "left" ? -1 : 1)));
+      return;
+    }
     switch (action) {
       case "left":
       case "right":
@@ -178,7 +218,8 @@ export class Library {
         break;
       }
       case "x":
-        if (this.game) this.guide = !this.guide;
+        // On a dual-screen handheld the selected title's controls are always in view.
+        if (this.game && !this.dual) this.guide = !this.guide;
         break;
       case "select":
         this.quality = qualities[(qualities.indexOf(this.quality) + 1) % qualities.length];

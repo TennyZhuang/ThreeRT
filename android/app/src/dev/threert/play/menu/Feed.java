@@ -19,7 +19,8 @@ import org.json.JSONObject;
  * can list thousands of titles; the current section's heading stays pinned.
  *
  * Tap a title to select it on the main screen, tap it again to play. Keys:
- * up and down select, A plays.
+ * up and down select, A plays. In the library on a dual-screen handheld the
+ * main screen's D-pad drives it too (Menu.libraryStep).
  */
 final class Feed extends View implements Nav.Target {
     interface Listener {
@@ -103,6 +104,12 @@ final class Feed extends View implements Nav.Target {
     String filter() { return filter; }
 
     boolean lists(int game) { return entryOf(game) >= 0; }
+
+    /** The first title listed, or -1. */
+    int first() {
+        for (int[] e : entries) if (e[0] == ROW) return e[1];
+        return -1;
+    }
 
     void select(int game, boolean reveal) {
         selected = game;
@@ -305,7 +312,8 @@ final class Feed extends View implements Nav.Target {
         float cw = headMeta.measureText(count);
         headMeta.setColor(Theme.FAINT);
         c.drawText(count, w - 4 * d - cw, base, headMeta);
-        String detail = s.collection().isEmpty() ? s.kindLabel() : s.collection();
+        // The default source says so once, in its heading, and stays out of the way otherwise.
+        String detail = s.collection().isEmpty() ? s.kindLabel() : s.isDefault() ? "Default source  ·  " + s.collection() : s.collection();
         Theme.line(c, headMeta, detail, x, base, w - cw - x - 16 * d);
     }
 

@@ -49,36 +49,40 @@ const notices=join(root,'tools/jsc/notices');
 if(existsSync(notices))cpSync(notices,join(assets,'licenses/jsc'),{recursive:true});
 copyFileSync(join(root,'tools/jsc/locked_arrays.c'),join(assets,'licenses/jsc/locked_arrays.c'));
 copyFileSync(join(root,'catalog/modules.json'),join(assets,'modules.json'));
-const catalog = JSON.parse(readFileSync(join(root,'catalog/land.json'),'utf8'));
-const games = catalog.games.slice();
 const plans=JSON.parse(readFileSync(join(assets,'modules.json'),'utf8'));
 if(profile==='release'){
   for(const {modules} of Object.values<any>(plans))
     for(const plan of Object.values<any>(modules))delete plan.referenceOffset;
   writeFileSync(join(assets,'modules.json'),JSON.stringify(plans));
 }
-const spare = catalog.supplemental?.[0];
-if (spare) games.push({...spare,badge:'Solo benchmark'});
-for(const game of games) {
-  const plan=plans[game.slug]?.modules[game.entry];
-  if(!plan || plan.sha256!==game.entrySha256||!plan.path) throw Error('Rebuild module plans for '+game.slug);
-  if(game.roomRequired)game.badge='Room required';
+// ThreeRT is the player; sources supply titles. catalog/sources.json lists the
+// sources this build ships with. The default source (Meshy Land) fills the
+// library on first launch with no setup; a fork swaps or adds sources there.
+const sourceConfig=JSON.parse(readFileSync(join(root,'catalog/sources.json'),'utf8'));
+const sources:any[]=[],games:any[]=[];
+for(const {catalog:file,games:listed=[],...source} of sourceConfig.sources){
+  let titles=listed.map((game:any)=>({...game}));
+  if(file){
+    // A hosted catalog: every title needs a module plan that matches its entry.
+    const feed=JSON.parse(readFileSync(join(root,'catalog',file),'utf8'));
+    titles=feed.games.slice();
+    const spare=feed.supplemental?.[0];
+    if(spare)titles.push({...spare,badge:'Solo benchmark'});
+    for(const game of titles){
+      const plan=plans[game.slug]?.modules[game.entry];
+      if(!plan || plan.sha256!==game.entrySha256||!plan.path) throw Error('Rebuild module plans for '+game.slug);
+      if(game.roomRequired)game.badge='Room required';
+    }
+    source.name??=feed.provider;
+    source.url??=feed.source;
+    if(feed.asOf)source.updated=new Date(feed.asOf).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
+  }
+  for(const game of titles)game.source=source.id;
+  sources.push(source);
+  games.push(...titles);
 }
-// ThreeRT is the player; sources supply titles. Meshy Land ships as an
-// included source, so the library is full on first launch with no setup.
-const sourceId='meshy.land';
-for(const game of games)game.source=sourceId;
-games.push({slug:'showcase',title:'Orbit Foundry',genre:'Sample',author:'ThreeRT',hint:'Left stick or drag to orbit · A changes the light',badge:'Offline',source:'threert'},
-  {slug:'open',title:'Open project',genre:'Local',author:'On device',hint:'Choose a bundled .js scene from your device',badge:'Local',source:'device'});
-const asOf=catalog.asOf?new Date(catalog.asOf):undefined;
-const updated=asOf?asOf.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}):'';
-const sources=[
-  {id:sourceId,name:catalog.provider,kind:'included',url:catalog.source,updated,collection:'Most played this week',
-    description:'Three.js games published on Meshy Land, checked for ThreeRT.'},
-  {id:'threert',name:'ThreeRT',kind:'builtin',description:'A sample scene that runs offline.'},
-  {id:'device',name:'This device',kind:'local',description:'Open a self-contained JavaScript project from Files.'},
-];
-writeFileSync(join(assets,'catalog.json'),JSON.stringify({provider:catalog.provider,sources,games}));
+if(sources.filter(s=>s.default).length!==1)throw Error('catalog/sources.json needs exactly one default source');
+writeFileSync(join(assets,'catalog.json'),JSON.stringify({provider:sources.find(s=>s.default).name,sources,games}));
 if (flags.has('--js-only')) process.exit(0);
 if (!flags.has('--reuse-native')) {
   exec('cargo','--config',androidWgpuConfig(),'build','--locked','--profile',profile,'--manifest-path',join(root,'native/Cargo.toml'),'--target','aarch64-linux-android');

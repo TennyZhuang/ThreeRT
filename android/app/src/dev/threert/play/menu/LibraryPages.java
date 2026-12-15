@@ -15,10 +15,12 @@ import java.util.function.IntConsumer;
 import org.json.JSONObject;
 
 /**
- * The menu's library pages on a second screen: the feed of titles by source,
- * the sources themselves and the launch settings. The main screen's library
- * stays the controller's home; these pages are its touch companion and mirror
- * its selection both ways.
+ * The menu's library pages: the feed of titles by source (second screen only),
+ * the sources themselves and the launch settings. On a dual-screen handheld
+ * the feed is the only list of titles: the main screen shows the selected
+ * one, touches and the D-pad move through the feed, and the main screen keeps
+ * A, Y, Select and the shoulders. On a single screen the sheet offers Sources
+ * and Settings beside the main screen's library.
  */
 final class LibraryPages {
     private LibraryPages() {}
@@ -44,6 +46,8 @@ final class LibraryPages {
         private final Widgets.Pill settings, bench, play;
         private Catalog catalog;
         private JSONObject game;
+        /** The last title selected in each source, to return to when its filter comes back. */
+        private final java.util.Map<String, String> last = new java.util.HashMap<>();
 
         Library(Context c, Menu menu, MenuView view) {
             super(c);
@@ -51,7 +55,7 @@ final class LibraryPages {
             this.view = view;
             setOrientation(VERTICAL);
             filter = new Filter(c);
-            filter.onSelect = i -> showSource(i == 0 ? null : catalog.active().get(i - 1).id());
+            filter.onSelect = i -> showSource(i == 0 ? null : catalog.active().get(i - 1).id(), true);
             LayoutParams fp = new LayoutParams(-1, -2);
             fp.bottomMargin = Theme.px(c, 4);
             addView(filter, fp);
@@ -90,11 +94,15 @@ final class LibraryPages {
             labels.add("All  " + c.size());
             for (Catalog.Source s : c.active()) labels.add(s.name() + "  " + c.count(s.id()));
             filter.set(labels);
-            showSource(feed.filter());
+            showSource(feed.filter(), false);
         }
 
-        /** Shows one source's titles, or all of them for null. */
-        void showSource(String id) {
+        /**
+         * Shows one source's titles, or all of them for null. With follow, a
+         * selection the source does not list moves to its first title, so the
+         * main screen shows a title the list shows.
+         */
+        void showSource(String id, boolean follow) {
             if (catalog == null) return;
             List<Catalog.Source> active = catalog.active();
             int at = 0;
@@ -102,17 +110,28 @@ final class LibraryPages {
             if (at == 0) id = null;
             filter.select(at);
             feed.set(catalog, id);
-            feed.select(feed.selected, true);
+            if (follow && !feed.lists(feed.selected) && feed.first() >= 0) {
+                int back = id == null ? -1 : catalog.indexOf(last.getOrDefault(id, ""));
+                feed.select(back >= 0 && feed.lists(back) ? back : feed.first(), true);
+                menu.librarySet("selected", feed.selected);
+            } else feed.select(feed.selected, true);
+        }
+
+        /** The D-pad from the main screen: up and down move through the list, left and right through the sources above it. */
+        void step(int dx, int dy) {
+            if (dy != 0) feed.step(0, dy);
+            else filter.step(dx, 0);
         }
 
         void focus(JSONObject state) {
             if (catalog == null) return;
             int index = state.optInt("index", -1);
             // A selection made on the main screen outside the shown source shows every source again.
-            if (index >= 0 && !feed.lists(index) && feed.filter() != null) showSource(null);
+            if (index >= 0 && !feed.lists(index) && feed.filter() != null) showSource(null, false);
             feed.select(index, true);
             game = catalog.game(index);
             String slug = game == null ? "" : game.optString("slug");
+            if (game != null) last.put(catalog.sourceId(game), slug);
             boolean busy = state.optBoolean("busy");
             boolean room = game != null && game.optBoolean("roomRequired"), open = slug.equals("open");
             now.set(game == null ? "" : game.optString("title"), state.optString("message"), catalog.byline(game), busy);
@@ -279,13 +298,23 @@ final class LibraryPages {
 
     // ---- Sources ---------------------------------------------------------------
 
-    /** Where titles come from. Included sources ship with ThreeRT; nothing to set up. */
+    /**
+     * Where titles come from, as a package manager lists its sources. The
+     * default source ships with ThreeRT and needs nothing set up; the page is
+     * here for the curious and for choosing what the library lists, never a
+     * step before playing. Each source can be hidden; one always stays.
+     */
     static final class Sources extends Widgets.ScrollPane {
         private final LinearLayout list;
+        private final Menu menu;
         private final MenuView view;
+        private final List<SourceCard> cards = new ArrayList<>();
+        private Widgets.Pill restore;
+        private Catalog catalog;
 
-        Sources(Context c, MenuView view) {
+        Sources(Context c, Menu menu, MenuView view) {
             super(c);
+            this.menu = menu;
             this.view = view;
             list = new LinearLayout(c);
             list.setOrientation(LinearLayout.VERTICAL);
@@ -293,101 +322,171 @@ final class LibraryPages {
         }
 
         void catalog(Catalog catalog) {
+            if (catalog == this.catalog) { refresh(); return; }
+            this.catalog = catalog;
             Context c = getContext();
             list.removeAllViews();
+            cards.clear();
             for (Catalog.Source s : catalog.sources) {
-                SourceCard card = new SourceCard(c, catalog, s, () -> view.showSource(s.id()));
+                // On the second screen a tap opens the source's titles; in the sheet the main screen is the list.
+                Runnable open = view.docked ? () -> view.showSource(s.id()) : null;
+                SourceCard card = new SourceCard(c, catalog, s, open, on -> menu.showSource(s.id(), on));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
                 lp.bottomMargin = Theme.px(c, 10);
                 list.addView(card, lp);
+                cards.add(card);
             }
-            TextView note = Widgets.text(c, "Included sources come with ThreeRT and update with the app. "
-                + "Each title shows the source it comes from.", 13, Theme.REGULAR, Theme.FAINT);
-            note.setPadding(Theme.px(c, 4), Theme.px(c, 6), Theme.px(c, 4), Theme.px(c, 16));
+            Catalog.Source home = catalog.defaultSource();
+            TextView note = Widgets.text(c, "ThreeRT is a player. Sources list the titles it plays, as package sources do for a "
+                + "package manager. " + home.name() + " is the default source: it comes with ThreeRT, so the library is ready "
+                + "the first time it opens. Turn a source off to hide its titles.", 13, Theme.REGULAR, Theme.FAINT);
+            note.setPadding(Theme.px(c, 4), Theme.px(c, 6), Theme.px(c, 4), Theme.px(c, 12));
             list.addView(note);
+            restore = new Widgets.Pill(c, "Show every source", null, false, 40, menu::restoreSources);
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-2, -2);
+            rp.bottomMargin = Theme.px(c, 16);
+            list.addView(restore, rp);
+            refresh();
         }
 
-        void coversChanged() { for (int i = 0; i < list.getChildCount(); i++) list.getChildAt(i).invalidate(); }
+        /** Shown sources and covers changed: redraw in place, so key focus stays where it was. */
+        void refresh() {
+            if (catalog == null) return;
+            int shown = catalog.active().size();
+            for (SourceCard card : cards) card.refresh(shown);
+            restore.setVisibility(catalog.hidden.isEmpty() ? GONE : VISIBLE);
+        }
     }
 
-    /** A source: a fan of its first covers, its name, host, size and kind. */
-    static final class SourceCard extends View implements Nav.Target {
+    /** A source: a fan of its first covers, its name and kind, host and size, and a switch to list it. */
+    static final class SourceCard extends android.widget.FrameLayout {
         private final Catalog catalog;
         private final Catalog.Source source;
-        private final int count;
-        private final Runnable open;
-        private boolean pressed;
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint name, meta, body, badge;
+        private final Body body;
+        private final Widgets.Toggle toggle;
 
-        SourceCard(Context c, Catalog catalog, Catalog.Source source, Runnable open) {
+        SourceCard(Context c, Catalog catalog, Catalog.Source source, Runnable open, java.util.function.Consumer<Boolean> show) {
             super(c);
             this.catalog = catalog;
             this.source = source;
-            this.count = catalog.count(source.id());
-            this.open = open;
-            name = Theme.ink(c, Theme.MEDIUM, 16, Theme.IVORY);
-            meta = Theme.ink(c, Theme.REGULAR, 12.5f, Theme.FAINT);
-            body = Theme.ink(c, Theme.REGULAR, 13, Theme.MUTED);
-            badge = Theme.ink(c, Theme.BOLD, 11.5f, Theme.ACCENT);
+            body = new Body(c, open);
+            addView(body, new LayoutParams(-1, -2));
+            toggle = new Widgets.Toggle(c, "Show " + source.name() + " in the library");
+            toggle.onChange = show;
+            toggle.navigable = false; // the card's second part: right from the card reaches it
+            LayoutParams tp = new LayoutParams(-2, -2, Gravity.END | Gravity.TOP);
+            tp.topMargin = Theme.px(c, 10);
+            tp.rightMargin = Theme.px(c, 6);
+            addView(toggle, tp);
             setContentDescription(source.name());
         }
 
-        @Override protected void onMeasure(int w, int h) {
-            setMeasuredDimension(MeasureSpec.getSize(w), Theme.px(getContext(), source.description().isEmpty() ? 68 : 88));
+        /** shownSources: how many sources the library lists; the last one cannot be turned off. */
+        void refresh(int shownSources) {
+            boolean on = catalog.shows(source.id());
+            boolean empty = catalog.count(source.id()) == 0;
+            toggle.set(on, !empty && !(on && shownSources <= 1), true);
+            body.invalidate();
         }
 
-        @Override public void press() { Theme.tick(this); open.run(); }
-        @Override public float radius(Context c) { return Theme.dp(c, 16); }
+        /** The card, and with keys a composite of two parts: the card (0) and its switch (1). */
+        private final class Body extends View implements Nav.Target {
+            private final Runnable open;
+            private boolean pressed;
+            private int part;
+            private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final TextPaint name, meta, about, badge;
 
-        @Override public boolean onTouchEvent(MotionEvent e) {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> { pressed = true; invalidate(); }
-                case MotionEvent.ACTION_UP -> {
-                    if (pressed && e.getY() >= 0 && e.getY() <= getHeight()) press();
-                    pressed = false; invalidate();
-                }
-                case MotionEvent.ACTION_CANCEL -> { pressed = false; invalidate(); }
-                default -> {}
+            Body(Context c, Runnable open) {
+                super(c);
+                this.open = open;
+                name = Theme.ink(c, Theme.MEDIUM, 16, Theme.IVORY);
+                meta = Theme.ink(c, Theme.REGULAR, 12.5f, Theme.FAINT);
+                about = Theme.ink(c, Theme.REGULAR, 13, Theme.MUTED);
+                badge = Theme.ink(c, Theme.BOLD, 11.5f, Theme.ACCENT);
             }
-            return true;
-        }
 
-        @Override protected void onDraw(Canvas c) {
-            float d = Theme.dp(getContext(), 1), w = getWidth(), h = getHeight();
-            fill.setColor(pressed ? Theme.PRESSED : Theme.SURFACE);
-            c.drawRoundRect(0, 0, w, h, 16 * d, 16 * d, fill);
-            // Up to three covers fanned back to front: the source's own titles stand for it.
-            List<JSONObject> first = catalog.first(source.id(), 3);
-            float cw = 76 * d, ch = 38 * d, step = 5 * d, x = 14 * d;
-            float y = (h - ch + step * Math.max(0, first.size() - 1)) / 2;
-            for (int i = first.size() - 1; i >= 0; i--) {
-                JSONObject g = first.get(i);
-                float inset = 6 * d * i, lift = step * i;
-                Theme.cover(c, fill, catalog.cover(g.optString("slug")), Theme.genreColor(g.optString("genre")),
-                    x + inset, y - lift, cw - 2 * inset, ch, 8 * d);
-                if (i > 0) {
-                    fill.setColor(Theme.alpha(pressed ? Theme.PRESSED : Theme.SURFACE, i == 1 ? .3f : .5f));
-                    c.drawRoundRect(x + inset, y - lift, x + cw - inset, y - lift + ch, 8 * d, 8 * d, fill);
-                }
+            @Override protected void onMeasure(int w, int h) {
+                setMeasuredDimension(MeasureSpec.getSize(w), Theme.px(getContext(), source.description().isEmpty() ? 68 : 88));
             }
-            if (first.isEmpty()) Theme.cover(c, fill, null, Theme.MUTED, x, y, cw, ch, 8 * d);
-            float s = cw;
-            float tx = x + s + 14 * d;
-            String kind = source.kindLabel();
-            float bw = badge.measureText(kind) + 20 * d;
-            badge.setColor(source.kind().equals("included") ? Theme.ACCENT : Theme.MUTED);
-            fill.setColor(source.kind().equals("included") ? Theme.alpha(Theme.ACCENT, .14f) : Theme.RAISED);
-            c.drawRoundRect(w - 14 * d - bw, 16 * d, w - 14 * d, 40 * d, 12 * d, 12 * d, fill);
-            c.drawText(kind, w - 14 * d - bw + 10 * d, Theme.centerBaseline(badge, 28 * d), badge);
-            float room = w - 14 * d - bw - 10 * d - tx;
-            Theme.line(c, name, source.name(), tx, 32 * d, room);
-            List<String> parts = new ArrayList<>();
-            if (!source.host().isEmpty()) parts.add(source.host());
-            parts.add(count + (count == 1 ? " title" : " titles"));
-            if (!source.updated().isEmpty()) parts.add("updated " + source.updated());
-            Theme.line(c, meta, String.join("  ·  ", parts), tx, 51 * d, w - 14 * d - tx);
-            if (!source.description().isEmpty()) Theme.line(c, body, source.description(), tx, 72 * d, w - 14 * d - tx);
+
+            @Override public void press() {
+                if (part == 1 || open == null) toggle.press();
+                else { Theme.tick(this); open.run(); }
+            }
+            @Override public boolean step(int dx, int dy) {
+                int next = part + dx;
+                if (dy != 0 || dx == 0 || next < 0 || next > 1 || (next == 1 && !toggle.enabled)) return false;
+                part = next;
+                return true;
+            }
+            @Override public void enter(int dx, int dy, RectF from) { part = 0; }
+            @Override public void focused(boolean on) { if (!on) part = 0; }
+            @Override public void part(RectF out) {
+                if (part == 0) { out.set(0, 0, getWidth(), getHeight()); return; }
+                toggle.track(out);
+                out.offset(toggle.getLeft() - getLeft(), toggle.getTop() - getTop());
+            }
+            @Override public float radius(Context c) { return Theme.dp(c, 16); }
+
+            @Override public boolean onTouchEvent(MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN -> { pressed = true; invalidate(); }
+                    case MotionEvent.ACTION_UP -> {
+                        if (pressed && e.getY() >= 0 && e.getY() <= getHeight()) press();
+                        pressed = false; invalidate();
+                    }
+                    case MotionEvent.ACTION_CANCEL -> { pressed = false; invalidate(); }
+                    default -> {}
+                }
+                return true;
+            }
+
+            @Override protected void onDraw(Canvas c) {
+                float d = Theme.dp(getContext(), 1), w = getWidth(), h = getHeight();
+                boolean shown = catalog.shows(source.id());
+                int count = catalog.count(source.id());
+                fill.setColor(pressed ? Theme.PRESSED : Theme.SURFACE);
+                c.drawRoundRect(0, 0, w, h, 16 * d, 16 * d, fill);
+                // Up to three covers fanned back to front: the source's own titles stand for it.
+                List<JSONObject> first = catalog.first(source.id(), 3);
+                float cw = 76 * d, ch = 38 * d, step = 5 * d, x = 14 * d;
+                float y = (h - ch + step * Math.max(0, first.size() - 1)) / 2;
+                int save = shown ? -1 : c.saveLayerAlpha(0, 0, w, h, 110);
+                for (int i = first.size() - 1; i >= 0; i--) {
+                    JSONObject g = first.get(i);
+                    float inset = 6 * d * i, lift = step * i;
+                    Theme.cover(c, fill, catalog.cover(g.optString("slug")), Theme.genreColor(g.optString("genre")),
+                        x + inset, y - lift, cw - 2 * inset, ch, 8 * d);
+                    if (i > 0) {
+                        fill.setColor(Theme.alpha(pressed ? Theme.PRESSED : Theme.SURFACE, i == 1 ? .3f : .5f));
+                        c.drawRoundRect(x + inset, y - lift, x + cw - inset, y - lift + ch, 8 * d, 8 * d, fill);
+                    }
+                }
+                if (first.isEmpty()) Theme.cover(c, fill, null, Theme.MUTED, x, y, cw, ch, 8 * d);
+                if (save >= 0) c.restoreToCount(save);
+                // The switch sits at the top right; text keeps clear of it.
+                float tx = x + cw + 14 * d, right = w - 76 * d;
+                name.setColor(shown ? Theme.IVORY : Theme.MUTED);
+                String kind = source.kindLabel();
+                float bw = badge.measureText(kind) + 18 * d;
+                float nw = Math.min(name.measureText(source.name()), right - tx - bw - 10 * d);
+                Theme.line(c, name, source.name(), tx, 32 * d, nw);
+                // Its kind beside the name: the default source in the accent, the others in tone.
+                float bx = tx + nw + 10 * d;
+                boolean home = source.isDefault();
+                fill.setColor(home ? Theme.alpha(Theme.ACCENT, .14f) : Theme.RAISED);
+                c.drawRoundRect(bx, 16 * d, bx + bw, 40 * d, 12 * d, 12 * d, fill);
+                badge.setColor(home ? Theme.ACCENT : Theme.MUTED);
+                c.drawText(kind, bx + 9 * d, Theme.centerBaseline(badge, 28 * d), badge);
+                List<String> parts = new ArrayList<>();
+                if (!source.host().isEmpty()) parts.add(source.host());
+                parts.add(count + (count == 1 ? " title" : " titles"));
+                if (!shown) parts.add("hidden from the library");
+                else if (!source.updated().isEmpty()) parts.add("updated " + source.updated());
+                Theme.line(c, meta, String.join("  ·  ", parts), tx, 51 * d, right - tx);
+                if (!source.description().isEmpty()) Theme.line(c, about, source.description(), tx, 72 * d, w - 14 * d - tx);
+            }
         }
     }
 

@@ -167,3 +167,52 @@ test("a saved setting is restored and unknown settings return to Auto", () => {
   assert.equal(fixture(1, { quality: "original" }).library.quality, "original");
   assert.equal(fixture(1, JSON.parse('{"quality":"old-name"}')).library.quality, "auto");
 });
+
+test("with a second screen, every direction steps one title through the list and X keeps the controls in view", () => {
+  const { library, press, sent } = fixture(10, { dual: true });
+  press("down");
+  assert.equal(library.selected, 1);
+  press("right", "right");
+  assert.equal(library.selected, 3);
+  press("up", "left");
+  assert.equal(library.selected, 1);
+  // The list ends where the second screen's list ends: no jump by rows and no wrap.
+  press("up", "up", "left");
+  assert.equal(library.selected, 0);
+  press("x");
+  assert.equal(library.guide, false);
+  press("a");
+  assert.deepEqual(sent, [{ type: "launch", slug: "game-0", renderer: "native", quality: "auto", resolution: 720, benchmark: false }]);
+});
+
+test("the layout follows the second screen as it comes and goes", () => {
+  const { library, press } = fixture(10, { dual: true });
+  library.event({ type: "layout", dual: false });
+  press("down");
+  assert.equal(library.selected, 4);
+  press("x");
+  assert.equal(library.guide, true);
+  library.event({ type: "layout", dual: true });
+  assert.equal(library.guide, false);
+  press("down");
+  assert.equal(library.selected, 5);
+});
+
+test("a change of shown sources keeps the selected title, or falls back to the first one", () => {
+  const { library } = fixture(pageSize, { selected: "game-3" });
+  const games = library.games;
+  library.event({ type: "catalog", catalog: { games: games.slice(2) } });
+  assert.equal(library.game.slug, "game-3");
+  assert.equal(library.selected, 1);
+  library.event({ type: "catalog", catalog: { games: games.slice(5) }, selected: "game-3" });
+  assert.equal(library.selected, 0);
+  assert.equal(library.game.slug, "game-5");
+});
+
+test("the mark asks Android for the menu", () => {
+  const { library, sent } = fixture();
+  library.targets.push({ x: 0, y: 0, w: 160, h: 46, action: "menu" });
+  for (const phase of ["down", "up"] as const) library.event({ type: "touch", phase, x: 20, y: 20 });
+  assert.deepEqual(sent, [{ type: "menu" }]);
+  assert.equal(library.busy, false);
+});

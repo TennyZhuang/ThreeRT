@@ -23,6 +23,7 @@ import org.json.JSONObject;
  *
  * <pre>
  * library, second screen   Library · Sources · Settings
+ * library, sheet           Sources · Settings (the main screen is the library)
  * game, second screen      Touchpad · Controls · Performance · Console
  * game, sheet              Keys (when the game reads keys) · Controls · Performance · Console
  * </pre>
@@ -44,7 +45,7 @@ final class MenuView extends FrameLayout {
     private final Map<String, View> pages = new HashMap<>();
     private boolean gameMode;
 
-    // Library pages (second screen only).
+    // Library pages. The feed is on the second screen only.
     private LibraryPages.Library library;
     private LibraryPages.Sources sources;
     private LibraryPages.Settings settings;
@@ -104,7 +105,7 @@ final class MenuView extends FrameLayout {
         row.addView(column, new LinearLayout.LayoutParams(0, -1, 1));
         addView(row, new LayoutParams(-1, -1));
 
-        if (docked) buildLibrary();
+        buildLibrary();
         buildGame();
         // Last, so the ring draws above everything.
         nav = new Nav(this);
@@ -125,11 +126,13 @@ final class MenuView extends FrameLayout {
     }
 
     private void buildLibrary() {
-        library = new LibraryPages.Library(ctx, menu, this);
-        page("library", library);
-        sources = new LibraryPages.Sources(ctx, this);
+        if (docked) {
+            library = new LibraryPages.Library(ctx, menu, this);
+            page("library", library);
+        }
+        sources = new LibraryPages.Sources(ctx, menu, this);
         page("sources", sources);
-        settings = new LibraryPages.Settings(ctx, menu, true);
+        settings = new LibraryPages.Settings(ctx, menu, docked);
         page("settings", settings);
     }
 
@@ -220,11 +223,9 @@ final class MenuView extends FrameLayout {
     private List<Rail.Item> items() {
         List<Rail.Item> out = new ArrayList<>();
         if (!gameMode) {
-            if (docked) {
-                out.add(new Rail.Item("library", "library", "Library"));
-                out.add(new Rail.Item("sources", "sources", "Sources"));
-                out.add(new Rail.Item("settings", "settings", "Settings"));
-            }
+            if (docked) out.add(new Rail.Item("library", "library", "Library"));
+            out.add(new Rail.Item("sources", "sources", "Sources"));
+            out.add(new Rail.Item("settings", "settings", "Settings"));
             return out;
         }
         if (docked) out.add(new Rail.Item("touchpad", "touchpad", "Touchpad"));
@@ -283,8 +284,22 @@ final class MenuView extends FrameLayout {
     /** The Sources page opens the library on one source. */
     void showSource(String id) {
         if (library == null) return;
-        library.showSource(id);
+        library.showSource(id, true);
         show("library");
+    }
+
+    /** A D-pad direction from the main screen's library (Menu.libraryStep): the list follows it. */
+    void libraryStep(int dx, int dy) {
+        if (library == null) return;
+        if (pages.get("library").getVisibility() != VISIBLE) show("library");
+        library.step(dx, dy);
+    }
+
+    /** The user showed or hid a source. */
+    void catalogChanged() {
+        if (library != null) { library.catalog(menu.catalog); library.focus(menu.focus); }
+        sources.refresh();
+        if (!gameMode) libraryTitle(rail.selectedId());
     }
 
     private void remember(String id) {
@@ -308,15 +323,14 @@ final class MenuView extends FrameLayout {
         gameMode = menu.mode != Menu.Mode.NONE && menu.mode != Menu.Mode.LIBRARY;
         pageChosen = false;
         if (!gameMode) {
-            rebuildRail("library");
+            String first = docked ? "library" : "sources";
+            rebuildRail(first);
             title.busy = false;
-            libraryTitle("library");
-            if (library != null) {
-                library.catalog(menu.catalog);
-                sources.catalog(menu.catalog);
-                focus();
-                show("library", false);
-            }
+            libraryTitle(first);
+            if (library != null) library.catalog(menu.catalog);
+            sources.catalog(menu.catalog);
+            focus();
+            show(first, false);
             actions();
             menu.cursor.hide(true);
             status();
@@ -366,19 +380,19 @@ final class MenuView extends FrameLayout {
         pause.set(menu.paused ? "play" : "pause", menu.paused ? "Resume" : "Pause");
         restart.setVisibility(playing ? VISIBLE : GONE);
         leave.setVisibility(playing ? VISIBLE : GONE);
-        close.setVisibility(playing && !docked ? VISIBLE : GONE);
-        // The sheet is narrow and the game stays in view beside it: its title keeps the room.
-        chips.setVisibility(docked || !gameMode ? VISIBLE : GONE);
+        close.setVisibility((playing || !gameMode) && !docked ? VISIBLE : GONE);
+        // The sheet is narrow and the game or library stays in view beside it: its title keeps the room.
+        chips.setVisibility(docked ? VISIBLE : GONE);
     }
 
     void coversChanged() {
         if (library != null) library.feed.invalidate();
-        if (sources != null) sources.coversChanged();
+        sources.refresh();
     }
 
     void focus() {
         if (library != null) library.focus(menu.focus);
-        if (settings != null) settings.focus(menu.focus);
+        settings.focus(menu.focus);
     }
 
     void stage() {
