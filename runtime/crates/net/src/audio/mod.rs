@@ -1,5 +1,5 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-//! The Web Audio subset pages use, mixed into the default output device (AUHAL): oscillators,
+//! The Web Audio subset pages use, mixed into the default output device (AUHAL or AAudio): oscillators,
 //! buffer sources, gains, biquad filters, a dynamics compressor and a stereo panner, with
 //! AudioParam automation, in stereo.
 //!
@@ -1184,6 +1184,24 @@ pub fn reset() {
     ENDED.lock().unwrap().clear();
 }
 
+/// Suspend only playing contexts when Android loses the app Surface. Do not
+/// accidentally resume a game that had already paused itself.
+#[cfg(target_os = "android")]
+pub fn suspend_for_background() -> Vec<u32> {
+    let ids: Vec<_> = CTXS.with(|m| m.borrow().iter().filter_map(|(&id, ctx)| ctx.running().then_some(id)).collect());
+    for &id in &ids {
+        suspend(id);
+    }
+    ids
+}
+
+#[cfg(target_os = "android")]
+pub fn resume_from_background(ids: &[u32]) {
+    for &id in ids {
+        resume(id);
+    }
+}
+
 /// Sources that ended (for `onended`), handed over by the render thread.
 static ENDED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
@@ -1622,7 +1640,11 @@ mod output {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "android")]
+#[path = "android.rs"]
+mod output;
+
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 mod output {
     pub fn default_rate() -> Option<f64> {
         None

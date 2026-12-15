@@ -1,0 +1,54 @@
+import "./polyfills.ts";
+import { surfaces } from "../../runtime/js/shared/surfaces.ts";
+import { seedRandom } from "../bench/seed.ts";
+import './platform.ts';
+const g=globalThis as any;
+const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
+const net=g.__native.net;
+if(net){
+  net.fetch=(id:number,method:string,url:string)=>post({type:'fetch',id,method,url});
+  net.fetchAbort=(id:number)=>post({type:'abort',id});
+  net.wsOpen=(id:number)=>queueMicrotask(()=>net.dispatch(13,id,1006,'Use the official room service',false));
+}
+g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
+  if(event.type==='budget') {
+    const b=g.__boot;
+    const h=event.height;
+    if(b.adaptive&&Number.isInteger(h)&&h>=324&&h<=b.resolution){
+      b.initialHeight=h;
+      for(const resize of b.viewportUpdates??[])resize(h);
+    }
+    return;
+  }
+  if(event.type==='net') {
+    if(event.error) net.dispatch(3,event.id,event.error);
+    else{
+      net.dispatch(1,event.id,event.status,'',['content-type',event.mime],event.url,false,false);
+      net.dispatch(2,event.id,data);
+    }
+    return;
+  }
+  if (event.type==='measured' || event.type==='suspend') {
+    g.__measurementEnded=true;
+    g.__stopTrial?.();
+    if(event.type==='measured')return;
+    g.__pad?.({type:'cancel'});
+    dispatchEvent(new Event('blur'));
+  }
+  if(g.__shellEvent)return g.__shellEvent(event);
+  if(g.__inputEvent)return g.__inputEvent(event);
+  if(event.type==='button'||event.type==='axis')g.__pad?.(event);
+};
+g.__androidSurfaces=surfaces;
+if(g.__boot.benchmark) seedRandom(g.__boot.seed);
+
+if(g.__boot.diagnostic) {
+  let left=28;
+  for(const level of ['warn','error']){
+    const original=g.console[level];
+    g.console[level]=(...args:unknown[])=>{
+      original.apply(g.console,args);
+      if(left-->0)post({type:'diagnostic',level,message:args.map(String).join(' ').slice(0,420)});
+    };
+  }
+}

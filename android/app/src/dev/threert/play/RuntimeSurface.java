@@ -1,0 +1,286 @@
+package dev.threert.play;
+
+import android.view.*;
+import android.os.*;
+import android.util.Log;
+import org.json.*;
+import static dev.threert.play.Support.*;
+
+/** One dedicated owner thread for JSC, UI and Vulkan. A surface change doesn't reload the game. */
+final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback, Choreographer.FrameCallback {
+    final MainActivity activity;
+    final Handler owner;
+    final JSONObject boot;
+    final boolean library;
+    private final byte[] local;
+    private final Resources resources;
+    private final long[] stats=new long[21];
+    private volatile boolean disposed, started, failed, paused, interrupted;
+    private boolean attached, queued, active, measured;
+    private int logicalWidth=960, logicalHeight=540;
+    private int pending;
+    private long lastTick;
+    private final Metrics metrics;
+    private final boolean pipeline;
+    private final FrameBudget budget;
+    private final GameHints hints;
+    private final int presentation;
+    private boolean timestamps;
+    // Surface callbacks on the UI thread carry the actual negotiated size.
+    // Keep the cap in boot, distinct from the current swapchain extent.
+    private int lastHeight;
+    RuntimeSurface(MainActivity a, Handler owner, JSONObject boot, byte[] local) {
+        super(a);
+        activity=a;
+        this.owner=owner;
+        this.boot=boot;
+        this.local=local;
+        this.library=!boot.has("game");
+        pipeline=!library&&!"stock".equals(boot.optString("tune"));
+        resources=library ? null : new Resources(a.getCacheDir(),boot.optJSONObject("game"));
+        if(resources!=null) {
+            resources.setProgress(stage->a.runOnUiThread(()->{
+                if(!disposed&&!failed)activity.message(json("type","status","message",stage),false);
+            }));
+            resources.setFailure(reason->a.runOnUiThread(()->{
+                if(!disposed&&!failed){failed=true;activity.problem(reason);}
+            }));
+        }
+        metrics=new Metrics(a,boot);
+        lastHeight=boot.optInt("initialHeight",720);
+        budget=boot.optBoolean("adaptive")?new FrameBudget(boot.optInt("resolution"),lastHeight,boot.optInt("targetFps")):null;
+        presentation=switch(boot.optString("presentation")){
+            case "timed"->4;
+            case "late"->5;
+            case "manual","vote"->0;
+            default->-1;
+        };
+        hints=budget==null?null:new GameHints(a,!"manual".equals(boot.optString("presentation")));
+        if(library)getHolder().setSizeFromLayout();
+        else {
+            int height=budget==null?boot.optInt("resolution",720):lastHeight;
+            getHolder().setFixedSize(Math.round(height*16f/9f),height);
+        }
+        getHolder().addCallback(this);
+    }
+
+    boolean ready(){return started && !disposed && !failed && !interrupted;}
+    @Override public boolean onTouchEvent(MotionEvent e){
+        if(!ready() || paused || getWidth()==0 || getHeight()==0)return false;
+        String phase=switch(e.getActionMasked()){
+            case MotionEvent.ACTION_DOWN,MotionEvent.ACTION_POINTER_DOWN -> "down";
+            case MotionEvent.ACTION_UP,MotionEvent.ACTION_POINTER_UP -> "up";
+            case MotionEvent.ACTION_MOVE -> "move";
+            case MotionEvent.ACTION_CANCEL -> "cancel";
+            default -> null;
+        };
+        if(phase==null)return false;
+        // ACTION_MOVE has no distinguished pointer. Each index has a stable
+        // Android id, even when another finger lifts and the indices reorder.
+        boolean all=e.getActionMasked()==MotionEvent.ACTION_MOVE || e.getActionMasked()==MotionEvent.ACTION_CANCEL;
+        int first=all ? 0 : e.getActionIndex();
+        int last=all ? e.getPointerCount() : first+1;
+        for(int i=first;i<last;i++){
+            deliver(json("type","touch","phase",phase,"x",e.getX(i)*logicalWidth/getWidth(),
+                         "y",e.getY(i)*logicalHeight/getHeight(),"id",e.getPointerId(i)+1),null);
+        }
+        return true;
+    }
+    private void check(String error) {
+        if (error!=null) throw new IllegalStateException(error);
+    }
+    private void guard(Runnable f) {
+        if(disposed||failed||interrupted) return;
+        try { f.run(); } catch (Throwable ex) {
+            failed=true;
+            Log.e(TAG,"Render thread",ex);
+            activity.runOnUiThread(()->{if(!disposed)activity.problem(ex.toString());});
+        }
+    }
+    @Override public void surfaceCreated(SurfaceHolder holder) {}
+    @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
+        if(w<=0 || h<=0)return;
+        Surface surface=holder.getSurface();
+        // Match Viewport::logical in the Rust host. The PocketJS shelf adapts
+        // to the full display. Game and HUD coordinates remain 960 by 540.
+        float scale=library ? Math.max(.125f,Math.min(w/640f,h/540f)) : h/540f;
+        logicalWidth=Math.round(w/scale);
+        logicalHeight=Math.round(h/scale);
+        Display display=getDisplay();
+        owner.post(()->guard(()->{
+            if (!surface.isValid()) return;
+            boolean live=budget!=null && started && attached;
+            if(hints!=null){
+                if(!live)budget.reset();
+                hints.target(budget.target());
+            }
+            if (!started){
+                NativeHost.sink.set(this::receive);
+                JSONObject config=parse(boot.toString());
+                put(config,"cacheDir",activity.getCodeCacheDir().getAbsolutePath());
+                put(config,"gpuTiming",boot.optBoolean("benchmark")||budget!=null);
+                put(config,"gpuPasses",boot.optBoolean("profile"));
+                check(NativeHost.start(surface,w,h,scale,config.toString(),asset(activity,"runtime.js"),
+                    library?asset(activity,"ui.js"):null,null,null));
+                started=true;
+                if(!library) {
+                    String id=boot.optJSONObject("game").optString("slug");
+                    if (id.equals("showcase") || id.equals("open") || boot.optJSONObject("game").optString("renderer").equals("webgl")) {
+                        check(NativeHost.eval(asset(activity,"three.js"),"three.js"));
+                    }
+                    if (id.equals("showcase")) check(NativeHost.eval(asset(activity,"showcase.js"),"sample.js"));
+                    else if (id.equals("open")) check(NativeHost.eval(local,"project.js"));
+                    else {
+                        check(NativeHost.eval(asset(activity,"pad.js"),"pad.js"));
+                        check(NativeHost.eval(asset(activity,"player.js"),"player.js"));
+                    }
+                }
+            } else if(live) check(NativeHost.resize(surface,w,h,scale));
+            else check(NativeHost.attach(surface,w,h,scale));
+            if(hints!=null)hints.attach(surface,display);
+            if(budget!=null&&lastHeight!=h && h>=324 && h<=boot.optInt("resolution") &&
+                    w==Math.round(h*16f/9f)){
+                // Reconfigure the owner and canvas in one turn. During the
+                // UI traversal the old surface can still receive a full frame.
+                lastHeight=h;
+                check(NativeHost.event(json("type","budget","height",h).toString(),null));
+            }
+            attached=true;
+            pending=3;
+            request();
+        }));
+    }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        owner.post(()->{
+            if(!disposed&&attached) {attached=false;if(hints!=null)hints.detach();NativeHost.detach();}
+        });
+    }
+    void pause(boolean value) {
+        // Exclude an in-flight frame immediately. Only the owner may resume
+        // after processing the queued interruption, even on a fast app switch.
+        if(value)paused=true;
+        owner.post(()->guard(()->{
+            if(hints!=null){
+                budget.reset();
+                if(value)hints.pause();else hints.resume();
+            }
+            paused=value;
+            if(!value){pending=2;request();return;}
+            if(queued){
+                Choreographer.getInstance().removeFrameCallback(this);
+                queued=false;
+            }
+            if(metrics.interrupt()){
+                interrupted=true;
+                active=false;
+                activity.runOnUiThread(()->{if(!disposed)activity.interrupted(boot);});
+            }
+            if(started)check(NativeHost.event(library
+                ? "{\"type\":\"touch\",\"phase\":\"cancel\",\"x\":0,\"y\":0}"
+                : "{\"type\":\"suspend\"}",null));
+        }));
+    }
+    void dispose() {
+        disposed=true;
+        getHolder().removeCallback(this);
+        if(resources!=null) resources.close();
+        owner.post(()->{
+            if(queued) Choreographer.getInstance().removeFrameCallback(this);
+            if(hints!=null)hints.close();
+            if(started) { NativeHost.stop(); started=false; }
+            NativeHost.sink.remove();
+        });
+    }
+    private void request(){
+        if(ready() && !queued && attached && !paused){
+            queued=true;
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    }
+    void deliver(JSONObject info,byte[] data){
+        if(disposed) return;
+        owner.post(()->guard(()->{
+            if(!started) return;
+            check(NativeHost.event(info.toString(),data));
+            pending=2;
+            request();
+        }));
+    }
+    private void receive(String raw){
+        if(disposed) return;
+        JSONObject msg=parse(raw);
+        String type=msg.optString("type");
+        switch(type){
+            case "fetch": if(resources!=null) resources.request(msg,this::deliver); break;
+            case "abort": if(resources!=null) resources.abort(msg.optInt("id"));break;
+            case "storage":
+                if(!library && !boot.optBoolean("benchmark") && msg.optString("value").length()<1_048_576)
+                    activity.store.edit().putString(boot.optString("url"),msg.optString("value")).apply();
+                break;
+            case "passes": metrics.passes(msg);break;
+            case "presentation":
+                if(hints!=null && !started){
+                    timestamps=msg.optBoolean("timed")&&presentation!=0;
+                    hints.useTimestamps(timestamps);
+                }
+                break;
+            case "diagnostic": if(boot.optBoolean("diagnostic"))trace("Diagnostic "+msg);break;
+            case "backing": metrics.backing(msg);break;
+            case "materials": metrics.materials(msg);break;
+            case "trial":
+                if(!library){
+                    active=msg.optString("phase").equals("active");
+                    trace("Trial "+raw);
+                    if(active)metrics.activate(msg);
+                }
+                break;
+            case "error": failed=true; activity.runOnUiThread(()->{if(!disposed)activity.problem(msg.optString("message"));});break;
+            default: activity.runOnUiThread(()->{if(!disposed)activity.message(msg,library);});
+        }
+    }
+    private void pace(long timeNanos){
+        hints.frame(stats[3]);
+        metrics.environment(budget.target(),hints);
+        if(!budget.frame(timeNanos,stats[3],stats[11],stats[12],hints.thermalStatus(),hints.modeHz()))return;
+        hints.target(budget.target());
+        int next=budget.height();
+        if(lastHeight!=next){
+            activity.runOnUiThread(()->{
+                if(ready())getHolder().setFixedSize(Math.round(next*16f/9f),next);
+            });
+        }
+        if(boot.optBoolean("diagnostic"))trace("Budget "+budget.target()+"Hz "+next+"p "+budget.decision+
+            " cpu="+budget.cpu75/1000000+" gpu="+budget.gpu75/1000000+" thermal="+hints.thermalStatus()+" adpf="+hints.active());
+    }
+
+    @Override public void doFrame(long timeNanos){
+        queued=false;
+        if(!attached||paused||disposed||failed)return;
+        guard(()->{
+            // Arm the next vsync before entering the guest. If a frame takes
+            // longer than one refresh, the owner can immediately consume the
+            // most recent tick instead of waiting for another whole period.
+            // Choreographer and the guest share one Looper, never a backlog.
+            if(measured)return;
+            if(pipeline)request();
+            // A delayed Choreographer callback may refer to the same physical
+            // refresh as the previous one. Never simulate or count it twice.
+            if(timeNanos<=lastTick || budget!=null&&!budget.due(timeNanos)){request();return;}
+            lastTick=timeNanos;
+            long deadline=budget==null||budget.target()!=30||!timestamps?0:
+                FrameBudget.presentationTime(timeNanos,hints.modeHz(),presentation<0?budget.lead():presentation);
+            check(NativeHost.frame(timeNanos,deadline,stats));
+            if(!library && !paused && stats[0]!=0){
+                if(metrics.first())activity.runOnUiThread(()->{if(!disposed)activity.drew();});
+                if(budget!=null)pace(timeNanos);
+                metrics.nativeFrame(timeNanos,stats,active);
+                if(!measured && metrics.finished()){
+                    measured=true;
+                    active=false;
+                    check(NativeHost.event("{\"type\":\"measured\"}",null));
+                }
+            }
+            if(!pipeline&&(!library||--pending>0))request();
+        });
+    }
+}

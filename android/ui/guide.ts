@@ -1,0 +1,122 @@
+import type { Game, Quality } from "./library.ts";
+
+export const qualityNames = { auto: "Auto", performance: "Performance", original: "Detail" };
+
+export function description(quality: Quality, height: number) {
+  switch (quality) {
+    case "auto": return "Scales internal resolution\nup to " + height + "p";
+    case "performance": return "Lightweight preset\nfixed at " + height + "p";
+    case "original": return "Keeps source effects\nfixed at " + height + "p";
+  }
+}
+
+interface Guide {
+  title: string;
+  intro: string;
+  rows: [string, string][];
+}
+
+// The launcher names the official destination. Android opens the URL from
+// its own catalog for the selected slug, never a URL supplied by a guest.
+export function lobby(game: Game): string | undefined {
+  if (!game.roomRequired || !game.pageUrl) return;
+  return /^https:\/\/([a-z0-9.-]+)\//i.exec(game.pageUrl)?.[1];
+}
+
+export function hint(game: Game) {
+  const host = lobby(game);
+  if (host) return "Two signed-in friends required · Opens " + host + " in your browser";
+  return game.hint || "";
+}
+
+const buttons: Record<string, string> = {
+  a: "A", b: "B", x: "X", y: "Y", l1: "LB", r1: "RB", l2: "LT", r2: "RT", start: "Start",
+};
+
+export function guideFor(game: Game): Guide {
+  if (game.roomRequired) return {
+    title: "Official lobby",
+    intro: "Both players must sign in. The browser handles graphics for this external game.",
+    rows: [
+      ["A", "Open " + (lobby(game) || "the official game page")],
+      ["Players", "Two signed-in friends"],
+      ["Host", "Create a room"],
+      ["Friend", "Follow the invite link"],
+      ["Solo", "No solo benchmark"],
+    ],
+  };
+  if (game.slug === "open") return {
+    title: "Local projects",
+    intro: "Choose a self-contained JavaScript file. The project defines its own controls and graphics settings.",
+    rows: [
+      ["A", "Browse Android Files"],
+      ["File type", "Bundled .js scene"],
+      ["Input", "Defined by the project"],
+      ["Back", "Return to the library"],
+    ],
+  };
+  if (game.slug === "showcase") return {
+    title: "Orbit Foundry",
+    intro: "This offline scene pairs three.js with PocketJS controls. Tap a button or use the gamepad.",
+    rows: [
+      ["Left stick", "Orbit the scene"],
+      ["D-pad", "Turn left or right"],
+      ["Drag", "Rotate the camera"],
+      ["A", "Flip the key light"],
+      ["X", "Pause or resume motion"],
+      ["Y in library", "Test without the controls"],
+    ],
+  };
+
+  const controls = game.controls || {};
+  const rows: Guide["rows"] = [];
+  const add = (key: string, action: string) => { if (key) rows.push([key, action]); };
+  // Resolve action aliases from the shipped gamepad map. A title may expose
+  // the same action on a shoulder button, trigger and face button.
+  const bound = (action: string) => Object.keys(buttons)
+    .filter(b => controls[b] === action).map(b => buttons[b]).join(" / ");
+  const stick = controls.stick ? "Left stick" : "";
+  const aim = controls.aim ? "Right stick" : "";
+  switch (game.trial) {
+    case "candy":
+      add(bound("Shape"), "Choose a shape");
+      add(bound("Continue"), "Continue");
+      add(stick && aim ? "Either stick" : stick || aim, "Move the cursor");
+      add(bound("Mouse0"), "Hold and drag");
+      break;
+    case "derby":
+      add(bound("Space"), "Start, boost or resume");
+      add(stick, "Steer");
+      add(bound("KeyW"), "Accelerate");
+      add(bound("KeyS"), "Brake");
+      if (bound("PrevCar") && bound("NextCar")) add(bound("PrevCar") + " / " + bound("NextCar"), "Browse cars");
+      add(bound("Escape"), "Pause");
+      break;
+    case "snowball":
+      add(bound("Space"), "Start or break ice");
+      add(stick, "Move");
+      add(aim, "Aim");
+      add(bound("KeyJ"), "Hold to pack, release to throw");
+      add(bound("KeyV"), "Switch camera");
+      add(bound("Escape"), "Pause");
+      break;
+    case "anatomy":
+      add(bound("Space"), "Play the sequence");
+      if (controls.left && controls.right) add("D-pad", "Step through the model");
+      add(bound("KeyL"), "Toggle labels");
+      if (controls.r2 === "Mouse0" && aim) add("RT + right stick", "Orbit");
+      if (controls.l2 === "Mouse2" && aim) add("LT + right stick", "Pan");
+      if (bound("WheelDown") && bound("WheelUp")) add(bound("WheelDown") + " / " + bound("WheelUp"), "Zoom out / in");
+      break;
+    case "bull":
+      add(bound("Space"), "Open gate or close results");
+      add(stick, "Follow the rope hand");
+      if (controls.left && controls.right) add("D-pad", "Balance in four directions");
+      add(bound("KeyV"), "Change camera");
+      break;
+  }
+  if (!rows.length) {
+    for (const line of game.hint?.split(/\s*·\s*/) || []) rows.push(["", line]);
+  }
+  return { title: "How to play", intro: game.start || "Press A to get started.", rows };
+}

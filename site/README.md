@@ -118,7 +118,9 @@ disclosure. **Keep it that terse**: a card that grows a paragraph stops matching
 | ThreeRT for macOS | `macos`: the disk image | SHA-256 |
 | ThreeRT for iPhone | `ios.url`: TestFlight or the App Store | the link as a QR code in the card's corner |
 | ThreeRT for Steam Deck | `linux`: the tarball (x86_64; Linux is in the requirement line) | the two commands that install it, in a block with a Copy button (`tar xzf ~/Downloads/<file>`, `ThreeRT/install.sh`: what the tarball's README says, with the place a browser saves to), one line on what they do, SHA-256 |
-| ThreeRT for Android | `android`: the APK (arm64) | one line on installing it, SHA-256; the APK's address as a QR code in the corner |
+| ThreeRT for Android (legacy) | `android` preserves the retired path-tracing APK (arm64) | Installation instructions, SHA-256 and a QR code for the APK |
+
+The [new Android runtime](../android/) has its own application ID. The legacy APK and its download links remain available to existing users.
 
 Two cards a row from 1021 px up, one column below. The two cards of a row share their rows (`subgrid`), so the
 buttons are level whatever the lines above them wrap to; the pairs stay together (macOS with iPhone, Steam Deck with

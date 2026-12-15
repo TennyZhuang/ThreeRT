@@ -11,14 +11,20 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use jsc::Ctx;
 
 type Task = Box<dyn FnOnce() + Send>;
 
-static QUEUE: Mutex<Vec<Task>> = Mutex::new(Vec::new());
+type Queued = (Option<Weak<()>>, Task);
+static QUEUE: Mutex<Vec<Queued>> = Mutex::new(Vec::new());
+// Jobs can complete after an Android Activity is replaced on another render
+// thread. A completion in this process-wide queue must never claim the next
+// thread's continuation just because its per-thread sequence restarted.
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 static WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -29,7 +35,35 @@ pub fn set_waker(f: impl Fn() + Send + Sync + 'static) {
 
 /// Run `task` on the main thread soon. Callable from any thread.
 pub fn post(task: impl FnOnce() + Send + 'static) {
-    QUEUE.lock().unwrap().push(Box::new(task));
+    enqueue(None, Box::new(task));
+}
+
+/// A weak route back to the page that started a worker. Closing the page
+/// releases queued binary payloads even if no render thread ever drains again.
+#[derive(Clone)]
+pub struct PageSender(Weak<()>);
+
+/// Capture on the page thread before starting background work.
+pub fn page_sender() -> PageSender {
+    PageSender(PAGE_TOKEN.with_borrow(Arc::downgrade))
+}
+
+impl PageSender {
+    pub fn post(&self, task: impl FnOnce() + Send + 'static) {
+        enqueue(Some(self.0.clone()), Box::new(task));
+    }
+}
+
+fn enqueue(owner: Option<Weak<()>>, task: Task) {
+    {
+        let mut queue = QUEUE.lock().unwrap();
+        // Check while holding the queue lock so reset cannot finish removing
+        // the old page's entries between the test and the actual enqueue.
+        if owner.as_ref().is_some_and(|p| p.strong_count() == 0) {
+            return;
+        }
+        queue.push((owner, task));
+    }
     if let Some(w) = WAKER.get() {
         w();
     }
@@ -37,10 +71,23 @@ pub fn post(task: impl FnOnce() + Send + 'static) {
 
 /// Main thread: run everything posted so far. Returns how many tasks ran.
 pub fn drain() -> usize {
-    let tasks = std::mem::take(&mut *QUEUE.lock().unwrap());
-    let n = tasks.len();
-    for t in tasks {
+    let tasks = {
+        let mut queue = QUEUE.lock().unwrap();
+        if queue.is_empty() { return 0; }
+        let page = page_sender();
+        let here = |q: &Queued| q.0.as_ref().is_none_or(|p| p.ptr_eq(&page.0) || p.strong_count() == 0);
+        if queue.iter().all(here) {
+            std::mem::take(&mut *queue)
+        } else {
+            queue.extract_if(.., |q| here(q)).collect()
+        }
+    };
+    let mut n = 0;
+    for (owner, t) in tasks {
+        // An earlier task in this same batch may have navigated.
+        if owner.is_some_and(|p| p.strong_count() == 0) { continue; }
         t();
+        n += 1;
     }
     n
 }
@@ -67,9 +114,11 @@ type Continuation = Box<dyn FnOnce(Ctx, Box<dyn Any + Send>)>;
 
 thread_local! {
     static CTX: Cell<Option<Ctx>> = const { Cell::new(None) };
+    static PAGE_TOKEN: RefCell<Arc<()>> = RefCell::default();
     static GEN: Cell<u64> = const { Cell::new(0) };
     static PAGE_START: Cell<f64> = const { Cell::new(0.0) };
-    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    static EXECUTOR: Cell<Option<fn(Task)>> = const { Cell::new(None) };
+    static TRACE: Cell<Option<fn(&'static str)>> = const { Cell::new(None) };
     static PENDING: RefCell<HashMap<u64, (u64, Continuation)>> = RefCell::new(HashMap::new());
     static RESETS: RefCell<Vec<fn()>> = const { RefCell::new(Vec::new()) };
     static REQUESTS: RefCell<Vec<AppRequest>> = const { RefCell::new(Vec::new()) };
@@ -84,8 +133,14 @@ pub fn begin_page(c: Ctx) {
 
 /// Main thread: drop every per-page resource (before the context is released).
 pub fn reset_page() {
+    EXECUTOR.set(None);
     CTX.with(|x| x.set(None));
     GEN.with(|g| g.set(g.get() + 1));
+    drop(PAGE_TOKEN.take());
+    let stale: Vec<_> = QUEUE.lock().unwrap().extract_if(.., |(owner, _)| {
+        owner.as_ref().is_some_and(|p| p.strong_count() == 0)
+    }).collect();
+    drop(stale); // Drop payloads and any user destructors outside the lock.
     let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
     drop(pending);
     let hooks = RESETS.with(|r| r.borrow().clone());
@@ -119,14 +174,26 @@ pub fn page_now() -> f64 {
     now_ms() - PAGE_START.with(|p| p.get())
 }
 
+/// Let a host use a bounded worker pool for this page's background tasks.
+/// The executor receives only the Send portion. JS handles stay on the owner thread.
+pub fn set_worker_executor(executor: fn(Box<dyn FnOnce() + Send>)) {
+    EXECUTOR.set(Some(executor));
+}
+
+/// An optional host-side diagnostic callback. Use static names only, never
+/// arguments or guest data. Installed before creating the runtime bindings.
+pub fn set_call_trace(callback: Option<fn(&'static str)>) {
+    TRACE.set(callback);
+}
+
+pub fn call_trace() -> Option<fn(&'static str)> {
+    TRACE.get()
+}
+
 /// Run `work` on a worker thread, then `then` on the main thread with the page context — unless
 /// the page went away meanwhile, in which case the result is dropped.
 pub fn spawn<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static, then: impl FnOnce(Ctx, R) + 'static) {
-    let id = NEXT_ID.with(|n| {
-        let v = n.get();
-        n.set(v + 1);
-        v
-    });
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) as u64;
     let generation = page_gen();
     let cont: Continuation = Box::new(move |c, any| {
         if let Ok(r) = any.downcast::<R>() {
@@ -134,13 +201,16 @@ pub fn spawn<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static, then:
         }
     });
     PENDING.with(|p| p.borrow_mut().insert(id, (generation, cont)));
-    std::thread::Builder::new()
-        .name("rt-worker".into())
-        .spawn(move || {
-            let r = work();
-            post(move || complete(id, Box::new(r)));
-        })
-        .expect("spawn worker");
+    let page = page_sender();
+    let task = move || {
+        let r = work();
+        page.post(move || complete(id, Box::new(r)));
+    };
+    if let Some(dispatch) = EXECUTOR.get() {
+        dispatch(Box::new(task));
+    } else {
+        std::thread::Builder::new().name("rt-worker".into()).spawn(task).expect("spawn worker");
+    }
 }
 
 fn complete(id: u64, r: Box<dyn Any + Send>) {
@@ -196,6 +266,38 @@ pub fn frame_pending(c: Ctx) -> bool {
 /// graph was abandoned, so a full collection follows soon rather than within the call.
 pub fn collect_garbage(c: Ctx) {
     c.gc();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teardown_discards_worker_payloads_and_preserves_host_work() {
+        let page = page_sender();
+        let payload = Arc::new(vec![0u8; 65536]);
+        let decoded = payload.clone();
+        set_worker_executor(|task| task());
+        spawn(move || decoded, |_, _| panic!("stale decoder callback"));
+        let message = payload.clone();
+        page.post(move || drop(message));
+        assert_eq!(Arc::strong_count(&payload), 3);
+        // A replacement Activity cannot claim a live page's completions.
+        assert_eq!(std::thread::spawn(drain).join().unwrap(), 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        post(move || tx.send(42).unwrap());
+        reset_page();
+        assert_eq!(Arc::strong_count(&payload), 1, "no frame required to reclaim payloads");
+        let late = payload.clone();
+        std::thread::spawn(move || page.post(move || drop(late))).join().unwrap();
+        assert_eq!(Arc::strong_count(&payload), 1);
+        let next = page_sender();
+        next.post(reset_page);
+        next.post(|| panic!("page changed earlier in this batch"));
+        assert_eq!(drain(), 2);
+        assert_eq!(rx.try_recv(), Ok(42));
+        assert_eq!(drain(), 0);
+    }
 }
 
 /// macOS: run without malloc's large-block cache. Freed large blocks (a decoded 2048² image and

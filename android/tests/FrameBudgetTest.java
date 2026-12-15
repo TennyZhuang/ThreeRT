@@ -1,0 +1,97 @@
+package dev.threert.play;
+
+/** Pure JVM tests. Run with assertions enabled. */
+public final class FrameBudgetTest {
+    static final long MS=1_000_000L;
+    FrameBudget budget;
+    long clock=80_000*MS;
+    int calls=0;
+    FrameBudgetTest(int cap,int initial,int preference){
+        budget=new FrameBudget(cap,initial,preference);
+    }
+    int simulate(int refresh,int renderHz,int seconds,int cpuMs,int gpuMs,int thermal){
+        int presented=0;
+        for(int i=0;i<renderHz*seconds;i++){
+            clock+=Math.round(1e9/renderHz);
+            if(!budget.due(clock))continue;
+            presented++;
+            boolean sample=++calls%8==0;
+            budget.frame(clock,cpuMs*MS,sample?gpuMs*MS:-1,sample?clock-2*MS:0,thermal,refresh);
+        }
+        return presented;
+    }
+    void validHeight(){
+        int h=budget.height();
+        assert h>=324 && h%18==0 : "exact even backing size";
+    }
+    static FrameBudgetTest fixture(){return new FrameBudgetTest(720,720,0);}
+    public static void main(String[] args){
+        assert FrameBudget.presentationTime(20*MS,60,4)==78_333_333L;
+        assert FrameBudget.presentationTime(20*MS,120,4)==82_500_000L;
+        assert FrameBudget.presentationTime(20*MS,59.94f,4)>78_333_333L;
+        assert FrameBudget.presentationTime(20*MS,90,4)==0;
+        assert FrameBudget.presentationTime(20*MS,Float.NaN,4)==0;
+        assert FrameBudget.presentationTime(Long.MAX_VALUE,60,3)==0;
+        FrameBudgetTest steady=fixture();
+        assert steady.budget.lead()==5;
+        FrameBudgetTest latency=fixture();
+        latency.simulate(60,60,2,12,13,0);
+        assert latency.budget.lead()==5;
+        latency.simulate(60,60,4,12,13,0);
+        assert latency.budget.lead()==4;
+        latency.simulate(60,60,2,19,20,0);
+        assert latency.budget.lead()==4;
+        latency.simulate(60,60,2,23,25,0);
+        assert latency.budget.lead()==5;
+        assert steady.simulate(60,60,3,21,22,0)==90;
+        assert steady.budget.height()==720 && steady.budget.target()==30;
+        assert steady.simulate(120,120,2,19,23,0)==60;
+        assert steady.simulate(90,90,2,18,22,0)==60;
+        int windows=steady.budget.windows;
+        steady.clock+=1000*MS;
+        steady.simulate(60,60,1,20,22,0);
+        assert steady.budget.windows<=windows+1 && steady.budget.height()==720;
+        FrameBudgetTest slow=fixture();
+        slow.simulate(60,20,1,18,58,-1);
+        assert slow.budget.height()>=540 && slow.budget.height()<720;
+        slow.simulate(60,20,8,17,61,-1);
+        slow.validHeight();
+        assert slow.budget.height()==324;
+        slow.simulate(60,60,2,10,9,0);
+        assert slow.budget.height()==324;
+        slow.simulate(60,60,48,10,10,0);
+        assert slow.budget.height()==720 && slow.budget.target()==60;
+        assert slow.simulate(60,60,1,10,10,0)==60;
+        slow.simulate(60,60,2,11,11,3);
+        assert slow.budget.target()==30;
+        slow.simulate(60,60,4,11,27,3);
+        assert slow.budget.height()<720;
+        FrameBudgetTest cpu=fixture();
+        cpu.simulate(60,20,5,43,12,0);
+        assert cpu.budget.height()==720 : "CPU pressure must not throw away resolution";
+        cpu.budget.reset();
+        cpu.simulate(60,20,4,14,0,0);
+        assert cpu.budget.height()<720 : "missing GPU timer uses actual misses";
+        FrameBudgetTest light=new FrameBudgetTest(540,540,30);
+        assert light.simulate(60,60,15,5,5,-1)==450;
+        assert light.budget.target()==30 : "manual target must not be promoted";
+        FrameBudgetTest fast=new FrameBudgetTest(720,540,60);
+        assert fast.simulate(60,60,3,8,21,0)==180;
+        assert fast.budget.height()<540;
+        fast.simulate(90,90,3,12,10,0);
+        assert fast.budget.target()==30;
+        for(int hz:new int[]{30,60,90,120,144}){
+            for(int cap:new int[]{540,720,900,1080}){
+                FrameBudgetTest t=new FrameBudgetTest(cap,540,0);
+                for(int i=0;i<90;i++){
+                    t.simulate(hz,hz,1,3+i%41,(i*17)%52,i%6-1);
+                    t.validHeight();
+                    assert t.budget.height()<=cap;
+                }
+            }
+        }
+        try { new FrameBudget(540,720,30);throw new AssertionError("bad height"); }
+        catch (IllegalArgumentException expected){}
+        System.out.println("Frame budget cadence, thermal pressure, fallback and bounds passed");
+    }
+}

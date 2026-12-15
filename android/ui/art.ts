@@ -1,0 +1,258 @@
+// Small, original category prints for the offline launcher. Canvas 2D draws
+// each once into an RGBA texture; PocketJS owns the resulting GPU resource.
+type Context = OffscreenCanvasRenderingContext2D;
+type Ink = string | CanvasGradient;
+const tau = 2 * Math.PI;
+const white = "#fff9e9";
+
+function wash(c: Context, start: string, end: string) {
+  const gradient = c.createLinearGradient(0, 0, 512, 256);
+  gradient.addColorStop(0, start);
+  gradient.addColorStop(1, end);
+  c.fillStyle = gradient;
+  c.fillRect(0, 0, 512, 256);
+}
+
+function disk(c: Context, x: number, y: number, r: number, color: Ink) {
+  c.beginPath();
+  c.arc(x, y, r, 0, tau);
+  c.fillStyle = color;
+  c.fill();
+}
+
+function line(c: Context, color: Ink, width: number, ...points: number[]) {
+  c.beginPath();
+  c.moveTo(points[0], points[1]);
+  for (let i = 2; i < points.length; i += 2) c.lineTo(points[i], points[i + 1]);
+  c.lineCap = c.lineJoin = "round";
+  c.lineWidth = width;
+  c.strokeStyle = color;
+  c.stroke();
+}
+
+function sparks(c: Context, color: string) {
+  for (const [x, y, r] of [[76, 80, 10], [128, 171, 6], [395, 55, 7], [446, 168, 13], [47, 208, 4], [358, 221, 6]]) {
+    line(c, color, 3, x - r, y, x + r, y);
+    line(c, color, 3, x, y - r, x, y + r);
+  }
+}
+
+function candy(c: Context) {
+  wash(c, "#8d1848", "#f75162");
+  for (let x = -200; x < 540; x += 72) line(c, "#ffaab024", 30, x, 280, x + 196, -10);
+  sparks(c, "#ffd593");
+  c.translate(256, 123);
+  c.rotate(-0.26);
+  for (const sign of [-1, 1]) {
+    c.save();
+    c.scale(sign, 1);
+    c.fillStyle = "#70eac8";
+    c.fill(new Path2D("M60 0 L142 -56 L138 -34 L160 -28 L150 0 L164 19 L137 30 L146 58 Z"));
+    c.fillStyle = "#05877f";
+    c.fill(new Path2D("M60 0 L144 -14 L128 3 L145 21 Z"));
+    c.restore();
+  }
+  disk(c, 0, 10, 97, "#8e143e");
+  disk(c, 0, 0, 97, white);
+  for (let i = 0; i < 9; ++i) {
+    c.rotate(tau / 9);
+    c.fillStyle = "#f22d52";
+    c.fill(new Path2D("M0 0 Q0 -64 65 -61 Q75 -50 82 -34 Q22 -51 0 0"));
+  }
+  line(c, "#ffffffc0", 7, -70, -22, -64, -36, -49, -55);
+  disk(c, -33, -64, 4, white);
+}
+
+function racing(c: Context) {
+  wash(c, "#e94b13", "#ffbc31");
+  for (let i = 0; i < 13; ++i) {
+    const y = i * 22;
+    line(c, i % 2 ? "#791f1e73" : "#fff0ba78", i % 2 ? 13 : 6, -15, y, 170 + (i % 5) * 35, y - 60);
+  }
+  c.save();
+  c.translate(425, -4);
+  c.transform(1, 0.2, -0.42, 1, 0, 0);
+  for (let y = -2; y < 9; ++y) {
+    for (let x = 0; x < 3; ++x) {
+      c.fillStyle = (x + y) & 1 ? "#ffe6af" : "#262133";
+      c.fillRect(x * 35, y * 35, 35.5, 35.5);
+    }
+  }
+  c.restore();
+  c.translate(252, 127);
+  c.transform(0.91, -0.22, 0, 1, 0, 0);
+  disk(c, -12, 7, 106, "#333348");
+  disk(c, 5, 0, 106, "#181723");
+  for (let i = 0; i < 24; ++i) {
+    c.rotate(tau / 24);
+    line(c, "#494253", 5, -7, -97, 3, -87);
+  }
+  disk(c, 0, 0, 73, "#fff0ca");
+  disk(c, 0, 0, 65, "#805344");
+  disk(c, 0, 0, 56, "#282333");
+  for (let i = 0; i < 5; ++i) {
+    c.rotate(tau / 5);
+    line(c, "#ffb34b", 18, 0, 0, -10, -53);
+    line(c, "#ffecd1", 6, 2, -22, -5, -53);
+  }
+  disk(c, 0, 0, 20, "#ff7333");
+  disk(c, 0, 0, 11, "#272337");
+}
+
+function snow(c: Context) {
+  wash(c, "#154789", "#14b7d8");
+  for (let k = 0; k < 2; ++k) {
+    c.fillStyle = k ? "#7bfff958" : "#b4fff931";
+    c.beginPath();
+    c.moveTo(0, 256);
+    for (let i = 0; i <= 11; ++i) c.lineTo(i * 55 - 8, (i + k) % 2 ? 194 : 60 + (i * 29) % 83);
+    c.lineTo(512, 256);
+    c.fill();
+  }
+  for (let i = 1; i < 58; ++i) disk(c, (i * 149) % 509, ((i * 991) % 383) * 0.65, i % 4 + 1, "#dcfaffb3");
+  c.translate(256, 130);
+  c.rotate(0.2);
+  for (let i = 0; i < 6; ++i) {
+    c.rotate(tau / 6);
+    line(c, "#1461a4", 19, 0, 0, 0, -93);
+    line(c, "#e4feff", 13, 0, -3, 0, -99);
+    line(c, "#e4feff", 11, -28, -82, 0, -58, 28, -82);
+    line(c, "#b8f4ff", 10, -18, -49, 0, -35, 18, -49);
+    disk(c, 0, -103, 9, white);
+  }
+  disk(c, 0, 0, 22, white);
+  disk(c, 0, 0, 12, "#68d9ee");
+}
+
+function anatomy(c: Context) {
+  wash(c, "#054456", "#009f8c");
+  for (let i = 0; i < 17; ++i) line(c, "#a8f7ed24", 1, i * 32, 0, i * 32, 256);
+  for (let i = 0; i < 9; ++i) line(c, "#a8f7ed24", 1, 0, i * 32, 512, i * 32);
+  const curve = (x: number) => 63 * Math.cos(x * Math.PI / 150);
+  c.translate(256, 128);
+  c.rotate(-0.37);
+  for (let i = -18; i <= 18; ++i) {
+    const x = i * 15;
+    line(c, "#7befe2", 5, x, -curve(x), x, curve(x));
+  }
+  for (let i = -2; i <= 2; ++i) {
+    for (const sign of [-1, 1]) {
+      const color = sign === 1 ? "#ff8877" : "#e5fff8";
+      const points: number[] = [];
+      for (let x = 150 * i - 75; x <= 150 * i + 75; x += 3) points.push(x, sign * curve(x));
+      line(c, "#073e51", 21, ...points);
+      line(c, color, 13, ...points);
+    }
+  }
+}
+
+function hockey(c: Context) {
+  wash(c, "#2f145c", "#6d1960");
+  c.translate(256, 128);
+  c.transform(1, -0.3, 0.35, 0.87, 0, 0);
+  for (let i = -5; i <= 5; ++i) {
+    line(c, "#cfaffb34", 2, i * 56, -255, i * 56, 255);
+    line(c, "#cfaffb34", 2, -320, i * 56, 320, i * 56);
+  }
+  line(c, "#cea8fa", 4, 0, -256, 0, 256);
+  disk(c, 0, 0, 69, "#c391f9");
+  disk(c, 0, 0, 65, "#4f175e");
+  for (const sign of [-1, 1]) {
+    const x = sign * 121;
+    const color = sign === 1 ? "#00f2ff" : "#ff4d97";
+    disk(c, x, 12, 54, "#201141");
+    disk(c, x, 0, 54, color);
+    disk(c, x, 0, 45, "#351652");
+    disk(c, x, -4, 29, color);
+    disk(c, x, -13, 26, "#fff6ff");
+    disk(c, x, -12, 22, color);
+  }
+  line(c, "#ffaac571", 24, -11, -63, 40, -26);
+  disk(c, 37, -25, 22, "#281538");
+  disk(c, 37, -32, 22, white);
+}
+
+function chrono(c: Context) {
+  wash(c, "#44501f", "#93ba34");
+  for (let i = 0; i < 14; ++i) line(c, "#ecfe932a", 18, -36 + i * 42, 0, -170 + i * 42, 256);
+  sparks(c, "#f2f8bb");
+  c.translate(256, 137);
+  c.rotate(0.28);
+  line(c, "#fdffcb", 18, 0, -80, 0, -114);
+  line(c, "#fdffcb", 19, -16, -114, 16, -114);
+  line(c, "#fdffcb", 17, 58, -58, 74, -74);
+  disk(c, 0, 5, 98, "#2f451b");
+  disk(c, 0, 0, 96, "#f7ffca");
+  disk(c, 0, 0, 84, "#182d26");
+  for (let i = 0; i < 12; ++i) {
+    c.rotate(tau / 12);
+    line(c, "#e2ff8c", 5, 0, -74, 0, -65);
+  }
+  line(c, "#ffb233", 8, -12, 12, 45, -45);
+  disk(c, 0, 0, 10, white);
+}
+
+function orbit(c: Context) {
+  wash(c, "#11162d", "#563753");
+  sparks(c, "#fbc77a");
+  c.translate(256, 128);
+  c.rotate(-0.37);
+  const ring = (a: number, b: number, stroke: string) => {
+    c.beginPath();
+    c.ellipse(0, 0, 171, 44, 0, a, b);
+    c.strokeStyle = stroke;
+    c.lineWidth = 6;
+    c.stroke();
+  };
+  ring(Math.PI, tau, "#f78041");
+  const sphere = c.createLinearGradient(0, -90, 0, 90);
+  sphere.addColorStop(0, "#ffdeb3");
+  sphere.addColorStop(0.4, "#ff9545");
+  sphere.addColorStop(1, "#c44735");
+  disk(c, 0, 0, 91, sphere);
+  for (let i = 1; i < 6; ++i) {
+    const y = 14 * i;
+    const x = Math.sqrt(91 ** 2 - y ** 2);
+    line(c, "#612038a3", i + 1, -x, y, x, y);
+  }
+  ring(0, Math.PI, white);
+  disk(c, 151, 20, 11, white);
+}
+
+// All paths belong to this shell, including the mark from site/brand/mark.svg.
+export function artwork(slug: string) {
+  const icon = slug === "mark" || slug === "external", w = icon ? 128 : 512, h = icon ? 128 : 256;
+  const canvas = new OffscreenCanvas(w, h);
+  const c = canvas.getContext("2d")!;
+  if (slug === "external") {
+    line(c, "#101115", 13, 50, 29, 16, 29, 16, 112, 99, 112, 99, 78);
+    line(c, "#101115", 13, 73, 16, 112, 16, 112, 55);
+    line(c, "#101115", 13, 55, 73, 109, 19);
+  } else if (slug === "mark") {
+    c.scale(2, 2);
+    c.lineJoin = "round";
+    c.lineWidth = 3.4;
+    c.strokeStyle = "#ece8e1";
+    c.stroke(new Path2D("M18.39 59.5 L4.78 4.5 L59.22 20.21 Z"));
+    c.strokeStyle = "#ff9c44";
+    c.stroke(new Path2D("M11.59 32 L32 12.36 L38.81 39.86 Z"));
+  } else {
+    c.beginPath();
+    c.roundRect(0, 0, 512, 256, [20, 20, 0, 0]);
+    c.clip();
+    if (slug.startsWith("christmas-crunchy-candy")) candy(c);
+    else if (slug.startsWith("demolition-derby")) racing(c);
+    else if (slug.startsWith("snowball-showdown")) snow(c);
+    else if (slug.startsWith("ent-neck")) anatomy(c);
+    else if (slug.startsWith("neon-air-hockey")) hockey(c);
+    else if (slug.startsWith("8-seconds")) chrono(c);
+    else if (slug === "open") {
+      wash(c, "#242933", "#303540");
+      line(c, "#ced3dc", 9, 219, 128, 293, 128);
+      line(c, "#ced3dc", 9, 256, 91, 256, 165);
+    } else orbit(c);
+  }
+  const pixels = c.getImageData(0, 0, w, h).data;
+  canvas.width = 1;
+  return { pixels, w, h };
+}

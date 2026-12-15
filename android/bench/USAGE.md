@@ -1,0 +1,57 @@
+# Collect Android gameplay benchmarks
+
+Use Python 3.9+ and [adb](https://developer.android.com/tools/adb) on macOS or Linux with the matching **development APK** already installed. Unlock the device and leave the controls untouched. The runner cold-starts and stops only `dev.threert.play`, preserving its data and caches. The app needs access to the catalog content. No screenshots are taken.
+
+From the repository root, inspect the plan or run a short comparison.
+
+```sh
+python3 android/bench/run.py --dry-run
+python3 android/bench/run.py -s SERIAL --games derby anatomy --variants web original mobile \
+  --heights 720 --rounds 2 --seed 71523 --warmup 3000 --duration 12000 \
+  --cooldown 5 --out out/android-bench/paired
+python3 android/bench/run.py --games derby --variants handheld-stock handheld auto \
+  --heights 720 --rounds 2 --duration 60000 --battery --out out/android-bench/gameplay
+python3 -B -m unittest discover -s android/bench -p 'test_*.py'
+```
+
+Omit `-s SERIAL` with one connected device. The default plan pairs `candy derby snowball anatomy bull` at 720p across four variants for two rounds. The room-only title needs a second player, so the fifth solo trial uses 8 Seconds. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
+
+| Variant | Runtime | Preset | Tuning | Size |
+| --- | --- | --- | --- | --- |
+| `web` | Publisher's three.js in WebView | original | stock | fixed |
+| `stock` | ThreeRT Vulkan | original | stock | fixed |
+| `original` | ThreeRT Vulkan | original | handheld | fixed |
+| `handheld` | ThreeRT Vulkan | rapid on the five solo trials | handheld | fixed |
+| `handheld-stock` (opt in) | ThreeRT Vulkan | same as handheld | stock | fixed |
+| `bridge` (opt in) | ThreeRT Vulkan | original | bridge | fixed |
+| `handheld-bridge` (opt in) | ThreeRT Vulkan | same as handheld | bridge | fixed |
+| `auto` (opt in) | ThreeRT Vulkan | same as handheld | handheld | adaptive up to selected height |
+
+Use `stock` vs `original` or `handheld-stock` vs `handheld` to isolate host tuning at matched graphics and size. The latter pair uses the handheld graphics of the launcher’s fixed Y test. Use `--variants` with other native presets listed by `--help`. Keep changes in quality, shadows or effects separate from host speedups. The WebView reference may use WebGL2 or WebGPU. Record the actual backend.
+
+The `bridge` tuning keeps the optimized native WebGPU bridge and bypasses the retained scene renderer. Compare `bridge` with `original`, or `handheld-bridge` with `handheld`, to measure what the retained path adds at identical graphics settings. Compare `stock` with `bridge` or `handheld-stock` with `handheld-bridge` for the earlier bridge optimizations alone.
+
+The `auto` trial sends `--es baseline auto` to exercise the gameplay controller with the same scripted input. It can change render size and target 30 or 60 FPS as load, thermal status and refresh rate vary. Compare its delivery against its stated targets and report the time spent at each size. A lower pixel count, a different frame budget or a different thermal starting point makes a direct FPS ratio unsuitable for attributing an engine speedup.
+
+- `--heights` accepts 540, 720, 900 and 1080. Warmup and duration are milliseconds. Cooldown and additional load timeout are seconds, defaulting to 5 and 150.
+- `--passes` appends separate native profiling attempts. Exclude these from normal cadence comparisons. `--battery` records battery temperature in °C before and after each attempt when available.
+- `--no-run-id` supports older builds with matching revision and timing fields. It requires a changed metrics file, a newer device timestamp and an active gameplay flag or process-specific active trial message.
+
+## Read results
+
+Each run uses a new directory under `out/android-bench/` unless `--out` selects an empty destination. `manifest.json` contains the plan and catalog and collector hashes. `samples.jsonl` has one row per attempt. Paths are relative to the run directory.
+
+Each sample directory contains `sample.json` with the exact launch arguments and validation status. `metrics.json` preserves the host response, including rejected or malformed responses. A missing response has a null `metricsPath`. Use only `status == "valid"` with matched game, revision, height, round and seed. A failed attempt has an explanation and no inferred frame rate. Only a valid attempt receives `summary.json` and a `summaryPath`.
+
+The runner checks run identity, activity foreground, controller-confirmed gameplay, renderer and material fallback, cadence and requested duration. Fixed samples must match the requested dimensions throughout. Auto requires `adaptive=true`, `fixed=false`, launch preference `targetFps=0` and per-frame width, height, target, thermal and ADPF fields. Every size must be an exact 16∶9 step from `FrameBudget` within the cap. The final backing must match the final measured frame. Changes within the interval require `changedSize=true`.
+
+## Interpret the summary
+
+These are submitted-frame intervals. A submission can be delayed or dropped before display. The runner cannot verify screen scanout or input-to-display latency. Use `summarize(report, sample)` in `run.py` to recompute a summary from host metrics and the corresponding plan or valid sample. It reruns data validation. The collector checks transport freshness and foreground separately.
+
+- `fps` divides the frame count by elapsed seconds. `p50Ms`, `p95Ms`, `p99Ms` use nearest rank. `longestMs` includes stalls. `onePercentLowFps` is the reciprocal of the mean interval in seconds for the slowest `ceil(count / 100)` frames. Short trials may contribute only one frame to this value.
+- `misses` counts intervals beyond the rounded-up nanosecond period at nominal `30`, `60` and, for Auto only, each frame’s `target`. `lateCount` and `latePct` apply the controller’s 1.2× threshold using integer nanoseconds. Strict misses can include minor jitter and fractional refresh rates.
+- `windows` end on the first submission at least one second after the window began. A partial tail has `complete=false`. `resolutions`, `targets`, `thermal` and `adpf` assign intervals to the state on the ending row. Each group reports frame count, elapsed ms, time share and FPS. Thermal −1 and refresh 0 mean unknown. ADPF 1 means an active hint session. A target or hint does not establish achieved performance.
+- Native `alignment.json` joins delayed GPU results to the source frame by vsync token. For index `i`, `gpuNs[i]` is device time and `passIndices[i]` addresses `metrics.passSamples`. Missing observations are null. The `gpu` summary reports matched samples, missing frames (including unsampled frames) and unmatched readbacks such as warmup tokens. Its percentiles use matched times only. `guest` summarizes CPU-side guest work. WebView lacks these native measurements and both fields are null.
+
+Exit codes are 0 for all valid, 1 for rejected samples, 2 for setup or argument errors and 130 for cancellation.

@@ -25,6 +25,7 @@
 //! SET_INDEX_BUFFER id fmt(0 u16/1 u32) off size · DRAW vc ic fv fi · DRAW_INDEXED ic inst fi base(i32) finst ·
 //! DRAW_INDIRECT id off · DRAW_INDEXED_INDIRECT id off · SET_VIEWPORT x y w h min max (f32) ·
 //! SET_SCISSOR x y w h · SET_BLEND_CONSTANT r g b a (f32) · SET_STENCIL_REF ref ·
+//! RASTER nWords { nChunkWords packet×N }×M (native-raster feature, see raster.rs)
 //! BEGIN_OCCLUSION index · END_OCCLUSION · DISPATCH x y z · DISPATCH_INDIRECT id off · END_PASS
 //! ```
 use crate::fmt;
@@ -59,6 +60,8 @@ pub mod op {
     pub const END_OCCLUSION: u32 = 29;
     pub const DISPATCH: u32 = 30;
     pub const DISPATCH_INDIRECT: u32 = 31;
+    #[cfg(feature = "native-raster")]
+    pub const RASTER: u32 = 32;
 }
 
 /// Bounds-checked reader over the words.
@@ -118,6 +121,11 @@ impl Writer {
 
 /// Per-replay hooks into the canvas module.
 pub trait Hooks {
+    /// Invalidate CPU upload history before any GPU operation can replace it.
+    fn buffer_written(&mut self, _id: u32) {}
+    fn profile(&mut self) -> Option<crate::timing::RenderProfile> { None }
+    fn finish_profile(&mut self, _pass: crate::timing::RenderProfile) {}
+
     /// `texture` is used as a color attachment (`load`: with loadOp "load") or resolve target.
     /// Returns whether the load must become a clear: a canvas texture's first use in a frame
     /// sees transparent black, like a freshly presented canvas.
@@ -129,6 +137,8 @@ pub struct Counts {
     pub passes: u32,
     pub draws: u32,
     pub commands: u32,
+    #[cfg(feature = "native-raster")]
+    pub raster: crate::raster::Counters,
 }
 
 fn buffer_slice<'s>(slab: &'s Slab, id: u32, off: u32, size: u32) -> Result<wgpu::BufferSlice<'s>, String> {
@@ -149,8 +159,8 @@ fn tex_info<'s>(slab: &'s Slab, r: &mut Reader) -> Result<wgpu::TexelCopyTexture
     Ok(wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level, origin, aspect })
 }
 
-fn buf_info<'s>(slab: &'s Slab, r: &mut Reader) -> Result<wgpu::TexelCopyBufferInfo<'s>, String> {
-    let b = slab.buffer(r.u()?)?;
+fn buf_info<'s>(slab: &'s Slab, id: u32, r: &mut Reader) -> Result<wgpu::TexelCopyBufferInfo<'s>, String> {
+    let b = slab.buffer(id)?;
     let offset = r.u()? as u64;
     let bytes_per_row = r.opt()?;
     let rows_per_image = r.opt()?;
@@ -191,19 +201,23 @@ pub fn encode_into(enc: &mut wgpu::CommandEncoder, slab: &Slab, words: &[u32], h
             op::COPY_B2B => {
                 let src = slab.buffer(r.u()?)?;
                 let so = r.u()? as u64;
-                let dst = slab.buffer(r.u()?)?;
+                let id = r.u()?;
+                hooks.buffer_written(id);
+                let dst = slab.buffer(id)?;
                 let d_o = r.u()? as u64;
                 let size = r.u()? as u64;
                 enc.copy_buffer_to_buffer(&src.buf, so, &dst.buf, d_o, size);
             }
             op::COPY_B2T => {
-                let b = buf_info(slab, &mut r)?;
+                let b = buf_info(slab, r.u()?, &mut r)?;
                 let t = tex_info(slab, &mut r)?;
                 enc.copy_buffer_to_texture(b, t, extent(&mut r)?);
             }
             op::COPY_T2B => {
                 let t = tex_info(slab, &mut r)?;
-                let b = buf_info(slab, &mut r)?;
+                let id = r.u()?;
+                hooks.buffer_written(id);
+                let b = buf_info(slab, id, &mut r)?;
                 enc.copy_texture_to_buffer(t, b, extent(&mut r)?);
             }
             op::COPY_T2T => {
@@ -212,7 +226,9 @@ pub fn encode_into(enc: &mut wgpu::CommandEncoder, slab: &Slab, words: &[u32], h
                 enc.copy_texture_to_texture(s, d, extent(&mut r)?);
             }
             op::CLEAR_BUFFER => {
-                let b = slab.buffer(r.u()?)?;
+                let id = r.u()?;
+                hooks.buffer_written(id);
+                let b = slab.buffer(id)?;
                 let off = r.u()? as u64;
                 let size = r.opt()?.map(|s| s as u64);
                 enc.clear_buffer(&b.buf, off, size);
@@ -221,7 +237,9 @@ pub fn encode_into(enc: &mut wgpu::CommandEncoder, slab: &Slab, words: &[u32], h
                 let q = slab.query_set(r.u()?)?;
                 let first = r.u()?;
                 let count = r.u()?;
-                let b = slab.buffer(r.u()?)?;
+                let id = r.u()?;
+                hooks.buffer_written(id);
+                let b = slab.buffer(id)?;
                 let off = r.u()? as u64;
                 let end = first.checked_add(count).ok_or("query range overflows")?;
                 enc.resolve_query_set(&q.set, first..end, &b.buf, off);
@@ -248,6 +266,7 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
     if n > 8 {
         return Err(format!("{n} color attachments"));
     }
+    let mut profile = hooks.profile();
     let mut colors: Vec<Option<wgpu::RenderPassColorAttachment>> = Vec::with_capacity(n);
     for _ in 0..n {
         let view = r.u()?;
@@ -273,13 +292,21 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
             load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         }
         let store = if store == 1 { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
-        colors.push(Some(wgpu::RenderPassColorAttachment { view: &v.view, resolve_target, ops: wgpu::Operations { load, store } }));
+        let ops = wgpu::Operations { load, store };
+        if let Some(p) = profile.as_mut() {
+            p.colors.push(crate::timing::attachment(slab, v, Some(&ops), resolve_target.is_some()));
+        }
+        colors.push(Some(wgpu::RenderPassColorAttachment { view: &v.view, resolve_target, ops }));
     }
     let depth_stencil_attachment = if r.u()? != 0 {
-        let view = &slab.view(r.u()?)?.view;
+        let v = slab.view(r.u()?)?;
         let (dl, ds, dc, _dro) = (r.u()?, r.u()?, r.f()?, r.u()?);
         let (sl, ss, sc, _sro) = (r.u()?, r.u()?, r.u()?, r.u()?);
-        Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops: depth_ops(dl, ds, dc), stencil_ops: depth_ops(sl, ss, sc) })
+        let ops = depth_ops(dl, ds, dc);
+        if let Some(p) = profile.as_mut() {
+            p.depth = crate::timing::attachment(slab, v, ops.as_ref(), false);
+        }
+        Some(wgpu::RenderPassDepthStencilAttachment { view: &v.view, depth_ops: ops, stencil_ops: depth_ops(sl, ss, sc) })
     } else {
         None
     };
@@ -290,12 +317,29 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
         beginning_of_pass_write_index: b,
         end_of_pass_write_index: e,
     });
+    if timestamp_writes.is_some() {
+        profile = None; // Never replace timestamps requested by the application.
+    }
+    let timestamp_writes = timestamp_writes.or_else(|| profile.as_ref().map(|p| p.timestamps()));
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &colors, depth_stencil_attachment, timestamp_writes, occlusion_query_set });
+    let initial_draws = counts.draws;
     loop {
         counts.commands += 1;
         match r.u()? {
-            op::END_PASS => return Ok(()),
+            op::END_PASS => {
+                if let Some(mut p) = profile {
+                    p.draws = counts.draws - initial_draws;
+                    hooks.finish_profile(p);
+                }
+                return Ok(());
+            }
             op::SET_PIPELINE => pass.set_pipeline(slab.render_pipeline(r.u()?)?),
+            #[cfg(feature = "native-raster")]
+            op::RASTER => {
+                let n = r.u()? as usize;
+                crate::raster::encode(&mut pass, slab, r.take(n)?, counts, profile.as_mut())
+                    .map_err(|e| format!("native raster: {e}"))?;
+            }
             op::SET_BIND_GROUP => {
                 let index = r.u()?;
                 let id = r.u()?;
@@ -321,20 +365,28 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
             }
             op::DRAW => {
                 let (vc, ic, fv, fi) = (r.u()?, r.u()?, r.u()?, r.u()?);
+                if let Some(p) = profile.as_mut() {
+                    p.vertices = p.vertices.saturating_add(vc as u64 * ic as u64);
+                }
                 counts.draws += 1;
                 pass.draw(fv..fv.saturating_add(vc), fi..fi.saturating_add(ic));
             }
             op::DRAW_INDEXED => {
                 let (ic, inst, fi, base, finst) = (r.u()?, r.u()?, r.u()?, r.i()?, r.u()?);
+                if let Some(p) = profile.as_mut() {
+                    p.vertices = p.vertices.saturating_add(ic as u64 * inst as u64);
+                }
                 counts.draws += 1;
                 pass.draw_indexed(fi..fi.saturating_add(ic), base, finst..finst.saturating_add(inst));
             }
             op::DRAW_INDIRECT => {
+                if let Some(p) = profile.as_mut() { p.indirect += 1; }
                 let b = slab.buffer(r.u()?)?;
                 counts.draws += 1;
                 pass.draw_indirect(&b.buf, r.u()? as u64);
             }
             op::DRAW_INDEXED_INDIRECT => {
+                if let Some(p) = profile.as_mut() { p.indirect += 1; }
                 let b = slab.buffer(r.u()?)?;
                 counts.draws += 1;
                 pass.draw_indexed_indirect(&b.buf, r.u()? as u64);
@@ -435,6 +487,12 @@ pub fn validate(words: &[u32]) -> Result<Counts, String> {
             }
             (Some(true), op::SET_VERTEX_BUFFER) => 4,
             (Some(true), op::SET_INDEX_BUFFER) => 4,
+            #[cfg(feature = "native-raster")]
+            (Some(true), op::RASTER) => {
+                let n = r.u()? as usize;
+                crate::raster::validate(r.take(n)?, &mut c)?;
+                0
+            }
             (Some(true), op::DRAW) => {
                 c.draws += 1;
                 4

@@ -21,6 +21,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Opt-in native draw packets for renderers sharing a page's WebGPU resources.
+native-raster = []
+
 [dependencies]
 jsc.workspace = true
 rt.workspace = true

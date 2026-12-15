@@ -1,0 +1,585 @@
+use super::{Guest, Viewport, advance, call, dispatch, take_messages};
+use crate::cache::DriverCache;
+use crate::surface::VulkanWindow;
+use crate::trace;
+use jni::{
+    Env, EnvUnowned,
+    errors::ThrowRuntimeExAndDefault,
+    jni_sig, jni_str,
+    objects::{IntoAuto, JByteArray, JClass, JLongArray, JObject, JString, JValue, Reference},
+};
+use ndk::native_window::NativeWindow;
+use std::{
+    cell::RefCell,
+    ffi::{CString, c_char},
+    sync::{Mutex, Once},
+    thread::ThreadId,
+    time::Instant,
+};
+
+unsafe extern "C" {
+    fn __android_log_write(priority: i32, tag: *const c_char, text: *const c_char) -> i32;
+}
+
+struct AndroidLog;
+impl log::Log for AndroidLog {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() <= log::Level::Warn || m.target().starts_with("threert_android")
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let priority = match record.level() {
+            log::Level::Error => 6,
+            log::Level::Warn => 5,
+            log::Level::Info => 4,
+            _ => 3,
+        };
+        if let Ok(s) = CString::new(record.args().to_string()) {
+            unsafe {
+                __android_log_write(priority, c"ThreeRT".as_ptr(), s.as_ptr());
+            }
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn init() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        if log::set_logger(&AndroidLog).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+        log::info!("JSC locked group teardown enabled, worker interrupts enabled");
+        std::panic::set_hook(Box::new(|panic| log::error!("native panic: {panic}")));
+        webgpu::gpu::set_error_log(|kind, message| log::error!("WebGPU {kind:?}: {message}"));
+    });
+}
+
+/// Same clock as System.nanoTime() and Choreographer. The JS API uses ms since boot
+/// of this page, not elapsed time since boot of the operating system.
+fn monotonic_ns() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec * 1_000_000_000 + ts.tv_nsec
+}
+
+fn enable_gpu_timer(profile_passes: bool) -> bool {
+    // wgpu 25 advertises timestamp features on Vulkan even if the queue has
+    // timestampValidBits == 0. Inspect only the selected family's capabilities.
+    // SAFETY: wgpu owns all handles and keeps them alive during this read-only
+    // callback. Neither the handles nor a borrowed reference escape.
+    let bits = unsafe {
+        webgpu::device().as_hal::<wgpu::hal::api::Vulkan, _, _>(|device| {
+            let device = device?;
+            let instance = device.shared_instance().raw_instance();
+            let queues =
+                instance.get_physical_device_queue_family_properties(device.raw_physical_device());
+            Some(
+                queues
+                    .get(device.queue_family_index() as usize)?
+                    .timestamp_valid_bits,
+            )
+        })
+    }
+    .unwrap_or(0);
+    let enabled = webgpu::timing::enable_with_passes(bits, profile_passes);
+    log::info!(
+        "GPU timestamps {enabled}, {bits} valid bits, {} ns/tick",
+        webgpu::queue().get_timestamp_period()
+    );
+    enabled
+}
+
+fn bytes(env: &Env, b: &JByteArray) -> Result<Vec<u8>, String> {
+    if b.is_null() {
+        return Ok(Vec::new());
+    }
+    env.convert_byte_array(b).map_err(|e| e.to_string())
+}
+fn script(env: &Env, b: &JByteArray) -> Result<String, String> {
+    String::from_utf8(bytes(env, b)?).map_err(|_| "Script must be UTF-8".to_string())
+}
+fn window(env: &Env, surface: &JObject) -> Result<NativeWindow, String> {
+    if surface.is_null() {
+        return Err("Surface missing".into());
+    }
+    // SAFETY: NativeHost.start/attach/resize declare an android.view.Surface argument.
+    // ANativeWindow_fromSurface acquires a reference owned by this NativeWindow.
+    unsafe { NativeWindow::from_surface(env.get_raw().cast(), surface.as_raw().cast()) }
+        .ok_or_else(|| "Android could not acquire Surface".into())
+}
+
+thread_local! {
+    static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
+}
+
+// The runtime's completion queue and GPU are process-wide. Never drain another
+// Activity's jobs on the wrong thread during Activity replacement.
+static OWNER: Mutex<Option<ThreadId>> = Mutex::new(None);
+struct Lease;
+impl Lease {
+    fn acquire() -> Result<Self, String> {
+        let mut owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
+        if owner.is_some() {
+            return Err("Another ThreeRT render thread owns the device".into());
+        }
+        *owner = Some(std::thread::current().id());
+        Ok(Self)
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+struct Page {
+    surface: Option<VulkanWindow>,
+    frame_latency: u32,
+    display: crate::surface::DisplayMode,
+    diagnostic: bool,
+    guest: Guest,
+    cache: DriverCache,
+    timer: bool,
+    frame_number: u64,
+    zero: i64,
+    last: f64,
+    paused: Vec<u32>,
+    _lease: Lease,
+    _observer: Option<trace::Observer>,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        trace::stage("unload");
+        if !webgpu::gpu::is_lost()
+            && let Ok(c) = self.guest.ctx()
+        {
+            let _ = call(c, "unload", &[]);
+        }
+        trace::stage("reset");
+        rt::reset_page();
+        let _ = webgpu::take_stats();
+        trace::stage("drop");
+    }
+}
+
+impl Page {
+    fn open(
+        window: NativeWindow,
+        view: Viewport,
+        boot: &str,
+        runtime: String,
+        ui: String,
+        pak: Vec<u8>,
+        game: String,
+    ) -> Result<Self, String> {
+        let lease = Lease::acquire()?;
+        if webgpu::gpu::is_lost() {
+            DriverCache::retire();
+            webgpu::gpu::retire_lost_device();
+        }
+        let config =
+            view.boot(serde_json::from_str(boot).map_err(|e| format!("Boot JSON: {e}"))?)?;
+        let observer = trace::Observer::start(
+            config["traceFrames"]
+                .as_bool()
+                .unwrap_or_else(|| config["diagnostic"].as_bool().unwrap_or(false)),
+        );
+        trace::stage("surface");
+        let frame_latency = match config.get("frameLatency") {
+            None => 2,
+            Some(n) => n
+                .as_u64()
+                .filter(|v| (1..=3).contains(v))
+                .ok_or("frameLatency must be 1, 2 or 3")? as u32,
+        };
+        let diagnostic = config["diagnostic"].as_bool().unwrap_or(false);
+        let start = Instant::now();
+        let display = if config["prefetch"].as_bool().unwrap_or(false) {
+            crate::surface::DisplayMode::Prefetch
+        } else if config["presentWorker"].as_bool().unwrap_or(false) {
+            crate::surface::DisplayMode::Thread
+        } else {
+            crate::surface::DisplayMode::Direct
+        };
+        let surface = VulkanWindow::new(window, view, frame_latency, display)?;
+        if diagnostic {
+            surface.diagnostic("open", start.elapsed());
+        }
+        trace::stage("cache");
+        let cache = DriverCache::install(config["tune"] != "stock", config["cacheDir"].as_str());
+        let profile_passes = config["gpuPasses"].as_bool().unwrap_or(false);
+        let gpu_timing = profile_passes || config["gpuTiming"].as_bool().unwrap_or(false);
+        trace::stage("runtime");
+        let guest = Guest::new(view, surface.format(), config, runtime, &ui, &pak)?;
+        let timed = webgpu::device()
+            .features()
+            .contains(wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING);
+        let _ = crate::post(serde_json::json!({"type":"presentation","timed":timed}).to_string());
+        let zero = monotonic_ns() - (rt::page_now() * 1e6) as i64;
+        let timer = gpu_timing && enable_gpu_timer(profile_passes);
+        let page = Page {
+            surface: Some(surface),
+            frame_latency,
+            display,
+            diagnostic,
+            guest,
+            cache,
+            timer,
+            frame_number: 0,
+            zero,
+            last: 0.0,
+            paused: vec![],
+            _lease: lease,
+            _observer: observer,
+        };
+        if !game.is_empty() {
+            page.guest.ctx()?.eval(&game, "game.js")?;
+        }
+        Ok(page)
+    }
+
+    fn detach(&mut self) {
+        trace::stage("detach");
+        if self.surface.is_none() {
+            return;
+        }
+        if let Ok(c) = self.guest.ctx() {
+            let _ = call(c, "windowEvent", &[c.str("visibility"), c.num(0.0)]);
+        }
+        self.paused = net::suspend_for_background();
+        self.cache.flush();
+        webgpu::end_window_frame();
+        self.surface = None;
+    }
+
+    fn attach(&mut self, window: NativeWindow, view: Viewport) -> Result<(), String> {
+        self.detach();
+        let start = Instant::now();
+        let surface = VulkanWindow::new(window, view, self.frame_latency, self.display)?;
+        if self.diagnostic {
+            surface.diagnostic("attach", start.elapsed());
+        }
+        if let Guest::Ui { host: ui, .. } = &mut self.guest {
+            ui.resize_physical(view.physical, view.scale)?;
+            ui.invalidate();
+        }
+        self.surface = Some(surface);
+        net::resume_from_background(&self.paused);
+        self.paused.clear();
+        let c = self.guest.ctx()?;
+        let [w, h] = view.logical();
+        call(
+            c,
+            "windowEvent",
+            &[
+                c.str("resize"),
+                c.num(w as f64),
+                c.num(h as f64),
+                c.num(view.scale as f64),
+            ],
+        )?;
+        call(c, "windowEvent", &[c.str("visibility"), c.num(1.0)])
+    }
+
+    fn resize(&mut self, window: NativeWindow, view: Viewport) -> Result<(), String> {
+        trace::stage("surface.resize");
+        // A resize is a live swapchain operation. Only attach can restore a
+        // detached page, including its visibility and background audio.
+        let current = self
+            .surface
+            .take()
+            .ok_or("Cannot resize a detached surface")?;
+        let start = Instant::now();
+        let surface = current.resize(window, view.physical)?;
+        if self.diagnostic {
+            surface.diagnostic("resize", start.elapsed());
+        }
+        self.surface = Some(surface);
+        if let Guest::Ui { host: ui, .. } = &mut self.guest {
+            ui.resize_physical(view.physical, view.scale)?;
+            ui.invalidate();
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, vsync: i64, desired_ns: i64) -> Result<[i64; 21], String> {
+        crate::surface::check_device()?;
+        trace::frame(self.frame_number);
+        let start = Instant::now();
+        let Some(surface) = &mut self.surface else {
+            let mut stats = [0; 21];
+            stats[11] = -1;
+            return Ok(stats);
+        };
+        // Exclude work from dynamic scripts and input delivered outside the frame.
+        surface.take_acquire_time();
+        if self.timer && self.frame_number % 8 == 0 && vsync > 0 {
+            webgpu::timing::request(vsync);
+        }
+        self.frame_number += 1;
+        let stamp = if vsync <= 0 {
+            rt::page_now()
+        } else {
+            vsync.saturating_sub(self.zero) as f64 / 1e6
+        };
+        self.last = stamp.min(rt::page_now()).max(self.last);
+        let c = self.guest.ctx()?;
+        advance(c, self.last)?;
+        self.guest.advance_ui()?;
+        let finish = Instant::now();
+        let js_acquire = surface.take_acquire_time();
+        let deadline = if desired_ns > vsync
+            && desired_ns <= vsync.saturating_add(100_000_000)
+            && desired_ns > monotonic_ns()
+        {
+            desired_ns
+        } else {
+            0
+        };
+        let (presented, blitted) =
+            surface.finish(&mut self.guest, deadline, self.frame_number as u32)?;
+        let ui_acquire = surface.take_acquire_time();
+        let elapsed = finish.elapsed().saturating_sub(ui_acquire);
+        trace::stage("poll");
+        webgpu::poll();
+        crate::surface::check_device()?;
+        let (sample_vsync, gpu_ns) = if self.timer {
+            webgpu::timing::take_with_passes()
+                .map(|sample| {
+                    if !sample.passes.is_empty() {
+                        let _ = crate::post(
+                            serde_json::json!({
+                                "type":"passes", "vsyncNs":sample.token, "gpuNs":sample.ns,
+                                "passes":sample.passes, "batches":sample.batches,
+                                "writes":sample.stats.writes, "writeBytes":sample.stats.write_bytes,
+                                "uploads":sample.stats.upload_ops, "uploadBytes":sample.stats.upload_bytes,
+                                "finishNs":sample.stats.finish_ns, "submitNs":sample.stats.submit_ns,
+                                "writeNs":sample.stats.write_ns
+                            })
+                            .to_string(),
+                        );
+                    }
+                    sample.ns.map(|ns| (sample.token, ns as i64)).unwrap_or((0, -1))
+                })
+                .unwrap_or((0, -1))
+        } else {
+            (0, -1)
+        };
+        let stats = webgpu::take_stats();
+        trace::stage("cache.tick");
+        self.cache.tick(stats.pipelines);
+        Ok([
+            presented as i64,
+            start.elapsed().as_nanos() as i64,
+            (js_acquire + ui_acquire).as_nanos() as i64,
+            (finish - start).saturating_sub(js_acquire).as_nanos() as i64,
+            elapsed.as_nanos() as i64,
+            stats.draws as i64,
+            stats.writes as i64,
+            stats.write_bytes as i64,
+            stats.submits as i64,
+            (stats.finish_ns + stats.submit_ns + stats.write_ns) as i64,
+            stats.passes as i64,
+            gpu_ns,
+            sample_vsync,
+            blitted as i64,
+            stats.pipelines as i64,
+            stats.pipeline_ns as i64,
+            self.cache.initial_bytes(),
+            stats.raster.draws as i64,
+            stats.raster.batches as i64,
+            stats.raster.state_changes as i64,
+            stats.raster.state_reused as i64,
+        ])
+    }
+}
+
+fn operate(f: impl FnOnce(&mut Page) -> Result<(), String>) -> Result<(), String> {
+    PAGE.with_borrow_mut(|slot| f(slot.as_mut().ok_or("No page on this render thread")?))
+}
+
+fn invoke<'j>(
+    mut entry: EnvUnowned<'j>,
+    class: JClass<'j>,
+    f: impl FnOnce(&mut Env<'j>) -> Result<(), String>,
+) -> JString<'j> {
+    entry
+        .with_env(|env| -> jni::errors::Result<_> {
+            let result = f(env);
+            trace::stage("JNI callbacks");
+            let messages = take_messages();
+            if let Err(reason) = result {
+                trace::stage("");
+                log::error!("{reason}");
+                return JString::from_str(env, reason);
+            }
+            for m in messages {
+                let msg = JString::from_str(env, m)?.auto();
+                env.call_static_method(
+                    &class,
+                    jni_str!("post"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(msg.as_ref())],
+                )?;
+            }
+            trace::stage("");
+            Ok(JString::default())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_start<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    surface: JObject<'j>,
+    w: i32,
+    h: i32,
+    scale: f32,
+    boot: JString<'j>,
+    runtime: JByteArray<'j>,
+    ui: JByteArray<'j>,
+    pak: JByteArray<'j>,
+    game: JByteArray<'j>,
+) -> JString<'j> {
+    invoke(env, class, |env| {
+        init();
+        drop(PAGE.take());
+        take_messages();
+        let page = Page::open(
+            window(env, &surface)?,
+            Viewport::new(w, h, scale)?,
+            &boot.try_to_string(env).map_err(|e| e.to_string())?,
+            script(env, &runtime)?,
+            script(env, &ui)?,
+            bytes(env, &pak)?,
+            script(env, &game)?,
+        )?;
+        PAGE.set(Some(page));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_attach<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    surface: JObject<'j>,
+    w: i32,
+    h: i32,
+    scale: f32,
+) -> JString<'j> {
+    invoke(env, class, |env| {
+        operate(|page| page.attach(window(env, &surface)?, Viewport::new(w, h, scale)?))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_resize<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    surface: JObject<'j>,
+    w: i32,
+    h: i32,
+    scale: f32,
+) -> JString<'j> {
+    invoke(env, class, |env| {
+        operate(|page| page.resize(window(env, &surface)?, Viewport::new(w, h, scale)?))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_event<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    json: JString<'j>,
+    data: JByteArray<'j>,
+) -> JString<'j> {
+    invoke(env, class, |env| {
+        operate(|page| {
+            trace::stage("event");
+            let payload = if data.is_null() {
+                None
+            } else {
+                Some(bytes(env, &data)?)
+            };
+            dispatch(
+                page.guest.ctx()?,
+                &json.try_to_string(env).map_err(|e| e.to_string())?,
+                payload,
+            )
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_eval<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    code: JByteArray<'j>,
+    url: JString<'j>,
+) -> JString<'j> {
+    invoke(env, class, |env| {
+        operate(|page| {
+            trace::stage("eval");
+            page.guest.eval(
+                &script(env, &code)?,
+                &url.try_to_string(env).map_err(|e| e.to_string())?,
+            )?;
+            Ok(())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_frame<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    vsync: i64,
+    desired_ns: i64,
+    stats: JLongArray<'j>,
+) -> JString<'j> {
+    invoke(env, class, |env| {
+        operate(|page| {
+            let values = page.frame(vsync, desired_ns)?;
+            if !stats.is_null() {
+                let len = stats.len(env).map_err(|e| e.to_string())?.min(values.len());
+                stats
+                    .set_region(env, 0, &values[..len])
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_detach(mut env: EnvUnowned, _: JClass) {
+    env.with_env(|_| -> jni::errors::Result<()> {
+        PAGE.with_borrow_mut(|slot| {
+            if let Some(page) = slot {
+                page.detach();
+                trace::stage("");
+            }
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_stop(mut env: EnvUnowned, _: JClass) {
+    env.with_env(|_| -> jni::errors::Result<()> {
+        drop(PAGE.take());
+        take_messages();
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

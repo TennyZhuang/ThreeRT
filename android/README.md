@@ -1,0 +1,10 @@
+# ThreeRT for Android
+
+This experimental ARM64 host runs three.js r187 on JavaScriptCore and presents a [native raster renderer](../raster/README.md) on Vulkan. The PocketJS library offers the offline Orbit Foundry sample, a local project picker and a default Meshy Land catalog.
+
+- [Build, sign and install](SETUP.md), including the [development key](SETUP.md#development-signing) and [JavaScriptCore build](JSC.md).
+- [Try a local project](examples/README.md) or learn the [library controls](ui/README.md). Only run code you trust.
+- [Catalog selection, controls and limitations](catalog/README.md). Five single-player projects load from the publisher. Neon Air Hockey opens the official multiplayer lobby and has no native gameplay measurement.
+- [Run the benchmark](bench/USAGE.md). The publisher comparison is a development feature. Treat adaptive resolution and fixed resolution as separate experiments.
+
+This checkpoint includes changes since the last device build. Frame pacing, visual parity and sustained performance still need verification on the handheld.

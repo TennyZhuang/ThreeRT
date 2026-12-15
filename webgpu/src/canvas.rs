@@ -20,6 +20,9 @@ pub struct Canvas {
     pub owned: Option<(u32, wgpu::Texture)>,
     /// texture id handed out since the last frame boundary (0 = none)
     pub current: u32,
+    /// Hosts without FinalizationRegistry must retire swapchain views at
+    /// presentation. A view of the presented texture is no longer valid.
+    pub direct_views: Vec<u32>,
     /// the current texture still needs its implicit clear (first pass loads → clears)
     pub pending_clear: bool,
 }
@@ -32,7 +35,7 @@ pub struct Target {
 
 impl Canvas {
     pub fn new(window: bool, width: u32, height: u32) -> Self {
-        Canvas { window, width, height, config: None, owned: None, current: 0, pending_clear: false }
+        Canvas { window, width, height, config: None, owned: None, current: 0, direct_views: Vec::new(), pending_clear: false }
     }
 
     /// Drop textures (unconfigure / resize / reset). Removes our slab entries; JS objects for
@@ -48,6 +51,9 @@ impl Canvas {
     /// End of a frame: the current texture is "presented"; the next getCurrentTexture starts a
     /// new one (owned textures are reused but cleared again).
     pub fn release_current(&mut self, slab: &mut Slab) {
+        for id in self.direct_views.drain(..) {
+            slab.remove(id);
+        }
         if self.current != 0 && self.owned.as_ref().map(|o| o.0) != Some(self.current) {
             // a host target registered for this frame
             slab.remove(self.current);
