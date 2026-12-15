@@ -56,7 +56,11 @@ class WebLayer extends WebView {
                 WebResourceResponse custom=intercept(url);
                 if(custom!=null)return custom;
                 try {
-                    if(req.getMethod().equals("GET") && resources.allowed(java.net.URI.create(url)))return null;
+                    if(req.getMethod().equals("GET") && resources.allowed(java.net.URI.create(url))){
+                        WebResourceResponse cached=resources.webResponse(url);
+                        if(cached!=null)return cached;
+                        return null;
+                    }
                 } catch (RuntimeException ignored) {}
                 return new WebResourceResponse("text/plain","utf-8",403,"Denied",java.util.Collections.emptyMap(),new java.io.ByteArrayInputStream(new byte[0]));
             }

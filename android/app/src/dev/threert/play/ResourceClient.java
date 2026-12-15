@@ -40,8 +40,25 @@ final class ResourceClient implements AutoCloseable {
     private volatile Open platform;
     private ScheduledFuture<?> pulse;
 
+    private static volatile int usbProxyState = 0; // 0=unknown, 1=active on 127.0.0.1:7890, -1=absent
+    private static HttpsURLConnection openHttps(URI uri) throws IOException {
+        if (usbProxyState == 0) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", 7890), 200);
+                usbProxyState = 1;
+            } catch (IOException ignored) {
+                usbProxyState = -1;
+            }
+        }
+        if (usbProxyState == 1) {
+            Proxy proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 7890));
+            return (HttpsURLConnection) uri.toURL().openConnection(proxy);
+        }
+        return (HttpsURLConnection) uri.toURL().openConnection();
+    }
+
     ResourceClient(File root, URI base, Map<String,String> pins) {
-        this(root,base,pins,uri->(HttpsURLConnection)uri.toURL().openConnection());
+        this(root,base,pins,ResourceClient::openHttps);
     }
     ResourceClient(File root, URI base, Map<String,String> pins,Open network) {
         this.base=base;

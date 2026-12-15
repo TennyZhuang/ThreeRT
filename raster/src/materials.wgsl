@@ -12,7 +12,12 @@ fn rtSpecular( n : vec3<f32>, dir : vec3<f32>, eye : vec3<f32>, energy : vec3<f3
 }
 
 fn rtSRGB( color : vec3<f32> ) -> vec3<f32> {
-    return mix( ( ( pow( color, vec3<f32>( 0.41666 ) ) * vec3<f32>( 1.055 ) ) - vec3<f32>( 0.055 ) ), ( color * vec3<f32>( 12.92 ) ), vec3<f32>( ( color <= vec3<f32>( 0.0031308 ) ) ) );
+    let c = max( color, vec3<f32>( 0.0 ) );
+    let s1 = sqrt( c );
+    let s2 = sqrt( s1 );
+    let s3 = sqrt( s2 );
+    let hi = max( 0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.022541147 * c, vec3<f32>( 0.0 ) );
+    return select( hi, c * vec3<f32>( 12.92 ), c <= vec3<f32>( 0.0031308 ) );
 }
 
 fn rtPart1( color : vec3<f32> ) -> vec3<f32> {

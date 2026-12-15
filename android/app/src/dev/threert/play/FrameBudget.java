@@ -66,7 +66,7 @@ final class FrameBudget {
         up=fast=0;
         // Exclude in-flight timings and allocation from the next control window.
         // They stay in the benchmark stream.
-        settle=stamp+450*MS;
+        settle=stamp+300*MS;
         return true;
     }
 
@@ -106,7 +106,7 @@ final class FrameBudget {
             }else light=0;
         }
         boolean supports60=hz==0||hz>=59&&Math.abs(hz/60-Math.round(hz/60))<.03;
-        if(fps==60&&(hot||!supports60||preference==0&&(late||Math.max(cpuTime,gpuTime)>period*95/100)))
+        if(fps==60&&(hot||!supports60||preference==0&&late&&(level==0||cpuTime>period*96/100)))
             return change(level,30,hot?"thermal":!supports60?"display":"sustain",stamp);
 
         long goal=hot?period*67/100:period*84/100;
@@ -124,14 +124,14 @@ final class FrameBudget {
         }
         boolean cool=thermal<2&&!late;
         // Pixel count predicts the conservative cost of the next step. Grow
-        // slowly and leave a safety margin for changing camera coverage.
+        // cleanly and leave a safety margin for changing camera coverage.
         if(cool&&level<ceiling&&cpuTime<goal&&gpuTime>0&&
-            gpuTime*Math.pow((double)HEIGHTS[level+1]/height(),2)<goal*.94) {
-            if(++up>=4)return change(level+1,fps,"detail",stamp);
+            gpuTime*Math.pow((double)HEIGHTS[level+1]/height(),2)<goal*.92) {
+            if(++up>=2)return change(level+1,fps,"detail",stamp);
         } else up=0;
-        if(cool&&fps==30&&preference!=30&&supports60&&level==ceiling&&
-            gpuTime>0&&Math.max(gpuTime,cpuTime)<13*MS){
-            if(++fast>=5)return change(level,60,"headroom",stamp);
+        if(cool&&fps==30&&preference!=30&&supports60&&HEIGHTS[level]>=360&&
+            gpuTime>0&&Math.max(gpuTime,cpuTime)<13_500_000L){
+            if(++fast>=2)return change(level,60,"headroom",stamp);
         }else fast=0;
         return false;
     }

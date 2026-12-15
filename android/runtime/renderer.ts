@@ -1,6 +1,7 @@
 import {installLighting,reduceDynamicMips} from './lighting.ts';
 import {composition,reduceFur} from './composition.ts';
 import {installRaycast} from './raycast.ts';
+import {installTransforms} from './transforms.ts';
 import {installVisualLod} from './pose.ts';
 import {prepareMaterials,materialStats} from './materials.ts';
 import {installUniformUploads} from './uniforms.ts';
@@ -79,6 +80,7 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
   // preserve pre-init passes and their targets, then use the ordinary synchronous renderer.
   function create(options:any={}){
     const T=host.THREE;
+    installTransforms(T?.Object3D?.prototype,host.__boot);
     const {context,forceWebGL,getFallback,...rest}=options;
     const r=configure(new T.WebGPURenderer({...rest,canvas:rest.canvas??document.createElement('canvas')}));
     prepareMaterials(r,null);

@@ -9,7 +9,7 @@ test('retire immutable meshes only after submission, clear listeners on renderer
   const cache=geometryCache();
   const removed:number[]=[];
   const kernel=(op:number,id:number)=>{assert.equal(op,5);return removed.push(id);};
-  const entry=(id:number)=>({id,p:null,n:null,index:null,pv:0,nv:0,iv:0,count:3});
+  const entry=(id:number)=>({id,p:null,n:null,c:null,index:null,pv:0,nv:0,cv:0,iv:0,count:3});
   const g=new THREE.BoxGeometry();
   cache.set(g,entry(1));
   assert.equal(cache.get(g)?.id,1);

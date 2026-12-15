@@ -17,9 +17,9 @@ def layer_name(data):
     """Refuse ambiguous layers, including split-screen duplicate activities."""
     matches = []
     for name in data.decode(errors="replace").splitlines():
-        name = name.strip()
-        if re.fullmatch(r"SurfaceView\[dev\.threert\.play/(?:dev\.threert\.play)?\.MainActivity\]\(BLAST\)#\d+", name):
-            matches.append(name)
+        m = re.search(r"SurfaceView\[dev\.threert\.play/(?:dev\.threert\.play)?\.MainActivity\]\(BLAST\)#\d+", name.strip())
+        if m and m.group(0) not in matches:
+            matches.append(m.group(0))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -84,7 +84,7 @@ class Presentations:
             if self.stop.is_set():
                 break
             # On high-refresh displays poll more frequently than the ring wraps.
-            self.stop.wait(min(.6, (self.period or 16_666_667)*64/1e9))
+            self.stop.wait(min(.45, (self.period or 16_666_667)*48/1e9))
 
     def finish(self):
         self.stop.set()

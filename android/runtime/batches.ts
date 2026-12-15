@@ -118,13 +118,13 @@ function plain(item: any) {
 
 type Part = {
   object: any; geometry: any; index: any; p: any; n: any; iv: number; pv: number; nv: number;
-  matrix: number[]; x?: number; y?: number; z?: number; batch?: Batch; frame?: number;
+  matrix: number[]; worldVer?: number; x?: number; y?: number; z?: number; batch?: Batch; frame?: number;
   start: number; count: number; ready: boolean;
 };
 type Batch = {
   spans?:VertexRanges;
   parts: Part[]; mesh: any; surface: Surface; clip: any; groupOrder: number;
-  frame: number; count: number; valid: boolean; sent: boolean; retired: boolean;
+  frame: number; count: number; valid: boolean; sent: boolean; retired: boolean; collapsed?: boolean;
   dispose: () => void;
 };
 
@@ -161,17 +161,24 @@ function flags(a:any,b:any) {
 }
 
 function mismatch(part: Part, item: any, batch: Batch) {
-  if (!plain(item)) return "shape";
-  if (!flags(part.object,batch.mesh) || item.groupOrder !== batch.groupOrder) return "flags";
+  const o = part.object, g = part.geometry, m = batch.surface.material;
+  if (item.object !== o || item.geometry !== g || item.material !== m) return "replaced";
+  if (!o.visible || o.material !== m || o.geometry !== g || o.occlusionTest || item.group ||
+      g.groups.length || g.drawRange.start !== 0 || g.drawRange.count < part.index.count ||
+      Object.hasOwn(o,"onBeforeRender") || Object.hasOwn(o,"onAfterRender")) return "shape";
+  if (!flags(o,batch.mesh) || item.groupOrder !== batch.groupOrder) return "flags";
   if (item.clippingContext !== batch.clip) return "clip";
-  if (item.material !== batch.surface.material || item.geometry !== part.geometry) return "replaced";
-  const g = part.geometry;
-  if (g.attributes.position !== part.p || g.attributes.normal !== part.n || g.index !== part.index ||
+  const attrs = g.attributes;
+  if (attrs.position !== part.p || attrs.normal !== part.n || g.index !== part.index ||
       version(part.p) !== part.pv || version(part.n) !== part.nv || version(part.index) !== part.iv) return "attributes";
-  const e = part.object.matrixWorld.elements, old = part.matrix;
-  for (let i=0;i<16;i++) if (e[i] !== old[i]) return "matrix";
+  const wv = o.__trtWorldVer;
+  if (wv === undefined || wv !== part.worldVer) {
+    const e = o.matrixWorld.elements, old = part.matrix;
+    for (let i=0;i<16;i++) if (e[i] !== old[i]) return "matrix";
+    part.worldVer = wv;
+  }
   if (batch.surface.property) {
-    const v = part.object.userData[batch.surface.property];
+    const v = o.userData[batch.surface.property];
     if (v?.x !== part.x || v?.y !== part.y || v?.z !== part.z) return "vector";
   }
   return "";
@@ -191,7 +198,8 @@ function merge(renderer:any, items:any[], surface:Surface, stat:Stats): Batch | 
     if (!selected?.array || !selected.count || selected.count % 3 || selected.itemSize !== 1) return;
     indices.push(selected.array);
     parts.push({object,geometry:g,index,p,n,pv:version(p),nv:version(n),iv:version(index),
-      start:count,count:selected.count,ready:false,matrix:object.matrixWorld.elements.slice(),x:v?.x,y:v?.y,z:v?.z});
+      start:count,count:selected.count,ready:false,matrix:object.matrixWorld.elements.slice(),
+      worldVer:object.__trtWorldVer,x:v?.x,y:v?.y,z:v?.z});
     count += selected.count;
     vertices += p.count;
   }
@@ -237,6 +245,7 @@ function merge(renderer:any, items:any[], surface:Surface, stat:Stats): Batch | 
   if (vector) geometry.setAttribute("threeRTVector",packed(vector));
   const packedIndex = used<=65535 && index.BYTES_PER_ELEMENT>2 ? Uint16Array.from(index) : index;
   geometry.setIndex(new BufferAttribute(packedIndex,1));
+  geometry.computeBoundingSphere();
   const original = first.object;
   const mesh = new original.constructor(geometry,surface.material);
   mesh.renderOrder = original.renderOrder;
@@ -246,14 +255,20 @@ function merge(renderer:any, items:any[], surface:Surface, stat:Stats): Batch | 
   mesh.frustumCulled = original.frustumCulled;
   const batch:Batch = {
     mesh,parts,surface,groupOrder:first.groupOrder,clip:first.clippingContext,
-    frame:-1,count:0,valid:false,sent:false,retired:false,dispose:()=>{
+    frame:-1,count:0,valid:false,sent:false,retired:false,collapsed:false,dispose:()=>{
       if (batch.retired) return;
       batch.retired = true;
+      batch.collapsed = false;
+      if (mesh.__trtBatch === batch) mesh.__trtBatch = undefined;
       geometry.dispose();
-      for (const part of parts) part.geometry.removeEventListener("dispose",batch.dispose);
+      for (const part of parts) {
+        if (part.object.__trtPart === part) part.object.__trtPart = undefined;
+        part.geometry.removeEventListener("dispose",batch.dispose);
+      }
       surface.material.removeEventListener("dispose",batch.dispose);
     },
   };
+  mesh.__trtBatch = batch;
   for (const part of parts) {
     part.batch = batch;
     part.geometry.addEventListener("dispose",batch.dispose);
@@ -316,7 +331,7 @@ export function installBatches(renderer:any,boot:any) {
     const seen = new Set<any>();
     for (const item of list) {
       const {object:o,geometry:g,material:m} = item;
-      if (!plain(item) || parts.has(o) || seen.has(o)) continue;
+      if (!plain(item) || o.__trtPart || parts.has(o) || seen.has(o)) continue;
       seen.add(o);
       const p = g.attributes.position, n = g.attributes.normal;
       if (!staticAttribute(g.index) || !staticAttribute(p) || !staticAttribute(n) ||
@@ -347,7 +362,10 @@ export function installBatches(renderer:any,boot:any) {
         }
         groups.push(group);
         if (surface.context) contexts.set(group.mesh,surface.context);
-        for (const part of group.parts) parts.set(part.object,part);
+        for (const part of group.parts) {
+          part.object.__trtPart = part;
+          parts.set(part.object,part);
+        }
       }
       for (let i=0;i<items.length;i+=64) add(items.slice(i,i+64));
     }
@@ -355,10 +373,85 @@ export function installBatches(renderer:any,boot:any) {
     stat.buildMs += performance.now()-begin;
   }
 
+  renderer.__trtPrepareProject = function(scene:any,camera:any,rootOrder:number,rootClip:any) {
+    if (disabled || busy || !groups.length || !scene?.isScene || scene.overrideMaterial ||
+        this._compilationPromises || this._currentRenderBundle || this.getRenderObjectFunction?.() ||
+        !this._geometries?.getIndex || !this._currentRenderObjectFunction) {
+      for (let i=0;i<groups.length;i++) groups[i].collapsed=false;
+      return false;
+    }
+    const camMask = camera?.layers?.mask ?? -1;
+    let anyCollapsed = false;
+    for (let gi=0;gi<groups.length;gi++) {
+      const group = groups[gi];
+      if (group.retired || !currentSurface(group.surface,this)) {
+        group.collapsed = false;
+        continue;
+      }
+      const m = group.surface.material, prop = group.surface.property, mesh = group.mesh;
+      const gp = group.parts;
+      let ok = true, lastParent:any = null, parentOk = false;
+      for (let pi=0,pn=gp.length;pi<pn;pi++) {
+        const part = gp[pi], o = part.object, g = part.geometry;
+        if (o.visible === false || o.children.length !== 0 || (o.layers.mask & camMask) === 0 ||
+            o.material !== m || o.geometry !== g || o.occlusionTest ||
+            g.groups.length !== 0 || g.drawRange.start !== 0 || g.drawRange.count < part.index.count ||
+            Object.hasOwn(o,"onBeforeRender") || Object.hasOwn(o,"onAfterRender") || !flags(o,mesh)) {
+          ok = false; break;
+        }
+        const attrs = g.attributes;
+        if (attrs.position !== part.p || attrs.normal !== part.n || g.index !== part.index ||
+            version(part.p) !== part.pv || version(part.n) !== part.nv || version(part.index) !== part.iv) {
+          ok = false; break;
+        }
+        const wv = o.__trtWorldVer;
+        if (wv === undefined || wv !== part.worldVer) {
+          const e = o.matrixWorld.elements, old = part.matrix;
+          let same = true;
+          for (let k=0;k<16;k++) if (e[k] !== old[k]) { same = false; break; }
+          if (!same) { ok = false; break; }
+          part.worldVer = wv;
+        }
+        if (prop) {
+          const v = o.userData[prop];
+          if (v?.x !== part.x || v?.y !== part.y || v?.z !== part.z) { ok = false; break; }
+        }
+        const parent = o.parent;
+        if (parent !== lastParent) {
+          lastParent = parent;
+          let cur = parent, pOk = true, lowestGroupOrder:number|undefined;
+          while (cur && cur !== scene) {
+            if (cur.visible === false || cur.isLOD || (cur.isGroup && cur.isClippingGroup && cur.enabled)) {
+              pOk = false; break;
+            }
+            if (cur.isGroup && lowestGroupOrder === undefined && (cur.layers.mask & camMask) !== 0) {
+              lowestGroupOrder = cur.renderOrder;
+            }
+            cur = cur.parent;
+          }
+          if (cur !== scene || (lowestGroupOrder ?? rootOrder) !== group.groupOrder) pOk = false;
+          parentOk = pOk;
+        }
+        if (!parentOk) { ok = false; break; }
+      }
+      group.collapsed = ok;
+      if (ok) {
+        group.clip = rootClip;
+        anyCollapsed = true;
+      }
+    }
+    return anyCollapsed;
+  };
+
   let reported = 0, nextSample = 0, lastSubmitted = 0;
   renderer._renderObjects = function(list:any[],camera:any,scene:any,lights:any,pass:any=null) {
+    let effectiveInput = list.length, hasCollapsed = false;
+    for (let i=0;i<list.length;i++) {
+      const cg = list[i].object?.__trtBatch;
+      if (cg) { effectiveInput += cg.parts.length - 1; hasCollapsed = true; }
+    }
     const stage = this._compilationPromises ? 1 : (globalThis as any).__trial?.phase==="active" ? 4 : 2;
-    const sample = boot.diagnostic && list.length>128 && (!(reported & stage) || frame >= nextSample);
+    const sample = boot.diagnostic && effectiveInput>128 && (!(reported & stage) || frame >= nextSample);
     const rejected:Record<string,number>|undefined = sample ? {} : undefined;
     const reportPass = (submitted:number,skip?:string) => {
       if (!sample) return;
@@ -367,10 +460,10 @@ export function installBatches(renderer:any,boot:any) {
       reported|=stage;
       lastSubmitted=submitted;
       (globalThis as any).__androidPost?.(JSON.stringify({type:"diagnostic",batchPass:{
-        phase:stage===1?"compile":stage===2?"render":"active",input:list.length,submitted,skip,rejected,
+        phase:stage===1?"compile":stage===2?"render":"active",input:effectiveInput,submitted,skip,rejected,
       }}));
     };
-    const skip = disabled ? "disabled" : busy ? "nested" : list.length<4 ? "small" :
+    const skip = disabled ? "disabled" : busy ? "nested" : (list.length<4 && !hasCollapsed && !groups.length) ? "small" :
       pass!==null ? "special" : scene.overrideMaterial ? "override" :
       this._compilationPromises && (!beginCompile || !endCompile) ? "compile" :
       this._currentRenderBundle ? "bundle" : this.getRenderObjectFunction?.() ? "callback" :
@@ -383,12 +476,14 @@ export function installBatches(renderer:any,boot:any) {
     try {
       // Groups remain stable while the camera moves or the timeline hides
       // objects. Only discover new parts on substantial initial scene growth.
-      if (peak === 0 || list.length > peak + Math.max(24,peak/2)) {
-        peak = list.length;
+      if (peak === 0 || effectiveInput > peak + Math.max(24,peak/2)) {
+        peak = effectiveInput;
         plan(list);
       }
       for (let i=0;i<list.length;i++) {
-        const item = list[i], part = parts.get(item.object);
+        const item = list[i], obj = item.object;
+        if (obj.__trtBatch) continue;
+        const part = obj.__trtPart;
         if (!part) {
           if (rejected) rejected.unplanned=(rejected.unplanned??0)+1;
           continue;
@@ -427,8 +522,21 @@ export function installBatches(renderer:any,boot:any) {
     let submitted = 0;
     try {
       for (let i=0;i<list.length;i++) {
-        const item = list[i];
-        const part = parts.get(item.object), group = part?.batch;
+        const item = list[i], obj = item.object;
+        const collapsedGroup:Batch|undefined = obj.__trtBatch;
+        if (collapsedGroup) {
+          const context = this.contextNode;
+          const mesh = collapsedGroup.mesh;
+          try {
+            if (collapsedGroup.surface.context) this.contextNode = collapsedGroup.surface.context;
+            this._currentRenderObjectFunction(mesh,scene,camera,mesh.geometry,mesh.material,null,lights,item.clippingContext,pass);
+            submitted++;
+          } finally {
+            this.contextNode = context;
+          }
+          continue;
+        }
+        const part:Part|undefined = obj.__trtPart, group = part?.batch;
         if (group?.valid && part?.ready && group.count>1) {
           if (group.sent) continue;
           group.sent=true;
@@ -477,8 +585,8 @@ export function installBatches(renderer:any,boot:any) {
       }
     } finally { busy=false; }
     reportPass(submitted);
-    if (list.length>=stat.sourceDraws) {
-      stat.sourceDraws=list.length;
+    if (effectiveInput>=stat.sourceDraws) {
+      stat.sourceDraws=effectiveInput;
       stat.submitted=submitted;
       if (reports !== stat.plans) {reports=stat.plans;report();}
     }

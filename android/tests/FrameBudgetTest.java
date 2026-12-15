@@ -34,10 +34,12 @@ public final class FrameBudgetTest {
         assert FrameBudget.presentationTime(Long.MAX_VALUE,60,3)==0;
         FrameBudgetTest steady=fixture();
         assert steady.budget.lead()==5;
+        // 14 + 15 ms keeps 30 Hz (under 13.5 ms both ways is headroom for 60 Hz)
+        // while leaving room to tighten the presentation lead.
         FrameBudgetTest latency=fixture();
-        latency.simulate(60,60,2,12,13,0);
+        latency.simulate(60,60,2,14,15,0);
         assert latency.budget.lead()==5;
-        latency.simulate(60,60,4,12,13,0);
+        latency.simulate(60,60,4,14,15,0);
         assert latency.budget.lead()==4;
         latency.simulate(60,60,2,19,20,0);
         assert latency.budget.lead()==4;
@@ -57,7 +59,8 @@ public final class FrameBudgetTest {
         slow.simulate(60,20,8,17,61,-1);
         slow.validHeight();
         assert slow.budget.height()==324;
-        slow.simulate(60,60,2,10,9,0);
+        // One good window is not yet a trend; resolution grows after two.
+        slow.simulate(60,60,1,10,9,0);
         assert slow.budget.height()==324;
         slow.simulate(60,60,48,10,10,0);
         assert slow.budget.height()==720 && slow.budget.target()==60;

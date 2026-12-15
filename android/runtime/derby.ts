@@ -477,13 +477,14 @@ function visibleInstances(renderer:any,stats:Stats) {
     for (const record of live) record.release();
     return dispose?.apply(this,args);
   };
-  let frustum:any,projection:any;
+  let frustum:any,projection:any,sphereTmp:any;
+  const planes=new Float64Array(24);
   function record(o:any,g:any,m:any) {
     const count=o.count;
     const mesh=new o.constructor(g,m,count);
     mesh.receiveShadow=o.receiveShadow;
     mesh.castShadow=o.castShadow;
-    const v:any={mesh,count,spheres:Array.from({length:count},()=>g.boundingSphere.clone()),
+    const v:any={mesh,count,bounds:new Float64Array(count*4),
       transformed:o.matrixWorld.clone(),local:g.boundingSphere.clone(),version:-1,
       source:o.instanceMatrix,selection:new Int32Array(count),length:-1,
       row:{object:mesh,material:m,geometry:g,group:null},release(){
@@ -512,22 +513,45 @@ function visibleInstances(renderer:any,stats:Stats) {
       projection??=camera.projectionMatrix.clone();
       projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(projection,camera.coordinateSystem,camera.reversedDepth);
+      const fp=frustum.planes;
+      for (let i=0,k=0;i<6;i++,k+=4) {
+        const p=fp[i],n=p.normal;
+        planes[k]=n.x;planes[k+1]=n.y;planes[k+2]=n.z;planes[k+3]=p.constant;
+      }
     }
     const transform=o.matrixWorld,buf=o.instanceMatrix.array;
+    const b=v.bounds;
     let changed=false;
     if(v.version!==v.source.version || !v.transformed.equals(transform) || !v.local.equals(g.boundingSphere)) {
       v.version=v.source.version;
       v.transformed.copy(transform);
       v.local.copy(g.boundingSphere);
-      for(let i=0;i<o.count;i++){
+      sphereTmp??=g.boundingSphere.clone();
+      for(let i=0,t=0;i<o.count;i++,t+=4){
         projection.fromArray(buf,i*16).premultiply(transform);
-        v.spheres[i].copy(v.local).applyMatrix4(projection);
+        sphereTmp.copy(v.local).applyMatrix4(projection);
+        b[t]=sphereTmp.center.x;
+        b[t+1]=sphereTmp.center.y;
+        b[t+2]=sphereTmp.center.z;
+        b[t+3]=-sphereTmp.radius;
       }
       changed=true;
     }
     let count=0;
-    for (let i=0;i<o.count;i++) {
-      if(!frustum.intersectsSphere(v.spheres[i]))continue;
+    const p0=planes[0],p1=planes[1],p2=planes[2],p3=planes[3];
+    const p4=planes[4],p5=planes[5],p6=planes[6],p7=planes[7];
+    const p8=planes[8],p9=planes[9],p10=planes[10],p11=planes[11];
+    const p12=planes[12],p13=planes[13],p14=planes[14],p15=planes[15];
+    const p16=planes[16],p17=planes[17],p18=planes[18],p19=planes[19];
+    const p20=planes[20],p21=planes[21],p22=planes[22],p23=planes[23];
+    for (let i=0,t=0;i<o.count;i++,t+=4) {
+      const x=b[t],y=b[t+1],z=b[t+2],negR=b[t+3];
+      if (p0*x+p1*y+p2*z+p3<negR ||
+          p4*x+p5*y+p6*z+p7<negR ||
+          p8*x+p9*y+p10*z+p11<negR ||
+          p12*x+p13*y+p14*z+p15<negR ||
+          p16*x+p17*y+p18*z+p19<negR ||
+          p20*x+p21*y+p22*z+p23<negR) continue;
       if(v.selection[count]!==i) {v.selection[count]=i;changed=true;}
       count++;
     }

@@ -529,9 +529,14 @@ fn create_view(c: Ctx, a: &[Value]) -> NativeResult {
 
 fn create_sampler(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
-    let d = desc::sampler(&json(c, a, 0)?)?;
-    let s = g.device.create_sampler(&d);
-    Ok(id_val(c, with(|st| st.slab.insert(Res::Sampler(s)))))
+    let mut d = desc::sampler(&json(c, a, 0)?)?;
+    Ok(id_val(c, with(|st| {
+        if st.tuned && d.anisotropy_clamp > 2 {
+            d.anisotropy_clamp = 2;
+        }
+        let s = g.device.create_sampler(&d);
+        st.slab.insert(Res::Sampler(s))
+    })))
 }
 
 // ------------------------------------------------------------------------------------- shaders

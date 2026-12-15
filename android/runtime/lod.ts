@@ -35,7 +35,7 @@ function eligible(g: any, mobile: boolean, anatomy: boolean) {
   for (const [name, a] of Object.entries<any>(g.attributes)) {
     if ((a.data ?? a).usage !== 35044 || !a.array || a.count !== p.count ||
         a.isInstancedBufferAttribute || a.isStorageBufferAttribute ||
-        !/^(position|normal|tangent|color|uv|skinIndex|skinWeight|coatColour|coatLength)$/.test(name)) return false;
+        !/^(position|normal|tangent|color|uv|dmg|skinIndex|skinWeight|coatColour|coatLength)$/.test(name)) return false;
   }
   return true;
 }
@@ -130,7 +130,7 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
   if (!manager?.getIndex) throw Error('Expected r187 WebGPU Geometries');
   const original = manager.getIndex;
   const mobile = data.tier === 'mobile';
-  type Level = {index: any; position: any; iv: number; pv: number; reduced: any; normal?: any; nv?:number};
+  type Level = {index: any; position: any; count: number; iv: number; pv: number; reduced: any; normal?: any; nv?:number};
   const cache = new WeakMap<object, Level | null>();
   function build(g: any, object: any): Level | null {
     const surface=anatomy ? anatomyBudget(object,g) : undefined;
@@ -145,7 +145,7 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
       if ('cached' in result && result.cached) data.cacheHits++;
       data.maxError = Math.max(data.maxError, result.error);
       const {index, attributes: {position}} = g;
-      const level:Level = {index, position, iv: version(index), pv: version(position), reduced};
+      const level:Level = {index, position, count: position.count, iv: version(index), pv: version(position), reduced};
       if (surface) { level.normal=g.attributes.normal;level.nv=version(level.normal); }
       // A cached material path can skip updateAttributes on a later pass.
       // Prime the buffer on transitions. Three deduplicates by render call.
@@ -184,7 +184,8 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
     if (level === null) return g.index;
     if ((!level.normal || (g.attributes.normal===level.normal && version(level.normal)===level.nv)) &&
         g.index === level.index && version(g.index) === level.iv &&
-        g.attributes.position === level.position && version(level.position) === level.pv) return level.reduced;
+        g.attributes.position === level.position &&
+        (version(level.position) === level.pv || (!!g.attributes.dmg && level.position.count === level.count))) return level.reduced;
     // Some skinned assets bake their bind pose after the first render. The
     // mobile tier allows exactly one rebuild on that first position update.
     // Streaming edits, further changes or new topology revert to the source.

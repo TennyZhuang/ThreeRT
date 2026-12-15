@@ -52,6 +52,7 @@ export class OverlayChanges {
   private body:Element;
   private observer:MutationObserver;
   private root:Element;
+  generation=1;
   constructor(doc:Document, Observer:typeof MutationObserver){
     this.body=doc.body;
     this.root=doc.documentElement;
@@ -75,7 +76,7 @@ export class OverlayChanges {
     else this.styles.delete(el);
   }
   get dirty(){if(!this.changes.size)this.pollStyles();return this.full||this.changes.size>0;}
-  invalidate(){this.full=true;}
+  invalidate(){this.full=true;this.generation++;}
   private note(element:Element|undefined,field:string){
     const parent=element&&this.badges.get(element);
     if(parent){
@@ -109,6 +110,7 @@ export class OverlayChanges {
     }
   }
   private collect(items:MutationRecord[]){
+    if(items.length)this.generation++;
     for(const change of items){
       if(this.full)return;
       if(change.type==='attributes'){
@@ -154,7 +156,7 @@ export class OverlayChanges {
         if(pair){this.labels.set(el,pair);this.badges.set(el.lastElementChild!,el);}
         for(const child of el.childNodes)if(child.nodeType===3)this.owners.set(child,el);
       }
-      this.changes.clear();this.full=false;
+      this.changes.clear();this.full=false;this.generation++;
     }finally{this.watch();}
   }
   take():Patch[]|null{

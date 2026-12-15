@@ -5,7 +5,7 @@ const HEADER=32, OUTPUT=3, ROW=28, LIMIT=65536;
 type Project=(io:Float64Array)=>number;
 type Item={
   slot:number; previous:Float64Array; object:any; material:any; geometry:any;
-  group:any; clip:any; parts?:Item[];
+  group:any; clip:any; worldVer?:number; parts?:Item[];
 };
 type Profile={
   passes:number; candidates:number; updated:number; projected:number; culled:number;
@@ -52,7 +52,7 @@ export function installProjection(renderer:any,boot:any) {
   let previousMethod:any, previousWasStock=false;
   const wrapped=new WeakSet<object>();
   const sorted=new WeakSet<object>();
-  let busy=false,disabled=false,mixed=false,ordered=false,lastReport=-Infinity;
+  let busy=false,disabled=false,mixed=false,ordered=false,collapseBatches=false,lastReport=-Infinity;
   let camera:any,list:any;
 
   function grow() {
@@ -92,6 +92,11 @@ export function installProjection(renderer:any,boot:any) {
     const data=ref.previous;
     const sx=center?.x??0, sy=center?.y??0, sz=center?.z??0;
     const bx=bound?.x??0, by=bound?.y??0, bz=bound?.z??0;
+    const wv=o.__trtWorldVer;
+    if (wv!==undefined && ref.worldVer===wv &&
+        data[1]===o.id && data[2]===flags && data[3]===order && data[4]===o.renderOrder &&
+        data[5]===sx && data[6]===sy && data[7]===sz &&
+        data[8]===bx && data[9]===by && data[10]===bz && data[11]===radius) return;
     const m=o.matrixWorld.elements;
     // matrixWorldNeedsUpdate has already been cleared before projection.
     // Exact element comparison also catches direct matrix writes. Constant
@@ -102,7 +107,11 @@ export function installProjection(renderer:any,boot:any) {
         data[24]===m[12] && data[25]===m[13] && data[26]===m[14] && data[27]===m[15] &&
         data[12]===m[0] && data[13]===m[1] && data[14]===m[2] && data[15]===m[3] &&
         data[16]===m[4] && data[17]===m[5] && data[18]===m[6] && data[19]===m[7] &&
-        data[20]===m[8] && data[21]===m[9] && data[22]===m[10] && data[23]===m[11]) return;
+        data[20]===m[8] && data[21]===m[9] && data[22]===m[10] && data[23]===m[11]) {
+      ref.worldVer=wv;
+      return;
+    }
+    ref.worldVer=wv;
     data[1]=o.id; data[2]=flags; data[3]=order; data[4]=o.renderOrder;
     data[5]=sx; data[6]=sy; data[7]=sz;
     data[8]=bx; data[9]=by; data[10]=bz; data[11]=radius;
@@ -181,6 +190,13 @@ export function installProjection(renderer:any,boot:any) {
       } else if (o.isLight) {
         list.pushLight(o);
       } else if (o.isSprite || o.isMesh || o.isLine || o.isPoints) {
+        if (collapseBatches) {
+          const part=o.__trtPart;
+          if (part?.batch?.collapsed) {
+            if (part===part.batch.parts[0]) object(part.batch.mesh,order,clip);
+            return;
+          }
+        }
         object(o,order,clip);
       }
     }
@@ -281,6 +297,8 @@ export function installProjection(renderer:any,boot:any) {
       camera=view;
       list=renderList;
       ordered=!renderer._compilationPromises && !renderer._opaqueSort && !renderer._transparentSort && deferSort(list);
+      collapseBatches=!scene.overrideMaterial && !renderer._compilationPromises &&
+        renderer.__trtPrepareProject?.(scene,view,order,clip)===true;
       visit(scene,order,clip);
       if (!mixed) flush(ordered);
       if (boot?.report && performance.now()-lastReport>=4000) {
@@ -288,6 +306,7 @@ export function installProjection(renderer:any,boot:any) {
         boot.report({projection:{...stats,slots:nextSlot}});
       }
     } finally {
+      collapseBatches=false;
       live.length=0;
       camera=list=null;
       busy=false;

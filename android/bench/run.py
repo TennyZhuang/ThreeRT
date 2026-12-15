@@ -30,7 +30,7 @@ AUTO_COLUMNS = {"width", "height", "targetFps", "thermal", "adpf"}
 GAMES = ("candy", "derby", "snowball", "anatomy", "bull")
 PRESETS = ("original", "lod", "mobile", "rapid")
 VARIANTS = ("web", "stock", "original", "handheld")
-HANDHELD = ("handheld", "handheld-stock", "handheld-bridge", "auto")
+HANDHELD = ("handheld", "handheld-stock", "handheld-bridge", "auto", "pace30", "pace60")
 BRIDGE = ("bridge", "handheld-bridge")
 MAX_SEED = 2147483647
 STATS = "files/metrics.json"
@@ -141,8 +141,8 @@ def intent(sample):
     fields = dict(game=sample["slug"], renderer=sample["renderer"], benchmark="true",
                   trial=sample["preset"], tune=sample["tune"], resolution=sample["height"],
                   warmup=sample["warmupMs"], duration=sample["durationMs"], seed=sample["seed"])
-    if sample.get("variant") == "auto":
-        fields["baseline"] = "auto"
+    if sample.get("variant") in ("auto", "pace30", "pace60"):
+        fields["baseline"] = sample["variant"]
     if sample.get("runId"):
         fields["runId"] = sample["runId"]
     if sample["passProfile"]:
@@ -215,14 +215,15 @@ def validate(report, sample):
     expected = {k: sample[k] for k in (
         "renderer", "preset", "tune", "height", "revision", "version", "seed",
         "warmupMs", "durationMs", "passProfile")}
-    auto = sample.get("variant") == "auto"
+    variant = sample.get("variant")
+    auto = variant in ("auto", "pace30", "pace60")
     expected.update(game=sample["slug"], fixed=not auto, active=True)
     if auto:
         # Zero is the launch preference for automatic 30/60 selection. Each
         # measured frame records the actual nonzero goal for that cycle.
         if sample["renderer"] != "native" or sample["tune"] != "handheld" or sample["height"] not in HEIGHTS:
             raise Failure("unexpected auto target")
-        expected.update(adaptive=True, targetFps=0)
+        expected.update(adaptive=True, targetFps=30 if variant == "pace30" else 60 if variant == "pace60" else 0)
     else:
         expected.update(backingWidth=sample["width"], backingHeight=sample["height"], changedSize=False)
         if "adaptive" in report:  # pre-adaptive hosts omitted this flag
@@ -345,7 +346,7 @@ def _summary(report, sample, sync):
     ordered = sorted(deltas)
     n, elapsed = len(deltas), sum(deltas)
     slow = (n + 99) // 100
-    auto = sample.get("variant") == "auto"
+    auto = sample.get("variant") in ("auto", "pace30", "pace60")
     sizes = ([(row[columns["width"]], row[columns["height"]]) for row in rows] if auto
              else [(report["backingWidth"], report["backingHeight"])] * n)
     goals = [row[columns["targetFps"]] for row in rows] if auto else []

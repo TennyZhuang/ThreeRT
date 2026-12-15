@@ -46,6 +46,38 @@ function batchBounds(source:Float32Array,count:number,sphere:any):BatchBounds|un
   return {source,count,x,y,z,radius,data};
 }
 
+type CrowdBounds = {
+  source:Float32Array; count:number; bx:number; by:number; bz:number; br2:number; centers:Float64Array;
+};
+
+function crowdBounds(source:Float32Array,count:number):CrowdBounds|undefined {
+  if (source.length<count*4) return;
+  const centers=new Float64Array(count*4);
+  let minX=Infinity,minY=Infinity,minZ=Infinity,maxX=-Infinity,maxY=-Infinity,maxZ=-Infinity;
+  for (let i=0;i<count;i++) {
+    const t=i*4;
+    const x=source[t],y=source[t+1],z=source[t+2],size=source[t+3];
+    if (!Number.isFinite(x+y+z+size) || size<0) return;
+    const cy=y+size*0.9, r=size*2.2+0.5;
+    centers[t]=x; centers[t+1]=cy; centers[t+2]=z; centers[t+3]=r*r;
+    if (x-r<minX) minX=x-r;
+    if (x+r>maxX) maxX=x+r;
+    if (cy-r<minY) minY=cy-r;
+    if (cy+r>maxY) maxY=cy+r;
+    if (z-r<minZ) minZ=z-r;
+    if (z+r>maxZ) maxZ=z+r;
+  }
+  const bx=0.5*(minX+maxX), by=0.5*(minY+maxY), bz=0.5*(minZ+maxZ);
+  let br=0;
+  for (let i=0;i<count;i++) {
+    const t=i*4;
+    const dx=centers[t]-bx, dy=centers[t+1]-by, dz=centers[t+2]-bz;
+    const d=Math.sqrt(dx*dx+dy*dy+dz*dz)+Math.sqrt(centers[t+3]);
+    if (d>br) br=d;
+  }
+  return {source,count,bx,by,bz,br2:(br+0.25)**2,centers};
+}
+
 function installInstanceRanges(backend:any,stats:Stats,game:any) {
   if (backend[instanceRanges]) return;
   // This revision disables whole-batch frustum tests on its perimeter
@@ -54,13 +86,96 @@ function installInstanceRanges(backend:any,stats:Stats,game:any) {
   const trees=game.revision?.modules?.[game.entry]?.sha256===
     "74c1c2e13f4d9794438b6124df3f8d98a8beab5afbc532a7753541d423f7b4fd";
   const planes=new Float64Array(24);
-  const pairs=new Uint32Array(8);
-  const runs=Array.from({length:5},(_,i)=>pairs.subarray(0,2*i));
+  const norm2=new Float64Array(6);
+  const pairs=new Uint32Array(16);
+  const runs=Array.from({length:9},(_,i)=>pairs.subarray(0,2*i));
+  const span=new Uint32Array(2);
   const cached=new WeakMap<object,BatchBounds>();
+  const crowds=new WeakMap<object,CrowdBounds>();
   let matrix:any;
+  const ambientDust=Uint32Array.of(0,24);
   backend[instanceRanges]=function(ro:any,draw:any) {
     const {object:o,geometry:g,material:m,context:ctx,camera}=ro;
     const n=draw.instanceCount;
+    if (trees && o.isMesh && !o.isInstancedMesh && o.renderOrder===10 &&
+        m?.transparent===true && m.depthWrite===false && !ctx.renderTarget &&
+        g?.attributes?.iPos?.isInstancedBufferAttribute && n>24) {
+      stats.testedInstances+=n;
+      stats.skippedIndices+=(n-24)*draw.vertexCount;
+      return ambientDust;
+    }
+    if (trees && o.isMesh && !o.isInstancedMesh && o.name==="crowd" && !o.frustumCulled &&
+        !ctx.renderTarget && !ctx.occlusionQueryCount && camera?.isPerspectiveCamera && !camera.isArrayCamera &&
+        g?.attributes?.iPos?.isInstancedBufferAttribute && g.attributes.iPos.itemSize===4 &&
+        g.attributes.iPos.version===0 && g.attributes.iPos.array instanceof Float32Array && n>=8) {
+      const src=g.attributes.iPos.array;
+      let cb=crowds.get(o);
+      if (!cb || cb.source!==src || cb.count!==n) {
+        cb=crowdBounds(src,n);
+        if (cb) crowds.set(o,cb);
+      }
+      if (cb) {
+        matrix??=camera.projectionMatrix.clone();
+        const v=matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+          .multiply(o.matrixWorld).elements;
+        for (let j=0,k=0;k<6;k++) {
+          const s=k%2===0?1:-1, row=k>>1;
+          const X=v[3]+s*v[row], Y=v[7]+s*v[4+row], Z=v[11]+s*v[8+row], W=v[15]+s*v[12+row];
+          planes[j++]=X; planes[j++]=Y; planes[j++]=Z; planes[j++]=W;
+          norm2[k]=X*X+Y*Y+Z*Z;
+        }
+        let allInside=true;
+        for (let k=0,p=0;k<6;k++,p+=4) {
+          const d=cb.bx*planes[p]+cb.by*planes[p+1]+cb.bz*planes[p+2]+planes[p+3];
+          const lim=cb.br2*norm2[k];
+          if (d<0 && d*d>lim) {
+            stats.testedInstances+=n;
+            stats.skippedIndices+=n*draw.vertexCount;
+            return runs[0];
+          }
+          if (d<0 || d*d<=lim) allInside=false;
+        }
+        if (allInside) return;
+        const {centers}=cb;
+        let len=0,kept=0,inside=false,overflow=false,firstVis=-1,lastVis=-1;
+        for (let i=0;i<n;i++) {
+          const t=i*4;
+          const cx=centers[t],cy=centers[t+1],cz=centers[t+2],r2=centers[t+3];
+          let vis=true;
+          for (let k=0,p=0;k<6;k++,p+=4) {
+            const d=cx*planes[p]+cy*planes[p+1]+cz*planes[p+2]+planes[p+3];
+            if (d<0 && d*d>r2*norm2[k]) { vis=false; break; }
+          }
+          if (vis) {
+            if (firstVis<0) firstVis=i;
+            lastVis=i;
+            if (!inside) {
+              if (len===pairs.length) overflow=true;
+              else { pairs[len++]=i; pairs[len++]=0; }
+            }
+            if (!overflow) pairs[len-1]++;
+            kept++;
+          }
+          inside=vis;
+        }
+        stats.testedInstances+=n;
+        if (!kept) {
+          stats.skippedIndices+=n*draw.vertexCount;
+          return runs[0];
+        }
+        if (!overflow) {
+          const skipped=(n-kept)*draw.vertexCount;
+          if (skipped<96) return;
+          stats.skippedIndices+=skipped;
+          return runs[len/2];
+        }
+        const spanCount=lastVis-firstVis+1;
+        if (n-spanCount<16) return;
+        stats.skippedIndices+=(n-spanCount)*draw.vertexCount;
+        span[0]=firstVis; span[1]=spanCount;
+        return span;
+      }
+    }
     const tree=o.name==='tree-leaves' || m.name==='bark';
     if (!o.isInstancedMesh || n!==o.count || n<12 || n>64 || draw.vertexCount<200 ||
         !(tree || m.name==='red-paint') || (!o.frustumCulled && !(tree&&trees)) ||

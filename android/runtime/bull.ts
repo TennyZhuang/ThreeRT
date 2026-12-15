@@ -1,6 +1,8 @@
 // Rapid profile for 8 Seconds. Use the title's own TSL types and light
 // callbacks. Only change the rendering detail, never the scene or animations.
+import {mobileTone} from './derby.ts';
 const installed = new WeakMap<object,WeakSet<object>>();
+const uniformCtors = new WeakMap<object,any>();
 
 // r187 expands a weighted matrix once per normal column and separately
 // transforms the bind-space position by each bone. Share the four weighted
@@ -30,14 +32,33 @@ export function skinVertexProgram(code:string) {
     .replace(normal,'mat3x3<f32>( trtSkinLocal[0].xyz, trtSkinLocal[1].xyz, trtSkinLocal[2].xyz )');
 }
 
+function findUniform(node:any,seen=new Set<any>()):any {
+  if (!node || typeof node!=='object' || seen.has(node)) return null;
+  if (node.isUniformNode) return node.constructor;
+  seen.add(node);
+  if (typeof node.getChildren==='function') {
+    for (const child of node.getChildren()) {
+      const ctor=findUniform(child,seen);
+      if (ctor) return ctor;
+    }
+  }
+  return null;
+}
+
 // r187 fits two sun cascades. With this camera the first starts fading at
 // 69 m, beyond the arena and all its shadow casters. Set the count before
 // compiling the TSL shader so both its sampling loop and the render loop use
 // just the near tile. Keep its projection, texel size and edge fade intact.
-function nearSun(scene:any,camera:any) {
-  if (!scene?.isScene || !camera?.isPerspectiveCamera || !(camera.far>=300)) return;
-  scene.traverse((light:any)=>{
-    const shadow=light.isSunLight && light.castShadow && light.shadow;
+function nearSun(renderer:any,scene:any,camera:any) {
+  if (!scene?.isScene) return;
+  const trimSun=camera?.isPerspectiveCamera && camera.far>=300;
+  scene.traverse((obj:any)=>{
+    if (obj.isSkyMesh && obj.cloudCoverage?.isUniformNode) {
+      if (!uniformCtors.has(renderer)) uniformCtors.set(renderer,obj.cloudCoverage.constructor);
+      if (obj.cloudCoverage.value>0) obj.cloudCoverage.value=0;
+    }
+    if (!trimSun) return;
+    const shadow=obj.isSunLight && obj.castShadow && obj.shadow;
     if (!shadow?.isSunLightShadow || shadow.map || shadow.camera?.far!==300 ||
         shadow._viewportCount!==2 || shadow.getViewportCount?.()!==2) return;
     const tiles=shadow.getFrameExtents?.();
@@ -57,6 +78,13 @@ function lateBackground(renderer:any) {
   if (typeof render!=='function') return;
   const ordered:any[]=[];
   renderer._renderObjects=function(items:any[],camera:any,scene:any,lights:any,pass:any) {
+    for (let i=0,n=items.length;i<n;i++) {
+      const o=items[i]?.object;
+      if (o?.isSkyMesh && o.cloudCoverage?.isUniformNode) {
+        if (!uniformCtors.has(this)) uniformCtors.set(this,o.cloudCoverage.constructor);
+        if (o.cloudCoverage.value>0) o.cloudCoverage.value=0;
+      }
+    }
     if (ordered.length || !items.length || pass || !scene?.isScene || scene.overrideMaterial ||
         !camera?.isPerspectiveCamera || camera.isArrayCamera || this.xr?.isPresenting ||
         !this.sortObjects || this._opaqueSort || this._precompilationState ||
@@ -105,6 +133,39 @@ export function installArena(renderer:any) {
   const albedo=new WeakSet<object>();
   installed.set(renderer,albedo);
   lateBackground(renderer);
+  const lib=renderer.library, from=lib?.fromMaterial;
+  if (typeof from==='function') {
+    let exposure:any;
+    lib.fromMaterial=function(material:any) {
+      const base=from.call(this,material);
+      if (!base?.setupOutput || material.isShadowPassMaterial) return base;
+      let Uniform=uniformCtors.get(renderer);
+      if (!Uniform) {
+        Uniform=findUniform(material.colorNode)||findUniform(material.normalNode)||
+          findUniform(material.roughnessNode)||findUniform(material.emissiveNode)||findUniform(material.vertexNode);
+        if (Uniform) uniformCtors.set(renderer,Uniform);
+      }
+      const local=Object.create(base);
+      const setupOutput=function(this:any,builder:any,color:any) {
+        const output=base.setupOutput.call(this,builder,color);
+        const r=builder.renderer;
+        if (!output?.isRenderOutputNode || r.getRenderTarget() || !Number.isFinite(r.toneMappingExposure)) return output;
+        let U=uniformCtors.get(renderer);
+        if (!U) {
+          U=findUniform(color)||findUniform(output.colorNode);
+          if (U) uniformCtors.set(renderer,U);
+        }
+        if (!U) return output;
+        if (!exposure) {
+          exposure=new U(r.toneMappingExposure);
+          exposure.onRenderUpdate(({renderer}:any)=>renderer.toneMappingExposure);
+        }
+        return mobileTone(output,exposure,!material.transparent && !material.alphaToCoverage);
+      };
+      Object.defineProperty(local,'setupOutput',{value:setupOutput,enumerable:false,writable:true,configurable:true});
+      return local;
+    };
+  }
   const create=renderer.backend.createProgram;
   if (typeof create==='function') renderer.backend.createProgram=function(program:any) {
     if (program.stage!=='vertex') return create.call(this,program);
@@ -121,9 +182,14 @@ export function installArena(renderer:any) {
     const render=renderer[name];
     if (typeof render!=='function') continue;
     renderer[name]=function(scene:any,camera:any,...args:any[]) {
-      if (scene?.isScene && camera?.isPerspectiveCamera && !scenes.has(scene)) {
-        scenes.add(scene);
-        nearSun(scene,camera);
+      if (scene?.isScene) {
+        const key=camera?.isPerspectiveCamera?scene:null;
+        if (key && !scenes.has(key)) {
+          scenes.add(key);
+          nearSun(this,scene,camera);
+        } else if (!uniformCtors.has(this)) {
+          nearSun(this,scene,camera);
+        }
       }
       return render.call(this,scene,camera,...args);
     };
@@ -163,6 +229,7 @@ export function arenaNormal(m:any,g:any,renderer?:object) {
   const scale=n.scaleNode, components=scale.nodes;
   if (components?.length!==2 || !components[0]?.isUniformNode || components[0]!==components[1]) return;
   const value=components[0];
+  if (renderer && !uniformCtors.has(renderer)) uniformCtors.set(renderer,value.constructor);
   const xy=new scale.constructor([value.mul(params.height/params.width),value]);
   const normal=new n.constructor(n.node,xy);
   normal.normalMapType=1; // ObjectSpaceNormalMap
