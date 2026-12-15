@@ -1,6 +1,6 @@
 // Offline APK builds consume land.json. Refresh explicitly with Node 24, without evaluating game code.
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { profiles } from "./profiles.ts";
 
 export const home = "https://meshy.land/";
@@ -127,11 +127,24 @@ export async function discover() {
     });
   }
   if (results.length < 7) throw new Error("Fewer than seven verified titles");
+  // Hand-picked versions stay independent of the changing popularity snapshot.
+  const { pinned = [] } = JSON.parse(await readFile(new URL("./land.json", import.meta.url), "utf8"));
+  const included = new Set(results.slice(0, 6).map(game => game.slug));
+  for (const game of pinned) {
+    if (included.has(game.slug)) throw new Error("Duplicate pinned title: " + game.slug);
+    const profile = profiles[game.slug];
+    if (!profile || profile.version !== versionOf(game.slug, game.playUrl) ||
+        (profile.trial === "room") !== game.roomRequired) {
+      throw new Error("Review controls and session requirements for pinned title " + game.slug);
+    }
+    Object.assign(game, profile);
+    included.add(game.slug);
+  }
   return {
     provider: "Meshy Land", source: home, asOf, metric: "playersLast7Days", listed: list.length,
     unranked: list.filter(card => card.players === null).map(card => card.slug),
     excluded,
-    games: results.slice(0, 5), supplemental: results.slice(5),
+    games: results.slice(0, 5), supplemental: results.slice(5), pinned,
   };
 }
 

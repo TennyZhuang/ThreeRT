@@ -94,7 +94,7 @@ test("controller needs follow from each profile's bindings", () => {
     if (c.stick === "wasd" || c.stick === "arrows") assert.ok(c.up && c.down && c.left && c.right, slug + " repeats the stick on the D-pad");
     // The landing catalog carries the reviewed declaration.
     const land = JSON.parse(readFileSync(join(import.meta.dirname, "..", "land.json"), "utf8"));
-    const listed = [...land.games, ...land.supplemental].find((g: { slug: string }) => g.slug === slug);
+    const listed = [...land.games, ...land.supplemental, ...land.pinned].find((g: { slug: string }) => g.slug === slug);
     assert.deepEqual(listed.input, profile.input, slug + " in land.json");
   }
 });
@@ -113,6 +113,8 @@ test("the static matrix: what each reference device can play before anything is 
   for (const [slug, value] of Object.entries(row("phone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
   // A D-pad alone cannot move Candy's cursor or aim in Snowball.
   const remote = row("dpad-only", "gamepad");
+  assert.equal(remote["neon-coast-z2eikiyl4tnx"], "✓ gamepad");
+  assert.equal(row("phone", "touch")["neon-coast-z2eikiyl4tnx"], "✓ touch");
   assert.equal(remote["christmas-crunchy-candy-w75wp7gdb54j"], "✗ Needs a controller with a left stick or a touchscreen");
   assert.equal(remote["snowball-showdown-aziya2emdfxl"], "✗ Needs a controller with a right stick or a touchscreen");
   assert.equal(remote["demolition-derby-smash-sxn37j2dlhku"], "✓ gamepad");

@@ -11,6 +11,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.*;
+import dev.threert.play.GraphicsMode;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import org.json.JSONObject;
@@ -366,10 +367,8 @@ final class MenuView extends FrameLayout {
     }
 
     private static String preset(JSONObject session) {
-        if (session == null) return "";
-        String p = session.optString("preset");
-        String name = switch (p) { case "original" -> "Detail"; case "rapid", "mobile" -> "Performance"; default -> ""; };
-        return session.optBoolean("adaptive") ? (name.isEmpty() ? "Auto" : "Auto · " + name) : name;
+        return session != null && session.optBoolean("adaptive")
+            ? GraphicsMode.restore(session.optString("quality")).label : "—";
     }
 
     /** The header's buttons for the current mode. */
@@ -503,7 +502,7 @@ final class MenuView extends FrameLayout {
             int fps = Math.round(s[0]);
             int h = menu.stats.height;
             chips.set(new String[]{menu.paused ? "Paused" : fps > 0 ? fps + " fps" : "—", h > 0 ? h + "p" : null},
-                new int[]{menu.paused ? Theme.MUTED : PerfView.health(s[0], menu.stats.target), 0});
+                new int[]{menu.paused ? Theme.MUTED : Theme.ACCENT, 0});
             if (pages.get("performance").getVisibility() == VISIBLE) perf.invalidate();
         }
         if (menu.mode != Menu.Mode.ENDED) postDelayed(tick, pages.get("performance").getVisibility() == VISIBLE ? 250 : 500);

@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import dev.threert.play.GraphicsMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntConsumer;
@@ -25,14 +26,7 @@ import org.json.JSONObject;
 final class LibraryPages {
     private LibraryPages() {}
 
-    static final String[] QUALITY_KEYS = {"auto", "performance", "original"};
-    static final String[] QUALITY_NAMES = {"Auto", "Performance", "Detail"};
-    static final int[] HEIGHTS = {540, 720, 900, 1080};
-
-    static String qualityName(String key) {
-        for (int i = 0; i < QUALITY_KEYS.length; i++) if (QUALITY_KEYS[i].equals(key)) return QUALITY_NAMES[i];
-        return "Auto";
-    }
+    private static final GraphicsMode[] MODES = GraphicsMode.values();
 
     // ---- Feed ------------------------------------------------------------------
 
@@ -73,7 +67,7 @@ final class LibraryPages {
             bar.setPadding(0, p, 0, 0);
             now = new Now(c);
             bar.addView(now, new LayoutParams(0, Theme.px(c, 44), 1));
-            settings = new Widgets.Pill(c, "Auto · 720p", null, false, 40, () -> view.show("settings"));
+            settings = new Widgets.Pill(c, "Auto", null, false, 40, () -> view.show("settings"));
             bar.addView(settings, gap(c));
             bench = new Widgets.Pill(c, "Benchmark", "Y", false, 44, () -> menu.libraryButton("y"));
             bar.addView(bench, gap(c));
@@ -141,7 +135,7 @@ final class LibraryPages {
             // The row's badge and the disabled Play already say it is unavailable; this says why.
             if (message.isEmpty() && admission != null) message = admission.reason();
             now.set(game == null ? "" : game.optString("title"), message, catalog.byline(game), busy);
-            settings.set(qualityName(state.optString("quality")) + " · " + state.optInt("resolution", 720) + "p", true);
+            settings.set(GraphicsMode.restore(state.optString("quality")).label, true);
             bench.set("Benchmark", game != null && !room && !open && !busy && playable);
             play.set(open ? "Choose file" : room ? "Lobby" : "Play", game != null && !busy && playable);
             requestLayout();
@@ -498,11 +492,10 @@ final class LibraryPages {
 
     // ---- Settings --------------------------------------------------------------
 
-    /** Launch quality and render height, the same settings as the main screen's header. */
+    /** Graphics preferences mirror the main screen. */
     static final class Settings extends Widgets.ScrollPane {
         private final Menu menu;
         final Widgets.Segmented mode, quality;
-        final Widgets.Stepper height;
         private final TextView qualityNote, modeNote;
 
         Settings(Context c, Menu menu, boolean docked) {
@@ -517,21 +510,15 @@ final class LibraryPages {
             list.addView(mode, new LinearLayout.LayoutParams(-1, -2));
             modeNote = note(c, "");
             list.addView(modeNote);
-            list.addView(new Widgets.Caption(c, "Launch quality"));
-            quality = new Widgets.Segmented(c, QUALITY_NAMES);
-            quality.onSelect = i -> menu.librarySet("quality", QUALITY_KEYS[i]);
+            list.addView(new Widgets.Caption(c, "Graphics"));
+            String[] labels = new String[MODES.length];
+            for (int i = 0; i < MODES.length; i++) labels[i] = MODES[i].label;
+            quality = new Widgets.Segmented(c, labels);
+            quality.onSelect = i -> menu.librarySet("quality", MODES[i].key);
             list.addView(quality, new LinearLayout.LayoutParams(-1, -2));
             qualityNote = note(c, "");
             list.addView(qualityNote);
-            list.addView(new Widgets.Caption(c, "Render height"));
-            height = new Widgets.Stepper(c);
-            height.onStep = dir -> {
-                int at = 1;
-                for (int i = 0; i < HEIGHTS.length; i++) if (HEIGHTS[i] == menu.focus.optInt("resolution", 720)) at = i;
-                menu.librarySet("resolution", HEIGHTS[Math.floorMod(at + dir, HEIGHTS.length)]);
-            };
-            list.addView(height, new LinearLayout.LayoutParams(Theme.px(c, 200), -2));
-            list.addView(note(c, "Benchmark always measures at this height. Local projects and the sample use their own settings."));
+            list.addView(note(c, "Play and Benchmark use the same mode. Local projects and the sample use their own settings."));
             list.addView(new Widgets.Caption(c, "Game menu"));
             list.addView(note(c, docked
                 ? "In a game, this screen is the game menu. Back, L3 or the menu button hands it the controller; B gives it back."
@@ -560,14 +547,9 @@ final class LibraryPages {
 
         void focus(JSONObject state) {
             input();
-            String q = state.optString("quality", "auto");
-            for (int i = 0; i < QUALITY_KEYS.length; i++) if (QUALITY_KEYS[i].equals(q)) quality.select(i);
-            height.set(state.optInt("resolution", 720) + "p");
-            qualityNote.setText(switch (q) {
-                case "performance" -> "Performance uses the handheld presets at a fixed height.";
-                case "original" -> "Detail keeps the source's effects at a fixed height.";
-                default -> "Auto adapts the internal resolution up to the render height.";
-            });
+            GraphicsMode graphics = GraphicsMode.restore(state.optString("quality"));
+            quality.select(graphics.ordinal());
+            qualityNote.setText(graphics.description);
         }
     }
 }

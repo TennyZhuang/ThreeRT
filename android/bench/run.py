@@ -22,15 +22,19 @@ else:
 
 PACKAGE = "dev.threert.play"
 ACTIVITY = PACKAGE + "/.MainActivity"
+PREVIEW = "dev.threert.preview"
 CATALOG = Path(__file__).resolve().parents[1] / "catalog" / "land.json"
 HEIGHTS = (540, 720, 900, 1080)
 # Native FrameBudget steps, including sizes below the launcher's lowest cap.
 AUTO_HEIGHTS = (324, 360, 414, 468, 540, 594, 648, 720, 810, 900, 990, 1080)
+SPEED_HEIGHTS = (270, 288)
 AUTO_COLUMNS = {"width", "height", "targetFps", "thermal", "adpf"}
-GAMES = ("candy", "derby", "snowball", "anatomy", "bull")
+GAMES = ("candy", "derby", "snowball", "anatomy", "bull", "coast")
 PRESETS = ("original", "lod", "mobile", "rapid")
 VARIANTS = ("web", "stock", "original", "handheld")
-HANDHELD = ("handheld", "handheld-stock", "handheld-bridge", "auto", "pace30", "pace60")
+ADAPTIVE = {"auto": 0, "generic": 0, "pace30": 30, "pace60": 60}
+HANDHELD = ("handheld", "handheld-stock", "handheld-bridge", *ADAPTIVE)
+PROFILES = CATALOG.parent / "tuning" / "profiles.json"
 BRIDGE = ("bridge", "handheld-bridge")
 MAX_SEED = 2147483647
 STATS = "files/metrics.json"
@@ -58,12 +62,13 @@ def save(path, value):
 def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-s", "--serial", help="adb serial (optional for a single device)")
+    parser.add_argument("--preview", action="store_true", help="target the side-by-side ThreeRT Preview APK")
     parser.add_argument("--adb", default="adb", help="path to adb")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument("--out", type=Path, help="new or empty output directory")
     parser.add_argument("--games", nargs="+", default=GAMES, help="trial IDs or slugs")
     parser.add_argument("--variants", nargs="+", default=VARIANTS,
-                        help="web, stock, handheld, handheld-stock, bridge, handheld-bridge, auto, "
+                        help="web, stock, handheld, handheld-stock, bridge, handheld-bridge, auto, generic, pace30, pace60, "
                              "or a native preset from "
                              + ", ".join(PRESETS))
     parser.add_argument("--heights", "--resolution", nargs="+", type=int, choices=HEIGHTS, default=[720])
@@ -96,9 +101,18 @@ def options(argv=None):
     return args
 
 
+def handheld_preset(profiles, digest, variant):
+    profile = profiles.get(digest) if variant != "generic" else None
+    if not profile:
+        return "mobile"
+    mode = {"pace30": "quality", "pace60": "performance"}.get(variant, profile["auto"])
+    return profile[mode]
+
+
 def plan(args, catalog):
+    profiles = {v["sha256"]: v for v in json.loads(PROFILES.read_text()).values()}
     # Match the titles packaged by build.ts, including the first solo reserve.
-    titles = catalog["games"] + catalog.get("supplemental", [])[:1]
+    titles = catalog["games"] + catalog.get("supplemental", [])[:1] + catalog.get("pinned", [])
     selected = []
     for name in args.games:
         game = next((g for g in titles if name in (g["trial"], g["slug"])), None)
@@ -125,7 +139,7 @@ def plan(args, catalog):
                             tune = "bridge"
                         preset = variant if variant in PRESETS else "original"
                         if variant in HANDHELD:
-                            preset = "rapid" if game["trial"] in ("bull", "derby", "anatomy", "candy", "snowball") else "mobile"
+                            preset = handheld_preset(profiles, game["entrySha256"], variant)
                         result.append(dict(
                             index=len(result) + 1, round=r + 1, game=game["trial"],
                             slug=game["slug"], title=game["title"], version=game["version"],
@@ -137,17 +151,17 @@ def plan(args, catalog):
     return result
 
 
-def intent(sample):
+def intent(sample, activity=ACTIVITY):
     fields = dict(game=sample["slug"], renderer=sample["renderer"], benchmark="true",
                   trial=sample["preset"], tune=sample["tune"], resolution=sample["height"],
                   warmup=sample["warmupMs"], duration=sample["durationMs"], seed=sample["seed"])
-    if sample.get("variant") in ("auto", "pace30", "pace60"):
+    if sample.get("variant") in ADAPTIVE:
         fields["baseline"] = sample["variant"]
     if sample.get("runId"):
         fields["runId"] = sample["runId"]
     if sample["passProfile"]:
         fields["debug"] = "passes"
-    return ["am", "start", "-W", "-S", "-n", ACTIVITY] + [
+    return ["am", "start", "-W", "-S", "-n", activity] + [
         word for k, v in fields.items() for word in ("--es", k, str(v))]
 
 
@@ -194,7 +208,8 @@ def validate_auto(report, rows, columns, cap):
     previous = None
     for i, row in enumerate(rows):
         w, h = row[columns["width"]], row[columns["height"]]
-        if h not in AUTO_HEIGHTS or h > cap or w * 9 != h * 16:
+        speed_step = h in SPEED_HEIGHTS and (h >= 288 or report.get("targetFps") != 30)
+        if (h not in AUTO_HEIGHTS and not speed_step) or h > cap or w * 9 != h * 16:
             raise Failure(f"invalid adaptive backing at frame {i}: {w}x{h}")
         if previous is not None and previous != h and not report["changedSize"]:
             raise Failure("adaptive transition without changedSize")
@@ -216,14 +231,14 @@ def validate(report, sample):
         "renderer", "preset", "tune", "height", "revision", "version", "seed",
         "warmupMs", "durationMs", "passProfile")}
     variant = sample.get("variant")
-    auto = variant in ("auto", "pace30", "pace60")
+    auto = variant in ADAPTIVE
     expected.update(game=sample["slug"], fixed=not auto, active=True)
     if auto:
         # Zero is the launch preference for automatic 30/60 selection. Each
         # measured frame records the actual nonzero goal for that cycle.
         if sample["renderer"] != "native" or sample["tune"] != "handheld" or sample["height"] not in HEIGHTS:
             raise Failure("unexpected auto target")
-        expected.update(adaptive=True, targetFps=30 if variant == "pace30" else 60 if variant == "pace60" else 0)
+        expected.update(adaptive=True, targetFps=ADAPTIVE[variant])
     else:
         expected.update(backingWidth=sample["width"], backingHeight=sample["height"], changedSize=False)
         if "adaptive" in report:  # pre-adaptive hosts omitted this flag
@@ -346,7 +361,7 @@ def _summary(report, sample, sync):
     ordered = sorted(deltas)
     n, elapsed = len(deltas), sum(deltas)
     slow = (n + 99) // 100
-    auto = sample.get("variant") in ("auto", "pace30", "pace60")
+    auto = sample.get("variant") in ADAPTIVE
     sizes = ([(row[columns["width"]], row[columns["height"]]) for row in rows] if auto
              else [(report["backingWidth"], report["backingHeight"])] * n)
     goals = [row[columns["targetFps"]] for row in rows] if auto else []
@@ -384,6 +399,8 @@ class Device:
     """Restrict all state changes to the development package."""
 
     def __init__(self, args):
+        self.package = PREVIEW if args.preview else PACKAGE
+        self.activity = PREVIEW + "/" + PACKAGE + ".MainActivity" if args.preview else ACTIVITY
         self.prefix = [args.adb] + (["-s", args.serial] if args.serial else [])
 
     def shell(self, *args, optional=False, timeout=12):
@@ -399,7 +416,7 @@ class Device:
         return p.stdout if not p.returncode else b""
 
     def read(self, command):
-        return self.shell("run-as", PACKAGE, "sh", "-c", command)
+        return self.shell("run-as", self.package, "sh", "-c", command)
 
     def stamp(self):
         return self.read(f"if [ -s {STATS} ]; then stat -c '%i:%s:%Y' {STATS}; fi").strip()
@@ -408,20 +425,20 @@ class Device:
         return self.read(f"cat {STATS}")
 
     def pid(self):
-        pid = self.shell("pidof", PACKAGE, optional=True).decode().strip()
+        pid = self.shell("pidof", self.package, optional=True).decode().strip()
         if not re.fullmatch(r"[1-9][0-9]*", pid):
             raise Failure("development app not running")
         return pid
 
     def foreground(self):
-        state = self.shell("dumpsys", "activity", "activities", PACKAGE).decode(errors="replace")
-        name = r"\bdev\.threert\.play/(?:dev\.threert\.play)?\.MainActivity\b"
+        state = self.shell("dumpsys", "activity", "activities", self.package).decode(errors="replace")
+        name = r"\b" + presentation.activity_pattern(self.package) + r"\b"
         lines = [line for line in state.splitlines() if re.search(
             r"\b(?:topResumedActivity|mResumedActivity|ResumedActivity)\s*[:=]", line)]
         if lines:
             return any(re.search(name, line) for line in lines)
         # Some releases only expose the resumed flag in the client dump.
-        activity = self.shell("dumpsys", "activity", ACTIVITY).decode(errors="replace")
+        activity = self.shell("dumpsys", "activity", self.activity).decode(errors="replace")
         return bool(re.search(name, activity) and re.search(r"\bmResumed=true\b", activity))
 
     def app_log(self, pid):
@@ -438,7 +455,7 @@ class Device:
             return None
 
     def stop(self):
-        self.shell("am", "force-stop", PACKAGE)
+        self.shell("am", "force-stop", self.package)
 
 
 def read_json(raw):
@@ -500,7 +517,7 @@ def attempt(device, sample, root, args):
     directory.mkdir()
     item = dict(sample, directory=tag, startedAt=utc(), status="failed", errors=[],
                 metricsPath=None, metricsSha256=None, alignmentPath=None, summaryPath=None)
-    item["intent"] = intent(item)
+    item["intent"] = intent(item, device.activity)
     launched, cancelled = False, False
     before, previous, pid = None, b"", None
     display = None
@@ -538,7 +555,7 @@ def attempt(device, sample, root, args):
         if not device.foreground():
             raise Failure("activity not in foreground after launch")
         if args.display and sample["renderer"] == "native":
-            display = presentation.Presentations(device.shell)
+            display = presentation.Presentations(device.shell, device.package)
             display.start()
         wait_result(device, pid, before, launch_at, item, args.timeout)
         # Older AtomicFile implementations expose the destination briefly
@@ -608,7 +625,8 @@ def main(argv=None):
     try:
         data = args.catalog.read_bytes()
         samples = plan(args, json.loads(data))
-        manifest = dict(schema=1, package=PACKAGE, activity=ACTIVITY, catalogSha256=digest(data),
+        device = Device(args)
+        manifest = dict(schema=1, package=device.package, activity=device.activity, catalogSha256=digest(data),
                         collectorSha256=digest(Path(__file__).read_bytes()), cooldown=args.cooldown,
                         timeout=args.timeout, battery=args.battery, requireRunId=not args.no_run_id,
                         display=args.display, displayCollectorSha256=digest(Path(presentation.__file__).read_bytes()),
@@ -626,7 +644,6 @@ def main(argv=None):
         manifest["createdAt"] = utc()
         save(root / "manifest.json", manifest)
         print(root, flush=True)
-        device = Device(args)
         failed = 0
         for sample in samples:
             if sample["index"] > 1:

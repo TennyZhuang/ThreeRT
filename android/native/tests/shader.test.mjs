@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
+import {entry,policy} from '../../catalog/test/tuning.ts';
 import {materialStats, prepareMaterials} from '../../runtime/materials.ts';
 
 function host(tune, trial = 'candy') {
-  Object.assign(globalThis, {THREE, TSL, __boot: {tune, game:{trial, revision:{modules:{}}}}});
+  const boot = {tune, game: trial==='candy' ? entry('candy') : {trial,revision:{modules:{}}}};
+  policy(boot);
+  Object.assign(globalThis, {THREE, TSL, __boot: boot});
   const renderer = new THREE.WebGPURenderer({
     canvas:{width:64,height:64,style:{},addEventListener(){},removeEventListener(){}}
   });

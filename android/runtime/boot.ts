@@ -3,6 +3,8 @@ import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { seedRandom } from "../bench/seed.ts";
 import './platform.ts';
 import { installCompanion } from './companion.ts';
+import { installConvolverFallback } from './audio.ts';
+installConvolverFallback();
 const g=globalThis as any;
 const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
 const net=g.__native.net;
@@ -16,7 +18,7 @@ g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
   if(event.type==='budget') {
     const b=g.__boot;
     const h=event.height;
-    if(b.adaptive&&Number.isInteger(h)&&h>=324&&h<=b.resolution){
+    if(b.adaptive&&Number.isInteger(h)&&h>=(b.targetFps===30?288:270)&&h<=b.resolution){
       b.initialHeight=h;
       for(const resize of b.viewportUpdates??[])resize(h);
     }

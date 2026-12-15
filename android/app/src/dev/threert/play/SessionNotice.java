@@ -31,7 +31,7 @@ final class SessionNotice extends View {
         boolean web="web".equals(session.optString("renderer"));
         String name=web?"Reference":"ThreeRT";
         String mode=session.optBoolean("benchmark")?"Benchmark":"Play";
-        String size=session.optInt("resolution")+"p"+(session.optBoolean("adaptive")?" cap":"");
+        String size=session.optBoolean("adaptive")?GraphicsMode.restore(session.optString("quality")).label:session.optInt("resolution")+"p";
         return new SessionNotice(context,session.optString("title"),mode,name+"   ·   "+size,
             "Starting runtime",true,null);
     }
@@ -61,12 +61,10 @@ final class SessionNotice extends View {
         if(!valid(fps)||!valid(p95)||!valid(ms)||count<2||!report.optBoolean("active")||ms<session.optInt("duration"))
             state="Incomplete sample";
         else if(!measured)state="Size unavailable";
-        else if(changed)state="Size changed";
+        else if(changed&&!session.optBoolean("adaptive"))state="Size changed";
         else if(mismatch)state="Size mismatch";
 
-        String preset=report.optString("preset",session.optString("preset"));
-        if(preset.equals("original"))preset="Detail";
-        else if(!preset.isEmpty())preset=preset.substring(0,1).toUpperCase(Locale.ROOT)+preset.substring(1);
+        String preset=session.optBoolean("adaptive")?GraphicsMode.restore(session.optString("quality")).label:"";
         String renderer="web".equals(session.optString("renderer"))?"Reference":"ThreeRT";
         String profile=renderer;
         if(renderer.equals("ThreeRT")){

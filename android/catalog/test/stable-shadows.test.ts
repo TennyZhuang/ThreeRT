@@ -1,9 +1,11 @@
+import {entry,policy as bind} from './tuning.ts';
+import type {Adapter} from '../tuning/profiles.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three/webgpu';
 import {installStableShadows} from '../../runtime/stable-shadows.ts';
 
-function fixture(trial='bull',preset='rapid',tune='handheld') {
+function fixture(trial:Adapter='arena',preset='rapid',tune='handheld') {
   const scene=new T.Scene(), camera=new T.PerspectiveCamera();
   const sun=new T.DirectionalLight();
   sun.castShadow=true;
@@ -32,10 +34,11 @@ function fixture(trial='bull',preset='rapid',tune='handheld') {
       return [before,inside,after];
     },
   };
-  const boot={preset,tune,game:{trial}};
-  installStableShadows(r,boot);
+  const boot={preset,tune,game:entry(trial)};
+  const active=bind(boot).stableShadows;
+  if(active)installStableShadows(r,boot);
   const once=r._renderObjects;
-  installStableShadows(r,boot);
+  if(active)installStableShadows(r,boot);
   assert.equal(r._renderObjects,once);
   return {
     scene,policy,shadow,sun,sources,map,r,values,draw,lights,
@@ -49,8 +52,8 @@ const off=[false,.74,true,true];
 const held=[true,0,false,false];
 
 test('only the warmed direct draw retains its shadow program, then restores the disabled scene',()=>{
-  for(const [trial,preset] of [['bull','rapid'],['snowball','mobile'],['candy','rapid']]){
-    const f=fixture(trial,preset);
+  for(const [trial,preset] of [['arena','rapid'],['snowball','mobile'],['candy','rapid']]){
+    const f=fixture(trial as Adapter,preset);
     f.policy.enabled=false;
     assert.deepEqual(f.render(),[off,off,off]);
     f.policy.enabled=true;
@@ -89,7 +92,7 @@ test('different lights, disposed maps, offscreen passes, custom shadows and othe
     change(f);
     assert.deepEqual(f.render(),[off,off,off]);
   }
-  for(const f of [fixture('bull','mobile'),fixture('candy','rapid','stock'),
+  for(const f of [fixture('arena','mobile'),fixture('candy','rapid','stock'),
                   fixture('snowball','original'),fixture('derby','rapid')]){
     f.render();
     f.policy.enabled=false;

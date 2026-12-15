@@ -24,11 +24,26 @@ Two rules decide most declarations:
    directory. They are untrusted data: read and grep them, never run them.
 
    ```sh
-   slug=demolition-derby-smash-sxn37j2dlhku; dir=$(mktemp -d)/$slug; mkdir -p "$dir"
-   base=$(node -e 'const l=require("./android/catalog/land.json");const g=[...l.games,...l.supplemental].find(g=>g.slug===process.argv[1]);console.log(g.playUrl.replace(/index\.html$/,""))' "$slug")
-   curl -sf "${base}index.html" -o "$dir/index.html"
-   node -e 'console.log(Object.keys(require("./android/catalog/modules.json")[process.argv[1]].modules).join("\n"))' "$slug" |
-     while read -r m; do mkdir -p "$dir/$(dirname "$m")"; curl -sf "$base$m" -o "$dir/$m"; done
+   node android/tools/prepare.ts --ensure
+   slug=demolition-derby-smash-sxn37j2dlhku
+   dir=$(mktemp -d)
+   node --input-type=module -e '
+     import {readSources} from "./android/catalog/sources.ts";
+     import {entriesLock, readPlan} from "./android/tools/plan-cache.ts";
+     import {createHash} from "node:crypto";
+     import {writeFileSync} from "node:fs";
+     const {hosted} = readSources();
+     const game = hosted.find(g => g.slug === process.argv[1] && !g.roomRequired);
+     if (!game) throw Error("No playable entry for " + process.argv[1]);
+     const plan = readPlan(game, entriesLock(hosted));
+     const files = [[game.playUrl, plan.html], ...Object.entries(plan.modules).map(([path, m]) => [new URL(path, game.playUrl), m.sha256])];
+     for (const [i, [url, hash]] of files.entries()) {
+       const response = await fetch(url, {redirect:"error"});
+       const data = Buffer.from(await response.arrayBuffer());
+       if (!response.ok || createHash("sha256").update(data).digest("hex") !== hash) throw Error("Changed file " + url);
+       writeFileSync(process.argv[2] + "/" + (i ? i + ".js" : "index.html"), data);
+     }
+   ' "$slug" "$dir"
    ```
 
    A built-in scene's source is in the repository (`android/runtime/showcase.ts`).

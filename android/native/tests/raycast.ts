@@ -1,6 +1,6 @@
 // Bundled into the real JSC test host by tests::native_mesh_matches_three.
 import './geometry.ts';
-import {geometryRevision} from '../../runtime/geometry.ts';
+import {installQueries} from '../../catalog/tuning/anatomy/geometry.ts';
 import {
   BackSide, BoxGeometry, BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, FrontSide, InterleavedBuffer,
   InterleavedBufferAttribute, Mesh, MeshBasicMaterial,
@@ -9,6 +9,9 @@ import {
 import { installRaycast, raycastStats } from '../../runtime/raycast';
 
 const g = globalThis as any;
+// Keep the periodic diagnostic at its first sample even on a busy test host.
+// The optional timing pass below uses Date.now() independently.
+g.performance = {now: () => 0};
 function check(value:unknown, reason:string) {
   if (!value) throw Error(reason);
 }
@@ -86,8 +89,7 @@ active.morphTargetInfluences![0] = .5;
 const original = (Mesh.prototype as any)._computeIntersections;
 installRaycast({Mesh}, {tune:'stock'});
 check((Mesh.prototype as any)._computeIntersections === original, 'stock wrapper');
-const options = {diagnostic:true,game:{trial:'anatomy',entry:'sample',
-  revision:{modules:{sample:{sha256:geometryRevision}}}}};
+const options = {diagnostic:true,renderPolicy:{raycast:installQueries},game:{revision:{}}};
 installRaycast({Mesh, REVISION}, options);
 installRaycast({Mesh}, {diagnostic:true});
 for (let i = 0; i < meshes.length; i++) {

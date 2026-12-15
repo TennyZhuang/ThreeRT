@@ -24,18 +24,18 @@ test("A and Start launch the selected title in ThreeRT once", () => {
     const { library, sent, press } = fixture();
     press("right", "x", "r1", button, button, "y");
     assert.equal(library.guide, false);
-    assert.deepEqual(sent, [{ type: "launch", slug: "game-1", renderer: "native", quality: "auto", resolution: 900, benchmark: false }]);
+    assert.deepEqual(sent, [{ type: "launch", slug: "game-1", renderer: "native", quality: "auto", benchmark: false }]);
     assert.equal(library.busy, true);
   }
 });
 
-test("Y measures only the native runtime at the selected resolution", () => {
-  const { library, sent, press } = fixture(pageSize, { selected: "game-2", resolution: 540 });
+test("Y uses the selected mode on the native runtime", () => {
+  const { library, sent, press } = fixture(pageSize, { selected: "game-2" });
   press("l1", "x", "y");
-  assert.deepEqual(sent, [{ type: "launch", slug: "game-2", renderer: "native", quality: "auto", resolution: 1080, benchmark: true }]);
+  assert.deepEqual(sent, [{ type: "launch", slug: "game-2", renderer: "native", quality: "auto", benchmark: true }]);
   library.event({ type: "status", message: "Finished", busy: false });
   press("x", "r1", "y");
-  assert.deepEqual(sent[1], { type: "launch", slug: "game-2", renderer: "native", quality: "auto", resolution: 540, benchmark: true });
+  assert.deepEqual(sent[1], { type: "launch", slug: "game-2", renderer: "native", quality: "auto", benchmark: true });
 });
 
 test("the room and file picker are manual targets", () => {
@@ -46,7 +46,7 @@ test("the room and file picker are manual targets", () => {
   assert.equal(library.game.slug, "open");
   assert.equal(sent.length, 0);
   press("a");
-  assert.deepEqual(sent, [{ type: "launch", slug: "open", renderer: "native", quality: "auto", resolution: 720, benchmark: false }]);
+  assert.deepEqual(sent, [{ type: "launch", slug: "open", renderer: "native", quality: "auto", benchmark: false }]);
 });
 
 test("a drag or cancel never activates a card, and a tap selects before opening", () => {
@@ -64,8 +64,7 @@ test("a drag or cancel never activates a card, and a tap selects before opening"
 });
 
 test("missing selections, incomplete pages and empty feeds remain navigable", () => {
-  const { library, press } = fixture(10, { selected: "absent", resolution: -1 });
-  assert.equal(library.resolution, 720);
+  const { library, press } = fixture(10, { selected: "absent" });
   press("left");
   assert.equal(library.selected, 9);
   assert.equal(library.page, 1);
@@ -97,7 +96,6 @@ test("X shows controls without activating the tiles underneath", () => {
   assert.deepEqual(sent, []);
   press("right", "l1", "b");
   assert.equal(library.selected, 1);
-  assert.equal(library.resolution, 540);
   assert.equal(library.guide, false);
   assert.deepEqual(sent, []);
   press("x", "x");
@@ -128,44 +126,44 @@ test("Y explains disabled benchmarks without losing focus", () => {
   assert.equal(sent.length, 0);
 });
 
-test("Select cycles quality independently of the cap, launch mode and focused item", () => {
+test("Select cycles just three preferences independently of the focused title", () => {
   const { library, sent, press } = fixture();
+  for (const mode of ["auto", "quality", "performance"]) {
+    assert.equal(library.quality, mode);
+    press("select");
+  }
   assert.equal(library.quality, "auto");
-  press("select", "right", "r1");
+  press("right", "select", "select", "a", "select");
   assert.equal(library.quality, "performance");
-  press("select", "x");
-  assert.equal(library.quality, "original");
-  press("select", "select", "a", "select");
-  assert.equal(library.quality, "performance");
-  assert.deepEqual(sent, [{ type: "launch", slug: "game-1", renderer: "native", quality: "performance",
-    resolution: 900, benchmark: false }]);
+  assert.deepEqual(sent, [{ type: "launch", slug: "game-1", renderer: "native", quality: "performance", benchmark: false }]);
 });
 
 test("the guide accepts direct touch choices and preserves the quality for Y", () => {
   const { library, sent, press } = fixture(pageSize, { quality: "performance" });
   assert.equal(library.quality, "performance");
   library.targets.push({ x: 100, y: 0, w: 100, h: 44, action: "select" });
-  library.targets.push({ x: 100, y: 100, w: 100, h: 70, action: "original" });
+  library.targets.push({ x: 100, y: 100, w: 100, h: 70, action: "quality" });
   const tap = (y: number) => {
     for (const phase of ["down", "up"] as const) library.event({ type: "touch", phase, x: 120, y });
   };
-  tap(20);
   tap(20);
   assert.equal(library.quality, "auto");
   tap(120);
   assert.equal(library.quality, "auto");
   press("x");
   tap(120);
-  assert.equal(library.quality, "original");
+  assert.equal(library.quality, "quality");
   assert.equal(library.guide, true);
   press("y");
-  assert.deepEqual(sent, [{ type: "launch", slug: "game-0", renderer: "native", quality: "original",
-    resolution: 720, benchmark: true }]);
+  assert.deepEqual(sent, [{ type: "launch", slug: "game-0", renderer: "native", quality: "quality",
+    benchmark: true }]);
 });
 
 test("a saved setting is restored and unknown settings return to Auto", () => {
-  assert.equal(fixture(1, { quality: "original" }).library.quality, "original");
-  assert.equal(fixture(1, JSON.parse('{"quality":"old-name"}')).library.quality, "auto");
+  for (const [value, mode] of Object.entries({ pace30: "quality", original: "quality", quality: "quality",
+    pace60: "performance", performance: "performance", auto: "auto" }))
+    assert.equal(fixture(1, { quality: value }).library.quality, mode);
+  assert.equal(fixture(1, { quality: "old-name" }).library.quality, "auto");
 });
 
 test("with a second screen, every direction steps one title through the list and X keeps the controls in view", () => {
@@ -176,13 +174,16 @@ test("with a second screen, every direction steps one title through the list and
   assert.equal(library.selected, 3);
   press("up", "left");
   assert.equal(library.selected, 1);
+  // The second screen has one scrolling list, without grid pages.
+  press("r1", "l1", "next", "prev");
+  assert.equal(library.selected, 1);
   // The list ends where the second screen's list ends: no jump by rows and no wrap.
   press("up", "up", "left");
   assert.equal(library.selected, 0);
   press("x");
   assert.equal(library.guide, false);
   press("a");
-  assert.deepEqual(sent, [{ type: "launch", slug: "game-0", renderer: "native", quality: "auto", resolution: 720, benchmark: false }]);
+  assert.deepEqual(sent, [{ type: "launch", slug: "game-0", renderer: "native", quality: "auto", benchmark: false }]);
 });
 
 test("the layout follows the second screen as it comes and goes", () => {

@@ -36,10 +36,16 @@ export interface Source {
   url?: string;
   description?: string;
 }
-export const qualities = ["auto", "performance", "original"] as const;
+export const qualities = ["auto", "quality", "performance"] as const;
 export type Quality = typeof qualities[number];
 
 export interface Catalog { provider?: string; sources?: Source[]; games: Game[] }
+
+export function restoreQuality(value: unknown): Quality {
+  if (value === "quality" || value === "pace30" || value === "original") return "quality";
+  if (value === "performance" || value === "pace60") return "performance";
+  return "auto";
+}
 
 export interface Boot {
   width: number;
@@ -50,8 +56,8 @@ export interface Boot {
   selected?: string;
   /** Titles whose cover the native game menu still needs (see art.ts cover). */
   covers?: string[];
-  resolution?: number;
-  quality?: Quality;
+  /** May include identifiers stored by older releases. */
+  quality?: string;
   /** Absent outside the Activity (the desktop preview): a handheld with both. */
   input?: InputState;
 }
@@ -63,7 +69,7 @@ export type ShellEvent =
   /** The menu wants the next cover (see index.ts). */
   | { type: "cover" }
   // From the second screen: pick a title or change a launch setting directly.
-  | { type: "set"; selected?: number; quality?: Quality; resolution?: number }
+  | { type: "set"; selected?: number; quality?: Quality }
   /** A second screen came or went. */
   | { type: "layout"; dual: boolean }
   /** The shown sources changed: the titles to list, keeping the selection by slug when it is still listed. */
@@ -72,7 +78,7 @@ export type ShellEvent =
   | ({ type: "input" } & InputState);
 
 export type Request =
-  | { type: "launch"; slug: string; renderer: "native"; quality: Quality; resolution: number; benchmark: boolean }
+  | { type: "launch"; slug: string; renderer: "native"; quality: Quality; benchmark: boolean }
   | { type: "exit" }
   /** Open the native menu: Sources and Settings beside a single screen's library. */
   | { type: "menu" }
@@ -84,13 +90,11 @@ export interface Focus {
   index: number;
   slug: string;
   quality: Quality;
-  resolution: number;
   busy: boolean;
   message: string;
   guide: boolean;
 }
 
-const heights = [540, 720, 900, 1080];
 export const columns = 4;
 export const pageSize = 2 * columns;
 
@@ -106,7 +110,6 @@ export class Library {
   guide = false;
   /** The second screen holds the list. Directions step through it one title at a time. */
   dual: boolean;
-  resolution: number;
   quality: Quality;
   busy = false;
   message = "";
@@ -122,8 +125,7 @@ export class Library {
     this.games = boot.catalog.games;
     this.dual = !!boot.dual;
     this.selected = Math.max(0, this.games.findIndex(game => game.slug === boot.selected));
-    this.resolution = heights.includes(boot.resolution ?? 0) ? boot.resolution! : 720;
-    this.quality = boot.quality === "original" || boot.quality === "performance" ? boot.quality : "auto";
+    this.quality = restoreQuality(boot.quality);
     this.capabilities = boot.input?.capabilities ?? ["input.buttons", "input.analog.left", "input.analog.right", "input.touch"];
     this.mode = inputMode(this.capabilities, boot.input?.mode);
     this.post = post;
@@ -141,7 +143,7 @@ export class Library {
 
   focus(): Focus {
     return { type: "focus", index: this.selected, slug: this.game?.slug ?? "", quality: this.quality,
-      resolution: this.resolution, busy: this.busy, message: this.message, guide: this.guide };
+      busy: this.busy, message: this.message, guide: this.guide };
   }
 
   event(e: ShellEvent): void {
@@ -174,7 +176,6 @@ export class Library {
         this.message = "";
       }
       if (e.quality && qualities.includes(e.quality)) this.quality = e.quality;
-      if (e.resolution && heights.includes(e.resolution)) this.resolution = e.resolution;
       this.pressed = undefined;
       this.dirty = true;
       return;
@@ -253,18 +254,17 @@ export class Library {
         this.quality = qualities[(qualities.indexOf(this.quality) + 1) % qualities.length];
         break;
       case "auto":
+      case "quality":
       case "performance":
-      case "original":
         if (this.guide) this.quality = action;
         break;
       case "l1":
       case "r1":
-        this.resolution = heights[(heights.indexOf(this.resolution) + (action === "l1" ? heights.length - 1 : 1)) % heights.length];
-        break;
       case "next":
       case "prev": {
+        if (this.dual) break;
         const count = Math.ceil(n / pageSize);
-        if (count > 1) this.selected = ((this.page + (action === "next" ? 1 : count - 1)) % count) * pageSize;
+        if (count > 1) this.selected = ((this.page + (action === "next" || action === "r1" ? 1 : count - 1)) % count) * pageSize;
         break;
       }
       case "a":
@@ -285,7 +285,7 @@ export class Library {
         this.busy = true;
         this.message = "Opening " + this.game.title + "…";
         this.post({ type: "launch", slug: this.game.slug, renderer: "native", quality: this.quality,
-          resolution: this.resolution, benchmark: action === "y" });
+          benchmark: action === "y" });
         break;
     }
   }

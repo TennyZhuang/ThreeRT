@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { entriesLock } from "../../tools/plan-cache.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { readSources } from "../sources.ts";
 import { cards, detect, home, versionOf } from "../discover.ts";
 import { profiles } from "../profiles.ts";
 
@@ -27,6 +31,28 @@ test("engine markers distinguish WebGPU, dual builds, WebGL and Unity", () => {
   assert.equal(detect(core + " THREE.WebGPURenderer"), "webgpu");
 });
 
+test("hosted titles follow source order, including the first substitute and all pinned entries", t => {
+  const root = mkdtempSync(join(tmpdir(), "threert-sources-"));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const json = (file:string, data:unknown) => writeFileSync(join(root, file), JSON.stringify(data));
+  json("sources.json", {sources:[
+    {id:"a", catalog:"a.json", default:true}, {id:"local", kind:"local", games:[{slug:"open"}]},
+    {id:"b", catalog:"b.json"},
+  ]});
+  json("a.json", {provider:"Example", games:[{slug:"lobby", roomRequired:true}],
+    supplemental:[{slug:"solo"}, {slug:"spare"}], pinned:[{slug:"one"}, {slug:"two"}]});
+  json("b.json", {games:[{slug:"other"}]});
+  const {catalog,hosted} = readSources(root);
+  assert.equal(catalog.provider, "Example");
+  assert.deepEqual(catalog.games.map(g => g.slug), ["lobby","solo","one","two","open","other"]);
+  assert.deepEqual(hosted.map(g => g.slug), ["lobby","solo","one","two","other"]);
+  assert.equal(hosted[0].badge, "Room required");
+  assert.equal(hosted[1].badge, "Solo benchmark");
+  assert.equal(hosted[4].source, "b");
+  json("b.json", {games:[{slug:"one"}]});
+  assert.throws(() => readSources(root), /Duplicate game slug/);
+});
+
 test("snapshot ranks five verified listings separately from substitutes with stable, versioned URLs", () => {
   const snapshot = JSON.parse(readFileSync(new URL("../land.json", import.meta.url), "utf8"));
   assert.equal(snapshot.games.length, 5);
@@ -49,4 +75,24 @@ test("snapshot ranks five verified listings separately from substitutes with sta
     assert.throws(() => versionOf(game.slug, game.playUrl.replace("meshy.art", "meshy.art.example")));
   }
   assert.ok(entries.slice(0, 6).filter(g => !g.roomRequired).length >= 5);
+});
+
+test("pinned Neon Coast is the sixth solo title with a verified entry and unranked metadata", () => {
+  const snapshot = JSON.parse(readFileSync(new URL("../land.json", import.meta.url), "utf8"));
+  const installed = [...snapshot.games, snapshot.supplemental[0], ...snapshot.pinned];
+  const solo = installed.filter(game => !game.roomRequired);
+  assert.equal(new Set(installed.map(game => game.slug)).size, installed.length);
+  assert.equal(solo.length, 6);
+  const coast = solo[5];
+  assert.equal(coast.slug, "neon-coast-z2eikiyl4tnx");
+  assert.equal(coast.rank, undefined);
+  assert.equal(coast.players, undefined);
+  assert.equal(versionOf(coast.slug, coast.playUrl), "v2");
+  assert.equal(coast.pageUrl, home + "games/" + coast.slug);
+  const profile = profiles[coast.slug];
+  for (const [field, value] of Object.entries(profile)) assert.deepEqual(coast[field], value);
+  const lock = entriesLock(installed);
+  assert.equal(lock.size, solo.length);
+  assert.ok(lock.has(coast.slug));
+  assert.ok(installed.filter(g => g.roomRequired).every(g => !lock.has(g.slug)));
 });

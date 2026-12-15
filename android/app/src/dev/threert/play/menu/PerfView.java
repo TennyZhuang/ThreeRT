@@ -8,7 +8,7 @@ import java.util.Locale;
 
 /**
  * Live readings of the render loop: frame rate, frame time, guest CPU and GPU
- * time, the backing height the frame budget chose, the display target and
+ * time, the backing height the frame budget chose, the graphics mode and
  * the thermal state, plus ten seconds of frame times as an area chart.
  * Redrawn four times a second while visible; the samples cost nothing else.
  */
@@ -41,12 +41,6 @@ final class PerfView extends View {
         };
     }
 
-    static int health(float fps, int target) {
-        if (fps <= 0) return Theme.GHOST;
-        float goal = target > 0 ? target : 60;
-        return fps >= goal * .95f ? Theme.GOOD : fps >= goal * .75f ? Theme.WARN : Theme.BAD;
-    }
-
     private void tile(Canvas c, float x, float y, float w, float h, String label, String value, String suffix, int color) {
         fill.setColor(Theme.SURFACE);
         c.drawRoundRect(x, y, x + w, y + h, 14 * d, 14 * d, fill);
@@ -60,7 +54,7 @@ final class PerfView extends View {
     @Override protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
         float[] s = stats.summary();
-        int target = stats.target, height = stats.height;
+        int height = stats.height;
         // Four tiles in a row on a second screen, two by two in the narrower side sheet.
         int cols = w < 470 * d ? 2 : 4;
         float gap = 10 * d, tw = (w - (cols - 1) * gap) / cols, th = cols == 2 ? 68 * d : 76 * d;
@@ -69,10 +63,10 @@ final class PerfView extends View {
             s[2] > 0 ? fmt(s[2]) : "—", s[3] > 0 ? fmt(s[3]) : "—"};
         for (int i = 0; i < 4; i++)
             tile(c, (i % cols) * (tw + gap), (i / cols) * (th + gap), tw, th, labels[i], values[i], i == 0 ? "fps" : "ms",
-                i == 0 ? health(s[0], target) : Theme.IVORY);
+                Theme.IVORY);
         float y2 = (4 / cols) * (th + gap), th2 = 58 * d, tw2 = (w - 2 * 10 * d) / 3;
-        small(c, 0, y2, tw2, th2, "RENDER HEIGHT", height > 0 ? height + "p" + (preset.isEmpty() ? "" : "  ·  " + preset) : preset);
-        small(c, tw2 + 10 * d, y2, tw2, th2, "DISPLAY TARGET", target > 0 ? target + " Hz" : "Every vsync");
+        small(c, 0, y2, tw2, th2, "RENDER HEIGHT", height > 0 ? height + "p" : "—");
+        small(c, tw2 + 10 * d, y2, tw2, th2, "GRAPHICS", preset);
         small(c, 2 * (tw2 + 10 * d), y2, tw2, th2, "THERMAL", thermal(stats.thermal));
         // Graph: one bar per presented frame, newest on the right.
         float gy = y2 + th2 + 12 * d, gh = h - gy;
@@ -91,8 +85,8 @@ final class PerfView extends View {
         int n = stats.count();
         long newest = n > 0 ? stats.vsync[stats.at(0)] : 0, prev = 0;
         float span = 10_000;
-        // Late means later than the frame budget's own target, not 60 Hz.
-        float budget = 1000f / (target > 0 ? target : 60) * 1.06f;
+        // Mark hitches against recent cadence, independent of the selected mode.
+        float budget = Math.max(s[1], 16.67f) * 1.06f;
         Path area = new Path(), edge = new Path();
         boolean open = false;
         float lastX = right;

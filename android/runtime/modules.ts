@@ -12,6 +12,12 @@ export interface ModulePlan {
 }
 export type Modules = Record<string, ModulePlan>;
 
+// Keep the packaged base plan immutable. Optional edits share the same
+// source offsets and must pass the same overlap and length checks.
+export function withEdits(plan:ModulePlan, additions:Edit[]):ModulePlan {
+  return {...plan, edits:[...plan.edits,...additions].sort((a,b)=>a[0]-b[0]||b[1]-a[1])};
+}
+
 export function applyPlan(source:string, plan:ModulePlan) {
   if (source.length !== plan.length) throw Error('Invalid module length');
   const segments:string[]=[];

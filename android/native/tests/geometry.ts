@@ -1,18 +1,14 @@
 // Exercise the same JSC/native bridge as the catalog, using synthetic data.
 import {Box3, BoxGeometry, BufferAttribute, BufferGeometry, Matrix4, Mesh, PlaneGeometry, Raycaster, Vector3} from 'three';
-import {geometryKernels,geometryRevision,geometryStats} from '../../runtime/geometry.ts';
+import {geometryKernels,geometryStats} from '../../catalog/tuning/anatomy/geometry.ts';
 
 function check(value:unknown,message:string):asserts value {
   if (!value) throw Error(message);
 }
 const native=(globalThis as any).__native.mesh;
-const game={trial:'anatomy',entry:'fixture',revision:{modules:{fixture:{sha256:geometryRevision}}}};
-const api=geometryKernels(native,{game});
+const api=geometryKernels(native);
 check(api,'geometry bridge');
-check(!geometryKernels(native,{game,tune:'stock'}),'stock bypass');
-check(!geometryKernels(native,{game:{...game,entry:'other'}}),'unpinned entry');
-check(!geometryKernels(native,{game:{...game,trial:'other'}}),'unrelated game');
-check(!geometryKernels({}, {game}),'older library');
+check(!geometryKernels({}),'older library');
 
 const geo=new PlaneGeometry(8,9,22,21);
 const positions=geo.attributes.position as BufferAttribute;

@@ -5,6 +5,7 @@ export type TrialStatus = {
   reason: string;
   startedAt: number;
   rounds: number;
+  activity?: { clockMs: number; speed: number };
 };
 
 // Only drive the controls an offline player has. Confirm a change in the title's UI
@@ -34,6 +35,7 @@ export class Trial {
       return this.status;
     }
     this.pad.reset();
+    delete this.status.activity;
     Object.assign(this.status, { phase: "waiting", reason: "Loading game", startedAt: 0, rounds: 0 });
     this.step = this.wake = this.checkAt = 0;
     this.requestTime = this.stepTime = performance.now();
@@ -190,6 +192,23 @@ export class Trial {
           else if (elapsed > 4200 && visible(".hud .lb-btn")) this.step = 0;
         }
         break;
+      case "coast": {
+        const clock = document.querySelector(".nc .race .total");
+        if (!clock) break;
+        if (!this.step) {
+          this.bind("Enter", true);
+          this.advance("Starting time attack", t, 250);
+        } else {
+          this.bind("Enter", false);
+          this.bind("KeyW", true);
+          const time = clock.textContent?.trim() ?? "";
+          const speed = Number(visible(".nc .speed b")?.textContent);
+          if (/^\d+:\d{2}\.\d{2}$/.test(time) && /[1-9]/.test(time) && speed > 0) {
+            this.active("Race clock running and car moving", t);
+          }
+        }
+        break;
+      }
       case "drift":
         if (!this.step && click("#nd-hud .nd-overlay button.hit")) this.advance("Race countdown", t);
         else if (this.step === 1) {
@@ -253,6 +272,22 @@ export class Trial {
         this.bind("KeyA", t % 8 > 1 && t % 8 < 2.6);
         this.bind("KeyD", t % 8 > 4.8 && t % 8 < 6.1);
         this.bind("Space", t % 5 < .8);
+        break;
+      case "coast":
+        this.bind("KeyW", true);
+        this.bind("KeyD", t > 5.82 && t < 6.64);
+        // Record the visible race state independently of the frame counts.
+        // Keep every collision, stall and result screen in the raw trial.
+        if (ms >= this.checkAt) {
+          this.checkAt = ms + 450;
+          const time = document.querySelector(".nc .race .total")?.textContent?.trim();
+          const clock = time?.match(/^(\d+):(\d\d)\.(\d\d)$/);
+          const speed = Number(visible(".nc .speed b")?.textContent);
+          this.status.activity = {
+            clockMs: clock ? Number(clock[1]) * 60000 + Number(clock[2]) * 1000 + Number(clock[3]) * 10 : -1,
+            speed: Number.isFinite(speed) ? speed : -1,
+          };
+        }
         break;
       case "snowball":
         this.bind("KeyW", t % 5 < 3);

@@ -1,3 +1,5 @@
+import {renderPolicy} from './policy.ts';
+import {reducedLighting} from './budget.ts';
 // Reuse the guest's own r187 TSL types and uniforms. Mixing classes from
 // separate copies of Three breaks their node stacks and light registrations.
 // This optional tier trades glossy reflections for diffuse lighting. Keep
@@ -57,11 +59,12 @@ export function planarRoughness(material:any) {
 
 export function installLighting(boot:any) {
   const enabled=boot?.preset==='rapid';
-  const glossy=boot?.game?.trial==='derby';
+  const adaptive=boot?.adaptive&&boot.preset==='mobile';
+  const glossy=renderPolicy(boot).glossy;
   let lambert:any,phong:any,physicalVariants:any;
   return function register(name:string, ctor:any){
     if(ctor?.prototype)guardMaterialVersion(ctor.prototype);
-    if(!enabled)return ctor;
+    if(!enabled&&!adaptive)return ctor;
     if(name==='isMeshPhongNodeMaterial')phong=ctor.prototype;
     if(name==='isMeshLambertNodeMaterial')lambert=ctor.prototype;
     if(name==='isMeshStandardNodeMaterial'||name==='isMeshPhysicalNodeMaterial'){
@@ -70,7 +73,7 @@ export function installLighting(boot:any) {
       if(name==='isMeshStandardNodeMaterial')physicalVariants=variants;
       const supported=(mat:any)=>lambert && !mat.transmissionNode && !(mat.transmission>0) && !mat.envMap;
       p.setupLightingModel=function(builder:any){
-        if(!supported(this))return setup.call(this,builder);
+        if(!enabled&&!reducedLighting(builder.renderer)||!supported(this))return setup.call(this,builder);
         const light=(glossy&&phong?phong:lambert).setupLightingModel.call(this,builder);
         const indirect=light.indirect;
         light.indirect=function(b:any){
@@ -82,7 +85,7 @@ export function installLighting(boot:any) {
         return light;
       };
       p.setupVariants=function(builder:any){
-        if(!supported(this))return variants.call(this,builder);
+        if(!enabled&&!reducedLighting(builder.renderer)||!supported(this))return variants.call(this,builder);
         if(glossy&&phong){
           physicalVariants.call({roughnessNode:rapidGloss,metalnessNode:.001,setupSpecular(){}});
           phong.setupVariants.call({shininessNode:12,specularNode:.055},builder);

@@ -1,13 +1,6 @@
-import {installCandyLighting} from './candy.ts';
+import {renderPolicy} from './policy.ts';
 import {directOutput} from '../../raster/js/output.ts';
 import {installStableShadows} from './stable-shadows.ts';
-import {installUnshadowedKeys} from './shadow-keys.ts';
-import {installRideGeometry} from './ride-geometry.ts';
-import {installDerby} from './derby.ts';
-import {installGrain} from './grain.ts';
-import {ridingDetail} from './riding.ts';
-import {simplifySurface} from './surface.ts';
-import {installBatches} from './batches.ts';
 import {installLOD} from './lod.ts';
 import {installViewport} from './scaler.ts';
 
@@ -111,22 +104,17 @@ export function configureDisplay(renderer:any) {
   if(!boot)return;
   installViewport(renderer,boot);
   installLOD(renderer,boot);
-  installRideGeometry(renderer,boot);
-  installBatches(renderer,boot);
-  installGrain(renderer,boot);
-  simplifySurface(renderer,boot);
-  ridingDetail(renderer,boot);
-  installStableShadows(renderer,boot);
-  installUnshadowedKeys(renderer,boot);
+  const policy=renderPolicy(boot);
+  policy.beforeDisplay?.(renderer,boot);
+  if(policy.stableShadows)installStableShadows(renderer,boot);
   if(boot.preset==='mobile'||boot.preset==='rapid'){
     if(boot.tune!=='stock')discardDisplayDepth(renderer);
     renderer._samples=0;
     directOutput(renderer);
     mobileShadows(renderer,boot.preset==='rapid');
-    installDerby(renderer,boot);
-    installCandyLighting(renderer,boot);
+    policy.afterDisplay?.(renderer,boot);
   }
-  if(boot.tune!=='stock' && ['snowball','candy'].includes(boot.game?.trial)){
+  if(boot.tune!=='stock' && policy.discardSamples){
     discardResolvedSamples(renderer);
   }
   if(boot.diagnostic){

@@ -132,13 +132,18 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     else if (id.equals("open")) check(NativeHost.eval(local,"project.js"));
                     else {
                         check(NativeHost.eval(asset(activity,"pad.js"),"pad.js"));
+                        JSONObject game=boot.optJSONObject("game");
+                        if(game.has("graphics")&&!boot.optBoolean("generic")){
+                            String extension="tuning/"+game.optString("entrySha256")+".js";
+                            check(NativeHost.eval(asset(activity,extension),extension));
+                        }
                         check(NativeHost.eval(asset(activity,"player.js"),"player.js"));
                     }
                 }
             } else if(live) check(NativeHost.resize(surface,w,h,scale));
             else check(NativeHost.attach(surface,w,h,scale));
             if(hints!=null)hints.attach(surface,display);
-            if(budget!=null&&lastHeight!=h && h>=324 && h<=boot.optInt("resolution") &&
+            if(budget!=null&&lastHeight!=h && h>=(boot.optInt("targetFps")==30?288:270) && h<=boot.optInt("resolution") &&
                     w==Math.round(h*16f/9f)){
                 // Reconfigure the owner and canvas in one turn. During the
                 // UI traversal the old surface can still receive a full frame.
@@ -224,6 +229,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     activity.store.edit().putString(boot.optString("url"),msg.optString("value")).apply();
                 break;
             case "passes": metrics.passes(msg);break;
+            case "activity": metrics.activity(msg);break;
             case "presentation":
                 if(hints!=null && !started){
                     timestamps=msg.optBoolean("timed")&&presentation!=0;
@@ -274,10 +280,10 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
             if(timeNanos<=lastTick || budget!=null&&!budget.due(timeNanos)){request();return;}
             lastTick=timeNanos;
             long deadline=budget==null||budget.target()!=30||!timestamps?0:
-                FrameBudget.presentationTime(timeNanos,hints.modeHz(),presentation<0?budget.lead():presentation);
+                FrameBudget.presentationTime(budget.displaySlot(timeNanos),hints.modeHz(),presentation<0?budget.lead():presentation);
             check(NativeHost.frame(timeNanos,deadline,stats));
             if(!library && boot.optBoolean("companion"))
-                activity.frameSample(timeNanos,stats,lastHeight,budget==null?0:budget.target(),hints==null?-1:hints.thermalStatus());
+                activity.frameSample(timeNanos,stats,lastHeight,hints==null?-1:hints.thermalStatus());
             if(!library && !paused && stats[0]!=0){
                 if(metrics.first())activity.runOnUiThread(()->{if(!disposed)activity.drew();});
                 if(budget!=null)pace(timeNanos);

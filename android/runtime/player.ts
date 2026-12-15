@@ -2,7 +2,7 @@
 // markup and JSON. Only the digest-checked module graph is executable.
 import { installDocument } from './dom.ts';
 import { installRenderer } from './renderer.ts';
-import { moduleLoader } from './modules.ts';
+import { moduleLoader, type Modules } from './modules.ts';
 
 const host=globalThis as any;
 const {game,benchmark,url}=host.__boot;
@@ -22,19 +22,25 @@ async function read(url:string){
   if(!r.ok)throw Error('HTTP '+r.status+' · '+url.split('/').pop());
   return r.text();
 }
-async function start(){
-  if(!game.revision?.modules?.[game.entry])throw Error('Missing module plan');
+async function start(modules:Modules, coarsePointer:boolean){
+  if(!modules?.[game.entry])throw Error('Missing module plan');
   status('Opening scene');
   const entry=new URL(game.entry,url).href;
   // Fetch in parallel but do not evaluate the script before host and DOM installation.
   const [html,main]=await Promise.all([read(url),read(entry)]);
-  const dom=installDocument(html);
+  const dom=installDocument(html,coarsePointer);
   installRenderer(send);
-  const load=moduleLoader(url,game.revision.modules,(u:string)=>u===entry?Promise.resolve(main):read(u));
+  const load=moduleLoader(url,modules,(u:string)=>u===entry?Promise.resolve(main):read(u));
   let lastPhase='',lastReason='',rounds=-1;
+  let lastActivity:unknown;
   function checkTrial(){
     const trial=host.__trial;
-    if(host.__measurementEnded||!benchmark||!trial||trial.phase===lastPhase&&trial.reason===lastReason&&trial.rounds===rounds)return;
+    if(host.__measurementEnded||!benchmark||!trial)return;
+    if(trial.activity&&trial.activity!==lastActivity){
+      lastActivity=trial.activity;
+      send({type:'activity',clockMs:trial.activity.clockMs,speed:trial.activity.speed});
+    }
+    if(trial.phase===lastPhase&&trial.reason===lastReason&&trial.rounds===rounds)return;
     lastPhase=trial.phase; lastReason=trial.reason; rounds=trial.rounds;
     send({type:'trial',...trial});
     if(lastPhase==='unavailable'||lastPhase==='ended')fail(lastReason);
@@ -58,4 +64,4 @@ async function start(){
     checkTrial();
   }
 }
-start().catch(fail);
+export function runPlayer(modules:Modules, coarsePointer:boolean) { start(modules,coarsePointer).catch(fail); }

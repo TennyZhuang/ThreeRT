@@ -1,13 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {geometryRevision} from '../runtime/geometry.ts';
-import {installVisualLod,visualPose} from '../runtime/pose.ts';
-import {planPose} from '../tools/pose-plan.ts';
-import type {Edit,Modules} from '../runtime/modules.ts';
+import {geometryRevision} from '../catalog/tuning/anatomy/revision.ts';
+import {policy} from '../catalog/test/tuning.ts';
+import {visualPose} from '../catalog/tuning/anatomy/pose.ts';
+import {planPose} from '../catalog/tuning/anatomy/pose-plan.ts';
+import type {Edit} from '../runtime/modules.ts';
 
 test('a bake is restricted to its reviewed visual revision and performance quality',()=>{
   const game={trial:'anatomy',entry:'file',revision:{modules:{file:{sha256:geometryRevision}}}};
+  const installVisualLod=(boot:any)=>policy(boot).initialize?.(boot,()=>{});
   const g=globalThis as any;
   for (const tune of ['bridge','handheld']) {
     installVisualLod({game,tune,preset:'rapid'});
@@ -22,11 +23,7 @@ test('a bake is restricted to its reviewed visual revision and performance quali
   const unrelated:Edit[]=[];
   planPose(null,'unknown',unrelated);
   assert.deepEqual(unrelated,[]);
-  const table:Record<string,{modules:Modules}>=JSON.parse(
-    readFileSync(new URL('../catalog/modules.json',import.meta.url),'utf8'));
-  const planned=Object.values(table).flatMap(r=>Object.values(r.modules)).filter(
-    p=>p.edits.some(([,,s])=>s.includes('__threeRTVisualPose')));
-  assert.deepEqual(planned.map(p=>p.sha256),[geometryRevision]);
+  assert.throws(()=>planPose({type:'Program',body:[]},geometryRevision,[]));
 });
 
 test('all 1,001 reference samples and both sides of sub-key transitions',()=>{

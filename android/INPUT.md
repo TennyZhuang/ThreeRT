@@ -56,7 +56,7 @@ Touch mode changes what the player sees, never what works. The controller keeps 
 |---|---|---|
 | Page pointer | What the title declares for `gamepad` (usually `fine`) | `coarse` |
 | Page touch controls | Hidden, unless the title declares `pointer: "coarse"` | Shown |
-| Library | Controller glyphs and key hints | No glyphs; ‹ › on the resolution control; tap hints |
+| Library | Controller glyphs and key hints | Tap hints and a graphics selector without button glyphs |
 | Pocket HUD buttons (`native/src/overlay.js`) | A glyph disc and a label | A plain label. The button's controller key still presses it. |
 | Single-screen menu mark | Fades after the hint | Stays in view, with a larger handle |
 | Loading and result hints | Button names | Where to tap |

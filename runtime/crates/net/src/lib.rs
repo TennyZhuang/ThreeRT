@@ -282,8 +282,14 @@ fn socket(id: u32) -> Option<Arc<ws::Shared>> {
 
 fn audio_events(c: Ctx, v: Value) -> Vec<audio::Ev> {
     let Some(b) = (if v.typed_kind(c) == TypedArrayType::Float64 { v.bytes(c) } else { None }) else { return Vec::new() };
-    let nums: Vec<f64> = b.chunks_exact(8).map(|x| f64::from_ne_bytes(x.try_into().unwrap())).collect();
-    nums.chunks_exact(5).filter_map(audio::Ev::from_flat).collect()
+    let mut events = Vec::with_capacity(b.len() / 40);
+    for bytes in b.chunks_exact(40) {
+        let fields: [f64; 5] = std::array::from_fn(|i| f64::from_ne_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()));
+        if let Some(event) = audio::Ev::from_flat(&fields) {
+            events.push(event);
+        }
+    }
+    events
 }
 
 fn deliver_ended() {

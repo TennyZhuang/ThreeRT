@@ -1,6 +1,9 @@
-// Three r187 adapter for the native mobile forward program. Only standard,
-// opaque static geometry is eligible. Custom node graphs, clipping, deformation,
-// MRT and offscreen passes go through the regular TSL compiler in the same pass.
+import {unlitColor} from './unlit.ts';
+
+// Three r187 adapter for the native mobile forward program. The optional
+// reduced display tier also accepts vertex colors and uniform-only RGB
+// expressions. General TSL, clipping, deformation and offscreen passes
+// use the renderer's usual pipeline.
 type Kernel=(op:number,...args:any[])=>number;
 type Retained={id:number;index:any;p:any;n:any;c:any;pv:number;nv:number;cv:number;iv:number;count:number};
 const ROW=28,LIMIT=4096,SPAN=256;
@@ -68,7 +71,20 @@ function colorAttribute(a:any){
   return (a?.itemSize===3||a?.itemSize===4) && a.array instanceof Float32Array && !a.normalized &&
     !a.isInterleavedBufferAttribute && !a.isInstancedBufferAttribute && a.usage===35044;
 }
-function compatible(m:any,o:any,g:any,clip:any){
+// An optional reduced-lighting tier can consume unmodified RGB attributes
+// directly. Never attempt to interpret a general expression, texture or a
+// custom vertex transform in the native program.
+export function attributeColor(m:any,g:any){
+  return !!(m?.isMeshStandardNodeMaterial&&!m.isMeshPhysicalNodeMaterial&&
+    g?.attributes?.position?.count<24000&&colorAttribute(g.attributes.color)&&
+    m.colorNode?.type==='AttributeNode'&&m.colorNode.getAttributeName?.()==='color'&&
+    !m.vertexNode&&!m.positionNode&&!m.normalNode&&!m.emissiveNode&&!m.alphaTestNode&&
+    !m.opacityNode&&!m.lightsNode&&!m.fragmentNode&&!m.outputNode&&!m.depthNode&&
+    !m.maskNode&&!m.contextNode&&!m.envNode&&!m.backdropNode&&
+    (!m.envMap||m.envMap.isCubeTexture&&m.envMap.isRenderTargetTexture)&&
+    !m.transmissionNode&&!m.shadowNode&&!m.castShadowNode&&!m.receivedShadowNode);
+}
+function compatible(m:any,o:any,g:any,clip:any,rgb=false){
   const instanced=o.isInstancedMesh;
   if(instanced && (o.instanceColor || o.morphTexture || !(o.count>=1 && o.count<=256) ||
      !(o.instanceMatrix?.array instanceof Float32Array) || o.instanceMatrix.array.length<o.count*16))return false;
@@ -76,12 +92,12 @@ function compatible(m:any,o:any,g:any,clip:any){
   return o.isMesh && !o.isSkinnedMesh && !o.isBatchedMesh &&
     !o.occlusionTest && !o.morphTargetInfluences?.length && !o.customDepthMaterial &&
     !g.indirect && !g.isInstancedBufferGeometry && !g.__threeRTBatch &&
-    !m.isNodeMaterial && !m.isShaderMaterial &&
-    (m.isMeshStandardMaterial||m.isMeshBasicMaterial||m.isMeshLambertMaterial||m.isMeshPhongMaterial) &&
+    (rgb||!m.isNodeMaterial) && !m.isShaderMaterial &&
+    (rgb||m.isMeshStandardMaterial||m.isMeshBasicMaterial||m.isMeshLambertMaterial||m.isMeshPhongMaterial) &&
     m.visible && !m.transparent && m.opacity===1 && !m.alphaTest && !m.alphaHash &&
     !m.transmission && (m.side===0||m.side===2) && m.blending===1 && m.depthTest && m.depthWrite &&
     m.depthFunc===3 && m.colorWrite && !m.wireframe && !m.stencilWrite && !m.polygonOffset &&
-    !m.flatShading && !m.displacementMap && !m.envMap &&
+    !m.flatShading && !m.displacementMap && (rgb||!m.envMap) &&
     !m.alphaMap && !m.map && !m.emissiveMap && !m.normalMap && !m.aoMap && !m.lightMap &&
     !m.metalnessMap && !m.roughnessMap && !m.bumpMap && !m.clippingPlanes?.length &&
     !m.sheen && !m.iridescence && !m.anisotropy && !m.clearcoat &&
@@ -89,10 +105,10 @@ function compatible(m:any,o:any,g:any,clip:any){
     !clip?.unionPlanes?.length && !clip?.intersectionPlanes?.length;
 }
 
-function lightSet(lights:any,shadows:boolean){
+function lightSet(lights:any,shadows:boolean,simple=false){
   let sun:any,fill:any,hemi:any,ambient:any;
   for(const l of lights.getLights()){
-    if(l.isDirectionalLight){
+    if(l.isDirectionalLight||simple&&l.isSunLight){
       if(l.colorNode||l.targetNode||fill)return;
       if(!sun)sun=l;
       else if(shadows&&l.castShadow){
@@ -101,6 +117,7 @@ function lightSet(lights:any,shadows:boolean){
       }else fill=l;
     }else if(l.isHemisphereLight&&!hemi)hemi=l;
     else if(l.isAmbientLight&&!ambient)ambient=l;
+    else if(simple&&(l.isPointLight||l.isSpotLight||l.isGlowMapLight))continue;
     else return;
   }
   return {sun,fill,hemi,ambient,shadow:shadows&&sun?.castShadow?sun.shadow:null};
@@ -157,6 +174,8 @@ export function installForward(renderer:any,boot:any){
   const stats:Profile={passes:0,frames:0,instances:0,draws:0,uploads:0,registered:0,
     rejected:0,bytes:0,refused:Object.create(null)};
   profiles.set(renderer,stats);
+  const budget=boot.attributeBudget;
+  const unlit=new Float32Array(3);
   const kernel:Kernel=create(),frame=new Float32Array(80);
   const data=new Float32Array(ROW*SPAN),words=new Uint32Array(data.buffer);
   const meshes=geometryCache();
@@ -169,8 +188,8 @@ export function installForward(renderer:any,boot:any){
     if(boot.report)stats.refused[why]=(stats.refused[why]??0)+1;
     return false;
   }
-  function geometry(o:any,m:any,g:any){
-    const p=g.attributes.position,n=g.attributes.normal,c=m.vertexColors?g.attributes.color:null;
+  function geometry(o:any,m:any,g:any,rgb:boolean){
+    const p=g.attributes.position,n=g.attributes.normal,c=rgb||m.vertexColors?g.attributes.color:null;
     if(!attribute(p)||!attribute(n)||n.count!==p.count||(c&&(!colorAttribute(c)||c.count!==p.count))||
        g.drawRange.start!==0||g.drawRange.count<(g.index?.count??p.count))return;
     probe.geometry=g;probe.material=m;probe.object=o;
@@ -212,7 +231,7 @@ export function installForward(renderer:any,boot:any){
     ready=seeded=false;
     total=0;
     stats.passes++;
-    if(!pass?._raster||!s.isScene||s.overrideMaterial||s.environment||s.environmentNode||s.fogNode||
+    if(!pass?._raster||!s.isScene||s.overrideMaterial||s.environment||s.environmentNode||s.fogNode&&!budget||
        ctx.sampleCount!==1||ctx.stencil||ctx.occlusionQueryCount||c.isArrayCamera||
        renderer.logarithmicDepthBuffer||renderer.reversedDepthBuffer||renderer.outputColorSpace!=='srgb'||
        ![0,1,2,4].includes(renderer.toneMapping)||!l?.getLights||
@@ -220,7 +239,7 @@ export function installForward(renderer:any,boot:any){
     const format=backend.utils.getCurrentColorFormat(ctx);
     if(format!=='rgba8unorm'&&format!=='bgra8unorm')return false;
     bgra=format==='bgra8unorm';
-    lights=lightSet(l,renderer.shadowMap.enabled);
+    lights=lightSet(l,renderer.shadowMap.enabled,!!budget);
     return !!lights;
   }
   function begin(){
@@ -251,6 +270,10 @@ export function installForward(renderer:any,boot:any){
   function append(o:any,m:any,s:any,c:any,l:any,group:any,clip:any,id:any){
     const ctx=renderer._currentRenderContext;
     if(!ctx||ctx.textures!==null||ctx.renderTarget||renderer._currentRenderBundle||group||id!=null)return false;
+    if(budget&&!budget(s,c))return false;
+    const rgb=!!budget&&attributeColor(m,o.geometry);
+    const plain=!!budget&&!rgb&&unlitColor(m,o.geometry,unlit);
+    if(budget&&!rgb&&!plain)return false;
     if(!context)disabled=!setup(ctx,s,c,l);
     const count=o.isInstancedMesh?o.count:1;
     if(disabled||ctx!==context||s!==scene||camera!==c||l!==rawLights||current.currentPass!==pass||
@@ -266,7 +289,7 @@ export function installForward(renderer:any,boot:any){
       }
     }
     const g=o.geometry;
-    if(!g||!compatible(m,o,g,clip)||scene.fog&&!m.fog||
+    if(!g||!compatible(m,o,g,clip,rgb||plain)||scene.fog&&!m.fog||
        renderer.toneMapping&&!m.toneMapped||scene.overrideMaterial||
        Object.hasOwn(o,'onBeforeRender')||Object.hasOwn(o,'onAfterRender'))return reject('material');
     const world=o.matrixWorld;
@@ -276,16 +299,18 @@ export function installForward(renderer:any,boot:any){
       for(let k=0;k<count;k++)if(!mulAffine(we,arr,k*16,tempMat))return reject('mirrored');
     }
     if(!ready&&!begin()){disabled=true;return reject('setup');}
-    const ref=geometry(o,m,g);
+    const ref=geometry(o,m,g,rgb);
     if(!ref)return reject('geometry');
     const doubleSide=m.side===2?1:0;
-    const lit=m.isMeshBasicMaterial?0:(doubleSide?2:1);
+    const lit=plain||m.isMeshBasicMaterial?0:(doubleSide?2:1);
     const glow=m.emissive,gi=m.emissiveIntensity??1;
     const gr=glow?glow.r*gi:0,gg=glow?glow.g*gi:0,gb=glow?glow.b*gi:0;
     const recv=o.receiveShadow?1:0;
     const rough=m.isMeshPhongMaterial?Math.min(.95,Math.max(.12,1-Math.sqrt((m.shininess??30)/100))):m.isMeshLambertMaterial?1:(m.roughness??1);
     const metal=m.metalness??0;
-    const cr=m.color.r,cg=m.color.g,cb=m.color.b;
+    const cr=rgb?1:plain?unlit[0]:m.color.r;
+    const cg=rgb?1:plain?unlit[1]:m.color.g;
+    const cb=rgb?1:plain?unlit[2]:m.color.b;
     if(o.isInstancedMesh){
       const arr=o.instanceMatrix.array,we=world.elements;
       for(let k=0;k<count;k++){

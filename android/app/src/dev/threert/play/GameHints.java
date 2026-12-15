@@ -126,7 +126,7 @@ final class GameHints implements AutoCloseable {
             if(fps==0){stopSession();return;}
             if(Build.VERSION.SDK_INT<31||unavailable)return;
             try{
-                long budget=Math.round(1_000_000_000d/fps);
+                long budget=FrameBudget.workTargetNs(fps);
                 if(session==null)session=Api31.start(app,owner,budget);
                 else session.update(budget);
                 if(session==null)unavailable=true;

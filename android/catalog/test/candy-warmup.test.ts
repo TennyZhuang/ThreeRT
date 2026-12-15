@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three/webgpu";
-import { installCandyWarmup } from "../../runtime/candy-warmup.ts";
+import { policy } from "./tuning.ts";
 
 Object.assign(globalThis, { THREE });
 const sha256 = "28690137a48ef10e9c93f8be7601868d4ad2cf220ffa07679a9ddd42f34aeee0";
@@ -34,7 +34,7 @@ function setup(preset = "rapid") {
       writes++;
     },
   };
-  const install = () => installCandyWarmup(renderer, boot);
+  const install = () => policy(boot).afterDisplay?.(renderer,boot);
   const compile = () => renderer.compileAsync(scene, camera);
   const restored = () => {
     assert.equal(renderer.getRenderTarget(), null);
@@ -71,7 +71,7 @@ test("precompile failure releases scratch textures and restores the scene withou
 
 test("other revisions, settings, callback-bearing meshes and live uniforms stay on Three's regular compile path", async () => {
   for (const change of [
-    (q: any) => q.boot.game.trial = "snowball",
+    (q: any) => q.boot.game.entry = "missing",
     (q: any) => q.boot.game.revision.modules.test.sha256 = "changed",
     (q: any) => q.boot.preset = "original",
     (q: any) => q.boot.tune = "stock",

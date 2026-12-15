@@ -38,6 +38,11 @@ final class Metrics {
     }
     private String signal="";
     private final JSONArray passSamples=new JSONArray();
+    private final JSONArray activitySamples=new JSONArray();
+    void activity(JSONObject msg){
+        if(start>0&&!done&&!interrupted&&activitySamples.length()<512)
+            activitySamples.put(json("frame",frames.size(),"clockMs",msg.optInt("clockMs",-1),"speed",msg.optInt("speed",-1)));
+    }
     void passes(JSONObject msg){
         if(start>0&&!done&&passSamples.length()<512)passSamples.put(msg);
     }
@@ -136,6 +141,7 @@ final class Metrics {
                 (boot.optBoolean("adaptive")?"width,height,targetFps,thermal,adpf,":"")+"vsyncNs":""));
             put(full,"frames",rows);
             if(passSamples.length()>0)put(full,"passSamples",passSamples);
+            if(activitySamples.length()>0)put(full,"activitySamples",activitySamples);
             android.util.AtomicFile target=new android.util.AtomicFile(new File(activity.getFilesDir(),"metrics.json"));
             FileOutputStream f=target.startWrite();
             try { f.write(full.toString().getBytes(StandardCharsets.UTF_8)); target.finishWrite(f); }
