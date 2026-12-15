@@ -134,10 +134,16 @@ final class LibraryPages {
             if (game != null) last.put(catalog.sourceId(game), slug);
             boolean busy = state.optBoolean("busy");
             boolean room = game != null && game.optBoolean("roomRequired"), open = slug.equals("open");
-            now.set(game == null ? "" : game.optString("title"), state.optString("message"), catalog.byline(game), busy);
+            // A title this device cannot play keeps its place in the list, with the reason under it.
+            dev.threert.play.Admission admission = game == null ? null : catalog.admission(game);
+            boolean playable = admission == null || admission.ok;
+            String message = state.optString("message");
+            // The row's badge and the disabled Play already say it is unavailable; this says why.
+            if (message.isEmpty() && admission != null) message = admission.reason();
+            now.set(game == null ? "" : game.optString("title"), message, catalog.byline(game), busy);
             settings.set(qualityName(state.optString("quality")) + " · " + state.optInt("resolution", 720) + "p", true);
-            bench.set("Benchmark", game != null && !room && !open && !busy);
-            play.set(open ? "Choose file" : room ? "Lobby" : "Play", game != null && !busy);
+            bench.set("Benchmark", game != null && !room && !open && !busy && playable);
+            play.set(open ? "Choose file" : room ? "Lobby" : "Play", game != null && !busy && playable);
             requestLayout();
         }
     }
@@ -494,14 +500,23 @@ final class LibraryPages {
 
     /** Launch quality and render height, the same settings as the main screen's header. */
     static final class Settings extends Widgets.ScrollPane {
-        final Widgets.Segmented quality;
+        private final Menu menu;
+        final Widgets.Segmented mode, quality;
         final Widgets.Stepper height;
-        private final TextView qualityNote;
+        private final TextView qualityNote, modeNote;
 
         Settings(Context c, Menu menu, boolean docked) {
             super(c);
+            this.menu = menu;
             LinearLayout list = new LinearLayout(c);
             list.setOrientation(LinearLayout.VERTICAL);
+            // Controller or touch (android/INPUT.md). Offered only where the device has both.
+            list.addView(new Widgets.Caption(c, "Controls"));
+            mode = new Widgets.Segmented(c, new String[]{"Controller", "Touch"});
+            mode.onSelect = i -> menu.setInputPreference(i == 0 ? "gamepad" : "touch");
+            list.addView(mode, new LinearLayout.LayoutParams(-1, -2));
+            modeNote = note(c, "");
+            list.addView(modeNote);
             list.addView(new Widgets.Caption(c, "Launch quality"));
             quality = new Widgets.Segmented(c, QUALITY_NAMES);
             quality.onSelect = i -> menu.librarySet("quality", QUALITY_KEYS[i]);
@@ -530,7 +545,21 @@ final class LibraryPages {
             return t;
         }
 
+        /** The device's input modes: a choice where it has both, a statement where it has one. */
+        void input() {
+            List<String> modes = menu.inputModes();
+            boolean both = modes.size() > 1, touch = menu.touchMode();
+            mode.setVisibility(both ? VISIBLE : GONE);
+            if (both) mode.select(touch ? 1 : 0);
+            modeNote.setText(both
+                ? touch ? "Games show their touch controls, and the menu button stays in view. The controller still works."
+                        : "Games show controller and keyboard hints. Touch still reaches them."
+                : modes.contains("touch") ? "Touch. No controller is connected: titles that need one say so in the library."
+                : "Controller. This device has no touchscreen: titles that need touch say so in the library.");
+        }
+
         void focus(JSONObject state) {
+            input();
             String q = state.optString("quality", "auto");
             for (int i = 0; i < QUALITY_KEYS.length; i++) if (QUALITY_KEYS[i].equals(q)) quality.select(i);
             height.set(state.optInt("resolution", 720) + "p");

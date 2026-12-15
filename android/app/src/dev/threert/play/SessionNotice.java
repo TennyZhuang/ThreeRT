@@ -23,6 +23,9 @@ final class SessionNotice extends View {
     private final String[] readings;
     private final boolean loading;
     private String detail;
+    // Where the menu is and how to leave, for the input mode in effect (android/INPUT.md).
+    private String menuHint="L3 / Back   ·   Menu", leaveHint="L3 / Back   ·   Return to library";
+    private boolean touch;
 
     static SessionNotice loading(Context context,JSONObject session) {
         boolean web="web".equals(session.optString("renderer"));
@@ -100,6 +103,17 @@ final class SessionNotice extends View {
     }
 
     boolean terminal(){return !loading;}
+
+    /** In touch mode the hints name the handle or the second screen, and the card's button drops its A. */
+    SessionNotice input(boolean touch,boolean docked){
+        this.touch=touch;
+        if(touch){
+            menuHint=docked?"Game menu on the second screen":"Tap the mark at the top right   ·   Menu";
+            leaveHint="Tap the card   ·   Return to library";
+        }
+        invalidate();
+        return this;
+    }
 
     void stage(String message){
         if(!loading)return;
@@ -179,7 +193,8 @@ final class SessionNotice extends View {
         pen.setColor(ORANGE);
         c.drawArc(74,452,94,472,start,106,false,pen);
         text(c,detail,108,469,530,18,IVORY,MEDIUM);
-        text(c,"L3 / Back   ·   Menu",718,469,190,17,MUTED,MEDIUM);
+        type(MEDIUM,17,MUTED);
+        text(c,menuHint,Math.min(718,904-pen.measureText(menuHint)),469,400,17,MUTED,MEDIUM);
         if(animate)postInvalidateDelayed(32);
     }
 
@@ -208,12 +223,15 @@ final class SessionNotice extends View {
         }
         box(c,56,431,848,1,0,LINE);
         text(c,profile,56,466,640,17,IVORY,MEDIUM);
-        text(c,"L3 / Back   ·   Return to library",56,490,640,15,MUTED,MEDIUM);
+        text(c,leaveHint,56,490,640,15,MUTED,MEDIUM);
         box(c,740,446,164,54,10,ORANGE);
-        pen.setColor(BG);
-        c.drawCircle(771,473,13,pen);
-        text(c,"A",766,478,13,14,ORANGE,BOLD);
-        text(c,"Library",798,480,96,19,BG,BOLD);
+        if(touch)text(c,"Library",784,480,110,19,BG,BOLD);
+        else {
+            pen.setColor(BG);
+            c.drawCircle(771,473,13,pen);
+            text(c,"A",766,478,13,14,ORANGE,BOLD);
+            text(c,"Library",798,480,96,19,BG,BOLD);
+        }
     }
 
     private void metric(Canvas c,float x,String name,String value,int color){

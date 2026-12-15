@@ -1,4 +1,6 @@
 // Input and launch contract shared by the Android Activity and the PocketJS guest.
+import { admit, inputMode, notice, type Admission, type Scheme, type TitleInput } from "../catalog/capabilities.ts";
+
 export interface Game {
   slug: string;
   title: string;
@@ -17,7 +19,12 @@ export interface Game {
   multiplayer?: boolean;
   /** The id of the source that lists this title. */
   source?: string;
+  /** How the title can be played and what that needs (android/INPUT.md). Absent for a local project. */
+  input?: TitleInput;
 }
+
+/** The device's capability ids and the input mode in effect (Capabilities.java, Settings). */
+export interface InputState { capabilities: string[]; mode: Scheme }
 
 /** Where titles come from. ThreeRT is the player; Meshy Land is the default source. */
 export interface Source {
@@ -45,6 +52,8 @@ export interface Boot {
   covers?: string[];
   resolution?: number;
   quality?: Quality;
+  /** Absent outside the Activity (the desktop preview): a handheld with both. */
+  input?: InputState;
 }
 
 export type ShellEvent =
@@ -58,7 +67,9 @@ export type ShellEvent =
   /** A second screen came or went. */
   | { type: "layout"; dual: boolean }
   /** The shown sources changed: the titles to list, keeping the selection by slug when it is still listed. */
-  | { type: "catalog"; catalog: Catalog; selected?: string };
+  | { type: "catalog"; catalog: Catalog; selected?: string }
+  /** A controller came or went, or Settings changed the input mode. */
+  | ({ type: "input" } & InputState);
 
 export type Request =
   | { type: "launch"; slug: string; renderer: "native"; quality: Quality; resolution: number; benchmark: boolean }
@@ -101,6 +112,8 @@ export class Library {
   message = "";
   targets: Target[] = [];
   dirty = true;
+  capabilities: string[];
+  mode: Scheme;
   private pressed: Target | undefined;
   private pointer = 0;
   private post: (request: Request) => void;
@@ -111,12 +124,20 @@ export class Library {
     this.selected = Math.max(0, this.games.findIndex(game => game.slug === boot.selected));
     this.resolution = heights.includes(boot.resolution ?? 0) ? boot.resolution! : 720;
     this.quality = boot.quality === "original" || boot.quality === "performance" ? boot.quality : "auto";
+    this.capabilities = boot.input?.capabilities ?? ["input.buttons", "input.analog.left", "input.analog.right", "input.touch"];
+    this.mode = inputMode(this.capabilities, boot.input?.mode);
     this.post = post;
   }
 
   get page() { return Math.floor(this.selected / pageSize); }
   get game() { return this.games[this.selected]; }
-  get canBenchmark() { return !!this.game && !this.game.roomRequired && this.game.slug !== "open"; }
+  get canBenchmark() { return !!this.game && !this.game.roomRequired && this.game.slug !== "open" && this.playable; }
+  /** Whether this device can play a title, and how. */
+  admission(game = this.game): Admission | undefined { return game && admit(game.input, this.capabilities, this.mode); }
+  get playable() { return this.admission()?.ok !== false; }
+  /** The badge and sentence for a title this device cannot play, or plays another way. */
+  notice(game = this.game) { const a = this.admission(game); return a && notice(a); }
+  get touch() { return this.mode === "touch"; }
 
   focus(): Focus {
     return { type: "focus", index: this.selected, slug: this.game?.slug ?? "", quality: this.quality,
@@ -124,6 +145,13 @@ export class Library {
   }
 
   event(e: ShellEvent): void {
+    if (e.type === "input") {
+      this.capabilities = e.capabilities;
+      this.mode = inputMode(e.capabilities, e.mode);
+      if (this.message && !this.busy) this.message = "";
+      this.dirty = true;
+      return;
+    }
     if (e.type === "layout") {
       this.dual = e.dual;
       this.guide = false;
@@ -243,6 +271,11 @@ export class Library {
       case "start":
       case "y":
         if (!this.game) break;
+        // The framework, not the title, says when this device cannot play it.
+        if (!this.playable) {
+          this.message = this.notice()!.detail;
+          break;
+        }
         if (action === "y" && !this.canBenchmark) {
           this.message = this.game.roomRequired ? "No solo benchmark · This title needs two players"
             : "No benchmark available for local files";

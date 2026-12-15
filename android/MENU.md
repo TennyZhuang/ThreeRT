@@ -45,7 +45,7 @@ The second screen in the library has three pages.
 
 - **Library** filters by source and lists titles under their source. The list scrolls and flings like an Android list, and only visible rows are drawn, so a source can list many titles. The current source's heading stays at the top. The bar below shows the selected title with **Play**, **Benchmark** and the launch settings.
 - **Sources** lists the sources. See below.
-- **Settings** holds the launch quality and render height that the main screen's header also changes.
+- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)) and holds the launch quality and render height that the main screen's header also changes.
 
 If the second screen goes away, the main screen returns to the grid. If it comes back, the main screen shows the selected title again.
 
@@ -110,7 +110,8 @@ When the page locks the pointer, the touchpad becomes a look surface and shows a
 
 ## How the shell adapts a page
 
-- **Pointer and wheel events.** The touchpad drives a virtual mouse with `pointerover`, `pointermove`, `pointerdown`, `pointerup`, `click`, `dblclick`, `contextmenu` and `wheel`, and the matching mouse events. Events go to the element under the pointer and honour pointer capture and pointer lock.
+- **Pointer and wheel events.** The touchpad drives a virtual mouse with `pointerover`, `pointermove`, `pointerdown`, `pointerup`, `click`, `dblclick`, `contextmenu` and `wheel`, and the matching mouse events. Events go to the element under the pointer and honour pointer capture and pointer lock. The element under the pointer is the topmost one that takes presses, including a `div` with a click listener, and boxes follow CSS `zoom` ([details](INPUT.md#the-touchpad-and-the-page)).
+- **Input mode.** In touch mode the page sees a coarse pointer and shows its own touch controls; in controller mode it sees what the title declares. The controller works in both. A title the device cannot play is marked in the library and does not launch ([Input capabilities](INPUT.md)).
 - **Key scan.** The shell reads the JavaScript files the game loads. It looks for `KeyboardEvent.code` literals such as `'KeyM'` and single-character `.key` comparisons. Keys already mapped to the controller are left out, and up to 18 keys are offered. Three.js and its add-ons are skipped. **Shift**, **Ctrl** and **Alt** apply to the keys and clicks that follow.
 - **Console capture.** `console.log`, `info`, `warn`, `error` and `debug` are forwarded in batches. The original console still runs.
 
@@ -145,7 +146,7 @@ Pointer coordinates use the 960 × 540 logical space of the main screen and are 
 
 ## Using it as a template
 
-To port a desktop three.js app, start with the page as it is. The touchpad and keycaps cover mouse-and-keyboard input, and the menu needs nothing from the page. Add a [catalog profile](catalog/README.md) for controller bindings. Keys bound there leave the keycaps, and the bindings appear on the Controls tab.
+To port a desktop three.js app, start with the page as it is. The touchpad and keycaps cover mouse-and-keyboard input, and the menu needs nothing from the page. Add a [catalog profile](catalog/README.md) for controller bindings. Declare its `input` so devices that cannot play it say so before it opens ([Input capabilities](INPUT.md)). Keys bound there leave the keycaps, and the bindings appear on the Controls tab.
 
 To add a page, give it an id in `MenuView.items()`, build its view in `MenuView`, and implement `Nav.Target` on its controls for key navigation. To ship your own titles, add a source to [`catalog/sources.json`](catalog/sources.json), or make yours the `default` source in place of Meshy Land. To change the look, edit `Theme`.
 

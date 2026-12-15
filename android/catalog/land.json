@@ -35,6 +35,20 @@
       "shortTitle": "Crunchy Candy",
       "hint": "Stick moves cursor · A holds and drags · X picks a shape · Y advances",
       "start": "Choose a shape with X. Press Y, then drag down and back up while holding A. Use Y to start cracking the shell.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons",
+            "input.analog.left"
+          ]
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "direct"
+        }
+      },
       "controls": {
         "stick": "pointer",
         "aim": "pointer",
@@ -71,6 +85,19 @@
       "shortTitle": "Demolition Derby",
       "hint": "A starts and boosts · Left stick steers · RT accelerates · LT brakes · B pauses",
       "start": "Press A at the title and again with an unlocked car. LB and RB preview cars. Press B to pause and A to resume.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons"
+          ]
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "page"
+        }
+      },
       "controls": {
         "up": "KeyW",
         "down": "KeyS",
@@ -108,6 +135,21 @@
       "shortTitle": "Snowball Showdown",
       "hint": "A starts · Left stick moves · Right stick aims · Hold RT to pack, release to throw",
       "start": "Press A to start a solo round. Hold RT to pack a snowball, release to throw, and press Y to switch view.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons",
+            "input.analog.right"
+          ],
+          "pointer": "coarse"
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "page"
+        }
+      },
       "controls": {
         "up": "KeyW",
         "down": "KeyS",
@@ -144,6 +186,19 @@
       "shortTitle": "ENT Anatomy",
       "hint": "A plays · D-pad steps · X toggles labels · Hold RT and move right stick to orbit",
       "start": "Wait for the anatomy model, then press A. Use LB and RB to zoom. Hold LT to pan.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons"
+          ]
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "page"
+        }
+      },
       "controls": {
         "up": "ArrowUp",
         "down": "ArrowDown",
@@ -180,6 +235,19 @@
       "shortTitle": "Neon Air Hockey",
       "hint": "Two players required · Open a Meshy Land room · Left stick moves the paddle",
       "start": "Open the official game page and join a room with a second player. There is no solo mode.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons"
+          ]
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "page"
+        }
+      },
       "controls": {
         "up": "KeyW",
         "down": "KeyS",
@@ -213,6 +281,19 @@
       "shortTitle": "8 Seconds",
       "hint": "A opens the gate · Left stick balances · A closes the results, then A rides again",
       "start": "Wait for the gate, then press A. After a ride, press A to close the results and A again to restart.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons"
+          ]
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "page"
+        }
+      },
       "controls": {
         "up": "KeyW",
         "down": "KeyS",
@@ -247,6 +328,19 @@
       "shortTitle": "Nocturna",
       "hint": "A starts and drifts · RT accelerates · LT brakes · Left stick steers · X restarts",
       "start": "Press A to race. Hold A while steering to drift and straighten up to finish a combo.",
+      "input": {
+        "gamepad": {
+          "needs": [
+            "input.buttons"
+          ]
+        },
+        "touch": {
+          "needs": [
+            "input.touch"
+          ],
+          "controls": "page"
+        }
+      },
       "controls": {
         "up": "KeyW",
         "down": "KeyS",

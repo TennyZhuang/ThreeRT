@@ -1,3 +1,4 @@
+import type { Admission } from "../catalog/capabilities.ts";
 import type { Game, Quality } from "./library.ts";
 
 export const qualityNames = { auto: "Auto", performance: "Performance", original: "Detail" };
@@ -23,9 +24,16 @@ export function lobby(game: Game): string | undefined {
   return /^https:\/\/([a-z0-9.-]+)\//i.exec(game.pageUrl)?.[1];
 }
 
-export function hint(game: Game) {
+/** How a title plays by touch, from its `input.touch.controls` (android/INPUT.md). */
+function byTouch(game: Game) {
+  return game.input?.touch?.controls === "direct" ? "Tap and drag in the scene" : "Use the controls the game shows on screen";
+}
+
+/** The footer line for a title: by touch when it will be played by touch, otherwise its controller hint. */
+export function hint(game: Game, admission?: Admission) {
   const host = lobby(game);
   if (host) return "Two signed-in friends required · Opens " + host + " in your browser";
+  if (admission?.ok && admission.scheme === "touch" && game.input) return "Plays by touch · " + byTouch(game);
   return game.hint || "";
 }
 
@@ -33,7 +41,20 @@ const buttons: Record<string, string> = {
   a: "A", b: "B", x: "X", y: "Y", l1: "LB", r1: "RB", l2: "LT", r2: "RT", start: "Start",
 };
 
-export function guideFor(game: Game): Guide {
+/** The Controls guide. By touch it leads with the touch controls, then the
+ * controller's buttons when there is a controller: it keeps working. */
+export function guideFor(game: Game, admission?: Admission, capabilities?: readonly string[]): Guide {
+  const guide = controllerGuide(game);
+  if (!admission?.ok || admission.scheme !== "touch" || !game.input || game.roomRequired) return guide;
+  const pad = !capabilities || capabilities.includes("input.buttons");
+  return {
+    title: "How to play",
+    intro: byTouch(game) + "." + (pad && game.start ? " With the controller: " + game.start : ""),
+    rows: [["Touch", byTouch(game)], ...(pad ? guide.rows : [])],
+  };
+}
+
+function controllerGuide(game: Game): Guide {
   if (game.roomRequired) return {
     title: "Official lobby",
     intro: "Both players must sign in. The browser handles graphics for this external game.",

@@ -216,3 +216,56 @@ test("the mark asks Android for the menu", () => {
   assert.deepEqual(sent, [{ type: "menu" }]);
   assert.equal(library.busy, false);
 });
+
+// android/INPUT.md: what a title needs against what the device has, before anything opens.
+const touchOnly = { slug: "finger-paint", title: "Finger Paint", input: { touch: { needs: ["input.touch" as const], controls: "direct" as const } } };
+const either = {
+  slug: "derby", title: "Derby",
+  input: { gamepad: { needs: ["input.buttons" as const] }, touch: { needs: ["input.touch" as const], controls: "page" as const } },
+};
+
+test("a title this device cannot play stays listed, says why and never launches", () => {
+  const sent: Request[] = [];
+  const library = new Library({
+    width: 960, height: 540, catalog: { games: [touchOnly, either] },
+    input: { capabilities: ["input.buttons", "input.analog.left", "input.analog.right"], mode: "gamepad" },
+  }, request => sent.push(request));
+  assert.equal(library.playable, false);
+  assert.deepEqual(library.notice(), { badge: "Needs touch", detail: "Not available on this device · Needs a touchscreen" });
+  assert.equal(library.canBenchmark, false);
+  for (const code of ["a", "y"]) library.event({ type: "button", code, down: true });
+  assert.deepEqual(sent, []);
+  assert.equal(library.message, "Not available on this device · Needs a touchscreen");
+  library.event({ type: "button", code: "right", down: true });
+  assert.equal(library.playable, true);
+  assert.equal(library.notice(), undefined);
+  library.event({ type: "button", code: "a", down: true });
+  assert.equal(sent.length, 1);
+});
+
+test("on a device with both, the mode decides the scheme and a touch-only title plays by touch", () => {
+  const library = new Library({
+    width: 960, height: 540, catalog: { games: [touchOnly, either] },
+    input: { capabilities: ["input.buttons", "input.touch"], mode: "gamepad" },
+  }, () => {});
+  assert.equal(library.touch, false);
+  assert.deepEqual(library.notice(), { badge: "Touch only", detail: "Plays by touch · This title has no controller support" });
+  assert.equal(library.playable, true);
+  library.event({ type: "input", capabilities: ["input.buttons", "input.touch"], mode: "touch" });
+  assert.equal(library.touch, true);
+  assert.equal(library.notice(), undefined);
+  assert.deepEqual(library.admission(either), { ok: true, scheme: "touch", preferred: true, declared: true, pointer: "coarse" });
+  // The controller goes away on a touch device: still touch. Without touch, the controller is the only mode.
+  library.event({ type: "input", capabilities: ["input.buttons"], mode: "touch" });
+  assert.equal(library.mode, "gamepad");
+  assert.equal(library.playable, false);
+});
+
+test("a local project declares nothing and opens in the device's mode", () => {
+  const library = new Library({
+    width: 960, height: 540, catalog: { games: [{ slug: "open", title: "Open project" }] },
+    input: { capabilities: ["input.touch"], mode: "touch" },
+  }, () => {});
+  assert.deepEqual(library.admission(), { ok: true, scheme: "touch", preferred: true, declared: false, pointer: "coarse" });
+  assert.equal(library.notice(), undefined);
+});

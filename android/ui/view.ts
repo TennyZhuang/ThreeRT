@@ -97,7 +97,10 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   function target(r: Box, action: string | number) {
     library.targets.push({ ...r, action });
   }
+  // In touch mode (android/INPUT.md) the buttons are tapped: no controller glyphs on them.
+  const touch = library.touch;
   function key(label: string, x: number, y: number, parent: number, fill = abgr(0x484d56), ink = ivory) {
+    if (touch) return;
     const w = label === "Select" ? 54 : label.length > 1 ? 30 : 24;
     panel(box(x, y, w, 24), fill, w === 24 ? 12 : 6, parent);
     text(box(x, y, w, 24), 1, ink, label, true, parent);
@@ -126,6 +129,10 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   const resolution = panel(resolutionBox, card, 10);
   key("L1", 8, 10, resolution);
   key("R1", resW - 38, 10, resolution);
+  if (touch) {
+    text(box(8, 0, 30, 44), 3, dull, "‹", true, resolution);
+    text(box(resW - 38, 0, 30, 44), 3, dull, "›", true, resolution);
+  }
   const height = text(box(38, 0, resW - 76, 44), compact ? 2 : 3, ivory, "", true, resolution);
   target({ ...resolutionBox, w: resW / 2 }, "l1");
   target({ ...resolutionBox, x: resolutionBox.x + resW / 2, w: resW / 2 }, "r1");
@@ -137,7 +144,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   if (guideW) {
     const selector = panel(guideBox, card, 10);
     key("X", compact ? 8 : 12, 10, selector);
-    guideLabel = text(box(34, 0, guideW - 40, 44), compact ? 2 : 3, ivory, "", true, selector);
+    guideLabel = text(touch ? box(6, 0, guideW - 12, 44) : box(34, 0, guideW - 40, 44), compact ? 2 : 3, ivory, "", true, selector);
     target(guideBox, "x");
   }
 
@@ -145,8 +152,9 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   const qualityBox = box(guideBox.x - buttonGap - qualityW, top, qualityW, 44);
   const quality = panel(qualityBox, card, 10);
   key("Select", compact ? 7 : 10, 10, quality);
-  text(box(66, 3, qualityW - 72, 16), 7, dull, "Quality", true, quality);
-  const mode = text(box(66, 18, qualityW - 72, 22), 2, ivory, "", true, quality);
+  const qualityX = touch ? 8 : 66;
+  text(box(qualityX, 3, qualityW - qualityX - 6, 16), 7, dull, "Quality", true, quality);
+  const mode = text(box(qualityX, 18, qualityW - qualityX - 6, 22), 2, ivory, "", true, quality);
   target(qualityBox, "select");
 
   const pages = boot.dual ? 1 : Math.ceil(library.games.length / pageSize);
@@ -167,7 +175,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
 
   function drawHeader() {
     ui.setText(height, library.resolution + "p");
-    update(mode, qualityNames[library.quality], qualityW - 74, [3, 2, 1, 0]);
+    update(mode, qualityNames[library.quality], qualityW - qualityX - 8, [3, 2, 1, 0]);
   }
   function free() {
     ui.destroyNode(root);
@@ -244,11 +252,12 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   ui.setProp(hint, prop.wrap, 1);
   const test = panel(benchBox, card, 10);
   key("Y", 12, 15, test);
-  text(box(39, 0, 110, 54), 2, ivory, "Benchmark", true, test);
+  text(touch ? box(0, 0, benchBox.w, 54) : box(39, 0, 110, 54), 2, ivory, "Benchmark", true, test);
   target(benchBox, "y");
   const play = panel(playBox, accent, 10);
   key("A", 14, 15, play, bg, accent);
-  const playText = text(box(40, 0, 82, 54), 3, bg, "", true, play);
+  const playX = touch ? 6 : 40;
+  const playText = text(box(playX, 0, 82, 54), 3, bg, "", true, play);
   const external = node(2, box(104, 19, 16, 16), play);
   const link = texture(external, "external");
   target(playBox, "a");
@@ -261,6 +270,8 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
       const focus = !library.guide && !!game && start + i === library.selected;
       ui.setProp(tile.ring, prop.display, focus ? 0 : 1);
       ui.setProp(tile.label, prop.color, focus ? accent : ivory);
+      // A title this device cannot play stays listed, dimmed, with the reason on its badge.
+      ui.setProp(tile.tile, prop.opacity, !game || library.admission(game)?.ok !== false ? 1 : 0.5);
       const visible = !!game && !library.guide;
       tile.action.w = visible ? cardWidth : 0;
       ui.setProp(tile.tile, prop.display, visible ? 0 : 1);
@@ -292,8 +303,10 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
         ui.setProp(tile.label, prop.font, 3);
         ui.setText(tile.label, wrapped);
       } else update(tile.label, name, width, [3, 2, 1]);
-      const badge = game.badge || (game.roomRequired ? "Room required" : "");
+      const said = library.notice(game);
+      const badge = said?.badge || game.badge || (game.roomRequired ? "Room required" : "");
       ui.setProp(tile.badge, prop.display, badge ? 0 : 1);
+      ui.setProp(tile.name, prop.color, said && library.admission(game)?.ok === false ? accent : ivory);
       if (badge) {
         const w = Math.min(cardWidth - 16, Math.ceil(ui.measureText(badge, 7)) + 18);
         ui.setProp(tile.badge, prop.width, w);
@@ -321,7 +334,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     }
     if (game && library.guide) {
       ui.setImage(thumb, tiles[library.selected - start].handle);
-      const help = guideFor(game);
+      const help = guideFor(game, library.admission(game), library.capabilities);
       ui.setText(intro, help.intro);
       ui.setText(mapHeading, help.title);
       const rowHeight = Math.floor((bodyHeight - 58) / Math.max(4, Math.min(entries.length, help.rows.length)));
@@ -355,14 +368,16 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     ].filter(Boolean).join("   ·   ") : "";
     update(meta, info, detailWidth, [0, 7]);
     ui.setProp(hint, prop.color, library.message ? accent : ivory);
-    const guideHint = game?.roomRequired ? "A opens the official lobby in your browser · B closes this guide"
+    const guideHint = touch ? (game?.roomRequired ? "Lobby opens the official page in your browser · Tap Library to go back"
+      : "Tap Library to go back" + (library.canBenchmark ? " · Benchmark always tests at a fixed " + library.resolution + "p" : ""))
+      : game?.roomRequired ? "A opens the official lobby in your browser · B closes this guide"
       : "L3 / Back opens the game menu · B closes this guide"
         + (library.canBenchmark ? " · Y always tests at a fixed " + library.resolution + "p" : "");
-    ui.setText(hint, library.message || (library.guide ? guideHint : game ? gameHint(game) : ""));
+    ui.setText(hint, library.message || (library.guide ? guideHint : game ? library.notice(game)?.detail || gameHint(game, library.admission(game)) : ""));
     ui.setProp(external, prop.display, opensBrowser ? 0 : 1);
-    ui.setProp(playText, prop.width, opensBrowser ? 62 : 82);
+    ui.setProp(playText, prop.width, touch ? (opensBrowser ? 92 : 120) : (opensBrowser ? 62 : 82));
     ui.setProp(test, prop.opacity, library.canBenchmark && !library.busy ? 1 : 0.45);
-    ui.setProp(play, prop.opacity, game && !library.busy ? 1 : 0.45);
+    ui.setProp(play, prop.opacity, game && !library.busy && library.playable ? 1 : 0.45);
     ui.setText(playText, game?.roomRequired ? "Lobby" : game?.slug === "open" ? "Browse" : "Play");
   }
 
@@ -416,11 +431,12 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     const hint = text(box(pad, base, hintW, 54), 1, dull);
     const test = panel(benchBox, card, 10);
     key("Y", 12, 15, test);
-    text(box(39, 0, 110, 54), 2, ivory, "Benchmark", true, test);
+    text(touch ? box(0, 0, benchBox.w, 54) : box(39, 0, 110, 54), 2, ivory, "Benchmark", true, test);
     target(benchBox, "y");
     const play = panel(playBox, accent, 10);
     key("A", 14, 15, play, bg, accent);
-    const playText = text(box(40, 0, 82, 54), 3, bg, "", true, play);
+    const playX = touch ? 6 : 40;
+    const playText = text(box(playX, 0, 82, 54), 3, bg, "", true, play);
     const external = node(2, box(104, 19, 16, 16), play);
     const link = texture(external, "external");
     target(playBox, "a");
@@ -464,7 +480,8 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
         headline(game ? game.title : "No titles");
         update(meta, game ? [game.author !== source?.name && game.author, game.genre && game.genre[0].toUpperCase() + game.genre.slice(1),
           game.players != null && game.players + " players this week"].filter(Boolean).join("   ·   ") : "", w, [2, 0]);
-        const help = game ? guideFor(game) : { intro: "Turn on a source on the lower screen.", rows: [] as [string, string][] };
+        const help = game ? guideFor(game, library.admission(game), library.capabilities)
+          : { intro: "Turn on a source on the lower screen.", rows: [] as [string, string][] };
         ui.setText(intro, help.intro);
         rows.forEach(({ binding, detail, bar }, i) => {
           const row = help.rows[i];
@@ -476,8 +493,11 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
           ui.setProp(detail, prop.width, w - offset);
           update(detail, row[1], w - offset, [2, 0]);
         });
-        const tag = game?.badge || (game?.roomRequired ? "Room required" : "");
+        const said = game && library.notice(game);
+        const tag = said?.badge || game?.badge || (game?.roomRequired ? "Room required" : "");
         ui.setProp(badge, prop.display, tag ? 0 : 1);
+        ui.setProp(badgeName, prop.color, said && !library.playable ? accent : ivory);
+        ui.setProp(art, prop.opacity, library.playable ? 1 : 0.5);
         if (tag) {
           const bw = Math.min(artW - 20, Math.ceil(ui.measureText(tag, 7)) + 18);
           ui.setProp(badge, prop.width, bw);
@@ -487,12 +507,12 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
       }
       const opensBrowser = game && lobby(game);
       ui.setProp(hint, prop.color, library.message ? accent : dull);
-      update(hint, library.message || (game?.roomRequired ? gameHint(game)
-        : "Up and down choose a title  ·  Left and right change the source"), hintW, [1, 0, 7]);
+      update(hint, library.message || (game && library.notice(game)?.detail) || (game?.roomRequired ? gameHint(game)
+        : touch ? "Choose a title on the second screen" : "Up and down choose a title  ·  Left and right change the source"), hintW, [1, 0, 7]);
       ui.setProp(external, prop.display, opensBrowser ? 0 : 1);
-      ui.setProp(playText, prop.width, opensBrowser ? 62 : 82);
+      ui.setProp(playText, prop.width, touch ? (opensBrowser ? 92 : 120) : (opensBrowser ? 62 : 82));
       ui.setProp(test, prop.opacity, library.canBenchmark && !library.busy ? 1 : 0.45);
-      ui.setProp(play, prop.opacity, game && !library.busy ? 1 : 0.45);
+      ui.setProp(play, prop.opacity, game && !library.busy && library.playable ? 1 : 0.45);
       ui.setText(playText, game?.roomRequired ? "Lobby" : slug === "open" ? "Browse" : "Play");
     }
 

@@ -29,7 +29,6 @@ export function installTouch(host:any, hit:(e:Contact)=>any, captures:Map<number
   };
   host.Touch=TouchPoint;
   host.TouchEvent=TouchEvent;
-  host.ontouchstart=null;
   function send(e:Contact){
     const {x,y,phase}=e;
     // Mouse input from the virtual gamepad cursor uses pointerId 1.

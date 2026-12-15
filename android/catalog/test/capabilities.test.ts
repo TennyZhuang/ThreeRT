@@ -1,0 +1,119 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  admit, inputMode, inputModes, notice, pagePointer, validateInput,
+  type Admission, type Capability, type Scheme, type TitleInput,
+} from "../capabilities.ts";
+import { cell, devices, shippedTitles } from "../admit.ts";
+import { profiles } from "../profiles.ts";
+
+/** One line of admission.tsv's input column. Shared with android/tests/AdmissionTest.java. */
+function parseInput(column: string): TitleInput | undefined {
+  if (column === "-") return undefined;
+  const input: TitleInput = {};
+  for (const entry of column.split(" ")) {
+    const [scheme, list] = entry.split(":") as [Scheme, string];
+    const needs = list.split(",").filter(Boolean) as Capability[];
+    if (scheme === "gamepad") input.gamepad = { needs };
+    else input.touch = { needs, controls: "page" };
+  }
+  return input;
+}
+
+function expected(admission: Admission): string {
+  if (admission.ok) return `ok ${admission.scheme}${admission.preferred ? "" : " fallback"}`;
+  return "no " + Object.entries(admission.misses).map(([s, m]) => `${s}:${m!.join(",")}`).join(" ");
+}
+
+test("admission follows the shared fixtures", () => {
+  const lines = readFileSync(join(import.meta.dirname, "admission.tsv"), "utf8").split("\n").filter(l => l && !l.startsWith("#"));
+  assert.ok(lines.length >= 10);
+  for (const line of lines) {
+    const [input, caps, mode, want] = line.split("\t");
+    const got = admit(parseInput(input), caps === "-" ? [] : caps.split(","), mode as Scheme);
+    assert.equal(expected(got), want, line);
+  }
+});
+
+test("a device offers the modes it has the input for", () => {
+  assert.deepEqual(inputModes(["input.buttons", "input.touch"]), ["gamepad", "touch"]);
+  assert.deepEqual(inputModes(["input.buttons", "input.analog.left"]), ["gamepad"]);
+  assert.deepEqual(inputModes(["input.touch"]), ["touch"]);
+  // The controller comes first; a choice holds only where the device offers it.
+  assert.equal(inputMode(["input.buttons", "input.touch"]), "gamepad");
+  assert.equal(inputMode(["input.buttons", "input.touch"], "touch"), "touch");
+  assert.equal(inputMode(["input.buttons"], "touch"), "gamepad");
+  assert.equal(inputMode(["input.touch"], "gamepad"), "touch");
+});
+
+test("the page sees a coarse pointer by touch, or when its controller mapping plays its touch controls", () => {
+  const snowball = profiles["snowball-showdown-aziya2emdfxl"].input;
+  const derby = profiles["demolition-derby-smash-sxn37j2dlhku"].input;
+  assert.equal(pagePointer(derby, "gamepad"), "fine");
+  assert.equal(pagePointer(derby, "touch"), "coarse");
+  assert.equal(pagePointer(snowball, "gamepad"), "coarse");
+  assert.equal(pagePointer(undefined, "gamepad"), "fine");
+});
+
+test("notices name what is missing", () => {
+  const touchOnly: TitleInput = { touch: { needs: ["input.touch"], controls: "direct" } };
+  assert.deepEqual(notice(admit(touchOnly, ["input.buttons", "input.analog.left"], "gamepad")),
+    { badge: "Needs touch", detail: "Not available on this device · Needs a touchscreen" });
+  assert.deepEqual(notice(admit(touchOnly, ["input.buttons", "input.touch"], "gamepad")),
+    { badge: "Touch only", detail: "Plays by touch · This title has no controller support" });
+  const twoSticks: TitleInput = { gamepad: { needs: ["input.buttons", "input.analog.left", "input.analog.right"] } };
+  assert.equal(notice(admit(twoSticks, ["input.buttons"], "gamepad"))!.detail, "Not available on this device · Needs a controller with two sticks");
+  assert.equal(notice(admit(twoSticks, ["input.touch"], "touch"))!.badge, "Needs controller");
+  const either: TitleInput = { gamepad: { needs: ["input.buttons", "input.analog.right"] }, touch: { needs: ["input.touch"], controls: "page" } };
+  assert.deepEqual(notice(admit(either, ["input.buttons"], "gamepad")),
+    { badge: "Unavailable", detail: "Not available on this device · Needs a controller with a right stick or a touchscreen" });
+  assert.equal(notice(admit(either, ["input.buttons", "input.analog.right", "input.touch"], "touch")), undefined);
+});
+
+test("every shipped title declares valid input, except a local project", () => {
+  for (const title of shippedTitles()) {
+    if (title.local) { assert.equal(title.input, undefined, title.slug); continue; }
+    assert.deepEqual(validateInput(title.input, title.slug), [], title.slug);
+  }
+  assert.deepEqual(validateInput({ gamepad: { needs: ["input.keyboard"] } }, "x"), ["x: gamepad needs unknown capability input.keyboard", "x: gamepad needs input.buttons"]);
+  assert.deepEqual(validateInput({ touch: { needs: ["input.touch"] } }, "x"), ["x: touch.controls must be page or direct"]);
+  assert.deepEqual(validateInput({}, "x"), ["x: input declares no scheme"]);
+  assert.deepEqual(validateInput({ touch: { needs: ["input.touch.auxiliary"], controls: "direct" } }, "x"),
+    ["x: touch needs input.touch.auxiliary without display.auxiliary"]);
+});
+
+test("controller needs follow from each profile's bindings", () => {
+  for (const [slug, profile] of Object.entries(profiles)) {
+    const needs = profile.input.gamepad?.needs ?? [];
+    const c = profile.controls;
+    // A cursor or a camera that only a stick moves needs that stick. The D-pad repeats WASD or the arrows.
+    if (c.aim === "relative") assert.ok(needs.includes("input.analog.right"), slug + " aims with the right stick");
+    if (c.stick === "pointer") assert.ok(needs.includes("input.analog.left") || needs.includes("input.analog.right"), slug + " moves a cursor with a stick");
+    if (c.stick === "wasd" || c.stick === "arrows") assert.ok(c.up && c.down && c.left && c.right, slug + " repeats the stick on the D-pad");
+    // The landing catalog carries the reviewed declaration.
+    const land = JSON.parse(readFileSync(join(import.meta.dirname, "..", "land.json"), "utf8"));
+    const listed = [...land.games, ...land.supplemental].find((g: { slug: string }) => g.slug === slug);
+    assert.deepEqual(listed.input, profile.input, slug + " in land.json");
+  }
+});
+
+test("the static matrix: what each reference device can play before anything is installed", () => {
+  const titles = shippedTitles();
+  const row = (device: string, mode: Scheme) => {
+    const caps = devices().find(d => d.id === device)!.capabilities;
+    return Object.fromEntries(titles.map(t => [t.slug, cell(admit(t.input, caps, mode))]));
+  };
+  for (const device of ["retroid-pocket-duo-lite", "touch-handheld", "controller-only"]) {
+    for (const [slug, value] of Object.entries(row(device, "gamepad"))) {
+      assert.match(value, slug === "open" ? /^\? gamepad/ : /^✓ gamepad$/, `${device} ${slug}`);
+    }
+  }
+  for (const [slug, value] of Object.entries(row("phone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
+  // A D-pad alone cannot move Candy's cursor or aim in Snowball.
+  const remote = row("dpad-only", "gamepad");
+  assert.equal(remote["christmas-crunchy-candy-w75wp7gdb54j"], "✗ Needs a controller with a left stick or a touchscreen");
+  assert.equal(remote["snowball-showdown-aziya2emdfxl"], "✗ Needs a controller with a right stick or a touchscreen");
+  assert.equal(remote["demolition-derby-smash-sxn37j2dlhku"], "✓ gamepad");
+});

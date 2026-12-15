@@ -178,7 +178,41 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     // ---- Shell state ------------------------------------------------------
 
-    public void catalog(JSONObject json) { catalog = new Catalog(json, hiddenSources()); }
+    public void catalog(JSONObject json) {
+        Catalog next = new Catalog(json, hiddenSources());
+        next.caps = catalog.caps;
+        next.mode = catalog.mode;
+        catalog = next;
+    }
+
+    // ---- Input (android/INPUT.md) ------------------------------------------------
+
+    /** Whether the menu will sit on a second screen, without telling the library. */
+    public boolean auxiliary() { return enabled && target() != null; }
+
+    /** The input mode the user chose in Settings, or null for the device's default. */
+    public String inputPreference() {
+        return activity.getSharedPreferences("menu", Activity.MODE_PRIVATE).getString("inputMode", null);
+    }
+
+    /** Settings: play by controller or by touch on a device that has both. */
+    void setInputPreference(String mode) {
+        activity.getSharedPreferences("menu", Activity.MODE_PRIVATE).edit().putString("inputMode", mode).apply();
+        host.command("input");
+    }
+
+    /** The device's capabilities or input mode changed (a controller came or went, or Settings). */
+    public void input(Set<String> caps, String mode) {
+        catalog.caps = new LinkedHashSet<>(caps);
+        catalog.mode = mode;
+        for (MenuView v : views()) v.inputChanged();
+        sheet.sync();
+    }
+
+    /** The modes this device offers, controller first. */
+    List<String> inputModes() { return dev.threert.play.Admission.modes(catalog.caps); }
+
+    boolean touchMode() { return dev.threert.play.Admission.TOUCH.equals(catalog.mode); }
 
     /** The catalog for the library guest: the titles of the sources the user shows. */
     public JSONObject libraryCatalog() { return catalog.shown(); }

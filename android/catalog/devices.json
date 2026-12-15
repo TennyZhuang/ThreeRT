@@ -1,0 +1,30 @@
+{
+  "$comment": "Reference devices for the static input matrix (node android/catalog/admit.ts). Each lists the capability ids its shell provides (capabilities.ts). On a device, Capabilities.java detects them; this file only answers 'would it run there?' before anything is installed.",
+  "devices": [
+    {
+      "id": "retroid-pocket-duo-lite",
+      "name": "Retroid Pocket Duo Lite",
+      "capabilities": ["input.buttons", "input.analog.left", "input.analog.right", "input.touch", "input.touch.auxiliary", "display.auxiliary"]
+    },
+    {
+      "id": "touch-handheld",
+      "name": "Single-screen touch handheld",
+      "capabilities": ["input.buttons", "input.analog.left", "input.analog.right", "input.touch"]
+    },
+    {
+      "id": "phone",
+      "name": "Android phone",
+      "capabilities": ["input.touch"]
+    },
+    {
+      "id": "controller-only",
+      "name": "Controller without a touchscreen (TV box)",
+      "capabilities": ["input.buttons", "input.analog.left", "input.analog.right"]
+    },
+    {
+      "id": "dpad-only",
+      "name": "D-pad only (remote control)",
+      "capabilities": ["input.buttons"]
+    }
+  ]
+}

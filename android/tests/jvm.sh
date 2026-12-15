@@ -8,3 +8,5 @@ trap 'rm -rf "$classes"' EXIT
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.FrameBudgetTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/menu/KeyScan.java KeyScanTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.menu.KeyScanTest
+"$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/Admission.java AdmissionTest.java
+"$java_home/bin/java" -ea -cp "$classes" dev.threert.play.AdmissionTest

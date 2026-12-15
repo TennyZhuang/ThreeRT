@@ -360,7 +360,7 @@ final class MenuView extends FrameLayout {
         int n = menu.catalog.size(), s = menu.catalog.active().size();
         switch (page) {
             case "sources" -> title.set("Sources", "Where the library's titles come from");
-            case "settings" -> title.set("Settings", "How catalog titles launch");
+            case "settings" -> title.set("Settings", "Controls and how titles launch");
             default -> title.set("Library", n + (n == 1 ? " title" : " titles") + "  ·  " + s + (s == 1 ? " source" : " sources"));
         }
     }
@@ -383,6 +383,12 @@ final class MenuView extends FrameLayout {
         close.setVisibility((playing || !gameMode) && !docked ? VISIBLE : GONE);
         // The sheet is narrow and the game or library stays in view beside it: its title keeps the room.
         chips.setVisibility(docked ? VISIBLE : GONE);
+    }
+
+    /** A controller came or went, or the input mode changed: badges and Settings follow. */
+    void inputChanged() {
+        if (library != null) { library.feed.invalidate(); library.focus(menu.focus); }
+        settings.input();
     }
 
     void coversChanged() {

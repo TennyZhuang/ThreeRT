@@ -335,17 +335,23 @@ final class Feed extends View implements Nav.Target {
         }
         // Concentric with the row: a 6 dp inset under a 14 dp corner leaves 8 dp.
         float ch = b - t - 12 * d;
+        // What this device cannot play is dimmed, as its tile is on the main screen, and says why
+        // in a badge before the title's own; what it plays another way only says so.
+        dev.threert.play.Admission admission = catalog.admission(g);
+        int layer = admission.ok ? -1 : c.saveLayerAlpha(6 * d, cy - ch / 2, 6 * d + ch * 2, cy + ch / 2, 128);
         cover(c, g, 6 * d, cy - ch / 2, ch * 2, ch);
+        if (layer >= 0) c.restoreToCount(layer);
         float x = 6 * d + ch * 2 + 14 * d, right = w - 12 * d;
-        String badge = g.optString("badge");
+        String badge = admission.badge().isEmpty() ? g.optString("badge") : admission.badge();
         if (!badge.isEmpty()) {
             float bw = badgeInk.measureText(badge) + 18 * d;
-            fill.setColor(Theme.WELL);
+            fill.setColor(admission.ok ? Theme.WELL : Theme.alpha(Theme.ACCENT, .16f));
             c.drawRoundRect(right - bw, cy - 12 * d, right, cy + 12 * d, 12 * d, 12 * d, fill);
+            badgeInk.setColor(admission.ok ? Theme.MUTED : Theme.ACCENT);
             c.drawText(badge, right - bw + 9 * d, Theme.centerBaseline(badgeInk, cy), badgeInk);
             right -= bw + 10 * d;
         }
-        titleInk.setColor(on ? Theme.ACCENT : Theme.IVORY);
+        titleInk.setColor(on ? Theme.ACCENT : admission.ok ? Theme.IVORY : Theme.FAINT);
         Theme.line(c, titleInk, g.optString("title"), x, cy - 3 * d, right - x);
         Theme.line(c, metaInk, meta(g), x, cy + 16 * d, right - x);
     }

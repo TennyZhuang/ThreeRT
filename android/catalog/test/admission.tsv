@@ -1,0 +1,20 @@
+# Admission fixtures, read by catalog/test/capabilities.test.ts and android/tests/AdmissionTest.java.
+# input<TAB>device capabilities<TAB>mode<TAB>expected
+# input: space-separated scheme:capability,capability entries, or - for a title without a declaration.
+# capabilities: comma-separated, or - for none.
+# expected: ok <scheme> [fallback] | no <scheme>:<missing,...> ...
+gamepad:input.buttons touch:input.touch	input.buttons,input.analog.left,input.touch	gamepad	ok gamepad
+gamepad:input.buttons touch:input.touch	input.buttons,input.analog.left,input.touch	touch	ok touch
+gamepad:input.buttons touch:input.touch	input.buttons	gamepad	ok gamepad
+gamepad:input.buttons touch:input.touch	input.touch	touch	ok touch
+touch:input.touch	input.buttons,input.analog.left,input.analog.right	gamepad	no touch:input.touch
+touch:input.touch	input.buttons,input.touch	gamepad	ok touch fallback
+gamepad:input.buttons	input.touch	touch	no gamepad:input.buttons
+gamepad:input.buttons	input.buttons,input.touch	touch	ok gamepad fallback
+gamepad:input.buttons,input.analog.right touch:input.touch	input.buttons	gamepad	no gamepad:input.analog.right touch:input.touch
+gamepad:input.buttons,input.analog.left,input.analog.right	input.buttons	gamepad	no gamepad:input.analog.left,input.analog.right
+gamepad:input.buttons,input.analog.right touch:input.touch	input.buttons,input.touch	gamepad	ok touch fallback
+gamepad:input.buttons touch:input.touch.auxiliary,display.auxiliary	input.touch,input.touch.auxiliary,display.auxiliary	touch	ok touch
+-	input.buttons	gamepad	ok gamepad
+-	input.touch	touch	ok touch
+-	-	gamepad	ok gamepad

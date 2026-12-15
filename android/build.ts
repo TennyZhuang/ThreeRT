@@ -3,6 +3,7 @@
 import { build } from 'esbuild';
 import { nativeThree } from './tools/three-plugin.ts';
 import { androidWgpuConfig } from './native/wgpu.ts';
+import { validateInput } from './catalog/capabilities.ts';
 import { mkdirSync, cpSync, readFileSync, writeFileSync, copyFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -82,6 +83,11 @@ for(const {catalog:file,games:listed=[],...source} of sourceConfig.sources){
   games.push(...titles);
 }
 if(sources.filter(s=>s.default).length!==1)throw Error('catalog/sources.json needs exactly one default source');
+// Each title says how it can be played and what that needs (android/INPUT.md), so
+// a device can tell before opening it. Only a local project is unknown until it runs.
+const local=new Set(sources.filter(s=>s.kind==='local').map(s=>s.id));
+const inputProblems=games.flatMap(game=>local.has(game.source)&&!game.input?[]:validateInput(game.input,game.slug));
+if(inputProblems.length)throw Error('Catalog input declarations:\n'+inputProblems.join('\n'));
 writeFileSync(join(assets,'catalog.json'),JSON.stringify({provider:sources.find(s=>s.default).name,sources,games}));
 if (flags.has('--js-only')) process.exit(0);
 if (!flags.has('--reuse-native')) {

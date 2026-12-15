@@ -1,5 +1,5 @@
 {
-  "$comment": "The sources a ThreeRT build ships with. ThreeRT is the player; sources list titles, as package sources do for a package manager. The default source fills the library on first launch with no setup. A fork replaces or adds sources here. See android/MENU.md#sources.",
+  "$comment": "The sources a ThreeRT build ships with. ThreeRT is the player; sources list titles, as package sources do for a package manager. The default source fills the library on first launch with no setup. A fork replaces or adds sources here. See android/MENU.md#sources. Every title except a local project declares its input (android/INPUT.md).",
   "sources": [
     {
       "id": "meshy.land",
@@ -18,7 +18,8 @@
       "description": "A sample scene that runs offline.",
       "games": [
         {"slug": "showcase", "title": "Orbit Foundry", "genre": "Sample", "author": "ThreeRT",
-         "hint": "Left stick or drag to orbit · A changes the light", "badge": "Offline"}
+         "hint": "Left stick or drag to orbit · A changes the light", "badge": "Offline",
+         "input": {"gamepad": {"needs": ["input.buttons"]}, "touch": {"needs": ["input.touch"], "controls": "page"}}}
       ]
     },
     {

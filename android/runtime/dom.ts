@@ -3,6 +3,8 @@
 import { OverlayChanges } from './changes.ts';
 import { CanvasPreviews, widgetPixels } from './previews.ts';
 import { installTouch } from './touch.ts';
+import { pick, PRESS_EVENTS } from './hit.ts';
+import { pagePointer } from '../catalog/capabilities.ts';
 import { DOMParser } from 'linkedom';
 const g=globalThis as any;
 const post=(m:object)=>g.__androidPost(JSON.stringify(m));
@@ -75,7 +77,13 @@ export function installDocument(html:string) {
     exitFullscreen:async()=>{doc.fullscreenElement=null;}});
   g.navigator.platform='Linux aarch64';
   g.navigator.userAgent='Mozilla/5.0 (Linux; Android 15; ThreeRT) AppleWebKit/605.1.15 ThreeRT/0.1';
-  g.navigator.maxTouchPoints=5;
+  // What the page is told about its pointer follows the scheme it is played with
+  // (android/INPUT.md). Pages show their own touch controls for a coarse pointer
+  // and keyboard or controller hints for a fine one. Touches reach the page either way.
+  const session=g.__boot?.input;
+  const coarse=pagePointer(g.__boot?.game?.input,session?.scheme??(session?.mode==='gamepad'?'gamepad':'touch'))==='coarse';
+  g.navigator.maxTouchPoints=coarse?5:0;
+  if(coarse)g.ontouchstart=null;else delete g.ontouchstart;
   g.navigator.getGamepads=()=>[];
   g.visualViewport=Object.assign(new EventTarget(),{width:innerWidth,height:innerHeight,scale:1,offsetLeft:0,offsetTop:0});
   g.getComputedStyle=(el:any)=>new Proxy(el.style,{get(s,key){if(key==="getPropertyValue")return (k:string)=>s.getPropertyValue(k)??"";return Reflect.get(s,key)||({display:'block',visibility:'visible',opacity:'1',pointerEvents:'auto'} as any)[key]||'';}});
@@ -182,12 +190,25 @@ export function installDocument(html:string) {
   const boxes=new WeakMap<any,ReturnType<typeof rect>>();
   const active=new Map<number,any>();
   const captures=new Map<number,any>();
+  // Tracked nodes the HUD found under something else, or with pointer events off.
+  let covered=new Set<any>();
   const display=()=>rect(0,0,innerWidth,innerHeight);
   let tick=0;
   function track(el:any){
     if(!el.__trtKey){el.__trtKey=++tick;el.setAttribute('data-trt-id',String(tick));}
     active.set(el.__trtKey,el);
   }
+  // Any element that listens for presses is a press target: the HUD measures it,
+  // and touch and the menu's touchpad can land on it (hit.ts). onclick goes
+  // through addEventListener in linkedom too.
+  const listen=both.addEventListener;
+  both.addEventListener=function(this:any,type:string,listener:any,options:any){
+    if(this.nodeType===1&&!this.__trtPress&&PRESS_EVENTS.has(type)&&this!==doc.body&&this!==doc.documentElement){
+      this.__trtPress=true;
+      track(this);
+    }
+    return listen.call(this,type,listener,options);
+  };
   const box=(el:any)=>{
     if(el===doc.body||el===doc.documentElement)return display();
     if(!el.__trtKey&&el.isConnected)track(el);
@@ -198,15 +219,7 @@ export function installDocument(html:string) {
     const px=(v:string,f:number)=>v?.endsWith('px')?parseFloat(v):f;
     return rect(0,0,px(el.style?.width,Math.min(480,(el.textContent?.length??0)*8+16)),px(el.style?.height,24));
   };
-  const chosen=(x:number,y:number)=>{
-    let last:any;
-    for(const el of active.values()){
-      const b=boxes.get(el);
-      if(!b||!el.isConnected||!el.matches('button,input,select,a,[role=button],[data-action]')||el.style.pointerEvents==='none') continue;
-      if(x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom) last=el;
-    }
-    return last||doc.querySelector('canvas')||doc.body;
-  };
+  const chosen=(x:number,y:number)=>pick(active.values(),el=>boxes.get(el),x,y,covered)||doc.querySelector('canvas')||doc.body;
   doc.elementFromPoint=chosen;
   element.getBoundingClientRect=function(){return box(this);};
   element.getClientRects=function(){
@@ -373,6 +386,7 @@ export function installDocument(html:string) {
       for(const canvas of smallCanvases)bitmaps.delete(canvas);
       flush(performance.now());
     }else if(e.type==='layout'){
+      covered=new Set((e.covered??[]).map((id:number)=>active.get(id)).filter(Boolean));
       for(const [id,x,y,w,h,tx,ty,tw,th] of e.boxes){
         const el=active.get(id);
         if(el){

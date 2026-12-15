@@ -52,27 +52,57 @@ function sync(parent:Node,fragment:Node){
 const nodes=new Map<number,Element>();
 let head='',last='',layout=false;
 let styles:Node[]=[];
+// Chromium before 128 reports boxes inside a CSS `zoom` in unzoomed pixels, and
+// pages zoom a dialog to fit (Snowball's home card). Boxes must say where the
+// page draws a node, or the touchpad lands on its neighbour.
+let unzoomed:boolean|undefined;
+function zoomsBoxes(){
+  if(unzoomed===undefined){
+    const outer=document.createElement('div'),inner=document.createElement('div');
+    outer.style.cssText='position:fixed;left:0;top:0;visibility:hidden;zoom:2';
+    inner.style.cssText='width:10px;height:10px';
+    outer.appendChild(inner);
+    document.documentElement.appendChild(outer);
+    unzoomed=inner.getBoundingClientRect().width<15;
+    outer.remove();
+  }
+  return !unzoomed;
+}
 function measure(){
   if(layout)return;
   layout=true;
   requestAnimationFrame(()=>{
     layout=false;
-    const boxes:number[][]=[];
+    const boxes:number[][]=[],covered:number[]=[];
+    const zooms=new Map<Element,number>(),native=zoomsBoxes();
+    const zoomOf=(e:Element|null):number=>{
+      if(native||!e)return 1;
+      let z=zooms.get(e);
+      if(z===undefined){const own=parseFloat(getComputedStyle(e).zoom);zooms.set(e,z=(own>0?own:1)*zoomOf(e.parentElement));}
+      return z;
+    };
     for(const node of document.querySelectorAll('[data-trt-id]')){
-      const r=node.getBoundingClientRect();
+      const z=zoomOf(node),raw=node.getBoundingClientRect();
+      const r={left:raw.left*z,top:raw.top*z,width:raw.width*z,height:raw.height*z};
       const id=Number(node.getAttribute('data-trt-id'));
       const sx=960/innerWidth,sy=540/innerHeight;
       const box=[id,r.left*sx,r.top*sy,r.width*sx,r.height*sy];
+      // A press at its centre would land elsewhere: a dialog covers it, or CSS
+      // turns its pointer events off. The game menu's touchpad skips it (hit.ts).
+      if(r.width>0&&r.height>0){
+        const top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+        if(!top||!node.contains(top))covered.push(id);
+      }
       if(node.hasAttribute('data-trt-range')){
         const range=new Range();
         range.selectNodeContents(node);
         const tr=range.getBoundingClientRect();
-        box.push(tr.left*sx,tr.top*sy,tr.width*sx,tr.height*sy);
+        box.push(tr.left*z*sx,tr.top*z*sy,tr.width*z*sx,tr.height*z*sy);
       }
       boxes.push(box.map(n=>Math.round(n*10)/10));
     }
-    const key=JSON.stringify(boxes);
-    if(last!==key){last=key;send({type:'layout',boxes});}
+    const key=JSON.stringify(boxes)+covered;
+    if(last!==key){last=key;send({type:'layout',boxes,covered});}
   });
 }
 (globalThis as any).applyHUD=(msg:HUD)=>{

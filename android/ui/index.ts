@@ -45,6 +45,8 @@ host.__shellEvent = event => {
   library.event(event);
   if (event.type === "layout" && event.dual !== !!boot.dual) rebuild({ dual: event.dual });
   else if (event.type === "catalog") rebuild({ catalog: event.catalog });
+  // Touch mode drops the controller glyphs from the buttons: lay them out again.
+  else if (event.type === "input") rebuild({ input: { capabilities: event.capabilities, mode: event.mode } });
 };
 host.frame = () => {
   if (!library.dirty) return;

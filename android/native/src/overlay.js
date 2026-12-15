@@ -43,11 +43,16 @@
   const buttons = [];
   const captures = new Map();
   let input;
+  // In touch mode (android/INPUT.md) a button is a plain tap target. Its controller button
+  // still presses it, but a glyph would point at a controller the player has put down.
+  const touch = () => globalThis.__boot?.input?.scheme === "touch";
   function button(x, y, width, key, text, activate, accent = 0xff995c) {
     const bg = panel(x, y, width, 52, 0x252936, 14, .96);
-    const disc = panel(x + 12, y + 12, 28, 28, accent, 14);
-    const glyph = label(x + 12, y + 12, 28, 28, key.toUpperCase(), 1, 0x111522, true);
-    const title = label(x + 52, y, width - 60, 52, text, 3);
+    const plain = touch();
+    const disc = plain ? null : panel(x + 12, y + 12, 28, 28, accent, 14);
+    const glyph = plain ? null : label(x + 12, y + 12, 28, 28, key.toUpperCase(), 1, 0x111522, true);
+    const title = plain ? label(x + 12, y, width - 24, 52, text, 3, 0xf5f4ef, true)
+      : label(x + 52, y, width - 60, 52, text, 3);
     const control = {
       key, activate, contains: bg.contains,
       highlight: down => bg.setFill(down ? 0x494e62 : 0x252936, .96),
@@ -60,7 +65,7 @@
         if (i < 0) return;
         buttons.splice(i, 1);
         for (const [id, b] of captures) if (b === control) captures.delete(id);
-        for (const node of [title, glyph, disc, bg]) node.remove();
+        for (const node of [title, glyph, disc, bg]) node?.remove();
       },
     };
   }

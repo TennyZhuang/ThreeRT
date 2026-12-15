@@ -1,6 +1,8 @@
 package dev.threert.play.menu;
 
 import android.graphics.Bitmap;
+import dev.threert.play.Admission;
+import dev.threert.play.Capabilities;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -57,6 +59,12 @@ final class Catalog {
     private final JSONObject json;
     /** Cover prints by slug. The library guest paints them (see android/ui/art.ts cover). */
     private final Map<String, Bitmap> covers = new HashMap<>();
+    /** The device's capabilities and input mode (Menu.input), for {@link #admission}. */
+    Set<String> caps = Collections.emptySet();
+    String mode = Admission.GAMEPAD;
+
+    /** Whether this device can play a title, and how (android/INPUT.md). */
+    Admission admission(JSONObject game) { return Capabilities.admit(game, caps, mode); }
 
     Catalog(JSONObject json) { this(json, Collections.emptySet()); }
 

@@ -9,6 +9,8 @@ import android.view.*;
 import android.widget.*;
 import android.util.Log;
 import java.io.*;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import org.json.*;
 import dev.threert.play.menu.Menu;
 import static dev.threert.play.Support.*;
@@ -23,6 +25,14 @@ public final class MainActivity extends Activity implements Menu.Host {
     SharedPreferences store;
     private final Pad pad=new Pad(this::input);
     private InputManager devices;
+    // What this device gives a game and the input mode in effect (android/INPUT.md).
+    private Set<String> caps=new LinkedHashSet<>();
+    private String inputMode=Admission.GAMEPAD;
+    private final InputManager.InputDeviceListener inputWatch=new InputManager.InputDeviceListener(){
+        @Override public void onInputDeviceAdded(int id){refreshInput();}
+        @Override public void onInputDeviceRemoved(int id){refreshInput();}
+        @Override public void onInputDeviceChanged(int id){refreshInput();}
+    };
     private JSONObject catalog,boot;
     private boolean library;
     private String selected="",target="native",quality="auto";
@@ -43,6 +53,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         Support.verbose=development();
         devices=getSystemService(InputManager.class);
         devices.registerInputDeviceListener(pad,null);
+        devices.registerInputDeviceListener(inputWatch,null);
         thread=new HandlerThread("ThreeRT-render", android.os.Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         owner=new Handler(thread.getLooper());
@@ -77,6 +88,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         setContentView(window);
         catalog=parse(text(this,"catalog.json"));
         menu.catalog(catalog);
+        refreshInput();
         height=resolution(store.getInt("resolution",720));
         selected=store.getString("selected","");
         quality=store.getString("quality","auto");
@@ -130,7 +142,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         // screen, the list is there and this screen shows the selected title.
         JSONObject shown=menu.libraryCatalog();
         boot=json("catalog",shown,"selected",selected,"quality",quality,"resolution",height,"covers",menu.missingCovers(),
-            "dual",menu.dualScreen());
+            "dual",menu.dualScreen(),"input",inputState());
         coversAsked=false;
         nativeSurface(null);
         int index=0;
@@ -144,6 +156,13 @@ public final class MainActivity extends Activity implements Menu.Host {
     }
     private void launch(JSONObject game,boolean bench,byte[] code) {
         selected=game.optString("slug");
+        // A title this device cannot play never starts: the library already says why.
+        Admission admission=Capabilities.admit(game,caps,inputMode);
+        if(!admission.ok){
+            if(library)input(json("type","status","busy",false,"message",admission.detail()));
+            else problem(admission.detail());
+            return;
+        }
         if(game.optBoolean("roomRequired")){
             // Only the official lobby issues tickets. Never create or join a room during a benchmark.
             if(!bench) {
@@ -204,7 +223,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             "prefetch",usePrefetch,
             "presentation",debug,
             "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"),
-            "companion",true);
+            "companion",true,"input",json("capabilities",Capabilities.json(caps),"mode",inputMode,"scheme",admission.scheme));
         menu.session(boot);
         if(code!=null)menu.source("project.js",code);
         trace("Launch "+selected+" "+backend+" "+height+"p"+(bench?" test":""));
@@ -213,14 +232,14 @@ public final class MainActivity extends Activity implements Menu.Host {
             web=Development.reference(this,boot);
             root.addView(web);
         } else nativeSurface(code);
-        notice=SessionNotice.loading(this,boot);
+        notice=SessionNotice.loading(this,boot).input(Admission.TOUCH.equals(inputMode),menu.docked()||menu.auxiliary());
         root.addView(notice);
     }
     private boolean terminal(){return notice!=null && notice.terminal();}
     private void end(SessionNotice card) {
         if(stopped||terminal())return;
         drew();
-        notice=card;
+        notice=card.input(Admission.TOUCH.equals(inputMode),menu.docked());
         pad.clear();
         // Keep the final presented buffer behind the card. Stop the owner now
         // and leave Surface destruction to the ordinary library/cleanup path.
@@ -382,6 +401,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         stopped=true;
         menu.destroy();
         devices.unregisterInputDeviceListener(pad);
+        devices.unregisterInputDeviceListener(inputWatch);
         clean();
         thread.quitSafely();
         super.onDestroy();
@@ -393,7 +413,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(library&&boot!=null){
             String type=event.optString("type");
             if(type.equals("catalog")){put(boot,"catalog",event.opt("catalog"));put(boot,"selected",event.optString("selected"));}
-            else if(type.equals("layout"))put(boot,"dual",event.optBoolean("dual"));
+            else if(type.equals("layout")){put(boot,"dual",event.optBoolean("dual"));refreshInput();}
         }
         if(runtime!=null)runtime.deliver(event,null);
     }
@@ -401,6 +421,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(stopped)return;
         switch(action){
             case "library"->library();
+            case "input"->refreshInput();
             case "restart"->{if(!library&&lastGame!=null)launch(lastGame,lastBench,lastCode);}
             case "pause","resume"->{
                 // Never during a measurement: pausing would interrupt it.
@@ -420,6 +441,22 @@ public final class MainActivity extends Activity implements Menu.Host {
         View layer=menu.overlayLayer();
         if(layer.isInTouchMode())layer.requestFocusFromTouch();else layer.requestFocus();
     }
+    /** Reads the device's capabilities and the input mode again, and tells whoever shows them. */
+    private void refreshInput(){
+        String forced=development()?getIntent().getStringExtra("capabilities"):null;
+        Set<String> next=forced!=null?Capabilities.parse(forced):Capabilities.detect(this,menu.auxiliary());
+        String mode=Admission.mode(next,menu.inputPreference());
+        if(next.equals(caps)&&mode.equals(inputMode))return;
+        caps=next;inputMode=mode;
+        trace("Input "+mode+" "+caps);
+        menu.input(caps,mode);
+        // The library marks what this device cannot play; a game keeps the mode it started with.
+        if(library&&boot!=null){
+            put(boot,"input",inputState());
+            if(runtime!=null)runtime.deliver(json("type","input","capabilities",Capabilities.json(caps),"mode",mode),null);
+        }
+    }
+    private JSONObject inputState(){return json("capabilities",Capabilities.json(caps),"mode",inputMode);}
     void frameSample(long vsync,long[] stats,int height,int target,int thermal){menu.frame(vsync,stats,height,target,thermal);}
     void source(JSONObject info,byte[] body){
         if(body==null)return;

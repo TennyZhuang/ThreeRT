@@ -18,6 +18,8 @@ Meshy Land is the default source of hosted projects in the Android library: it s
 
 The `games` array preserves ranks 1–5. The [official Neon Air Hockey listing](https://api.meshy.ai/web/public/3d-games/games/neon-air-hockey-b5xlkztkiiwx) requires a room and two players. A public play URL does not grant a seat or supply a multiplayer host. ThreeRT leaves authentication and invitations to the official site. It does not join rooms, substitute a bot or time the lobby. The APK adds rank 6 from `supplemental` to give the library five playable solo projects. The solo set is **1, 2, 3, 4 and 6**.
 
+Each profile also declares the title's `input`: whether it plays with a controller, by touch or both, and what each needs. All five solo titles and the lobby play both ways. Candy's controller cursor needs a left stick and Snowball's aim needs a right stick, so a D-pad-only device can play neither without a touchscreen. `node android/catalog/admit.ts` prints the matrix ([Input capabilities](../INPUT.md)).
+
 ## How a hosted project starts
 
 The APK contains the catalog, controller mappings and [module plans](./modules.json). Publishers host the source modules and game assets. The first launch needs network access. The Android client can reuse eligible public responses in its private cache. A cached project may still need additional assets or revalidation.
@@ -72,4 +74,4 @@ Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./tr
 
 ## Refreshing the snapshot
 
-`node android/catalog/discover.ts` prints a fresh ranking. After reviewing the public versions and controls, use `node android/catalog/discover.ts --write` and `node android/tools/prepare.ts` to update both checked-in files. Review the resulting changes together. Discovery stops for incomplete counts across linked cards, unknown engines, missing controller profiles, changed versions or changed solo availability. Check [profiles.ts](./profiles.ts), the launch steps and the active-play signal before admitting a new revision. Re-run the checks above after refreshing.
+`node android/catalog/discover.ts` prints a fresh ranking. After reviewing the public versions and controls, use `node android/catalog/discover.ts --write` and `node android/tools/prepare.ts` to update both checked-in files. Review the resulting changes together. Discovery stops for incomplete counts across linked cards, unknown engines, missing controller profiles, changed versions or changed solo availability. Check [profiles.ts](./profiles.ts), the launch steps, the title's `input` ([Input capabilities](../INPUT.md)) and the active-play signal before admitting a new revision. Re-run the checks above after refreshing.

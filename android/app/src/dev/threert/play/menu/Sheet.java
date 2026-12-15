@@ -79,14 +79,22 @@ final class Sheet {
 
     private boolean available() { return inGame() || menu.mode == Menu.Mode.LIBRARY; }
 
-    /** Shows the handle on a single screen during a game; hides everything otherwise. */
+    /** Shows the handle on a single screen during a game; hides everything otherwise.
+     * With a controller it fades once the game is under way. In touch mode it is the
+     * way into the menu, so it stays in view and grows to a full touch target. */
     void sync() {
-        boolean want = inGame() && !menu.docked() && !open;
+        boolean want = inGame() && !menu.docked() && !open, touch = menu.touchMode();
+        int size = Theme.px(layer.getContext(), touch ? 52 : 44);
+        FrameLayout.LayoutParams hp = (FrameLayout.LayoutParams) handle.getLayoutParams();
+        if (hp.width != size) { hp.width = hp.height = size; handle.setLayoutParams(hp); }
         if (want && handle.getVisibility() != View.VISIBLE) {
             handle.setVisibility(View.VISIBLE);
             fadeHandle(1);
             handle.removeCallbacks(fadeHandle);
-            handle.postDelayed(fadeHandle, 3500);
+            if (!touch) handle.postDelayed(fadeHandle, 3500);
+        } else if (want && touch) {
+            handle.removeCallbacks(fadeHandle);
+            fadeHandle(1);
         } else if (!want) handle.setVisibility(View.GONE);
         if (open && (!available() || menu.docked())) close(false);
     }
