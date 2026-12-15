@@ -45,6 +45,8 @@ pub struct ViewRes {
     pub view: wgpu::TextureView,
     /// id of the texture (for canvas lazy clears)
     pub texture: u32,
+    pub base_mip: u32,
+    pub format: wgpu::TextureFormat,
 }
 
 pub struct ShaderRes {
@@ -93,9 +95,20 @@ impl Res {
     }
 }
 
+#[cfg(feature = "native-raster")]
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum RasterAccess {
+    Native,
+    Shared,
+    Destroyed,
+}
+
+#[derive(Default)]
 struct Slot {
     generation: u32,
     res: Option<Res>,
+    #[cfg(feature = "native-raster")]
+    raster: Option<RasterAccess>,
 }
 
 #[derive(Default)]
@@ -127,7 +140,7 @@ impl Slab {
         }
         // index 0 is never handed out, so 0 can mean "none" in the command stream
         if self.slots.is_empty() {
-            self.slots.push(Slot { generation: 0, res: None });
+            self.slots.push(Slot::default());
         }
         let index = self.slots.len() as u32;
         if index > INDEX_MASK {
@@ -135,7 +148,7 @@ impl Slab {
             self.live -= 1;
             return 0;
         }
-        self.slots.push(Slot { generation: 0, res: Some(res) });
+        self.slots.push(Slot { res: Some(res), ..Default::default() });
         index
     }
 
@@ -160,6 +173,20 @@ impl Slab {
         slot.res.as_mut()
     }
 
+    #[cfg(feature = "native-raster")]
+    pub(crate) fn raster_access(&self, id: u32) -> Option<RasterAccess> {
+        self.slot(id)?.raster
+    }
+
+    #[cfg(feature = "native-raster")]
+    pub(crate) fn mark_raster(&mut self, id: u32, access: RasterAccess) {
+        if let Some(slot) = self.slots.get_mut((id & INDEX_MASK) as usize) {
+            if slot.generation == id >> INDEX_BITS && slot.res.is_some() {
+                slot.raster = Some(access);
+            }
+        }
+    }
+
     pub fn remove(&mut self, id: u32) -> Option<Res> {
         let index = id & INDEX_MASK;
         let slot = self.slots.get_mut(index as usize)?;
@@ -167,8 +194,15 @@ impl Slab {
             return None;
         }
         let res = slot.res.take();
-        slot.generation = (slot.generation + 1) & GEN_MASK;
-        self.free.push(index);
+        #[cfg(feature = "native-raster")]
+        { slot.raster = None; }
+        // A retained renderer may hold a numeric ID much longer than a JS
+        // object. Retire exhausted slots on that path instead of aliasing a
+        // stale packet after 1,024 reuses. Reset frees all page-local slots.
+        if !cfg!(feature = "native-raster") || slot.generation != GEN_MASK {
+            slot.generation = (slot.generation + 1) & GEN_MASK;
+            self.free.push(index);
+        }
         self.live -= 1;
         res
     }

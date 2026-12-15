@@ -1,5 +1,4 @@
-//! Argument decoding and result encoding for `__native.gpu` (same NaN-box fast path as
-//! `crates/webgl/src/args.rs`; duplicated so this crate does not depend on the GL binding).
+//! Argument decoding and result encoding for `__native.gpu`.
 //!
 //! Hot-path calls (writeBuffer, finish, submit) take numbers and typed arrays and nearly every argument is a number. Going
 //! through `JSValueToNumber` costs an API lock round-trip per argument, so on 64-bit JavaScriptCore we
@@ -7,54 +6,58 @@
 //! `calibrate` checks the encoding against the live engine once per page; if anything differs the
 //! slow, fully general API path is used instead.
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use jsc::*;
 
-static FAST: AtomicBool = AtomicBool::new(false);
+// Modern JSC uses a 49-bit offset. Older Android builds use 48 bits.
+// Store zero for a completely unknown representation, which disables the
+// fast path. Integer tags are the two's complement of the double offset.
+static DOUBLE_OFFSET: AtomicU64 = AtomicU64::new(0);
 
-const NUMBER_TAG: u64 = 0xfffe_0000_0000_0000;
-const DOUBLE_OFFSET: u64 = 1 << 49;
 const V_NULL: u64 = 0x02;
 const V_FALSE: u64 = 0x06;
 const V_TRUE: u64 = 0x07;
 const V_UNDEF: u64 = 0x0a;
-/// Bits that are zero for a cell (object/string/symbol pointer).
-const NOT_CELL_MASK: u64 = NUMBER_TAG | 0x2;
-
-/// Verify the value encoding against the engine (cheap; once per page).
-pub fn calibrate(c: Ctx) {
+/// Verify the value encoding against the engine once per page. Only feed
+/// constructed values to the C API after its own encoders agree on every tag.
+pub fn calibrate(c: Ctx, allow_legacy: bool) -> bool {
     let enc = |v: JSValueRef| v as u64;
-    let ok = unsafe {
-        enc(JSValueMakeNumber(c.0, 1.5)) == 1.5f64.to_bits() + DOUBLE_OFFSET
-            && enc(JSValueMakeNumber(c.0, -2.25)) == (-2.25f64).to_bits().wrapping_add(DOUBLE_OFFSET)
-            && enc(JSValueMakeNumber(c.0, 42.0)) == NUMBER_TAG | 42
-            && enc(JSValueMakeNumber(c.0, -7.0)) == NUMBER_TAG | (-7i32 as u32 as u64)
+    let offset = unsafe { enc(JSValueMakeNumber(c.0, 1.5)) }.wrapping_sub(1.5f64.to_bits());
+    let tag = offset.wrapping_neg();
+    let known = offset == 1 << 49 || (allow_legacy && offset == 1 << 48);
+    let ok = known && unsafe {
+        enc(JSValueMakeNumber(c.0, -2.25)) == (-2.25f64).to_bits().wrapping_add(offset)
+            && enc(JSValueMakeNumber(c.0, 42.0)) == tag | 42
+            && enc(JSValueMakeNumber(c.0, -7.0)) == tag | (-7i32 as u32 as u64)
             && enc(JSValueMakeBoolean(c.0, true)) == V_TRUE
             && enc(JSValueMakeBoolean(c.0, false)) == V_FALSE
             && enc(JSValueMakeUndefined(c.0)) == V_UNDEF
             && enc(JSValueMakeNull(c.0)) == V_NULL
-            && JSValueToNumber(c.0, (1.5f64.to_bits() + DOUBLE_OFFSET) as JSValueRef, null_mut()) == 1.5
-            && JSValueToNumber(c.0, (NUMBER_TAG | 9) as JSValueRef, null_mut()) == 9.0
+            && JSValueToNumber(c.0, (1.5f64.to_bits() + offset) as JSValueRef, null_mut()) == 1.5
+            && JSValueToNumber(c.0, (tag | 9) as JSValueRef, null_mut()) == 9.0
     };
-    FAST.store(ok, Relaxed);
+    DOUBLE_OFFSET.store(if ok { offset } else { 0 }, Relaxed);
+    ok
 }
 
 #[inline(always)]
 fn fast() -> bool {
-    FAST.load(Relaxed)
+    DOUBLE_OFFSET.load(Relaxed) != 0
 }
 
 /// ToNumber.
 #[inline(always)]
 pub fn num(c: Ctx, v: Value) -> f64 {
     let u = v.0 as u64;
-    if fast() {
-        if u >= NUMBER_TAG {
+    let offset = DOUBLE_OFFSET.load(Relaxed);
+    if offset != 0 {
+        let tag = offset.wrapping_neg();
+        if u >= tag {
             return (u as u32 as i32) as f64;
         }
-        if u & NUMBER_TAG != 0 {
-            return f64::from_bits(u.wrapping_sub(DOUBLE_OFFSET));
+        if u & tag != 0 {
+            return f64::from_bits(u.wrapping_sub(offset));
         }
         match u {
             V_UNDEF => return f64::NAN,
@@ -73,17 +76,19 @@ pub fn num(c: Ctx, v: Value) -> f64 {
 #[inline(always)]
 pub fn truthy(c: Ctx, v: Value) -> bool {
     let u = v.0 as u64;
-    if fast() {
+    let offset = DOUBLE_OFFSET.load(Relaxed);
+    if offset != 0 {
+        let tag = offset.wrapping_neg();
         match u {
             V_TRUE => return true,
             V_FALSE | V_UNDEF | V_NULL => return false,
             _ => {}
         }
-        if u >= NUMBER_TAG {
+        if u >= tag {
             return u as u32 != 0;
         }
-        if u & NUMBER_TAG != 0 {
-            let d = f64::from_bits(u.wrapping_sub(DOUBLE_OFFSET));
+        if u & tag != 0 {
+            let d = f64::from_bits(u.wrapping_sub(offset));
             return d != 0.0 && !d.is_nan();
         }
     }
@@ -105,35 +110,40 @@ pub fn is_nullish(c: Ctx, v: Value) -> bool {
 #[inline]
 pub fn view<'a>(c: Ctx, v: Value) -> Option<&'a mut [u8]> {
     let u = v.0 as u64;
-    let is_cell = if fast() { u != 0 && u & NOT_CELL_MASK == 0 } else { v.is_object(c) };
+    let offset = DOUBLE_OFFSET.load(Relaxed);
+    let is_cell = if offset != 0 { u != 0 && u & (offset.wrapping_neg() | 0x2) == 0 } else { v.is_object(c) };
     if !is_cell {
         return None;
     }
     unsafe {
         let o = v.0 as JSObjectRef;
-        let p = JSObjectGetTypedArrayBytesPtr(c.0, o, null_mut()) as *mut u8;
         let len = JSObjectGetTypedArrayByteLength(c.0, o, null_mut());
-        if p.is_null() {
-            return if len == 0 { Some(&mut []) } else { None };
-        }
         let off = JSObjectGetTypedArrayByteOffset(c.0, o, null_mut());
+        let p = JSObjectGetTypedArrayBytesPtr(c.0, o, null_mut()) as *mut u8;
+        if p.is_null() {
+            // JSC also returns null and length 0 for a plain ArrayBuffer.
+            // Let the caller try the proper ArrayBuffer (or plain array) API.
+            return None;
+        }
         Some(std::slice::from_raw_parts_mut(p.add(off), len))
     }
 }
 
 #[inline(always)]
 pub fn int_val(c: Ctx, n: i32) -> Value {
-    if fast() { Value((NUMBER_TAG | n as u32 as u64) as JSValueRef) } else { c.num(n as f64) }
+    let offset = DOUBLE_OFFSET.load(Relaxed);
+    if offset != 0 { Value((offset.wrapping_neg() | n as u32 as u64) as JSValueRef) } else { c.num(n as f64) }
 }
 
 #[inline]
 pub fn num_val(c: Ctx, d: f64) -> Value {
-    if fast() {
+    let offset = DOUBLE_OFFSET.load(Relaxed);
+    if offset != 0 {
         if d >= -2147483648.0 && d <= 2147483647.0 && d == (d as i32) as f64 && !(d == 0.0 && d.is_sign_negative()) {
             return int_val(c, d as i32);
         }
         let bits = if d.is_nan() { 0x7ff8_0000_0000_0000u64 } else { d.to_bits() };
-        return Value(bits.wrapping_add(DOUBLE_OFFSET) as JSValueRef);
+        return Value(bits.wrapping_add(offset) as JSValueRef);
     }
     c.num(d)
 }

@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "threert-raster"
+description = "Retained three.js scene renderer for mobile graphics processors"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+rt = { package = "threert-rt", path = "../runtime/crates/rt" }
+jsc = { package = "threert-jsc", path = "../runtime/crates/jsc" }
+webgpu = { package = "threert-webgpu", path = "../webgpu", features = ["native-raster"] }
+wgpu = "25"
+bytemuck = "1"

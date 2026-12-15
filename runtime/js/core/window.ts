@@ -125,9 +125,8 @@ function evalMedia(q: string): boolean {
         case "min-height": return viewport.height >= px;
         case "prefers-reduced-motion": return v === "no-preference";
         case "prefers-color-scheme": return v === "light";
-        case "hover": return v === "hover";
-        case "pointer": return v === "fine";
-        case "any-pointer": return v === "fine";
+        case "hover": case "any-hover": return v === (navigator.maxTouchPoints ? "none" : "hover");
+        case "pointer": case "any-pointer": return v === (navigator.maxTouchPoints ? "coarse" : "fine");
         case "orientation": return v === (viewport.width >= viewport.height ? "landscape" : "portrait");
         case "min-resolution": return viewport.dpr * 96 >= parseFloat(v) * (v.endsWith("dppx") ? 96 : 1);
         case "-webkit-min-device-pixel-ratio": return viewport.dpr >= px;

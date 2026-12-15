@@ -13,6 +13,7 @@
 export type PlatformId =
   | "macos"
   | "ios"
+  | "android"
   | "linux"
   | "windows"
   | "web"
@@ -21,7 +22,7 @@ export type PlatformId =
   | "3ds"
   | "unknown";
 
-export type RendererId = "path" | "webgpu" | "rsx" | "gxm" | "pica" | (string & {});
+export type RendererId = "path" | "raster" | "webgpu" | "rsx" | "gxm" | "pica" | (string & {});
 
 export type RenderParadigm = "path-tracing" | "raster";
 

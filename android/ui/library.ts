@@ -1,0 +1,218 @@
+// Input and launch contract shared by the Android Activity and the PocketJS guest.
+export interface Game {
+  slug: string;
+  title: string;
+  shortTitle?: string;
+  genre?: string;
+  author?: string;
+  hint?: string;
+  trial?: string;
+  controls?: Record<string, string>;
+  pageUrl?: string;
+  start?: string;
+  badge?: string;
+  players?: number;
+  rank?: number;
+  roomRequired?: boolean;
+  multiplayer?: boolean;
+  /** The id of the source that lists this title. */
+  source?: string;
+}
+
+/** Where titles come from. ThreeRT is the player; Meshy Land is an included source. */
+export interface Source {
+  id: string;
+  name: string;
+  kind?: "included" | "builtin" | "local";
+  url?: string;
+  description?: string;
+}
+export const qualities = ["auto", "performance", "original"] as const;
+export type Quality = typeof qualities[number];
+
+export interface Boot {
+  width: number;
+  height: number;
+  catalog: { provider?: string; sources?: Source[]; games: Game[] };
+  selected?: string;
+  /** Titles whose cover the native game menu still needs (see art.ts cover). */
+  covers?: string[];
+  resolution?: number;
+  quality?: Quality;
+}
+
+export type ShellEvent =
+  | { type: "button"; code: string; down: boolean }
+  | { type: "touch"; id?: number; x: number; y: number; phase: "down" | "move" | "up" | "cancel" }
+  | { type: "status"; busy: boolean; message: string }
+  /** The menu wants the next cover (see index.ts). */
+  | { type: "cover" }
+  // From the second screen: pick a title or change a launch setting directly.
+  | { type: "set"; selected?: number; quality?: Quality; resolution?: number };
+
+export type Request =
+  | { type: "launch"; slug: string; renderer: "native"; quality: Quality; resolution: number; benchmark: boolean }
+  | { type: "exit" }
+  | Focus;
+
+/** What the second screen mirrors. Posted whenever it changes. */
+export interface Focus {
+  type: "focus";
+  index: number;
+  slug: string;
+  quality: Quality;
+  resolution: number;
+  busy: boolean;
+  message: string;
+  guide: boolean;
+}
+
+const heights = [540, 720, 900, 1080];
+export const columns = 4;
+export const pageSize = 2 * columns;
+
+export interface Box { x: number; y: number; w: number; h: number }
+
+// Dispatch touches against exactly the boxes drawn by the guest. Each card can
+// receive focus independently; a second tap or the Play button opens it.
+export interface Target extends Box { action: string | number }
+
+export class Library {
+  games: Game[];
+  selected: number;
+  guide = false;
+  resolution: number;
+  quality: Quality;
+  busy = false;
+  message = "";
+  targets: Target[] = [];
+  dirty = true;
+  private pressed: Target | undefined;
+  private pointer = 0;
+  private post: (request: Request) => void;
+
+  constructor(boot: Boot, post: (request: Request) => void) {
+    this.games = boot.catalog.games;
+    this.selected = Math.max(0, this.games.findIndex(game => game.slug === boot.selected));
+    this.resolution = heights.includes(boot.resolution ?? 0) ? boot.resolution! : 720;
+    this.quality = boot.quality === "original" || boot.quality === "performance" ? boot.quality : "auto";
+    this.post = post;
+  }
+
+  get page() { return Math.floor(this.selected / pageSize); }
+  get game() { return this.games[this.selected]; }
+  get canBenchmark() { return !!this.game && !this.game.roomRequired && this.game.slug !== "open"; }
+
+  focus(): Focus {
+    return { type: "focus", index: this.selected, slug: this.game?.slug ?? "", quality: this.quality,
+      resolution: this.resolution, busy: this.busy, message: this.message, guide: this.guide };
+  }
+
+  event(e: ShellEvent): void {
+    if (e.type === "set") {
+      if (this.busy) return;
+      if (Number.isInteger(e.selected) && e.selected! >= 0 && e.selected! < this.games.length) {
+        this.selected = e.selected!;
+        this.message = "";
+      }
+      if (e.quality && qualities.includes(e.quality)) this.quality = e.quality;
+      if (e.resolution && heights.includes(e.resolution)) this.resolution = e.resolution;
+      this.pressed = undefined;
+      this.dirty = true;
+      return;
+    }
+    if (e.type === "status") {
+      this.pressed = undefined;
+      this.message = e.message;
+      this.busy = e.busy;
+      this.dirty = true;
+    } else if (e.type === "button" && e.down) {
+      this.pressed = undefined;
+      this.command(e.code);
+    } else if (e.type === "touch") {
+      const target = this.targets.find(t => e.x >= t.x && e.x < t.x + t.w && e.y >= t.y && e.y < t.y + t.h);
+      const current = this.pressed;
+      if (e.phase === "down") {
+        // A second finger cancels the gesture. Its release must never launch
+        // a game on a tile pressed by the first finger.
+        this.pressed = current ? undefined : target;
+        this.pointer = e.id ?? 0;
+      } else if (e.phase === "cancel" || (e.id ?? 0) !== this.pointer) {
+        this.pressed = undefined;
+        return;
+      } else if (e.phase !== "move" || target !== current) this.pressed = undefined;
+      if (e.phase === "up" && target && current === target) this.command(target.action);
+    }
+  }
+
+  private command(action: string | number) {
+    if (this.busy) return;
+    this.dirty = true;
+    if (action === "b" || action === "back") {
+      if (this.message) this.message = "";
+      else if (this.guide) this.guide = false;
+      else this.post({ type: "exit" });
+      return;
+    }
+    this.message = "";
+    const n = this.games.length;
+    if (typeof action === "number") {
+      if (this.guide) return;
+      if (action !== this.selected) {
+        this.selected = action;
+        return;
+      }
+      action = "a";
+    }
+    switch (action) {
+      case "left":
+      case "right":
+        if (n) this.selected = (this.selected + (action === "left" ? n - 1 : 1)) % n;
+        break;
+      case "up":
+      case "down": {
+        if (!n) break;
+        const rows = Math.ceil(n / columns);
+        const row = (Math.floor(this.selected / columns) + (action === "up" ? rows - 1 : 1)) % rows;
+        this.selected = Math.min(n - 1, row * columns + this.selected % columns);
+        break;
+      }
+      case "x":
+        if (this.game) this.guide = !this.guide;
+        break;
+      case "select":
+        this.quality = qualities[(qualities.indexOf(this.quality) + 1) % qualities.length];
+        break;
+      case "auto":
+      case "performance":
+      case "original":
+        if (this.guide) this.quality = action;
+        break;
+      case "l1":
+      case "r1":
+        this.resolution = heights[(heights.indexOf(this.resolution) + (action === "l1" ? heights.length - 1 : 1)) % heights.length];
+        break;
+      case "next":
+      case "prev": {
+        const count = Math.ceil(n / pageSize);
+        if (count > 1) this.selected = ((this.page + (action === "next" ? 1 : count - 1)) % count) * pageSize;
+        break;
+      }
+      case "a":
+      case "start":
+      case "y":
+        if (!this.game) break;
+        if (action === "y" && !this.canBenchmark) {
+          this.message = this.game.roomRequired ? "No solo benchmark · This title needs two players"
+            : "No benchmark available for local files";
+          break;
+        }
+        this.guide = false;
+        this.busy = true;
+        this.message = "Opening " + this.game.title + "…";
+        this.post({ type: "launch", slug: this.game.slug, renderer: "native", quality: this.quality,
+          resolution: this.resolution, benchmark: action === "y" });
+        break;
+    }
+  }
+}
