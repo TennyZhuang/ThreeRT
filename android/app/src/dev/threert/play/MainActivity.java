@@ -37,7 +37,8 @@ public final class MainActivity extends Activity implements Menu.Host {
     private boolean library;
     private String selected="",target="native",quality="auto";
     private boolean direct;
-    private int height=720;
+    private static final int DEFAULT_HEIGHT=720;
+    private int height=DEFAULT_HEIGHT;
     private boolean stopped;
     // The game menu: on a second screen when there is one, otherwise a side sheet.
     Menu menu;
@@ -89,9 +90,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         catalog=parse(text(this,"catalog.json"));
         menu.catalog(catalog);
         refreshInput();
-        height=resolution(store.getInt("resolution",720));
         selected=store.getString("selected","");
-        quality=store.getString("quality","auto");
+        quality=GraphicsMode.restore(store.getString("quality","auto")).key;
         String id=getIntent().getStringExtra("game");
         JSONObject game=find(id);
         if(game!=null && !game.optString("slug").equals("open") && !game.optBoolean("roomRequired")){
@@ -112,7 +112,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(focus)immersive();
         else pad.release();
     }
-    private int resolution(int n) {return n==540||n==720||n==900||n==1080?n:720;}
+    private int resolution(int n) {return n==540||n==720||n==900||n==1080?n:DEFAULT_HEIGHT;}
     private int option(String key,int fallback,int min,int max) {
         try{return Math.max(min,Math.min(max,Integer.parseInt(getIntent().getStringExtra(key))));}
         catch(Exception e){return fallback;}
@@ -138,6 +138,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         library=true;
         target="native";
         direct=false;
+        height=DEFAULT_HEIGHT;
         // The library lists the titles of the sources the user shows. With a second
         // screen, the list is there and this screen shows the selected title.
         JSONObject shown=menu.libraryCatalog();
@@ -148,7 +149,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         int index=0;
         JSONArray games=shown.optJSONArray("games");
         for(int i=0;games!=null&&i<games.length();i++)if(games.optJSONObject(i).optString("slug").equals(selected))index=i;
-        menu.library(json("index",index,"slug",selected,"quality",quality,"resolution",height,"busy",false,"message",""));
+        menu.library(json("index",index,"slug",selected,"quality",quality,"busy",false,"message",""));
     }
     private void nativeSurface(byte[] local) {
         runtime=new RuntimeSurface(this,owner,boot,local);
@@ -176,25 +177,33 @@ public final class MainActivity extends Activity implements Menu.Host {
         lastGame=game;lastBench=bench;lastCode=code;
         String url=game.optString("playUrl","https://threert.invalid/"+selected+"/index.html");
         if(code!=null)url="https://threert.invalid/local/"+sha256(code)+"/index.html";
-        if(!direct)store.edit().putString("selected",selected).putInt("resolution",height).putString("quality",quality).apply();
+        if(!direct)store.edit().putString("selected",selected).apply();
         String backend=bench&&development()?target:"native";
         String requested=direct&&development()?getIntent().getStringExtra("tune"):null;
         String tune="stock".equals(requested)||"bridge".equals(requested)?requested:"handheld";
         if(game.has("entry")){
-            JSONObject revision=parse(text(this,"modules.json")).optJSONObject(selected);
-            if(revision==null){problem("Missing verified game revision");return;}
+            JSONObject revision=parse(text(this,"plans/"+game.optString("entrySha256")+".json"));
+            JSONObject modules=revision==null?null:revision.optJSONObject("modules");
+            JSONObject entry=modules==null?null:modules.optJSONObject(game.optString("entry"));
+            if(entry==null||!entry.optString("sha256").equals(game.optString("entrySha256"))){
+                problem("Missing verified game revision");return;
+            }
             game=parse(game.toString());
             put(game,"revision",revision);
         }
         String baseline=direct&&development()?getIntent().getStringExtra("baseline"):null;
-        boolean paced=("auto".equals(baseline)||"pace30".equals(baseline)||"pace60".equals(baseline))&&
-            backend.equals("native")&&game.has("entry")&&tune.equals("handheld");
         String preset=direct&&development()?getIntent().getStringExtra("trial"):null;
-        if (!java.util.Arrays.asList("original","lod","mobile","rapid").contains(preset))
-            preset=!paced&&((direct&&bench)||!game.has("entry")||quality.equals("original"))?"original":
-                !paced&&quality.equals("performance")||java.util.Arrays.asList("bull","derby","anatomy","candy","snowball").contains(game.optString("trial"))?"rapid":"mobile";
-        boolean adaptive=paced||!bench&&"auto".equals(quality)&&game.has("entry")&&
-            !(direct&&development()&&getIntent().hasExtra("trial"));
+        GraphicsMode mode=GraphicsMode.baseline(baseline);
+        if(!direct||(!bench&&baseline==null&&preset==null))mode=GraphicsMode.restore(quality);
+        boolean adaptive=mode!=null&&backend.equals("native")&&game.has("entry")&&tune.equals("handheld");
+        boolean generic="generic".equals(baseline);
+        if(adaptive){
+            JSONObject tuning=generic?null:game.optJSONObject("graphics");
+            preset=GraphicsMode.preset(tuning==null?null:tuning.optString(mode.key));
+        }else if(!java.util.Arrays.asList("original","lod","mobile","rapid").contains(preset)){
+            preset="original";
+        }
+        int targetFps=adaptive?mode.target:0;
         boolean fixed=!adaptive&&(bench?!"adaptive".equals(baseline):game.has("entry"));
         // Start conservatively on low-memory devices. Use measured GPU time
         // to raise or lower the internal resolution once frames arrive.
@@ -204,7 +213,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();
             if(am!=null){
                 am.getMemoryInfo(info);
-                if(am.isLowRamDevice()||info.totalMem<=4L<<30)initial=Math.min(540,height);
+                if(am.isLowRamDevice()||info.totalMem<=4L<<30)initial=Math.min(targetFps==60?324:414,height);
             }
         }
         String debug=direct&&development()?getIntent().getStringExtra("debug"):null;
@@ -214,7 +223,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         boolean usePrefetch=!"sync".equals(debug)&&!"direct".equals(debug)&&!"async".equals(debug)&&((fastDisplay&&game.has("entry"))||"prefetch".equals(debug));
         boot=json("game",game,"url",url,"title",game.optString("title"),"resolution",height,"benchmark",bench,"renderer",backend,
             "runId",development()?getIntent().getStringExtra("runId"):null,
-            "adaptive",adaptive,"initialHeight",initial,"targetFps","pace30".equals(baseline)?30:"pace60".equals(baseline)?60:0,
+            "adaptive",adaptive,"initialHeight",initial,"targetFps",targetFps,
+            "quality",adaptive?mode.key:"","generic",generic,
             "fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
             "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log")),
             "warmup",option("warmup",3000,0,30000),"duration",option("duration",12000,1000,120000),
@@ -272,6 +282,13 @@ public final class MainActivity extends Activity implements Menu.Host {
         root.removeView(notice);
         notice=null;
     }
+    private void graphicsPreference(JSONObject state) {
+        String next=GraphicsMode.restore(state.optString("quality",quality)).key;
+        if(next.equals(quality))return;
+        quality=next;
+        put(boot,"quality",quality);
+        store.edit().putString("quality",quality).apply();
+    }
     void message(JSONObject msg,boolean fromLibrary) {
         if(stopped||fromLibrary!=library||terminal())return;
         String type=msg.optString("type");
@@ -279,6 +296,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(library) {
             if(type.equals("focus")){
                 put(boot,"selected",msg.optString("slug"));
+                graphicsPreference(msg);
                 menu.focus(msg);
                 // The first report follows the library's first draw: ask for the menu's covers then.
                 if(!coversAsked&&menu.missingCovers().length()>0){coversAsked=true;input(json("type","cover"));}
@@ -291,9 +309,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             JSONObject game=find(msg.optString("slug"));
             if(game==null)return;
             target="native";
-            height=resolution(msg.optInt("resolution",720));
-            String setting=msg.optString("quality","auto");
-            quality=setting.equals("original")||setting.equals("performance")?setting:"auto";
+            graphicsPreference(msg);
             if(game.optString("slug").equals("open")){
                 Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 try{startActivityForResult(picker,OPEN);}catch(ActivityNotFoundException e){input(json("type","status","message","Files unavailable","busy",false));}
@@ -457,7 +473,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
     }
     private JSONObject inputState(){return json("capabilities",Capabilities.json(caps),"mode",inputMode);}
-    void frameSample(long vsync,long[] stats,int height,int target,int thermal){menu.frame(vsync,stats,height,target,thermal);}
+    void frameSample(long vsync,long[] stats,int height,int thermal){menu.frame(vsync,stats,height,thermal);}
     void source(JSONObject info,byte[] body){
         if(body==null)return;
         String mime=info.optString("mime"),url=info.optString("url");

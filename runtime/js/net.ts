@@ -942,9 +942,16 @@ export class AudioParam {
     if (this._fixedRate && r !== this._rate) throw new DOMException(`Failed to set the 'automationRate' property on 'AudioParam': automationRate cannot be changed from "${this._rate}" to "${r}".`, "InvalidStateError");
     this._rate = r;
   }
-  /** @internal */ _flat() {
-    const f = new Float64Array(this._events.length * 5);
-    this._events.forEach((e, i) => f.set([e.type, e.time, e.value, e.tau, e.t0], i * 5));
+  /** @internal */ _flat(count = this._events.length) {
+    const f = new Float64Array(count * 5);
+    for (let i = 0, k = 0; i < count; i++) {
+      const e = this._events[i];
+      f[k++] = e.type;
+      f[k++] = e.time;
+      f[k++] = e.value;
+      f[k++] = e.tau;
+      f[k++] = e.t0;
+    }
     return f;
   }
   /** @internal */ _sync() { native.audioParam(this._node._id, this._index, this._intrinsic, this._flat()); }
@@ -952,13 +959,13 @@ export class AudioParam {
   /** @internal */ _insert(e: ParamEvent) {
     const evs = this._events;
     // Same time and type replaces; otherwise it goes after events at the same time.
-    const same = evs.findIndex((x) => x.time === e.time && x.type === e.type);
-    if (same >= 0) evs[same] = e;
-    else {
-      let i = evs.length;
-      while (i > 0 && evs[i - 1].time > e.time) i--;
-      evs.splice(i, 0, e);
-    }
+    let i = evs.length;
+    while (i > 0 && evs[i - 1].time > e.time) i--;
+    let same = i - 1;
+    while (same >= 0 && evs[same].time === e.time && evs[same].type !== e.type) same--;
+    if (same >= 0 && evs[same].time === e.time) evs[same] = e;
+    else if (i === evs.length) evs.push(e);
+    else evs.splice(i, 0, e);
     this._prune();
     this._sync();
     return this;
@@ -970,9 +977,14 @@ export class AudioParam {
     const now = this._now() - 0.5;
     let i = -1;
     for (let j = 0; j < this._events.length && this._events[j].time <= now; j++) i = j;
-    if (i <= 0 || this._events[i].type === EV_TARGET) return;
-    const v = native.audioParamValue(this._flat(), this._intrinsic, this._events[i].time);
-    this._events.splice(0, i + 1, { type: EV_SET, time: this._events[i].time, value: v, tau: 0, t0: 0 });
+    if (i <= 0) return;
+    const event = this._events[i];
+    // Preserve the exact starting value, start time and decay of a live
+    // setTargetAtTime. Replacing the target itself with a set would freeze
+    // the curve, and evaluating beyond it could include a following ramp.
+    const target = event.type === EV_TARGET;
+    const value = target ? native.audioParamValue(this._flat(i), this._intrinsic, event.time) : event.value;
+    this._events.splice(0, target ? i : i + 1, { type: EV_SET, time: event.time, value, tau: 0, t0: 0 });
   }
   get value() {
     if (!this._events.length) return this._intrinsic;

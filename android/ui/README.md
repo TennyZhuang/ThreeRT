@@ -9,15 +9,15 @@ On a single screen the library is a grid. On a dual-screen handheld the second s
 | D-pad, left stick or tap | Select a title. The orange border and title show focus. Tap the selected tile again to open it. |
 | **A**, Start or **Play** | Launch in native ThreeRT. **Lobby** opens the [official Neon Air Hockey page](https://meshy.land/games/neon-air-hockey-b5xlkztkiiwx) in your browser. It takes two signed-in friends. **Browse** opens Android Files. |
 | **X** or **Controls** | Read the selected title's instructions. Change titles with the D-pad while the guide is open. Press **X**, **B** or tap **Library** to close it. |
-| **Select** or **Quality** | Cycle Auto, Performance and Detail. In Controls, tap a mode to select it directly. |
-| **L1** and **R1** | Cycle the render height through 540p, 720p, 900p and 1080p. Tap either side of the resolution control to step. |
-| **Y** or **Benchmark** | Measure ThreeRT at the selected fixed resolution, including when Auto is selected. For room-only titles and local files, pressing **Y** explains why there is no automated trial. |
+| **Select** or **Graphics** | Cycle Auto, Quality and Performance. In Controls, tap a mode to select it directly. Changes are saved immediately. |
+| **L1** and **R1** | Move to the previous or next page of titles. |
+| **Y** or **Benchmark** | Measure ThreeRT with the selected graphics preference. For room-only titles and local files, pressing **Y** explains why there is no automated trial. |
 | **B** | Dismiss a message, close the controls guide or exit the library. |
 | **L3**, the menu button or the ThreeRT mark | Open the [menu](../MENU.md) with **Sources** and **Settings**. In a game, **L3** or Android Back opens the game menu. Its **Library** button returns to the library. |
 
 In **Touch** mode (**Settings › Controls** on a device with both, see [Input capabilities](../INPUT.md)) the library drops the controller glyphs and the guide leads with touch. A title the device cannot play is dimmed with a badge such as **Needs touch**, its footer says why, and **A** and **Y** do not launch it.
 
-**Auto** adapts the internal resolution up to the selected height. **Performance** uses a lightweight preset at a fixed height. **Detail** retains the source effects at that same height. The saved setting and launch key remain `original`. These settings apply to the native catalog games. The local project, offline sample and external lobby use their own graphics settings.
+**Auto** starts with the game's recommended settings when available and uses general adaptive rendering otherwise. **Quality** keeps more scene detail. **Performance** favors smoother motion. All three can adapt the internal render size. See Stats for measured FPS. These preferences apply to native catalog games. Local projects, the offline sample and external lobbies use their own graphics settings.
 
 The loading screen gives way to the first game frame or publisher menu. After a benchmark, the final frame stays behind the result card. The card reports average FPS, P95 frame time, frame count and measured size. A changing resolution shows the last observed size. Press **A**, **L3**, Android Back or tap the card to return to the library.
 

@@ -8,7 +8,7 @@
       "default": true,
       "url": "https://meshy.land/",
       "catalog": "land.json",
-      "collection": "Most played this week",
+      "collection": "Popular games and selected titles",
       "description": "Three.js games published on Meshy Land, checked for ThreeRT."
     },
     {

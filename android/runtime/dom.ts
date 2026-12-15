@@ -4,7 +4,6 @@ import { OverlayChanges } from './changes.ts';
 import { CanvasPreviews, widgetPixels } from './previews.ts';
 import { installTouch } from './touch.ts';
 import { pick, PRESS_EVENTS } from './hit.ts';
-import { pagePointer } from '../catalog/capabilities.ts';
 import { DOMParser } from 'linkedom';
 const g=globalThis as any;
 const post=(m:object)=>g.__androidPost(JSON.stringify(m));
@@ -38,7 +37,7 @@ function cacheLabels(doc:Document,element:any){
   }});
 }
 
-export function installDocument(html:string) {
+export function installDocument(html:string, coarse=true) {
   if(!g.MessageChannel) {
     class Port extends EventTarget {
       peer?:Port;
@@ -80,8 +79,6 @@ export function installDocument(html:string) {
   // What the page is told about its pointer follows the scheme it is played with
   // (android/INPUT.md). Pages show their own touch controls for a coarse pointer
   // and keyboard or controller hints for a fine one. Touches reach the page either way.
-  const session=g.__boot?.input;
-  const coarse=pagePointer(g.__boot?.game?.input,session?.scheme??(session?.mode==='gamepad'?'gamepad':'touch'))==='coarse';
   g.navigator.maxTouchPoints=coarse?5:0;
   if(coarse)g.ontouchstart=null;else delete g.ontouchstart;
   g.navigator.getGamepads=()=>[];

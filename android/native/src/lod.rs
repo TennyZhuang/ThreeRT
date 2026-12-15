@@ -113,7 +113,7 @@ impl Geometry {
             && (3..=n).contains(&self.target)
             && self.target % 3 == 0
             && (0.0..=1.0).contains(&self.tolerance)
-            && matches!(self.flags, 1 | 17 | 33)
+            && matches!(self.flags, 1 | 17 | 32 | 33)
     }
     fn size(&self) -> usize {
         if self.indexed {

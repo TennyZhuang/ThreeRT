@@ -17,6 +17,8 @@ CARGO_NET_OFFLINE=true node android/build.ts
 
 The APK is `out/android/ThreeRT.apk`. The build checks the signature. Pass `--release` to `node android/build.ts` for the release optimization profile. Both profiles use the signing identity configured below.
 
+For a parallel installation, run `node android/build.ts --preview` and install `out/android/ThreeRT-Preview.apk`. This builds **ThreeRT Preview** as `dev.threert.preview` with its own data directory and the same signing configuration.
+
 Setup uses local caches and the current user's rustup installation. It leaves system packages, shell profiles, SDK license files and existing signing identities alone. The license switch confirms prior acceptance for that invocation. Setup never runs an SDK license acceptance command.
 
 ## Build offline
@@ -31,7 +33,7 @@ CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 node android/build.ts
 
 - `--check` checks installed tools, locked Cargo metadata, npm package versions, the JSC binary, catalog plans and the signing pair. It never installs packages, downloads archives or generates a key.
 - `--offline` can unpack locally cached tools, run npm in offline mode, relink JSC and generate a missing development identity. It needs the pinned Rust toolchain, targets and Cargo dependencies already present.
-- The checkout includes the catalog metadata and module plans needed for packaging. The build does not fetch game content. Playing a hosted project for the first time can still require connectivity.
+- The checkout includes catalog metadata and [plan hashes](catalog/plans.sha256). Online setup fills missing plans in `$THREERT_ANDROID_HOME/plans` (default `~/.cache/threert-android/plans`). To refresh just this cache after installing Node dependencies, run `node android/tools/prepare.ts`. The planner fetches versioned publisher inputs in memory and stores only digests, dependencies and structural edits. The build verifies the cache offline. Keep the matching plan files when transferring the cache to a disconnected host. Playing a hosted project for the first time still needs a connection.
 
 A fresh checkout on a prepared host needs the root and Android package lockfiles, the npm cache for the same OS and CPU, and Cargo's registry and Git caches including PocketJS. Keep these caches available to the same user. Avoid copying user configuration, credentials or signing keys. Setup reads [the repository Rust pin](../rust-toolchain.toml) and installs the Android target and the repository's WebAssembly target on an online host. It uses [the native lockfile](native/Cargo.lock) and checks that target-specific dependencies resolve offline. Leave `RUSTUP_TOOLCHAIN` unset so the build follows the same pin.
 

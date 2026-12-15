@@ -92,6 +92,54 @@ fn automation() {
 }
 
 #[test]
+fn target_chain_quantum_matches_unpruned_curve_sample_for_sample() {
+    let mut p = Param::new(0.25, -1.0, 1.0);
+    let mut anchors = Vec::new();
+    let mut anchor = p.intrinsic;
+    let step = 32.0 / RATE;
+    let mut prev: Option<(f64, f32, f64)> = None;
+    for i in 0..320 {
+        let time = i as f64 * step;
+        if let Some((start, value, tau)) = prev {
+            anchor = if tau == 0.0 { value } else { value + (anchor - value) * f64::exp(-(time - start) / tau) as f32 };
+        }
+        anchors.push(anchor);
+        let target = ((i * 17) % 37) as f32 / 19.0 - 1.0;
+        let tau = if i % 71 == 0 { 0.0 } else { 0.01 };
+        p.events.push(Ev::Target { t: time, v: target, tau });
+        prev = Some((time, target, tau));
+    }
+    let mut compact = Param::new(p.intrinsic, p.min, p.max);
+    compact.events.push(Ev::Set { t: p.events[240].time(), v: anchors[240] });
+    compact.events.extend_from_slice(&p.events[240..]);
+    for k in 60..82 {
+        let t0 = (k * QUANTUM) as f64 / RATE;
+        for param in [&p, &compact] {
+            let mut block = [0.0; QUANTUM];
+            param_block(&HashMap::new(), 1, param, t0, 1.0 / RATE, &mut block);
+            for (j, sample) in block.iter().enumerate() {
+                let time = t0 + j as f64 * (1.0 / RATE);
+                let i = p.events.partition_point(|ev| ev.time() <= time) - 1;
+                let Ev::Target { t, v, tau } = p.events[i] else { unreachable!() };
+                let expected = if tau == 0.0 { v } else { v + (anchors[i] - v) * (-(time - t) / tau).exp() as f32 };
+                assert_eq!(*sample, expected, "block {k}, sample {j}");
+            }
+        }
+    }
+}
+
+#[test]
+fn consecutive_targets_preserve_the_start_of_a_later_ramp() {
+    let mut events = vec![Ev::Target { t: 0.0, v: 0.0, tau: 0.5 }];
+    events.push(Ev::Target { t: 1.0, v: 0.8, tau: 0.1 });
+    events.push(Ev::Linear { t: 2.0, v: 0.5, t0: 0.0 });
+    let start = (-2.0f64).exp() as f32;
+    assert_eq!(param_value(&events, 1.0, 1.5), start + (0.5 - start) * 0.5);
+    let events = vec![Ev::Target { t: 0.0, v: 1.0, tau: 0.2 }; 100_000];
+    assert_eq!(param_value(&events, 0.0, 0.2), 1.0 - (-1.0f64).exp() as f32);
+}
+
+#[test]
 fn renders_blip() {
     let mut m = mixer();
     add(&mut m, 2, NODE_OSCILLATOR);

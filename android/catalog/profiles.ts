@@ -11,7 +11,7 @@ export type Profile = {
   shortTitle: string;
   hint: string;
   start: string;
-  trial: "candy" | "derby" | "snowball" | "anatomy" | "room" | "bull" | "drift";
+  trial: "candy" | "derby" | "snowball" | "anatomy" | "room" | "bull" | "drift" | "coast";
   controls: Controls;
   // How the title can be played and what each way needs (capabilities.ts, android/INPUT.md).
   // Review it with the controls: the gamepad needs follow from the bindings above.
@@ -85,6 +85,16 @@ export const profiles: Record<string, Profile> = {
     start: "Wait for the gate, then press A. After a ride, press A to close the results and A again to restart.",
     input: { gamepad: buttons, touch: pageTouch },
     controls: { ...wasd, aim: "pointer", a: "Space", b: "Escape", y: "KeyV", start: "Space", l1: "KeyQ", r1: "KeyE" },
+  },
+  "neon-coast-z2eikiyl4tnx": {
+    version: "v2", trial: "coast", shortTitle: "Neon Coast",
+    hint: "A starts · Left stick steers · RT accelerates · LT brakes · X drifts · Y boosts",
+    start: "Press A to start a three-lap time attack. Steer with the left stick. Hold RT for gas, LT to brake, X to drift or Y for nitro.",
+    input: { gamepad: buttons, touch: pageTouch },
+    controls: {
+      ...wasd, aim: "pointer", a: "Enter", start: "Enter", b: "Escape", x: "Space", y: "ShiftLeft",
+      l1: "KeyQ", r1: "KeyE", l2: "KeyS", r2: "KeyW",
+    },
   },
   "nocturna-5ekur3242sm7": {
     version: "v1", trial: "drift", shortTitle: "Nocturna",

@@ -79,9 +79,9 @@ def timeline(case, durations, sizes=None, goals=None):
 
 
 class ScheduleTests(unittest.TestCase):
-    def test_five_solo_titles_counterbalanced_with_one_seed_per_round(self):
+    def test_six_solo_titles_counterbalanced_with_one_seed_per_round(self):
         schedule = cases("--rounds", "4", "--heights", "540", "720", "900", "1080")
-        self.assertEqual(len(schedule), 5 * 4 * 4 * 4)
+        self.assertEqual(len(schedule), 6 * 4 * 4 * 4)
         for height in bench.HEIGHTS:
             for game in bench.GAMES:
                 orders = []
@@ -107,8 +107,22 @@ class ScheduleTests(unittest.TestCase):
     def test_handheld_matches_launcher_auto_without_dynamic_scaling(self):
         runs = cases("--variants", "handheld", "--rounds", "1")
         self.assertEqual({s["game"]:s["preset"] for s in runs}, {
-            "candy": "rapid", "derby": "rapid", "snowball": "rapid", "anatomy": "rapid", "bull": "rapid"})
+            "candy": "rapid", "derby": "rapid", "snowball": "rapid", "anatomy": "rapid", "bull": "rapid", "coast": "mobile"})
         self.assertTrue(all(s["tune"] == "handheld" for s in runs))
+
+    def test_profile_selection_uses_the_pinned_entry_and_keeps_generic_opt_in(self):
+        for variant, expected in [("auto", "rapid"), ("pace30", "mobile"),
+                                  ("pace60", "rapid"), ("generic", "mobile")]:
+            run = sample(variant)
+            self.assertEqual(run["preset"], expected)
+            args = bench.intent(run)
+            self.assertEqual(args[args.index("baseline") + 1], variant)
+            self.assertEqual(sample(variant, "coast")["preset"], "mobile")
+        catalog = json.loads(bench.CATALOG.read_bytes())
+        for game in catalog["games"]:
+            game["entrySha256"] = "f" * 64
+        runs = bench.plan(options("--variants", "auto", "--games", "candy"), catalog)
+        self.assertTrue(runs and all(run["preset"] == "mobile" for run in runs))
 
     def test_auto_and_stock_control_are_paired_opt_ins(self):
         self.assertEqual(bench.VARIANTS, ("web", "stock", "original", "handheld"))
@@ -134,7 +148,7 @@ class ScheduleTests(unittest.TestCase):
             self.skipTest("runner distributed without Android source")
         ladder = re.search(r"HEIGHTS\s*=\s*\{([^}]+)\}", source.read_text())
         self.assertIsNotNone(ladder)
-        self.assertEqual(tuple(map(int, ladder[1].split(","))), bench.AUTO_HEIGHTS)
+        self.assertEqual(tuple(map(int, ladder[1].split(","))), bench.SPEED_HEIGHTS + bench.AUTO_HEIGHTS)
 
     def test_bridge_controls_hold_each_graphics_preset_fixed(self):
         runs = cases("--variants", "original", "bridge", "handheld", "handheld-bridge", "--rounds", "1")
@@ -188,6 +202,16 @@ class ScheduleTests(unittest.TestCase):
 
 
 class ValidationTests(unittest.TestCase):
+    def test_extra_gpu_steps_require_an_allowed_target_and_normal_initial_size(self):
+        case = sample("auto")
+        r = timeline(case, [500_000_000] * 2, [288, 270], [60] * 2)
+        bench.validate(r, case)
+        with self.assertRaises(bench.Failure):
+            bench.validate(dict(r, initialHeight=270), case)
+        bench.validate(dict(r, targetFps=60), dict(case, variant="pace60"))
+        with self.assertRaises(bench.Failure):
+            bench.validate(dict(r, targetFps=30), dict(case, variant="pace30"))
+
     def test_auto_accepts_exact_steps_even_when_start_and_end_differ(self):
         case = dict(sample("auto"), width=1920, height=1080)
         levels = list(bench.AUTO_HEIGHTS)[::-1]
@@ -488,6 +512,20 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaisesRegex(bench.Failure, "timeout"):
                 bench.wait_result(d, "1721", d.stamp(), 0, sample(), 1)
             self.assertFalse(any("cat " in c[-1] for c in mock.commands))
+
+    def test_preview_starts_reads_and_stops_only_the_preview(self):
+        device = bench.Device(options("--preview"))
+        activity = "dev.threert.preview/dev.threert.play.MainActivity"
+        self.assertEqual(bench.intent(sample(), device.activity)[5], activity)
+        with patch.object(device, "shell", return_value=b"") as command:
+            device.stats()
+            self.assertEqual(command.call_args.args[:2], ("run-as", "dev.threert.preview"))
+            command.return_value = b"topResumedActivity=ActivityRecord{dev.threert.play/.MainActivity t123}"
+            self.assertFalse(device.foreground())
+            command.return_value = ("topResumedActivity=ActivityRecord{" + activity + " t125}").encode()
+            self.assertTrue(device.foreground())
+            device.stop()
+            command.assert_called_with("am", "force-stop", "dev.threert.preview")
 
     def test_foreground_fallback_scopes_client_dump_to_activity(self):
         device = bench.Device(options())

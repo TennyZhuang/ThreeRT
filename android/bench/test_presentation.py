@@ -23,6 +23,13 @@ def app(start, end):
 
 
 class Tests(unittest.TestCase):
+    def test_preview_isolates_the_installed_package_on_android_15(self):
+        other = LAYER.replace(b"play/", b"preview/")
+        layers = LAYER + b"\nRequestedLayerState{" + other + b" parentId=120}"
+        self.assertEqual(sf.layer_name(layers), LAYER.decode())
+        self.assertEqual(sf.layer_name(layers, "dev.threert.preview"), other.decode())
+        self.assertIsNone(sf.layer_name(LAYER, "dev.threert.preview"))
+
     def test_isolate_surface(self):
         self.assertEqual(sf.layer_name(b"unrelated\n"+LAYER+b"\nBackground for "+LAYER), LAYER.decode())
         self.assertIsNone(sf.layer_name(LAYER+b"\n"+LAYER+b"1"))
@@ -63,12 +70,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(score["count"], 4)
         self.assertEqual(score["misses"]["30"]["lateCount"], 0)
         self.assertEqual(score["misses"]["60"]["lateCount"], 4)
+        self.assertIsNone(score["minimumPresents1s"])
+
+    def test_minimum_includes_sliding_seconds_across_window_boundaries(self):
+        data = capture(rows(46) + rows(51, 77))
+        score = sf.summarize_presents(app(PERIOD, 127*PERIOD), data)
+        self.assertTrue(score["complete"])
+        self.assertEqual(score["minimumPresents1s"], 30)
 
     def test_final_long_interval_is_never_trimmed_away(self):
         data = capture(rows(6)+rows(3, 606))
         score = sf.summarize_presents(app(PERIOD, 605*PERIOD), data)
         self.assertTrue(score["complete"])
         self.assertLess(score["fps"], 1)
+        self.assertEqual(score["minimumPresents1s"], 0)
         self.assertAlmostEqual(score["longestMs"], PERIOD*600*1e-6)
         self.assertEqual(score["misses"]["30"]["lateCount"], 1)
 

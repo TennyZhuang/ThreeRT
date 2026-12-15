@@ -1,3 +1,6 @@
+import {renderPolicy} from './policy.ts';
+import {installForward} from '../../raster/js/forward.ts';
+import {hudUpdater} from './handheld.ts';
 import {installRuntime,installThreeRTCapabilities} from '../../runtime/js/index.ts';
 import {installWebGPU} from '../../webgpu/js/webgpu.ts';
 import {installRaster} from '../../raster/js/index.ts';
@@ -6,14 +9,18 @@ installRuntime();
 installWebGPU();
 const rt=installThreeRTCapabilities();
 rt.setPlatform('android');
+rt.extensions.register({id:'handheld',slot:'custom',hooks:{hudUpdater}});
 rt.setComputeCapabilities({backend:'webgpu-compute',workers:1});
 const g=globalThis as any;
+g.__threeRTAttributeBudget=(renderer:any,attributeBudget:(s:any,c:any)=>boolean)=>{
+  const report=g.__boot.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
+  installForward(renderer,{preset:'rapid',attributeBudget,report});
+};
 g.__threeRTRaster=(renderer:any,quality?:'standard'|'performance')=>{
   const b=g.__boot;
   if(b.tune==='stock'||b.tune==='bridge')return renderer;
   const report=b.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
-  const fast=b.game?.trial==='snowball'&&b.preset==='rapid';
-  return installRaster(renderer,{quality:quality??(fast?'performance':'standard'),report});
+  return installRaster(renderer,{quality:quality??renderPolicy(b).rasterQuality??'standard',report});
 };
 rt.registerRenderer({
   descriptor:{

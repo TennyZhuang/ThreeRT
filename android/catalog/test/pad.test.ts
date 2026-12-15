@@ -220,3 +220,34 @@ test("8 Seconds times real starts and pulses both the result and gate without co
   assert.equal(state.rounds, 2);
   trial.stop("Stopped");
 });
+
+test("Neon Coast measures a moving car, excluding the menu, countdown and idle race", () => {
+  const { trial, document, tick, frames, keys } = setup("coast",
+    '<canvas></canvas><div class="nc"><div class="race"><div class="total">0:00.00</div></div>' +
+    '<div class="speed"><b>0</b></div></div>');
+  const state = trial.start();
+  tick(16);
+  tick(300);
+  assert.deepEqual(keys, ["keydown Enter", "keyup Enter", "keydown KeyW"]);
+  assert.equal(state.phase, "waiting");
+  document.querySelector(".total")!.textContent = "0:00.42";
+  tick(150);
+  assert.equal(state.phase, "waiting");
+  document.querySelector(".speed b")!.textContent = "17";
+  tick(150);
+  assert.equal(state.phase, "active");
+  tick(30);
+  assert.deepEqual(state.activity, {clockMs:420, speed:17});
+  document.querySelector(".total")!.textContent = "1:12.49";
+  document.querySelector(".speed b")!.textContent = "0";
+  tick(600);
+  assert.deepEqual(state.activity, {clockMs:72490, speed:0});
+  assert.equal(state.phase, "active");
+  tick(5400);
+  assert.equal(keys.at(-1), "keydown KeyD");
+  tick(800);
+  assert.equal(keys.at(-1), "keyup KeyD");
+  trial.stop("Done");
+  assert.ok(keys.includes("keyup KeyW"));
+  assert.equal(frames.size, 0);
+});

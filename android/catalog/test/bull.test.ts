@@ -1,15 +1,15 @@
+import {entry,policy} from './tuning.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as T from 'three/webgpu';
 import {normalMap,texture,uniform,vec2} from 'three/tsl';
 import {SunLight} from 'three/addons/lights/SunLight.js';
 import {SkyMesh} from 'three/addons/objects/SkyMesh.js';
-import {arenaNormal,installArena,skinVertexProgram} from '../../runtime/bull.ts';
-import {ridingDetail} from '../../runtime/riding.ts';
+import {arenaNormal,installArena,skinVertexProgram} from '../tuning/arena/bull.ts';
 import {installLOD} from '../../runtime/lod.ts';
-import {rideBudget} from '../../runtime/ride-geometry.ts';
+import {rideBudget} from '../tuning/arena/ride-geometry.ts';
 
-const rapid={game:{trial:'bull'},preset:'rapid',tune:'handheld'};
+const rapid={game:entry('arena'),preset:'rapid',tune:'handheld'};
 
 function skinning(tangent:boolean) {
   const [x,y,z,w]=['x','y','z','w'].map(c=>'skinWeight.'+c+' * nodeUniform1.value[ skinIndex.'+c+' ]');
@@ -108,7 +108,7 @@ function fixture(boot=rapid) {
   sun.castShadow=true;
   sun.shadow.camera.far=300;
   scene.add(sun);
-  ridingDetail(renderer,boot);
+  policy(boot).beforeDisplay?.(renderer,boot);
   return {renderer,scene,sun,camera,textureUtils};
 }
 
@@ -126,7 +126,7 @@ test('rapid compiles and draws only the near sun cascade with a full tile',async
   const cascade=shadow as typeof shadow & {_cascadeData:T.Vector4[]};
   assert.ok(cascade._cascadeData[0].z>69);
   assert.ok(shadow.getMatrix(0).elements.every(Number.isFinite));
-  for(const setup of [{...rapid,tune:'stock'},{...rapid,preset:'mobile'},{...rapid,game:{trial:'derby'}}]){
+  for(const setup of [{...rapid,tune:'stock'},{...rapid,preset:'mobile'},{...rapid,game:entry('derby')}]){
     const f=fixture(setup);
     f.renderer.render(f.scene,f.camera);
     assert.equal(f.sun.shadow.getViewportCount(),2);
@@ -207,6 +207,7 @@ test('only the rapid ride uses the lower skin budget, always preserving the sour
   async function count(boot:typeof rapid) {
     const manager={getIndex:(_:any)=>g.index!,attributes:{delete:()=>{}}};
     const renderer={init:async()=>{},_geometries:manager};
+    policy(boot);
     installLOD(renderer,boot);
     await renderer.init();
     const index=manager.getIndex(ro);
@@ -216,7 +217,7 @@ test('only the rapid ride uses the lower skin budget, always preserving the sour
   const moderate=await count(rapid);
   const original=await count({...rapid,preset:'mobile'});
   assert.ok(moderate<original*.8);
-  assert.equal(await count({...rapid,game:{trial:'derby'}}),original);
+  assert.equal(await count({...rapid,game:entry('derby')}),original);
   assert.equal(await count({...rapid,tune:'stock'}),original);
   assert.deepEqual(g.index!.array,source);
   const stand=new T.Mesh(new T.PlaneGeometry(1,1,86,56));

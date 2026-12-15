@@ -1,9 +1,10 @@
+import {entry,policy} from './tuning.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as T from 'three/webgpu';
 import { installLOD, lodStats } from '../../runtime/lod.ts';
-import { geometryRevision } from '../../runtime/geometry.ts';
-import { anatomyBudget } from '../../runtime/anatomy.ts';
+import {geometryRevision} from '../tuning/anatomy/revision.ts';
+import { anatomyBudget } from '../tuning/anatomy/anatomy.ts';
 
 function fixture() {
   const retired: any[] = [];
@@ -58,14 +59,17 @@ test("rapid anatomy keeps structure boundaries and limits extra reduction to aud
   assert.ok(original.count>=600 && original.count<1440);
   assert.ok(anatomyBudget(o,geometry));
   for(const boot of [{preset:"mobile",game},{preset:"rapid",game,tune:"stock"},
-    {preset:"rapid",game:{...game,entry:"wrong"}},{preset:"rapid",game:{...game,trial:"snowball"}}]){
+    {preset:"rapid",game:{...game,entry:"wrong"}},{preset:"rapid",game:{...game,entrySha256:"different"}}]){
     const {renderer,manager}=fixture();
+    policy(boot);
     installLOD(renderer,boot);
     await renderer.init();
     assert.equal(manager.getIndex(ro),original);
   }
   const {renderer,manager}=fixture();
-  installLOD(renderer,{preset:"rapid",game});
+  const settings={preset:"rapid",game};
+  policy(settings);
+  installLOD(renderer,settings);
   await renderer.init();
   const stream=manager.getIndex(ro);
   assert.ok(stream.count<original.count);

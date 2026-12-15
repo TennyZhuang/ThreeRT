@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {parse} from 'acorn';
-import {geometryRevision,geometryKernels} from '../runtime/geometry.ts';
-import {planGeometry} from '../tools/geometry-plan.ts';
-import {applyPlan,type Edit,type ModulePlan} from '../runtime/modules.ts';
+import {geometryRevision} from '../catalog/tuning/anatomy/revision.ts';
+import {policy} from '../catalog/test/tuning.ts';
+import {planGeometry} from '../catalog/tuning/anatomy/geometry-plan.ts';
+import {applyPlan,type Edit} from '../runtime/modules.ts';
 
 // These deliberately do no geometry math. Exercise the structural hooks
 // without downloading a title or carrying any publisher code or art.
@@ -114,22 +114,12 @@ test('decode precedes snapshots, dirty marks survive and inner edge order is sta
 });
 
 test('only a reviewed module plan carries these optional geometry edits',()=>{
-  const plans:Record<string,{modules:Record<string,ModulePlan>}>=JSON.parse(
-    readFileSync(new URL('../catalog/modules.json',import.meta.url),'utf8'));
-  let count=0;
-  for(const revision of Object.values(plans))for(const plan of Object.values(revision.modules)){
-    const hooks=plan.edits.filter(([, ,code])=>/(?:__threeRT(?:Geometry|Decode|Count)|__trtEnd)/.test(code));
-    if (!hooks.length)continue;
-    assert.equal(plan.sha256,geometryRevision);
-    assert.equal(hooks.length,10);
-    count++;
-  }
-  assert.equal(count,1);
+  assert.equal(edits.filter(([,,s])=>/(__threeRT(?:Geometry|Decode|Count)|__trtEnd)/.test(s)).length,10);
   const unknown:Edit[]=[];
   planGeometry(ast,'unreviewed',unknown);
   assert.deepEqual(unknown,[]);
   const game={trial:'anatomy',entry:'fixture',revision:{modules:{fixture:{sha256:geometryRevision}}}};
-  const native={sphere(){},endpointFaces(){}};
-  assert.equal(geometryKernels(native,{game,tune:'stock'}),undefined);
-  assert.equal(geometryKernels(native,{game:{...game,entry:'new'}}),undefined);
+  assert.equal(typeof policy({game}).raycast,'function');
+  assert.equal(policy({game,tune:'stock'}).raycast,undefined);
+  assert.equal(policy({game:{...game,entry:'new'}}).raycast,undefined);
 });

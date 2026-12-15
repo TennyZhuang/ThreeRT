@@ -22,16 +22,30 @@ public final class FrameBudgetTest {
     }
     void validHeight(){
         int h=budget.height();
-        assert h>=324 && h%18==0 : "exact even backing size";
+        assert h>=270 && h%18==0 : "exact even backing size";
     }
     static FrameBudgetTest fixture(){return new FrameBudgetTest(720,720,0);}
     public static void main(String[] args){
+        assert FrameBudget.workTargetNs(30)==24_666_667L;
+        assert FrameBudget.workTargetNs(60)==12_333_333L;
         assert FrameBudget.presentationTime(20*MS,60,4)==78_333_333L;
         assert FrameBudget.presentationTime(20*MS,120,4)==82_500_000L;
         assert FrameBudget.presentationTime(20*MS,59.94f,4)>78_333_333L;
         assert FrameBudget.presentationTime(20*MS,90,4)==0;
         assert FrameBudget.presentationTime(20*MS,Float.NaN,4)==0;
         assert FrameBudget.presentationTime(Long.MAX_VALUE,60,3)==0;
+        FrameBudget phase=new FrameBudget(720,540,30);
+        long tick=16_666_667L;
+        phase.frame(10*tick,22*MS,15*MS,10*tick,0,60);
+        assert !phase.due(11*tick);
+        assert phase.displaySlot(13*tick)==12*tick;
+        phase.frame(13*tick,22*MS,15*MS,13*tick,0,60);
+        assert phase.due(14*tick);
+        phase.frame(14*tick,22*MS,15*MS,14*tick,0,60);
+        assert !phase.due(15*tick);
+        assert phase.displaySlot(24*tick)==24*tick;
+        phase.frame(24*tick,40*MS,15*MS,24*tick,0,60);
+        assert !phase.due(25*tick);
         FrameBudgetTest steady=fixture();
         assert steady.budget.lead()==5;
         // 14 + 15 ms keeps 30 Hz (under 13.5 ms both ways is headroom for 60 Hz)
@@ -58,10 +72,10 @@ public final class FrameBudgetTest {
         assert slow.budget.height()>=540 && slow.budget.height()<720;
         slow.simulate(60,20,8,17,61,-1);
         slow.validHeight();
-        assert slow.budget.height()==324;
+        assert slow.budget.height()==270;
         // One good window is not yet a trend; resolution grows after two.
         slow.simulate(60,60,1,10,9,0);
-        assert slow.budget.height()==324;
+        assert slow.budget.height()==270;
         slow.simulate(60,60,48,10,10,0);
         assert slow.budget.height()==720 && slow.budget.target()==60;
         assert slow.simulate(60,60,1,10,10,0)==60;
@@ -83,6 +97,18 @@ public final class FrameBudgetTest {
         assert fast.budget.height()<540;
         fast.simulate(90,90,3,12,10,0);
         assert fast.budget.target()==30;
+        FrameBudgetTest gpu=new FrameBudgetTest(720,324,60);
+        gpu.simulate(60,30,5,11,27,0);
+        assert gpu.budget.height()==270;
+        FrameBudgetTest balanced=new FrameBudgetTest(720,324,30);
+        balanced.simulate(60,15,5,29,65,0);
+        assert balanced.budget.height()==288;
+        FrameBudgetTest missing=new FrameBudgetTest(720,324,0);
+        missing.simulate(60,15,4,13,0,0);
+        assert missing.budget.height()==324;
+        FrameBudgetTest logic=new FrameBudgetTest(720,324,60);
+        logic.simulate(60,30,5,31,9,0);
+        assert logic.budget.height()==324;
         for(int hz:new int[]{30,60,90,120,144}){
             for(int cap:new int[]{540,720,900,1080}){
                 FrameBudgetTest t=new FrameBudgetTest(cap,540,0);

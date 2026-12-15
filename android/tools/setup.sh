@@ -214,7 +214,11 @@ node_deps() (
 )
 node_deps "$root" three esbuild
 node_deps "$root/android" linkedom acorn acorn-walk
-for file in android/catalog/{land,modules}.json; do [[ -s $file ]] || fail "Missing $file"; done
+if (( offline )); then
+  node android/tools/prepare.ts --offline
+else
+  node android/tools/prepare.ts --ensure
+fi
 log 'JavaScript dependencies and catalog plans ready'
 
 if (( check )) || [[ -f $jsc/libjsc.so ]]; then

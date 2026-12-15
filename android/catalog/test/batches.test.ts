@@ -1,11 +1,12 @@
+import {entry,policy} from './tuning.ts';
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
 import * as N from "three/tsl";
-import {batchSourceIndices,batchStats,installBatches} from "../../runtime/batches.ts";
+import {batchSourceIndices,batchStats,installBatches} from "../tuning/anatomy/batches.ts";
 import {vertexRanges} from "../../../raster/js/programs.ts";
 
-const options = {game:{trial:"anatomy"},preset:"rapid"};
+const options = {game:entry('anatomy'),preset:"rapid"};
 
 function fixture(size=8) {
   const calls:any[]=[];
@@ -67,10 +68,10 @@ test("a native pass resolves one TSL material for all surviving pieces and retir
 
 test("batch installation is scoped to mobile anatomy and preserves built-in submission paths",()=>{
   for(const boot of [undefined,{...options,preset:"stock"},{...options,preset:"lod"},
-    {...options,game:{trial:"derby"}}]){
+    {...options,game:entry('derby')}]){
     const {renderer}=fixture();
     const original=renderer._renderObjects;
-    installBatches(renderer,boot);
+    policy(boot).beforeDisplay?.(renderer,boot);
     assert.equal(renderer._renderObjects,original);
     assert.equal(batchStats(renderer),undefined);
   }

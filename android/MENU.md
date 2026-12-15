@@ -38,14 +38,14 @@ On a dual-screen handheld there is one list of titles, on the second screen. The
 | D-pad or left stick up and down | Previous or next title in the second screen's list | Move through the grid by row |
 | D-pad or left stick left and right | Previous or next source filter above the list | Previous or next title |
 | Touch | Tap a title in the list to select it, tap it again to play | Tap a tile to select it, tap it again to play |
-| **A**, **Y**, **Select**, **L1**, **R1** | Play, Benchmark, quality and render height, as on a single screen | |
+| **A**, **Y**, **Select** | Play, Benchmark and graphics preference, as on a single screen | |
 | **X** | Not used: the controls are always on the main screen | Show or hide the selected title's controls |
 
 The second screen in the library has three pages.
 
 - **Library** filters by source and lists titles under their source. The list scrolls and flings like an Android list, and only visible rows are drawn, so a source can list many titles. The current source's heading stays at the top. The bar below shows the selected title with **Play**, **Benchmark** and the launch settings.
 - **Sources** lists the sources. See below.
-- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)) and holds the launch quality and render height that the main screen's header also changes.
+- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)) and offers the same three graphics preferences as the main screen (Auto, Quality and Performance).
 
 If the second screen goes away, the main screen returns to the grid. If it comes back, the main screen shows the selected title again.
 
@@ -67,7 +67,7 @@ A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exa
 {
   "sources": [
     {"id": "meshy.land", "name": "Meshy Land", "kind": "included", "default": true, "url": "https://meshy.land/",
-     "catalog": "land.json", "collection": "Most played this week", "description": "…"},
+     "catalog": "land.json", "collection": "Popular games and selected titles", "description": "…"},
     {"id": "threert", "name": "ThreeRT", "kind": "builtin", "description": "…", "games": [{"slug": "showcase", "…": "…"}]},
     {"id": "device", "name": "This device", "kind": "local", "description": "…", "games": [{"slug": "open", "…": "…"}]}
   ]
@@ -87,7 +87,7 @@ Each feed row shows a 2:1 cover beside the title. Each source card shows a fan o
 | Touchpad (second screen) | A laptop-style touchpad with **Click** and **Right click**, and a column of keycaps for the keys found in the game's source |
 | Keys (sheet) | The same keycaps in a grid. Touch to hold a key. With the controller, **A** taps the focused key. |
 | Controls | How to start, then each controller button and its action |
-| Stats | Frame rate, frame time, script CPU, GPU, render height, display target and thermal state, with a 10-second frame time chart. Hitches are marked against the display target. |
+| Stats | Frame rate, frame time, script CPU, GPU, render height, graphics preference and thermal state, with a 10-second frame time chart. Hitch markers use the recent median frame time. |
 | Console | The page's `console` output with timestamps. Filter by warnings or errors, or clear it. A dot on the rail marks new warnings or errors. |
 
 The menu remembers the last page for each title, separately for the second screen and the sheet. While a title loads, the menu shows Controls.
@@ -137,8 +137,8 @@ The menu talks to the game and the library through the existing bridge.
 |---|---|
 | Game → menu | `{type: "companion", console: [[level, text], ...], dropped}`, `{type: "companion", pointerLock}` |
 | Menu → game | `{type: "companion", op: "pointer", phase, x, y, dx, dy, buttons, button, locked}`, `op: "wheel"`, `op: "key"` |
-| Library → menu | `{type: "focus", index, slug, quality, resolution, busy, message}` after each change; `{type: "cover", slug, image}` (base64 JPEG) for each title listed in the boot's `covers`; `{type: "menu"}` when the mark is tapped |
-| Menu → library | `{type: "set", selected, quality, resolution}`. Play and Benchmark are sent as the **A** and **Y** buttons. `{type: "layout", dual}` when the second screen comes or goes; `{type: "catalog", catalog, selected}` when the shown sources change. |
+| Library → menu | `{type: "focus", index, slug, quality, busy, message, guide}` after each change; `{type: "cover", slug, image}` (base64 JPEG) for each title listed in the boot's `covers`; `{type: "menu"}` when the mark is tapped |
+| Menu → library | `{type: "set", selected, quality}`. Play and Benchmark are sent as the **A** and **Y** buttons. `{type: "layout", dual}` when the second screen comes or goes; `{type: "catalog", catalog, selected}` when the shown sources change. |
 
 The library boots with `dual` and with the titles of shown sources only, so an `index` names the same title on both screens. With a second screen, the Activity hands the library's D-pad presses to the second screen's list (`Menu.libraryStep`) instead of the library.
 

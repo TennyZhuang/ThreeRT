@@ -410,8 +410,8 @@ public final class Menu implements DisplayManager.DisplayListener {
     }
 
     /** Render-thread frame sample: never blocks, never allocates. */
-    public void frame(long vsync, long[] s, int height, int targetHz, int thermal) {
-        stats.add(vsync, s[0] != 0, s[3], s[11], height, targetHz, thermal);
+    public void frame(long vsync, long[] s, int height, int thermal) {
+        stats.add(vsync, s[0] != 0, s[3], s[11], height, thermal);
     }
 
     // ---- Talking to the guests ---------------------------------------------------

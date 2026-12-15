@@ -7,23 +7,16 @@
 //   node android/catalog/admit.ts --json
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readSources } from "./sources.ts";
 import { admit, inputMode, notice, type Admission, type DeviceProfile, type Scheme, type TitleInput } from "./capabilities.ts";
 
 export interface Title { slug: string; title: string; source: string; local: boolean; input?: TitleInput }
 
 /** The titles a build ships, in the order the library lists them (android/build.ts). */
 export function shippedTitles(root = import.meta.dirname): Title[] {
-  const config = JSON.parse(readFileSync(join(root, "sources.json"), "utf8"));
-  const out: Title[] = [];
-  for (const source of config.sources) {
-    let games = source.games ?? [];
-    if (source.catalog) {
-      const feed = JSON.parse(readFileSync(join(root, source.catalog), "utf8"));
-      games = [...feed.games, ...(feed.supplemental?.slice(0, 1) ?? [])];
-    }
-    for (const game of games) out.push({ slug: game.slug, title: game.title, source: source.id, local: source.kind === "local", input: game.input });
-  }
-  return out;
+  const {catalog:{sources,games}} = readSources(root);
+  const local = new Set(sources.filter(s => s.kind === "local").map(s => s.id));
+  return games.map(({slug,title,source,input}) => ({slug,title,source,input,local:local.has(source)}));
 }
 
 export function devices(root = import.meta.dirname): DeviceProfile[] {

@@ -28,10 +28,7 @@ function eligible(state:Ready,scene:any,light:any) {
 }
 
 export function installStableShadows(renderer:any,boot:any) {
-  const id=boot?.game?.trial;
-  const active=id==='bull' ? boot.preset==='rapid'
-    : (id==='candy'||id==='snowball') && (boot.preset==='rapid'||boot.preset==='mobile');
-  if (!active || boot.tune==='stock' || !renderer?.backend?.isWebGPUBackend ||
+  if (!boot || boot.tune==='stock' || !renderer?.backend?.isWebGPUBackend ||
       typeof renderer._renderObjects!=='function' || typeof renderer._renderObjectDirect!=='function' ||
       installed.has(renderer)) return;
   installed.add(renderer);

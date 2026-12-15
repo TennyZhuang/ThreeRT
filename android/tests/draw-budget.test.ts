@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three/src/Three.WebGPU.js';
+import * as TSL from 'three/src/Three.TSL.js';
+import {clusterIndices} from '../../raster/js/clusters.ts';
+import {visibleInstances} from '../../raster/js/instances.ts';
+import {unlitColor} from '../../raster/js/unlit.ts';
+import {primeEffects} from '../runtime/draw-budget.ts';
+import {simplifyBaseLayer} from '../runtime/base-layer.ts';
+import {simplifyFacade} from '../catalog/tuning/facade.ts';
+
+test('heavy procedural base layers retain the authored mask, overlay and emission',()=>{
+  const paint=TSL.attribute('color','vec3'),mask=TSL.uniform(.1),top=TSL.vec3(.1,.2,.3);
+  const source={isMeshStandardNodeMaterial:true,depthTest:true,depthWrite:true,
+    emissiveNode:top.mul(mask),colorNode:TSL.mix(TSL.mix(paint,top,mask),top,mask)};
+  const object={isMesh:true,geometry:{attributes:{
+    position:{itemSize:3},normal:{itemSize:3},color:{itemSize:3}}}};
+  assert.equal(simplifyBaseLayer(Object.create(source),object),false);
+  for(let i=0;i<530;i++)source.colorNode=TSL.mix(source.colorNode,top,mask);
+  const view=Object.create(source);
+  assert.ok(simplifyBaseLayer(view,object));
+  assert.equal(view.colorNode.aNode,paint);
+  assert.equal(view.colorNode.bNode,top);
+  assert.equal(view.colorNode.cNode,mask);
+  assert.equal(view.emissiveNode,source.emissiveNode);
+  assert.notEqual(view.colorNode,source.colorNode);
+  for(const change of [{transparent:true},{maskNode:{}},{positionNode:{}},{map:{}},{emissiveNode:null}])
+    assert.equal(simplifyBaseLayer({...source,...change},object),false);
+});
+
+test('a profiled facade uses a local TSL view and retains the live emission uniform',()=>{
+  const profile={objects:['blocks'],ground:3.5,columnWidth:2.5,floorHeight:3};
+  const color=TSL.attribute('color','vec3');
+  const intensity=TSL.uniform(.8);
+  const source={isMeshStandardNodeMaterial:true,depthTest:true,depthWrite:true,
+    colorNode:color.mul(.5),emissiveNode:color.mul(intensity),normalNode:{}};
+  const object={isMesh:true,name:'blocks',geometry:{attributes:{
+    position:{itemSize:3},normal:{itemSize:3},color:{itemSize:3}}}};
+  const view=Object.create(source);
+  assert.equal(simplifyFacade(view,object,profile),true);
+  assert.equal(view.emissiveNode.bNode,intensity);
+  assert.notEqual(view.colorNode,source.colorNode);
+  assert.ok(source.normalNode);
+  assert.equal(view.normalNode,null);
+  for(const change of [{transparent:true},{alphaTest:.3},{alphaTestNode:{}},{depthNode:{}},
+    {vertexNode:{}},{map:{}},{positionNode:{}},{emissiveNode:{}},{isMeshPhysicalNodeMaterial:true}]){
+    assert.equal(simplifyFacade({...source,...change},object,profile),false);
+  }
+  assert.equal(simplifyFacade(view,{...object,name:'traffic'},profile),false);
+  assert.equal(simplifyFacade(view,object,{...profile,ground:0}),false);
+});
+
+test('a private cluster stream is view-local and source edits and disposal invalidate it',()=>{
+  const host=globalThis as any,prior=host.__native;
+  const g=new THREE.BufferGeometry();
+  const positions=new Float32Array(4000*3),indices=new Uint16Array(6000);
+  g.setAttribute('position',new THREE.BufferAttribute(positions,3));
+  g.setIndex(new THREE.BufferAttribute(indices,1));
+  const mesh=new THREE.Mesh(g,new THREE.MeshBasicMaterial());
+  const camera=new THREE.PerspectiveCamera();
+  let updated:any,disposed:any;
+  const manager:any={getIndex:()=>g.index,updateAttribute:(a:any)=>{updated=a;},
+    attributes:{delete:(a:any)=>{disposed=a;}}};
+  const ro={geometry:g,material:mesh.material,object:mesh,camera};
+  host.__native={raster:{createClusters:(p:Float32Array,i:Uint16Array)=>{
+    assert.equal(p,positions);
+    assert.equal(i,indices);
+    return (packet:Float32Array,dst:Uint32Array,order:number)=>{
+      assert.ok(packet[16]>0);
+      assert.equal(order,1);
+      dst.set([0,2,1]);
+      return 3;
+    };
+  }}};
+  try{
+    const view=clusterIndices({_geometries:manager,domElement:{height:324}})!;
+    view.begin(camera);
+    assert.ok(view.visible(mesh,g,mesh.material,2));
+    assert.equal(manager.getIndex(ro),updated);
+    assert.equal(updated.count,3);
+    assert.equal(manager.getIndex({...ro,camera:{}}),g.index);
+    assert.equal(g.index!.array,indices);
+    view.end();
+    assert.equal(manager.getIndex(ro),g.index);
+    g.index!.needsUpdate=true;
+    view.begin(camera);
+    assert.ok(view.visible(mesh,g,mesh.material,2));
+    assert.equal(manager.getIndex(ro),g.index);
+    view.end();g.dispose();
+    assert.equal(disposed,updated);
+  }finally{host.__native=prior;}
+});
+
+test('instance culling handles translation, changing scale, rotation and inactive matrices',()=>{
+  const camera=new THREE.PerspectiveCamera(65,1.6,.1,200);
+  const stats={instances:0,culled:0,instanceWrites:0};
+  const renderer={drawingPipeline:{_frustum:new THREE.Frustum()},domElement:{height:324}};
+  const visible=visibleInstances(renderer,stats,()=>true);
+  const geometry=new THREE.BoxGeometry(1,1,1),material=new THREE.MeshBasicMaterial();
+  const object=new THREE.InstancedMesh(geometry,material,3);
+  object.matrixWorld.makeTranslation(10,0,0);
+  object.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-10,0,-4));
+  object.setMatrixAt(1,new THREE.Matrix4().makeTranslation(100,0,-5));
+  object.setMatrixAt(2,new THREE.Matrix4().makeScale(0,0,0).setPosition(-10,0,-3));
+  const row={object,geometry,material};
+  assert.equal(visible(row,camera,true).object.count,1);
+  object.setMatrixAt(2,new THREE.Matrix4().makeScale(2,1,1).setPosition(-10,0,-3));
+  object.instanceMatrix.needsUpdate=true;
+  assert.equal(visible(row,camera,true).object.count,2);
+  object.matrixWorld.makeRotationY(Math.PI).setPosition(-10,0,0);
+  assert.equal(visible(row,camera,true),null);
+  assert.equal(object.count,3);
+  object.dispose();geometry.dispose();
+});
+
+test('unlit uniforms stay live and unsupported expressions keep the TSL pipeline',()=>{
+  const brightness=TSL.uniform(1.5);
+  const base=TSL.vec3(.5,.25,1);
+  const blend=TSL.mix(TSL.float(1),TSL.float(3),TSL.float(.25));
+  const light={isMeshBasicNodeMaterial:true,colorNode:base.mul(brightness).mul(blend)};
+  const geometry={attributes:{position:{count:84}}};
+  const result=new Float32Array(3);
+  assert.ok(unlitColor(light,geometry,result));
+  assert.deepEqual([...result],[1.125,.5625,2.25]);
+  brightness.value=.5;
+  assert.ok(unlitColor(light,geometry,result));
+  assert.deepEqual([...result],[.375,.1875,.75]);
+  (light.colorNode as any).aNode=base;
+  assert.equal(unlitColor(light,geometry,result),false);
+  for(const extra of [{vertexColors:true},{map:{}},{transparent:true},{outputNode:{}},
+      {colorNode:TSL.attribute('tint','vec3')},{colorNode:base.sin()},
+      {colorNode:TSL.uniform(3).onRenderUpdate(()=>1)}]){
+    assert.equal(unlitColor({...light,...extra},geometry,result),false);
+  }
+});
+
+test('prewarms a bounded set of simple effects with no draw or scene mutation',()=>{
+  const scene=new THREE.Scene(),g=new THREE.BoxGeometry(),calls:any[]=[];
+  const add=(material:any)=>{
+    const o=new THREE.Mesh(g,material);scene.add(o);return o;
+  };
+  const ready=add(new THREE.MeshBasicNodeMaterial());
+  const hidden=add(new THREE.MeshBasicNodeMaterial());hidden.visible=false;
+  const hook=add(new THREE.MeshBasicNodeMaterial());hook.onBeforeRender=()=>assert.fail();
+  const pool=new THREE.InstancedMesh(g,new THREE.MeshStandardNodeMaterial(),420);scene.add(pool);
+  for(let i=0;i<20;i++)add(new THREE.MeshBasicNodeMaterial());
+  const camera={},lights={},clip={};
+  const renderer={getRenderTarget:()=>null,_compilationPromises:null,
+    _createObjectPipeline:(...args:any[])=>calls.push(args)};
+  const rows=[{material:ready.material,clippingContext:clip}];
+  primeEffects(renderer,scene,camera,lights,rows,new Set());
+  assert.equal(calls.length,16);
+  assert.deepEqual(calls[0],[pool,pool.material,scene,camera,lights,null,clip,null]);
+  assert.ok(calls.every(args=>args[0]!==ready&&args[0]!==hidden&&args[0]!==hook));
+  assert.equal(hidden.visible,false);
+  assert.equal(scene.children.length,24);
+});

@@ -1,13 +1,13 @@
 import type { Admission } from "../catalog/capabilities.ts";
 import type { Game, Quality } from "./library.ts";
 
-export const qualityNames = { auto: "Auto", performance: "Performance", original: "Detail" };
+export const qualityNames: Record<Quality, string> = { auto: "Auto", quality: "Quality", performance: "Performance" };
 
-export function description(quality: Quality, height: number) {
+export function description(quality: Quality) {
   switch (quality) {
-    case "auto": return "Scales internal resolution\nup to " + height + "p";
-    case "performance": return "Lightweight preset\nfixed at " + height + "p";
-    case "original": return "Keeps source effects\nfixed at " + height + "p";
+    case "auto": return "Recommended\nAdapts to the game";
+    case "quality": return "More visual detail\nSharper scenery";
+    case "performance": return "Smoother motion\nLess scenery detail";
   }
 }
 
@@ -26,7 +26,7 @@ export function lobby(game: Game): string | undefined {
 
 /** How a title plays by touch, from its `input.touch.controls` (android/INPUT.md). */
 function byTouch(game: Game) {
-  return game.input?.touch?.controls === "direct" ? "Tap and drag in the scene" : "Use the controls the game shows on screen";
+  return game.input?.touch?.controls === "direct" ? "Tap and drag in the scene" : "Use the on-screen controls";
 }
 
 /** The footer line for a title: by touch when it will be played by touch, otherwise its controller hint. */
@@ -104,6 +104,14 @@ function controllerGuide(game: Game): Guide {
       add(bound("Continue"), "Continue");
       add(stick && aim ? "Either stick" : stick || aim, "Move the cursor");
       add(bound("Mouse0"), "Hold and drag");
+      break;
+    case "coast":
+      add(bound("Enter"), "Start race");
+      add(stick, "Steer");
+      add(bound("KeyW") + " / " + bound("KeyS"), "Accelerate / brake");
+      add(bound("Space"), "Handbrake drift");
+      add(bound("ShiftLeft"), "Nitro");
+      add(bound("Escape"), "Pause or return");
       break;
     case "derby":
       add(bound("Space"), "Start, boost or resume");

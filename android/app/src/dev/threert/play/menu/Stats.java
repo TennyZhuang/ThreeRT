@@ -10,14 +10,14 @@ final class Stats {
     final long[] vsync = new long[N], cpu = new long[N], gpu = new long[N];
     final boolean[] presented = new boolean[N];
     private volatile int head; // next write index, monotonically increasing
-    volatile int height, target, thermal = -1;
+    volatile int height, thermal = -1;
 
-    void reset() { head = 0; height = 0; target = 0; thermal = -1; }
+    void reset() { head = 0; height = 0; thermal = -1; }
 
-    void add(long t, boolean shown, long cpuNs, long gpuNs, int h, int hz, int th) {
+    void add(long t, boolean shown, long cpuNs, long gpuNs, int h, int th) {
         int i = head, k = i % N;
         vsync[k] = t; presented[k] = shown; cpu[k] = cpuNs; gpu[k] = gpuNs;
-        height = h; target = hz; thermal = th;
+        height = h; thermal = th;
         head = i + 1;
     }
 

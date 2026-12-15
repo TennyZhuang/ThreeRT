@@ -8,13 +8,15 @@ import java.util.Arrays;
  * A target is a scheduling preference, not an achievement reported as FPS.
  */
 final class FrameBudget {
-    private static final int[] HEIGHTS={324,360,414,468,540,594,648,720,810,900,990,1080};
+    private static final int[] HEIGHTS={270,288,324,360,414,468,540,594,648,720,810,900,990,1080};
+    private static final int NORMAL_MIN=Arrays.binarySearch(HEIGHTS,324);
     private static final long MS=1_000_000L;
     private final int ceiling;
+    private final int floor;
     private int level;
     private final long[] gpu=new long[48],cpu=new long[120];
     private int ng,nc,miss,up,fast;
-    private long last,begin,settle;
+    private long last,begin,settle,credit;
     private final int preference;
     private int fps;
     private int lead=5,light;
@@ -25,8 +27,9 @@ final class FrameBudget {
 
     FrameBudget(int cap,int initial,int preference){
         ceiling=Arrays.binarySearch(HEIGHTS,cap);
+        floor=Arrays.binarySearch(HEIGHTS,preference==30?288:270);
         level=Arrays.binarySearch(HEIGHTS,initial);
-        if(ceiling<0||level<0||level>ceiling||preference!=0&&preference!=30&&preference!=60)
+        if(ceiling<0||level<NORMAL_MIN||level>ceiling||preference!=0&&preference!=30&&preference!=60)
             throw new IllegalArgumentException("Unsupported frame budget");
         this.preference=preference;
         fps=preference==60?60:30;
@@ -34,6 +37,9 @@ final class FrameBudget {
     int height(){return HEIGHTS[level];}
     int target(){return fps;}
     int lead(){return lead;}
+    // ADPF measures the render owner alone. Leave the tail of each period
+    // for submission, compositor scheduling and frame-to-frame variation.
+    static long workTargetNs(int fps){return Math.round(740_000_000d/fps);}
     // A display timestamp is a lower bound, in Choreographer's monotonic
     // clock. Aim halfway between refreshes to tolerate phase jitter.
     static long presentationTime(long stamp,float hz,int ticks){
@@ -44,7 +50,7 @@ final class FrameBudget {
         return stamp<=Long.MAX_VALUE-delay?stamp+delay:0;
     }
     void reset(){
-        last=begin=settle=0;
+        last=begin=settle=credit=0;
         ng=nc=miss=up=fast=light=0;
     }
     // Allow half a refresh of jitter around a target. Choreographer is
@@ -52,7 +58,17 @@ final class FrameBudget {
     boolean due(long stamp){
         if(last==0||stamp<last)return true;
         double hz=refresh>=24&&refresh<=360?refresh:60;
-        return stamp-last>=1e9/fps-.48e9/hz;
+        return stamp-last+credit>=1e9/fps-.48e9/hz;
+    }
+    // Keep the original 30 Hz phase across a single missed display refresh.
+    // Leave longer stalls behind. Never queue callbacks or change guest time.
+    long displaySlot(long stamp){
+        if(last<=0||stamp<=last||fps!=30||!Float.isFinite(refresh)||refresh<59||refresh>241)return stamp;
+        int ticks=Math.round(refresh/30);
+        if(Math.abs(refresh/ticks-30)>.06f)return stamp;
+        long tick=Math.round(1e9/refresh);
+        long delay=stamp-last+credit-ticks*tick;
+        return delay>tick/2&&delay<tick*3/2?stamp-tick:stamp;
     }
     private static long percentile(long[] a,int count){
         if(count==0)return 0;
@@ -61,6 +77,7 @@ final class FrameBudget {
     }
     private boolean change(int next,int rate,String why,long stamp){
         level=next;
+        if(fps!=rate)credit=0;
         fps=rate;
         decision=why;
         up=fast=0;
@@ -80,6 +97,7 @@ final class FrameBudget {
             begin=last=stamp;
             return false;
         }
+        credit=stamp-displaySlot(stamp);
         last=stamp;
         if(stamp<settle)return false;
         if(begin==0)begin=stamp;
@@ -106,7 +124,7 @@ final class FrameBudget {
             }else light=0;
         }
         boolean supports60=hz==0||hz>=59&&Math.abs(hz/60-Math.round(hz/60))<.03;
-        if(fps==60&&(hot||!supports60||preference==0&&late&&(level==0||cpuTime>period*96/100)))
+        if(fps==60&&(hot||!supports60||preference==0&&late&&(level==floor||cpuTime>period*96/100)))
             return change(level,30,hot?"thermal":!supports60?"display":"sustain",stamp);
 
         long goal=hot?period*67/100:period*84/100;
@@ -114,11 +132,15 @@ final class FrameBudget {
         // pass smaller. Without GPU timestamps, use deadline misses only.
         boolean reduce=gpuTime>goal*11/10 || late&&gpuTime>goal*9/10 ||
             gpuTime==0&&late&&cpuTime<goal || hot&&gpuTime==0;
-        if(reduce&&level>0){
+        // Require real GPU misses at the normal minimum before cutting
+        // further. Neither missing timestamps nor CPU stalls can trigger it.
+        boolean strained=level<=NORMAL_MIN&&late&&gpuTime>period;
+        int minimum=strained?floor:Math.min(level,NORMAL_MIN);
+        if(reduce&&level>minimum){
             int next=level-1;
             if(gpuTime>0){
                 double wanted=height()*Math.sqrt((double)goal/gpuTime);
-                while(next>0&&level-next<3&&HEIGHTS[next]>wanted)next--;
+                while(next>minimum&&level-next<3&&HEIGHTS[next]>wanted)next--;
             }
             return change(next,fps,hot?"thermal":gpuTime==0?"cadence":"gpu",stamp);
         }

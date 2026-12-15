@@ -3,16 +3,15 @@
 import { parse } from 'acorn';
 import { ancestor, simple } from 'acorn-walk';
 import { createHash } from 'node:crypto';
-import { applyPlan, type ModulePlan, type Edit } from '../runtime/modules.ts';
-import { planGeometry } from './geometry-plan.ts';
-import { planPose } from './pose-plan.ts';
+import { applyPlan, withEdits, type ModulePlan, type Edit } from '../runtime/modules.ts';
+export type ExtendPlan = (ast:any, digest:string, edits:Edit[]) => void;
 
 const parseModule=(code:string)=>parse(code,{ecmaVersion:'latest',sourceType:'module'});
 const literal=(n:any)=>n.type==='Literal'?n.value:
   n.type==='TemplateLiteral'&&!n.expressions.length?n.quasis[0].value.cooked:null;
 const key=(n:any)=>n?.computed?literal(n.property):n?.property?.name;
 
-export function planModule(bytes:Uint8Array, renderer?:string, profile?:string) {
+export function planModule(bytes:Uint8Array, renderer?:string, extend?:ExtendPlan) {
   const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   const ast=parseModule(source);
   const edits:Edit[]=[];
@@ -24,39 +23,24 @@ export function planModule(bytes:Uint8Array, renderer?:string, profile?:string) 
   function replace(n:any,code:string){
     edits.push([n.start,n.end,code]);
   }
-  let statics=0, speculativeJobs=0;
+  let statics=0;
   ancestor(ast,{
     ClassExpression(n:any) {
-      if(renderer!=='webgl')return;
+      if(!renderer)return;
       const methods=new Set(n.body.body.map((m:any)=>m.key?.name));
       if(methods.has('fromCubemap')&&methods.has('fromEquirectangular')&&methods.has('fromScene')){
-        replace(n,'globalThis.THREE.PMREMGenerator');
+        if(renderer==='webgl')replace(n,'globalThis.THREE.PMREMGenerator');
+        else if(renderer==='webgpu'&&methods.has('_applyPMREM')){
+          const ctor=n.body.body.find((m:any)=>m.kind==='constructor')?.value;
+          if(ctor){
+            const at=ctor.body.end-1;
+            edits.push([at,at,';globalThis.__threeRTEnvironment?.(this);']);
+          }
+        }
       }
     },
     MetaProperty(n:any){ if(n.meta.name==='import')replace(n,'__trtMeta'); },
     CallExpression(n:any,path:any[]){
-      // One catalog revision warms a matrix of future time/variant pairs.
-      // It evaluates and applies a speculative state, then immediately
-      // re-applies the real state, all on the render thread. Defer the work
-      // to the ordinary on-demand path. Never change real timeline updates.
-      if(profile==='anatomy'&&n.callee.name==='setTimeout'&&n.arguments[1]?.value===1500){
-        const timer=n.arguments[0];
-        const block=path.findLast(m=>m.type==='BlockStatement');
-        const fn=block?.body.flatMap((x:any)=>x.declarations??[]).find((x:any)=>x.id.name===timer.name)?.init;
-        if(fn?.type==='ArrowFunctionExpression'){
-          let pairs=0,shift=false,again=false;
-          simple(fn.body,{CallExpression(m:any){
-            if(key(m.callee)==='apply'&&key(m.arguments[0]?.callee)==='evaluate'&&
-              m.callee.object.name===m.arguments[0].callee.object.name)pairs++;
-            if(key(m.callee)==='shift')shift=true;
-            if(m.callee.name==='setTimeout'&&m.arguments[0].name===timer.name&&m.arguments[1]?.value===40)again=true;
-          }});
-          if(pairs===2&&shift&&again){
-            speculativeJobs++;
-            replace(n.callee,'globalThis.__threeRTPrewarm');
-          }
-        }
-      }
       if(renderer!=='webgl'||key(n.callee)!=='readRenderTargetPixels')return;
       const fn=path.findLast(m=>/Function/.test(m.type));
       if(!fn?.async)throw Error('GPU readback requires an async scope');
@@ -117,9 +101,8 @@ export function planModule(bytes:Uint8Array, renderer?:string, profile?:string) 
       classes.set(name,{node:cls,ctor,name:varName});
     }
   } as any);
-  if(profile==='anatomy'&&speculativeJobs!==1)throw Error('Unrecognized speculative setup. Inspect the title revision.');
-  if(profile==='anatomy')planGeometry(ast,plan.sha256,edits);
-  if(profile==='anatomy')planPose(ast,plan.sha256,edits);
+  const additions:Edit[]=[];
+  extend?.(ast,plan.sha256,additions);
   if(imports.length)plan.imports=imports;
   if(exports.length)plan.exports=exports;
   if(renderer){
@@ -204,5 +187,8 @@ export function planModule(bytes:Uint8Array, renderer?:string, profile?:string) 
       if(n.left.object?.type==='ThisExpression'&&/^isWebGL(?:Backend|Renderer)$/.test(key(n.left)))throw Error('Unconverted GL renderer');
     }
   });
-  return {plan,children};
+  // Verify the plain path and the optional adapter independently. The APK
+  // only ships the extra edits in the matching adapter's JavaScript.
+  if (additions.length) parseModule(applyPlan(source,withEdits(plan,additions)));
+  return {plan,children,additions};
 }

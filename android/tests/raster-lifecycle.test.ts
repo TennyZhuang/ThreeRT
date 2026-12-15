@@ -3,7 +3,8 @@ import {test} from 'node:test';
 import * as THREE from 'three/src/Three.WebGPU.js';
 import {geometryCache} from '../../raster/js/forward.ts';
 import {directOutput} from '../../raster/js/output.ts';
-import {installUnshadowedKeys} from '../runtime/shadow-keys.ts';
+import {guardShadowToggle} from '../runtime/lighting.ts';
+import {installUnshadowedKeys} from '../catalog/tuning/anatomy/shadow-keys.ts';
 
 test('retire immutable meshes only after submission, clear listeners on renderer disposal',()=>{
   const cache=geometryCache();
@@ -69,7 +70,7 @@ test('an inert shadow preference does not invalidate unshadowed TSL graphs',()=>
     return policy.enabled;
   }};
   const r={backend:{isWebGPUBackend:true},info,shadowMap:policy,_nodes:nodes};
-  installUnshadowedKeys(r,{game:{trial:'anatomy'},preset:'rapid',tune:'handheld'});
+  installUnshadowedKeys(r,{preset:'rapid',tune:'handheld'},guardShadowToggle);
   const key=()=>nodes.getCacheKey({},lights);
   assert.equal(key(),false);
   assert.equal(policy.enabled,true);

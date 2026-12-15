@@ -4,10 +4,10 @@ import { test } from "node:test";
 import { description, guideFor, hint, lobby, qualityNames } from "./guide.ts";
 import { Library, type Game, type Request } from "./library.ts";
 
-const catalog: { games: Game[]; supplemental: Game[] } = JSON.parse(
+const catalog: { games: Game[]; supplemental: Game[]; pinned: Game[] } = JSON.parse(
   readFileSync(new URL("../catalog/land.json", import.meta.url), "utf8"),
 );
-const titles = [...catalog.games, catalog.supplemental[0]];
+const titles = [...catalog.games, catalog.supplemental[0], ...catalog.pinned];
 const title = (trial: string) => titles.find(game => game.trial === trial)!;
 
 test("the shipped guides fit six rows and resolve camera bindings from the game map", () => {
@@ -35,12 +35,14 @@ test("Neon uses the official external page for its catalog slug and requires two
     request => sent.push(request));
   for (const code of ["y", "x", "a"]) library.event({ type: "button", down: true, code });
   assert.deepEqual(sent, [{ type: "launch", slug: room.slug, renderer: "native", quality: "auto",
-    resolution: 720, benchmark: false }]);
+    benchmark: false }]);
 });
 
-test("quality descriptions track the selected render cap", () => {
-  assert.match(description("auto", 1080), /internal resolution\nup to 1080p/);
-  assert.match(description("performance", 540), /Lightweight preset\nfixed at 540p/);
-  assert.equal(qualityNames.original, "Detail");
-  assert.equal(description("original", 900), "Keeps source effects\nfixed at 900p");
+test("graphics choices describe tradeoffs without promising a frame rate", () => {
+  assert.deepEqual(qualityNames, { auto: "Auto", quality: "Quality", performance: "Performance" });
+  assert.match(description("auto"), /Recommended/);
+  assert.match(description("quality"), /detail/);
+  assert.match(description("performance"), /motion/);
+  for (const q of ["auto", "quality", "performance"] as const)
+    assert.doesNotMatch(qualityNames[q] + description(q), /\d|fps|fixed/i);
 });

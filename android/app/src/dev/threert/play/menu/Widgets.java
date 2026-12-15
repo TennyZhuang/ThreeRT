@@ -275,68 +275,6 @@ final class Widgets {
         }
     }
 
-    /** ‹ value › with two halves to step down and up. */
-    static final class Stepper extends View implements Nav.Target {
-        String value = "";
-        IntConsumer onStep;
-        private int pressed;
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint ink, arrow;
-
-        Stepper(Context c) {
-            super(c);
-            ink = Theme.ink(c, Theme.BOLD, 15, Theme.IVORY);
-            arrow = Theme.ink(c, Theme.MEDIUM, 20, Theme.MUTED);
-        }
-
-        @Override protected void onMeasure(int w, int h) {
-            setMeasuredDimension(MeasureSpec.getSize(w), Theme.px(getContext(), 40));
-        }
-
-        void set(String v) { value = v; invalidate(); }
-
-        @Override public void press() { if (onStep != null) { Theme.tick(this); onStep.accept(1); } }
-        @Override public boolean step(int dx, int dy) {
-            if (dx == 0 || dy != 0 || onStep == null) return false;
-            Theme.tick(this);
-            onStep.accept(dx);
-            return true;
-        }
-        @Override public float radius(Context c) { return getHeight() / 2f; }
-
-        @Override public boolean onTouchEvent(MotionEvent e) {
-            int side = e.getX() < getWidth() / 2f ? -1 : 1;
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> { pressed = side; invalidate(); }
-                case MotionEvent.ACTION_UP -> {
-                    if (pressed == side && onStep != null) { Theme.tick(this); onStep.accept(side); }
-                    pressed = 0; invalidate();
-                }
-                case MotionEvent.ACTION_CANCEL -> { pressed = 0; invalidate(); }
-                default -> {}
-            }
-            return true;
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            float d = Theme.dp(getContext(), 1), w = getWidth(), h = getHeight();
-            fill.setColor(Theme.RAISED);
-            c.drawRoundRect(0, 0, w, h, h / 2, h / 2, fill);
-            if (pressed != 0) {
-                fill.setColor(Theme.PRESSED);
-                c.save();
-                c.clipRect(pressed < 0 ? 0 : w / 2, 0, pressed < 0 ? w / 2 : w, h);
-                c.drawRoundRect(0, 0, w, h, h / 2, h / 2, fill);
-                c.restore();
-            }
-            float base = Theme.centerBaseline(arrow, h / 2);
-            c.drawText("‹", 16 * d, base, arrow);
-            c.drawText("›", w - 16 * d - arrow.measureText("›"), base, arrow);
-            float tw = ink.measureText(value);
-            c.drawText(value, (w - tw) / 2, Theme.centerBaseline(ink, h / 2), ink);
-        }
-    }
-
     /** A section caption in small caps. */
     static final class Caption extends View {
         String text;

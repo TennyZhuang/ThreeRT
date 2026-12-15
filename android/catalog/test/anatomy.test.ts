@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {BufferAttribute,BufferGeometry,InterleavedBuffer,InterleavedBufferAttribute,DynamicDrawUsage} from "three/webgpu";
-import {decodeAttributes,installAnatomy} from "../../runtime/anatomy.ts";
-import {geometryRevision} from "../../runtime/geometry.ts";
+import {policy} from "./tuning.ts";
+import {decodeAttributes} from "../tuning/anatomy/anatomy.ts";
+import {geometryRevision} from '../tuning/anatomy/revision.ts';
 
 function fixture(floatAngle:boolean) {
   const geometry=new BufferGeometry();
@@ -72,9 +73,10 @@ test("decoder registration is restricted to the audited anatomy revision",()=>{
   const game={trial:"anatomy",entry:"main.js",revision:{modules:{"main.js":{sha256:geometryRevision}}}};
   const host=globalThis as any;
   const previous=host.__threeRTDecode;
+  const installAnatomy=(boot:any)=>policy(boot).initialize?.(boot,()=>{});
   try {
     delete host.__threeRTDecode;
-    for (const boot of [{},{game,tune:"stock"},{game:{...game,trial:"derby"}},
+    for (const boot of [{},{game,tune:"stock"},{game:{...game,revision:undefined}},
       {game:{...game,entry:"next.js"}},{game:{...game,revision:{modules:{"main.js":{sha256:"other"}}}}}]){
       installAnatomy(boot);
       assert.equal(host.__threeRTDecode,undefined);

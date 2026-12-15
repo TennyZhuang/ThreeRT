@@ -124,22 +124,9 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   // A second screen shows that menu all the time.
   if (!boot.dual) target(box(pad - 6, top, brandX + 115 - pad, 46), "menu");
 
-  const resW = compact ? 134 : 154;
-  const resolutionBox = box(W - pad - resW, top, resW, 44);
-  const resolution = panel(resolutionBox, card, 10);
-  key("L1", 8, 10, resolution);
-  key("R1", resW - 38, 10, resolution);
-  if (touch) {
-    text(box(8, 0, 30, 44), 3, dull, "‹", true, resolution);
-    text(box(resW - 38, 0, 30, 44), 3, dull, "›", true, resolution);
-  }
-  const height = text(box(38, 0, resW - 76, 44), compact ? 2 : 3, ivory, "", true, resolution);
-  target({ ...resolutionBox, w: resW / 2 }, "l1");
-  target({ ...resolutionBox, x: resolutionBox.x + resW / 2, w: resW / 2 }, "r1");
-
   // With a second screen, the selected title's controls are always in view: no Controls button.
   const guideW = boot.dual ? 0 : compact ? 112 : 136;
-  const guideBox = box(resolutionBox.x - (guideW ? buttonGap + guideW : 0), top, guideW, 44);
+  const guideBox = box(W - pad - guideW, top, guideW, 44);
   let guideLabel = 0;
   if (guideW) {
     const selector = panel(guideBox, card, 10);
@@ -148,12 +135,12 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     target(guideBox, "x");
   }
 
-  const qualityW = compact ? 160 : 184;
-  const qualityBox = box(guideBox.x - buttonGap - qualityW, top, qualityW, 44);
+  const qualityW = compact ? 178 : 206;
+  const qualityBox = box(guideBox.x - (guideW ? buttonGap : 0) - qualityW, top, qualityW, 44);
   const quality = panel(qualityBox, card, 10);
   key("Select", compact ? 7 : 10, 10, quality);
   const qualityX = touch ? 8 : 66;
-  text(box(qualityX, 3, qualityW - qualityX - 6, 16), 7, dull, "Quality", true, quality);
+  text(box(qualityX, 3, qualityW - qualityX - 6, 16), 7, dull, "Graphics", true, quality);
   const mode = text(box(qualityX, 18, qualityW - qualityX - 6, 22), 2, ivory, "", true, quality);
   target(qualityBox, "select");
 
@@ -174,7 +161,6 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   }
 
   function drawHeader() {
-    ui.setText(height, library.resolution + "p");
     update(mode, qualityNames[library.quality], qualityW - qualityX - 8, [3, 2, 1, 0]);
   }
   function free() {
@@ -201,7 +187,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
   });
 
   // The guide reuses the selected artwork. Keeping the footer in place also
-  // keeps Play, Benchmark and the resolution controls in familiar positions.
+  // keeps Play and Benchmark in familiar positions.
   const guideWidth = W - pad * 2;
   const guideHeight = H - header - footer;
   const guide = panel(box(pad, header, guideWidth, guideHeight), card, 12);
@@ -229,7 +215,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
 
   // Direct selection by touch complements cycling with Select. These targets
   // share space with the lower shelf and are active only in the guide.
-  const choiceW = Math.floor((guideWidth - 48) / 3);
+  const choiceW = Math.floor((guideWidth - 32 - 8 * (qualities.length - 1)) / qualities.length);
   const choices = qualities.map((id, i) => {
     const x = 16 + i * (choiceW + 8);
     const choice = panel(box(x, bodyHeight, choiceW, 74), bg, 8, guide);
@@ -330,7 +316,7 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
       ui.setProp(choice, prop.borderColor, current ? accent : line);
       ui.setProp(choice, prop.borderWidth, current ? 2 : 1);
       ui.setProp(label, prop.color, current ? accent : ivory);
-      ui.setText(detail, description(id, library.resolution));
+      ui.setText(detail, description(id));
     }
     if (game && library.guide) {
       ui.setImage(thumb, tiles[library.selected - start].handle);
@@ -369,10 +355,10 @@ export function view(ui: Pocket, boot: Boot, library: Library) {
     update(meta, info, detailWidth, [0, 7]);
     ui.setProp(hint, prop.color, library.message ? accent : ivory);
     const guideHint = touch ? (game?.roomRequired ? "Lobby opens the official page in your browser · Tap Library to go back"
-      : "Tap Library to go back" + (library.canBenchmark ? " · Benchmark always tests at a fixed " + library.resolution + "p" : ""))
+      : "Tap Library to go back" + (library.canBenchmark ? " · Benchmark tests this mode" : ""))
       : game?.roomRequired ? "A opens the official lobby in your browser · B closes this guide"
       : "L3 / Back opens the game menu · B closes this guide"
-        + (library.canBenchmark ? " · Y always tests at a fixed " + library.resolution + "p" : "");
+        + (library.canBenchmark ? " · Y tests this mode" : "");
     ui.setText(hint, library.message || (library.guide ? guideHint : game ? library.notice(game)?.detail || gameHint(game, library.admission(game)) : ""));
     ui.setProp(external, prop.display, opensBrowser ? 0 : 1);
     ui.setProp(playText, prop.width, touch ? (opensBrowser ? 92 : 120) : (opensBrowser ? 62 : 82));

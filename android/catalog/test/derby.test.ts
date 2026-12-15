@@ -1,11 +1,12 @@
+import {entry,policy} from './tuning.ts';
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
 import * as N from "three/tsl";
-import {derbyStats,installDerby,mobileTone} from "../../runtime/derby.ts";
+import {derbyStats,mobileTone} from "../tuning/derby/derby.ts";
 import {installLighting,planarRoughness} from "../../runtime/lighting.ts";
 
-const rapid={game:{trial:"derby"},preset:"rapid"};
+const rapid={game:entry('derby'),preset:"rapid"};
 const shadowScene={overrideMaterial:{isShadowPassMaterial:true}};
 function fixture(boot:any=rapid) {
   const renderer:any={
@@ -14,8 +15,8 @@ function fixture(boot:any=rapid) {
     _renderObjects:(items:any[])=>items.slice(),
     compileAsync:()=>Promise.resolve(),render:()=>42,
   };
-  installDerby(renderer,boot);
-  installDerby(renderer,boot);
+  policy(boot).afterDisplay?.(renderer,boot);
+  policy(boot).afterDisplay?.(renderer,boot);
   return renderer;
 }
 function item(material:any,size:number,main:boolean) {
@@ -38,7 +39,7 @@ function carMaterial() {
 }
 
 test("rapid Derby alone lowers square directional shadow maps before allocation",async()=>{
-  for (const boot of [{}, {...rapid,preset:"mobile"},{...rapid,game:{trial:"bull"}}]) {
+  for (const boot of [{}, {...rapid,preset:"mobile"},{...rapid,game:entry('arena')}]) {
     const r=fixture(boot);
     assert.equal(derbyStats(r),undefined);
   }
@@ -319,6 +320,7 @@ test("only Derby's registered rapid lighting graph folds the geometric roughness
   class Phong extends (T.MeshPhongNodeMaterial as any) {}
   class Lambert extends (T.MeshLambertNodeMaterial as any) {}
   const m:any=new Standard();
+  policy(rapid);
   const register=installLighting(rapid);
   assert.equal(planarRoughness(m),undefined);
   register("isMeshStandardNodeMaterial",Standard);

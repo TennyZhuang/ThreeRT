@@ -1,10 +1,11 @@
+import {entry,policy} from './tuning.ts';
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as T from "three/webgpu";
-import {installRideGeometry,orderTriangles,rideGeometryStats} from "../../runtime/ride-geometry.ts";
+import {installRideGeometry,orderTriangles,rideGeometryStats} from "../tuning/arena/ride-geometry.ts";
 import {instanceRanges} from "../../../raster/js/programs.ts";
 
-const boot={game:{trial:"bull"},preset:"rapid"};
+const boot={game:entry('arena'),preset:"rapid"};
 
 // Interleave unrelated strips of an otherwise ordinary 64 x 64 grid.
 function shuffled() {
@@ -97,10 +98,10 @@ test("rapid frustum selection preserves instance slots, edge coverage and shadow
 });
 
 test("ride work runs once after LOD, keeps material and geometry guards and releases its upload",async()=>{
-  for (const setup of [{...boot,tune:"stock"},{...boot,preset:"original"},{...boot,game:{trial:"derby"}}]) {
+  for (const setup of [{...boot,tune:"stock"},{...boot,preset:"original"},{...boot,game:entry('derby')}]) {
     const {renderer}=fixture();
     const init=renderer.init;
-    installRideGeometry(renderer,setup);
+    policy(setup).beforeDisplay?.(renderer,setup);
     assert.equal(renderer.init,init);
   }
   const {renderer,manager,stream,primed,retired}=fixture();

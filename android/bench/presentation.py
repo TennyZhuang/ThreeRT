@@ -13,11 +13,17 @@ import threading
 PENDING = 2**62
 
 
-def layer_name(data):
+def activity_pattern(package):
+    # A side-by-side build changes the package but retains the Java class.
+    return re.escape(package) + r"/(?:dev\.threert\.play)?\.MainActivity"
+
+
+def layer_name(data, package="dev.threert.play"):
     """Refuse ambiguous layers, including split-screen duplicate activities."""
+    pattern = re.compile(r"SurfaceView\[" + activity_pattern(package) + r"\]\(BLAST\)#\d+")
     matches = []
     for name in data.decode(errors="replace").splitlines():
-        m = re.search(r"SurfaceView\[dev\.threert\.play/(?:dev\.threert\.play)?\.MainActivity\]\(BLAST\)#\d+", name.strip())
+        m = pattern.search(name)
         if m and m.group(0) not in matches:
             matches.append(m.group(0))
     return matches[0] if len(matches) == 1 else None
@@ -43,8 +49,9 @@ def parse_poll(raw):
 
 class Presentations:
     """Read-only observer. Never clear the system-wide latency history."""
-    def __init__(self, shell):
+    def __init__(self, shell, package="dev.threert.play"):
         self.shell = shell
+        self.package = package
         self.layer = None
         self.rows = {}
         self.period = None
@@ -58,7 +65,7 @@ class Presentations:
 
     def poll(self):
         if self.layer is None:
-            self.layer = layer_name(self.shell("dumpsys", "SurfaceFlinger", "--list", timeout=3))
+            self.layer = layer_name(self.shell("dumpsys", "SurfaceFlinger", "--list", timeout=3), self.package)
             if self.layer is None:
                 return
         raw = self.shell("dumpsys", "SurfaceFlinger", "--latency", self.layer, timeout=3)
@@ -148,7 +155,15 @@ def summarize_presents(report, capture):
         thresholds[str(hz)] = dict(lateCount=late, latePct=100*late/len(gaps),
                                    thresholdMs=threshold*1e-6)
     duration = window[-1]-window[0]
+    # Count actual buffers in (t, t+1s] inside the timed interval. Each
+    # minimum starts at the left boundary or just as a present falls out.
+    # A stall lasting a full second correctly contributes zero presents.
+    second = 1_000_000_000
+    starts = [start, *(t for t in window if t > start)]
+    minimum = min((bisect_right(window, t + second) - bisect_right(window, t)
+                   for t in starts if t + second <= end), default=None)
     return dict(complete=True, count=len(gaps), fps=len(gaps)*1e9/duration, ms=duration*1e-6,
+                minimumPresents1s=minimum,
                 p50Ms=percentile(50), p95Ms=percentile(95), p99Ms=percentile(99),
                 longestMs=ordered[-1]*1e-6, misses=thresholds, refreshNs=period,
                 leadMs=(start-window[0])*1e-6, tailMs=(window[-1]-end)*1e-6,

@@ -1,12 +1,14 @@
 // Opt-in developer smoke. Uses a fresh profile with no credentials. The default only
-// uses synthetic shader fixtures. --live opens the five official single-player games.
+// uses synthetic shader fixtures. --live opens the installed single-player games.
 // --live --rapid --check-batch-pixels checks only the anatomy scene, in memory.
-// --live --rapid --check-lod-pixels compares the full and reduced geometry for all five.
+// --live --rapid --check-lod-pixels compares the full and reduced geometry for selected games.
 // --live --rapid --check-anatomy follows animated surfaces through step three.
+import {launchModules} from '../tuning/bind.ts';
+import {readSources, type Hosted as Game} from "../sources.ts";
+import {entriesLock, readPlan} from "../../tools/plan-cache.ts";
 import { chromium, type Browser } from "playwright-core";
 import { build } from "esbuild";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { applyPlan, type Modules } from "../../runtime/modules.ts";
 import { versionOf } from "../discover.ts";
@@ -19,9 +21,11 @@ async function bundle(source: string) {
   return result.outputFiles[0].text;
 }
 const engine = await bundle(
-  'import "../../runtime/three.ts"; import {installRenderer} from "../../runtime/renderer.ts";' +
+  'import "../../runtime/three.ts"; import {installRenderer as configure} from "../../runtime/renderer.ts";' +
   'import {materialStats} from "../../runtime/materials.ts"; import {lodStats} from "../../runtime/lod.ts";' +
-  'import {batchStats,batchSourceIndices} from "../../runtime/batches.ts";' +
+  'import {bindTuning} from "../tuning/index.ts";' +
+  'function installRenderer(post) {bindTuning(globalThis.__boot); configure(post);}' +
+  'import {batchStats,batchSourceIndices} from "../tuning/anatomy/batches.ts";' +
   'import {checkDetail} from "./detail.ts";' +
   'Object.assign(globalThis,{materialStats,installRenderer,lodStats,batchStats,batchSourceIndices,checkDetail})'
 );
@@ -194,7 +198,6 @@ async function pixels(browser: Browser) {
   await page.close();
 }
 
-type Game = { entry: string; slug: string; shortTitle: string; roomRequired: boolean; rank: number; playUrl: string; renderer: string; trial: string };
 type Revision = { modules: Modules; html: string };
 
 // An actual website CSP may disallow a dynamic JS function. Keep it in force and
@@ -340,17 +343,18 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 try {
   await pixels(browser);
   if (process.argv.includes("--live")) {
-    const read = (name: string) => JSON.parse(readFileSync(new URL("../" + name, import.meta.url), "utf8"));
-    const { games, supplemental } = read("land.json");
-    const plans = read("modules.json");
+    const {hosted} = readSources();
+    const lock = entriesLock(hosted);
     const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7);
-    const gamesToRun = ([...games, supplemental[0]] as Game[]).filter(g =>
+    const gamesToRun = hosted.filter(g =>
       !g.roomRequired && (!only || g.trial === only) &&
         (!(anatomy || compare === "batch") || g.trial === "anatomy"));
     assert.ok(gamesToRun.length, "No matching single-player workload");
     for (const game of gamesToRun) {
-      if (process.argv.includes("--both") || webglReference) await live(browser, game, plans[game.slug], false);
-      await live(browser, game, plans[game.slug], true);
+      const {additions,...revision} = readPlan(game,lock);
+      if (process.argv.includes("--both") || webglReference) await live(browser, game, revision, false);
+      const modules = launchModules(revision.modules, game.entry, additions);
+      await live(browser, game, {...revision,modules}, true);
     }
   }
 } finally {

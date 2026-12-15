@@ -73,7 +73,8 @@ fn native_catalog_trial() {
         .unwrap()
         .clone();
     let slug = game["slug"].as_str().unwrap();
-    let rev = json_file("modules.json")[slug].clone();
+    let digest = game["entrySha256"].as_str().unwrap().to_owned();
+    let rev = json_file(&format!("plans/{digest}.json"));
     let base = game["playUrl"]
         .as_str()
         .unwrap()
@@ -84,13 +85,30 @@ fn native_catalog_trial() {
         "https://{slug}.meshy.art/landing-assets/3d-games/{slug}/"
     )));
     game["revision"] = rev.clone();
-    let mut config = Viewport::new(1280, 720, 720. / 540.)
+    // Exercise the actual handheld shaders and culling on the desktop GPU
+    // before deploying. No Android pacing or display timing is simulated.
+    let target_fps = std::env::var("THREERT_TRIAL_TARGET_FPS").ok().map(|s| {
+        let fps = s.parse::<u32>().expect("Expected a frame target");
+        assert!(matches!(fps, 0 | 30 | 60));
+        fps
+    });
+    let (w, h) = if target_fps.is_some() {
+        (576, 324)
+    } else {
+        (1280, 720)
+    };
+    let mut config = Viewport::new(w, h, h as f32 / 540.)
         .unwrap()
         .boot(json!({
             "game":game,"url":game["playUrl"],"benchmark":true,"seed":71523,"tune":"handheld",
             "storage":"{}","resolution":720
         }))
         .unwrap();
+    if let Ok(scheme) = std::env::var("THREERT_TRIAL_INPUT") {
+        assert!(matches!(scheme.as_str(), "touch" | "gamepad"));
+        assert!(game["input"][&scheme].is_object(), "Undeclared input scheme");
+        config["input"] = json!({"mode":scheme, "scheme":scheme});
+    }
     let target_frames = std::env::var("THREERT_TRIAL_FRAMES")
         .map(|s| {
             s.parse::<usize>()
@@ -113,10 +131,29 @@ fn native_catalog_trial() {
     if let Ok(preset) = std::env::var("THREERT_TRIAL_PRESET") {
         config["preset"] = preset.into();
     }
+    if let Some(fps) = target_fps {
+        let mode = match fps {
+            30 => "quality",
+            60 => "performance",
+            _ => "auto",
+        };
+        let generic = std::env::var_os("THREERT_TRIAL_GENERIC").is_some();
+        let preset = config["game"]["graphics"][mode]
+            .as_str()
+            .unwrap_or("mobile");
+        config["preset"] = if generic { "mobile" } else { preset }.into();
+        config["quality"] = mode.into();
+        config["generic"] = generic.into();
+        config["initialHeight"] = h.into();
+        config["targetFps"] = fps.into();
+        config["adaptive"] = true.into();
+        config["fixed"] = false.into();
+    }
+    let (w, h) = (w as u32, h as u32);
     webgpu::init(&Default::default()).unwrap();
-    let off = webgpu::Offscreen::new(1280, 720, wgpu::TextureFormat::Bgra8Unorm);
+    let off = webgpu::Offscreen::new(w, h, wgpu::TextureFormat::Bgra8Unorm);
     let target = off.texture().clone();
-    webgpu::set_window_surface((1280, 720), (960., 540.), target.format(), move || {
+    webgpu::set_window_surface((w, h), (960., 540.), target.format(), move || {
         Ok(target.clone())
     });
     let cx = jsc::Context::new("trial");
@@ -159,7 +196,7 @@ fn native_catalog_trial() {
                 draw=(general)=>{
                   if(general){
                     delete renderer._renderObjectDirect;
-                    if(__boot.game.trial==="candy"){
+                    if(__boot.renderPolicy?.compactChoices){
                       __boot.preset="mobile";
                       renderer.contextNode.needsUpdate=true;
                     }
@@ -182,6 +219,10 @@ fn native_catalog_trial() {
     for asset in ["three.js", "pad.js", "player.js"] {
         if asset == "three.js" && game["renderer"] != "webgl" {
             continue;
+        }
+        if asset == "player.js" && game["graphics"].is_object() && config["generic"] != true {
+            let name = format!("tuning/{digest}.js");
+            c.eval(&file(&name), &name).unwrap();
         }
         c.eval(&file(asset), asset).unwrap();
     }
@@ -306,7 +347,8 @@ fn native_catalog_trial() {
             assert!(webgpu::end_window_frame().drew);
             let rgba = off.read_rgba(true).unwrap();
             assert!(
-                rgba.chunks_exact(4).filter(|p| p[..3] != rgba[..3]).count() > 1280 * 720 / 100,
+                rgba.chunks_exact(4).filter(|p| p[..3] != rgba[..3]).count()
+                    > (w * h / 100) as usize,
                 "missing scene color in {tag}"
             );
             let errors = webgpu::gpu::take_uncaptured();

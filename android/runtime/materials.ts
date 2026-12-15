@@ -1,4 +1,5 @@
 // Translate a useful subset of Three r187 ShaderMaterial at program construction.
+import {renderPolicy, type RenderPolicy} from './policy.ts';
 // No per-frame scene walk, second renderer, source evaluation, or game-specific shaders.
 import GLSLDecoder from "three/addons/transpiler/GLSLDecoder.js";
 
@@ -16,7 +17,7 @@ type State = {
   T: any;
   THREE: any;
   catalog: boolean;
-  compactChoices: boolean;
+  compactChoices?: RenderPolicy['compactChoices'];
   stats: Stats;
   variants: WeakMap<object, string>;
   patches: WeakMap<object, { version: number; shader: Program }>;
@@ -324,11 +325,8 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
   symbols.set("vViewPosition", T.positionView.negate());
   symbols.set("diffuseColor", T.vec4(T.materialColor));
   symbols.set("totalEmissiveRadiance", T.materialEmissive);
-  // The reviewed coating loop selects only scalar/vector values. Keep lazy
-  // branches for arbitrary programs, especially early returns or texture loads
-  // guarded by a bounds check. The stock benchmark retains r187's lowering.
-  const compact = state.compactChoices && material.isMeshPhysicalMaterial &&
-    /\bfor\s*\(/.test(fragment) && /\btexture(?:2D)?\s*\(/.test(fragment);
+  // Keep lazy branches unless the material has a reviewed shader policy.
+  const compact = state.compactChoices?.(material,fragment) ?? false;
   const frag = new Graph(T, new Map(symbols), compact);
   frag.compile(fragment);
   if (material.isShaderMaterial) {
@@ -447,7 +445,7 @@ export function prepareMaterials(renderer: any, _scene: any): void {
   const stats: Stats = { shaders: 0, patches: 0, sprites: 0, fallbacks: 0, reasons: [] };
   const boot = (globalThis as any).__boot;
   const catalog = !!boot?.game?.revision;
-  const compactChoices = catalog && boot.game.trial === "candy" && boot.tune !== "stock";
+  const compactChoices = catalog && boot.tune !== "stock" ? renderPolicy(boot).compactChoices : undefined;
   const state = { renderer, THREE, T, stats, catalog, compactChoices, patches: new WeakMap(), variants: new WeakMap() };
   installed.set(renderer, state);
   const sprites = installPointSprites(state);

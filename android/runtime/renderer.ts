@@ -1,8 +1,9 @@
+import {installEnvironment} from './budget.ts';
 import {installLighting,reduceDynamicMips} from './lighting.ts';
-import {composition,reduceFur} from './composition.ts';
+import {composition} from './composition.ts';
 import {installRaycast} from './raycast.ts';
 import {installTransforms} from './transforms.ts';
-import {installVisualLod} from './pose.ts';
+import {renderPolicy} from './policy.ts';
 import {prepareMaterials,materialStats} from './materials.ts';
 import {installUniformUploads} from './uniforms.ts';
 import {configureDisplay} from './display.ts';
@@ -54,7 +55,7 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
       observeWork(renderer,host.__boot);
     }
     installUniformUploads(renderer,host.__boot);
-    if(host.__boot){reduceFur(renderer,host.__boot);reduceDynamicMips(renderer,host.__boot);}
+    if(host.__boot)reduceDynamicMips(renderer,host.__boot);
     configured.add(renderer);
     let w=0,h=0;
     // A full-screen pass can use the base Camera with an identity projection.
@@ -125,13 +126,10 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
     }
     return r;
   }
-  host.__threeRTPrewarm=(work:()=>void,delay:number)=>{
-    if(host.__boot?.tune==='stock')return setTimeout(work,delay);
-    if(host.__boot?.diagnostic)post({type:'diagnostic',speculativePrewarm:'on demand'});
-  };
-  installVisualLod(host.__boot);
+  renderPolicy(host.__boot).initialize?.(host.__boot,post);
   host.__threeRTShade=installLighting(host.__boot);
   host.__threeRTGraph=composition(host.__boot,post);
+  if(host.__boot?.adaptive)host.__threeRTEnvironment=installEnvironment;
   host.__threeRTMesh=(Mesh:any)=>{installRaycast({Mesh},host.__boot);return Mesh;};
   host.__threeRTConfigure=configure;
   host.__threeRTCreateRenderer=create;

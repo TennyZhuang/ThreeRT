@@ -1,9 +1,7 @@
 // The native broad phase removes clear misses. For dense, simple r187 meshes
 // it also computes hit records. Three retains traversal, sorting and all other
 // intersection paths, including UVs, morphs and material groups.
-import {geometryKernels,geometryStats,segmentBatch} from './geometry.ts';
-import {cachedBounds} from './bounds.ts';
-import {installAnatomy} from './anatomy.ts';
+import {renderPolicy, type RaycastExtension} from './policy.ts';
 import {installTransforms} from './transforms.ts';
 
 const g = globalThis as any;
@@ -15,10 +13,11 @@ type Entry = {id:number, position:any, index:any, pv:number, iv:number, views?:W
   stride:number, offset:number, normalized:boolean, morph:any, mv?:number, weight:number, relative:number};
 const counts = {classes:0, fallbacks:0, invalidated:0, hits:0};
 const reasons: Record<string, number> = {};
+let queryStats:RaycastExtension['stats'] | undefined;
 let lastReport = -Infinity;
 
 export function raycastStats() {
-  return {...counts, reasons:{...reasons}, geometry:geometryStats(), ...g.__native?.mesh?.stats?.()};
+  return {...counts, reasons:{...reasons}, geometry:queryStats?.(), ...g.__native?.mesh?.stats?.()};
 }
 
 function report(boot:any) {
@@ -134,7 +133,6 @@ function dispose(this:any) {
 // The guest may have bundled another Three.js revision. Only this Mesh class
 // is needed. Third-party raycast overrides and geometry.boundsTree take priority.
 export function installRaycast(THREE:any, boot:any) {
-  installAnatomy(boot);
   const proto = THREE?.Mesh?.prototype;
   installTransforms(proto, boot);
   const native = g.__native?.mesh;
@@ -143,10 +141,9 @@ export function installRaycast(THREE:any, boot:any) {
   const original = proto._computeIntersections;
   const query = native.queryCompact ?? native.query;
   if (typeof original !== 'function' || typeof proto.getVertexPosition !== 'function') return;
-  const kernels=geometryKernels(native,boot);
-  if (kernels) g.__threeRTGeometry={...kernels,bounds:cachedBounds(kernels.bounds,g.__native?.raster?.snapshot)};
-  const batch=kernels && native.batchCount ? segmentBatch(native,original,n=>counts.hits+=n) : null;
-  if (batch) g.__threeRTCount=batch.begin;
+  const queries=renderPolicy(boot).raycast?.(native,original,n=>counts.hits+=n);
+  const batch=queries?.batch;
+  if (queries) queryStats=queries.stats;
   // Only opt into exact hit arithmetic on r187 or its pinned catalog builds.
   const layout = native.queryHits && (THREE.REVISION === '187' ||
     boot?.game?.revision && typeof proto.intersectsFrustum === 'function') ? new Float64Array(24) : null;
@@ -187,7 +184,7 @@ export function installRaycast(THREE:any, boot:any) {
         // Defer a cold, single query unless the reviewed scene is known
         // to cast many rays per pose. Keep an existing tree warm as the
         // influence changes, avoiding a full JS walk for every new weight.
-        if (!kernels && !poses.has(geometry) && lastWeight.get(geometry) !== weight) {
+        if (!queries && !poses.has(geometry) && lastWeight.get(geometry) !== weight) {
           lastWeight.set(geometry, weight);
           return fallback('moving');
         }

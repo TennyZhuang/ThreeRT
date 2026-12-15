@@ -67,6 +67,38 @@ const { AudioContext, AudioBuffer, AudioBufferSourceNode, BiquadFilterNode, Dyna
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+describe("AudioParam live schedules", () => {
+  it("bounds repeated targets and keeps a starting value before the live decay", () => {
+    const ctx = new AudioContext();
+    const gain = ctx.createGain().gain;
+    const original = net.audioTime;
+    let time = 0;
+    net.audioTime = () => time;
+    try {
+      for (let i = 0; i < 500; i++) {
+        time = i / 60;
+        gain.setTargetAtTime(i, time, .2);
+        const events = last("param")![4] as number[];
+        assert.ok(events.length < 64 * 5);
+        if (i > 63) {
+          assert.equal(events[0], 0);
+          assert.equal(events[5], 3);
+          assert.equal(events[1], events[6]);
+        }
+        assert.deepEqual(events.slice(-5), [3, time, i, .2, 0]);
+      }
+    } finally {
+      net.audioTime = original;
+    }
+  });
+  it("inserts by time and replaces only the matching type at equal times", () => {
+    const gain = new AudioContext().createGain().gain;
+    gain.setValueAtTime(3, 4).setValueAtTime(1, 2).setTargetAtTime(2, 2, .5)
+      .setValueAtTime(7, 2).setTargetAtTime(8, 2, .25);
+    assert.deepEqual(last("param")![4], [0, 2, 7, 0, 0, 3, 2, 8, .25, 0, 0, 4, 3, 0, 0]);
+  });
+});
+
 describe("Web Audio globals", () => {
   it("registers the new constructors and factories", () => {
     for (const k of ["AudioBuffer", "AudioBufferSourceNode", "BiquadFilterNode", "DynamicsCompressorNode", "StereoPannerNode", "AudioContext", "webkitAudioContext"]) {
