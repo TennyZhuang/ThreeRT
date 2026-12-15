@@ -3,6 +3,8 @@ use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
+#[cfg(target_os = "android")]
+use image::codecs::png::{CompressionType, FilterType};
 use image::{ColorType, ImageEncoder};
 
 /// Premultiplied RGBA8, rows top-down, stride = width × 4.
@@ -84,17 +86,25 @@ pub fn encode(w: u32, h: u32, src: &[u8], premultiplied: bool, format: Format) -
     let mut out = Vec::new();
     match format {
         Format::Png => {
-            let mut pixels = src.to_vec();
+            // Only the Android host trades PNG size for lower encoding latency.
+            #[cfg(target_os = "android")]
+            let enc = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::NoFilter);
+            #[cfg(not(target_os = "android"))]
+            let enc = PngEncoder::new(&mut out);
             if premultiplied {
+                let mut pixels = src.to_vec();
                 for p in pixels.chunks_exact_mut(4) {
                     let a = p[3];
-                    p[0] = unpremul(p[0], a);
-                    p[1] = unpremul(p[1], a);
-                    p[2] = unpremul(p[2], a);
+                    if a != 255 {
+                        p[0] = unpremul(p[0], a);
+                        p[1] = unpremul(p[1], a);
+                        p[2] = unpremul(p[2], a);
+                    }
                 }
+                enc.write_image(&pixels, w, h, ColorType::Rgba8.into()).ok()?;
+            } else {
+                enc.write_image(src, w, h, ColorType::Rgba8.into()).ok()?;
             }
-            let enc = PngEncoder::new(&mut out);
-            enc.write_image(&pixels, w, h, ColorType::Rgba8.into()).ok()?;
         }
         Format::Jpeg(q) => {
             let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
@@ -214,6 +224,25 @@ mod tests {
             base64_encode_into(&mut s, &v);
             let u: Vec<u16> = s.encode_utf16().collect();
             assert_eq!(base64_decode(&u).unwrap(), v);
+        }
+    }
+    #[test]
+    fn png_matches_platform_encoder() {
+        // The gradient distinguishes adaptive filtering from the Android path.
+        let mut pixels = Vec::new();
+        for y in 0..128u8 {
+            for x in 0..=255u8 {
+                pixels.extend_from_slice(&[x, y, x ^ y, 255]);
+            }
+        }
+        let mut expected = Vec::new();
+        #[cfg(target_os = "android")]
+        let encoder = PngEncoder::new_with_quality(&mut expected, CompressionType::Fast, FilterType::NoFilter);
+        #[cfg(not(target_os = "android"))]
+        let encoder = PngEncoder::new(&mut expected);
+        encoder.write_image(&pixels, 256, 128, ColorType::Rgba8.into()).unwrap();
+        for premultiplied in [false, true] {
+            assert_eq!(encode(256, 128, &pixels, premultiplied, Format::Png).unwrap(), expected);
         }
     }
     #[test]

@@ -65,29 +65,40 @@ export function discardDisplayDepth(renderer:any){
 function mobileShadows(renderer:any,small:boolean){
   const seen=new WeakSet<any>();
   const sun=new WeakMap<any,{map:any,tick:number}>();
+  const dir=new WeakMap<any,{maps:any[],frame:number}>();
   for(const fn of ['compileAsync','render']){
     const next=renderer[fn];
     renderer[fn]=function(scene:any,...args:any[]){
       if(scene?.isScene&&!seen.has(scene)) {
         seen.add(scene);
         this.shadowMap.type=0;
+        const directional:any[]=[];
         scene.traverse((obj:any)=>{
           const s=obj.isLight&&obj.shadow;
           if(!s||s.map)return;
-          const limit=small&&obj.isSunLight?512:1024;
+          const limit=small&&(obj.isSunLight||obj.isDirectionalLight)?512:1024;
           if(s.mapSize.width>limit)s.mapSize.set(limit,Math.max(1,Math.round(s.mapSize.height*limit/s.mapSize.width)));
           if(small&&obj.isSunLight&&s.autoUpdate){
             sun.set(scene,{map:s,tick:-Infinity});
             s.autoUpdate=false;
             s.needsUpdate=true;
+          }else if(small&&obj.isDirectionalLight&&obj.castShadow&&s.autoUpdate){
+            directional.push(s);
+            s.autoUpdate=false;
+            s.needsUpdate=true;
           }
         });
+        if(directional.length)dir.set(scene,{maps:directional,frame:0});
       }
       if(fn==='render'){
         const light=sun.get(scene);
         if(light){
           const t=performance.now();
-          if(t-light.tick>=72){light.tick=t;light.map.needsUpdate=true;}
+          if(t-light.tick>=84){light.tick=t;light.map.needsUpdate=true;}
+        }
+        const d=dir.get(scene);
+        if(d&&((d.frame++&1)===0)){
+          for(let i=0;i<d.maps.length;i++)d.maps[i].needsUpdate=true;
         }
       }
       return next.call(this,scene,...args);

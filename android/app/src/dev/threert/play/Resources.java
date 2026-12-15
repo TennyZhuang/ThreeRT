@@ -43,7 +43,35 @@ final class Resources {
             client.setPlatformCache(uri->(javax.net.ssl.HttpsURLConnection)uri.toURL().openConnection());
         if (verbose) client.setDiagnostic(Support::trace);
     }
+    private final java.util.concurrent.atomic.AtomicInteger webIds=new java.util.concurrent.atomic.AtomicInteger(1_000_000);
     boolean allowed(URI u) { return client.allowed(u); }
+    android.webkit.WebResourceResponse webResponse(String url) {
+        java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+        int[] code={0};
+        String[] contentType={null};
+        byte[][] payload={null};
+        String[] err={null};
+        client.request(webIds.incrementAndGet(),"GET",url,(status,mime,data,error)->{
+            code[0]=status; contentType[0]=mime; payload[0]=data; err[0]=error;
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(20,java.util.concurrent.TimeUnit.SECONDS) || err[0]!=null || payload[0]==null) return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        String rawMime=contentType[0]==null?"application/octet-stream":contentType[0];
+        int semi=rawMime.indexOf(';');
+        String pureMime=(semi>=0?rawMime.substring(0,semi):rawMime).trim();
+        if (pureMime.isEmpty()) pureMime="application/octet-stream";
+        String encoding=pureMime.startsWith("text/")||pureMime.contains("javascript")||pureMime.contains("json")||pureMime.contains("svg")?"utf-8":null;
+        Map<String,String> headers=new HashMap<>();
+        headers.put("Access-Control-Allow-Origin","*");
+        headers.put("Cache-Control","public, max-age=86400");
+        int sc=code[0]>=200&&code[0]<600?code[0]:200;
+        return new android.webkit.WebResourceResponse(pureMime,encoding,sc,"OK",headers,new java.io.ByteArrayInputStream(payload[0]));
+    }
     void setProgress(Consumer<String> sink) { client.setProgress(sink); }
     void setFailure(Consumer<String> sink) { client.setFailure(sink); }
     void request(JSONObject message,Reply reply) {

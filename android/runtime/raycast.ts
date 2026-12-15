@@ -4,6 +4,7 @@
 import {geometryKernels,geometryStats,segmentBatch} from './geometry.ts';
 import {cachedBounds} from './bounds.ts';
 import {installAnatomy} from './anatomy.ts';
+import {installTransforms} from './transforms.ts';
 
 const g = globalThis as any;
 const installed = new WeakSet<object>();
@@ -135,6 +136,7 @@ function dispose(this:any) {
 export function installRaycast(THREE:any, boot:any) {
   installAnatomy(boot);
   const proto = THREE?.Mesh?.prototype;
+  installTransforms(proto, boot);
   const native = g.__native?.mesh;
   if (!proto || !native || installed.has(proto) || boot?.accelerateRays === false ||
       (boot?.tune === 'stock' && boot?.accelerateRays !== true)) return;

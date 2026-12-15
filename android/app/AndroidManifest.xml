@@ -3,7 +3,7 @@
   <uses-feature android:name="android.hardware.gamepad" android:required="false" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
   <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
-  <application android:label="ThreeRT" android:theme="@style/Theme" android:icon="@drawable/icon"
+  <application android:label="ThreeRT" android:theme="@style/Theme" android:icon="@drawable/icon" android:roundIcon="@drawable/icon"
       android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true"
       android:hardwareAccelerated="true">
     <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape"

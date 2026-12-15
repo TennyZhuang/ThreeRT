@@ -158,16 +158,21 @@ public final class MainActivity extends Activity {
                 if(am.isLowRamDevice()||info.totalMem<=4L<<30)initial=Math.min(540,height);
             }
         }
+        String debug=direct&&development()?getIntent().getStringExtra("debug"):null;
+        boolean fastDisplay=!"stock".equals(tune)&&"native".equals(backend);
+        int defaultLatency="queue2".equals(debug)?2:fastDisplay?3:2;
+        boolean useWorker=!"sync".equals(debug)&&!"direct".equals(debug)&&(fastDisplay||"async".equals(debug)||"prefetch".equals(debug));
+        boolean usePrefetch=!"sync".equals(debug)&&!"direct".equals(debug)&&!"async".equals(debug)&&((fastDisplay&&game.has("entry"))||"prefetch".equals(debug));
         boot=json("game",game,"url",url,"title",game.optString("title"),"resolution",height,"benchmark",bench,"renderer",backend,
             "runId",development()?getIntent().getStringExtra("runId"):null,
             "adaptive",adaptive,"initialHeight",initial,"targetFps","pace30".equals(baseline)?30:"pace60".equals(baseline)?60:0,
-            "fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(getIntent().getStringExtra("debug")),
+            "fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
             "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log")),
             "warmup",option("warmup",3000,0,30000),"duration",option("duration",12000,1000,120000),
-            "frameLatency",direct&&development()?option("frameLatency","queue3".equals(getIntent().getStringExtra("debug"))?3:2,1,3):2,
-            "presentWorker",direct&&development()&&"async".equals(getIntent().getStringExtra("debug")),
-            "prefetch",direct&&development()&&"prefetch".equals(getIntent().getStringExtra("debug")),
-            "presentation",direct&&development()?getIntent().getStringExtra("debug"):null,
+            "frameLatency",direct&&development()?option("frameLatency",defaultLatency,1,3):defaultLatency,
+            "presentWorker",useWorker,
+            "prefetch",usePrefetch,
+            "presentation",debug,
             "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"));
         trace("Launch "+selected+" "+backend+" "+height+"p"+(bench?" test":""));
         if(Development.ENABLED&&backend.equals("web")) {

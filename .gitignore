@@ -20,3 +20,6 @@ target/
 
 # Claude Code harness state (skills under .claude/skills are committed)
 .claude/*.lock
+
+# Python bytecode (android/bench)
+__pycache__/

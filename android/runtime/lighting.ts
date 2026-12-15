@@ -4,6 +4,53 @@
 // maps, normals, vertex nodes (including skinning), lights, shadows and AO.
 const rapidGloss=.55;
 const glossyVariants=new WeakMap<Function,(material:any)=>boolean>();
+const materialProtos=new WeakSet<object>();
+const guardedShadowMaps=new WeakSet<object>();
+let suppressNeedsUpdate=false;
+
+export function guardShadowToggle(renderer:any) {
+  const sm=renderer?.shadowMap;
+  if (!sm || guardedShadowMaps.has(sm)) return;
+  guardedShadowMaps.add(sm);
+  let enabled=!!sm.enabled;
+  let internal=false;
+  Object.defineProperty(sm,'__trtSetEnabled',{
+    value:(v:boolean)=>{internal=true;enabled=v;internal=false;},
+    configurable:true
+  });
+  Object.defineProperty(sm,'enabled',{
+    enumerable:true,
+    configurable:true,
+    get(){return enabled;},
+    set(v:boolean){
+      const next=!!v;
+      if (next===enabled) return;
+      enabled=next;
+      if (!internal && !suppressNeedsUpdate) {
+        suppressNeedsUpdate=true;
+        queueMicrotask(()=>{suppressNeedsUpdate=false;});
+      }
+    }
+  });
+}
+
+function guardMaterialVersion(proto:any) {
+  let cur=proto;
+  while (cur && !Object.hasOwn(cur,'needsUpdate')) cur=Object.getPrototypeOf(cur);
+  if (!cur || materialProtos.has(cur)) return;
+  const desc=Object.getOwnPropertyDescriptor(cur,'needsUpdate');
+  if (!desc?.configurable || typeof desc.set!=='function') return;
+  materialProtos.add(cur);
+  const set=desc.set;
+  Object.defineProperty(cur,'needsUpdate',{
+    ...desc,
+    set(this:any,v:boolean){
+      if (v===true && suppressNeedsUpdate) return;
+      set.call(this,v);
+    }
+  });
+}
+
 export function planarRoughness(material:any) {
   if (glossyVariants.get(material?.setupVariants)?.(material)) return rapidGloss;
 }
@@ -13,6 +60,7 @@ export function installLighting(boot:any) {
   const glossy=boot?.game?.trial==='derby';
   let lambert:any,phong:any,physicalVariants:any;
   return function register(name:string, ctor:any){
+    if(ctor?.prototype)guardMaterialVersion(ctor.prototype);
     if(!enabled)return ctor;
     if(name==='isMeshPhongNodeMaterial')phong=ctor.prototype;
     if(name==='isMeshLambertNodeMaterial')lambert=ctor.prototype;

@@ -2,7 +2,7 @@
 // opaque static geometry is eligible. Custom node graphs, clipping, deformation,
 // MRT and offscreen passes go through the regular TSL compiler in the same pass.
 type Kernel=(op:number,...args:any[])=>number;
-type Retained={id:number;index:any;p:any;n:any;pv:number;nv:number;iv:number;count:number};
+type Retained={id:number;index:any;p:any;n:any;c:any;pv:number;nv:number;cv:number;iv:number;count:number};
 const ROW=28,LIMIT=4096,SPAN=256;
 const profiles=new WeakMap<object,Profile>();
 type Profile={passes:number;frames:number;instances:number;draws:number;uploads:number;
@@ -64,16 +64,24 @@ function attribute(a:any){
   return a?.itemSize===3 && a.array instanceof Float32Array && !a.normalized &&
     !a.isInterleavedBufferAttribute && !a.isInstancedBufferAttribute && a.usage===35044;
 }
+function colorAttribute(a:any){
+  return (a?.itemSize===3||a?.itemSize===4) && a.array instanceof Float32Array && !a.normalized &&
+    !a.isInterleavedBufferAttribute && !a.isInstancedBufferAttribute && a.usage===35044;
+}
 function compatible(m:any,o:any,g:any,clip:any){
-  return o.isMesh && !o.isSkinnedMesh && !o.isInstancedMesh && !o.isBatchedMesh &&
+  const instanced=o.isInstancedMesh;
+  if(instanced && (o.instanceColor || o.morphTexture || !(o.count>=1 && o.count<=256) ||
+     !(o.instanceMatrix?.array instanceof Float32Array) || o.instanceMatrix.array.length<o.count*16))return false;
+  if(m.vertexColors && !colorAttribute(g.attributes?.color))return false;
+  return o.isMesh && !o.isSkinnedMesh && !o.isBatchedMesh &&
     !o.occlusionTest && !o.morphTargetInfluences?.length && !o.customDepthMaterial &&
     !g.indirect && !g.isInstancedBufferGeometry && !g.__threeRTBatch &&
     !m.isNodeMaterial && !m.isShaderMaterial &&
-    (m.isMeshStandardMaterial||m.isMeshBasicMaterial||m.isMeshLambertMaterial) &&
+    (m.isMeshStandardMaterial||m.isMeshBasicMaterial||m.isMeshLambertMaterial||m.isMeshPhongMaterial) &&
     m.visible && !m.transparent && m.opacity===1 && !m.alphaTest && !m.alphaHash &&
-    !m.transmission && m.side===0 && m.blending===1 && m.depthTest && m.depthWrite &&
+    !m.transmission && (m.side===0||m.side===2) && m.blending===1 && m.depthTest && m.depthWrite &&
     m.depthFunc===3 && m.colorWrite && !m.wireframe && !m.stencilWrite && !m.polygonOffset &&
-    !m.flatShading && !m.vertexColors && !m.displacementMap && !m.envMap &&
+    !m.flatShading && !m.displacementMap && !m.envMap &&
     !m.alphaMap && !m.map && !m.emissiveMap && !m.normalMap && !m.aoMap && !m.lightMap &&
     !m.metalnessMap && !m.roughnessMap && !m.bumpMap && !m.clippingPlanes?.length &&
     !m.sheen && !m.iridescence && !m.anisotropy && !m.clearcoat &&
@@ -162,24 +170,24 @@ export function installForward(renderer:any,boot:any){
     return false;
   }
   function geometry(o:any,m:any,g:any){
-    const p=g.attributes.position,n=g.attributes.normal;
-    if(!attribute(p)||!attribute(n)||n.count!==p.count||
+    const p=g.attributes.position,n=g.attributes.normal,c=m.vertexColors?g.attributes.color:null;
+    if(!attribute(p)||!attribute(n)||n.count!==p.count||(c&&(!colorAttribute(c)||c.count!==p.count))||
        g.drawRange.start!==0||g.drawRange.count<(g.index?.count??p.count))return;
     probe.geometry=g;probe.material=m;probe.object=o;
     const index=renderer._geometries.getIndex(probe);
     let ref=meshes.get(g);
     if(ref===null)return;
     if(ref){
-      if(ref.p===p && ref.n===n && ref.index===index && ref.pv===p.version &&
-          ref.nv===n.version && ref.iv===(index?.version??0))return ref;
+      if(ref.p===p && ref.n===n && ref.c===c && ref.index===index && ref.pv===p.version &&
+          ref.nv===n.version && ref.cv===(c?.version??0) && ref.iv===(index?.version??0))return ref;
       // A mesh edited after registration remains on the dynamic TSL path.
       meshes.set(g,null);
       return;
     }
     if(index&&(index.itemSize!==1||index.usage!==35044||index.isInterleavedBufferAttribute))return;
-    const id=kernel(1,p.array,n.array,index?.array??null);
+    const id=c?kernel(1,p.array,n.array,index?.array??null,c.array,c.itemSize):kernel(1,p.array,n.array,index?.array??null);
     if(!id){stats.rejected++;meshes.set(g,null);return;}
-    ref={id,p,n,index,pv:p.version,nv:n.version,iv:index?.version??0,count:index?.count??p.count};
+    ref={id,p,n,c,index,pv:p.version,nv:n.version,cv:c?.version??0,iv:index?.version??0,count:index?.count??p.count};
     meshes.set(g,ref);
     stats.registered++;
     return ref;
@@ -228,17 +236,34 @@ export function installForward(renderer:any,boot:any){
     if(ready)stats.frames++;
     return ready;
   }
+  const tempMat=new Float32Array(16);
+  function mulAffine(a:ArrayLike<number>,b:Float32Array,off:number,out:Float32Array){
+    const a0=a[0],a1=a[1],a2=a[2],a4=a[4],a5=a[5],a6=a[6],a8=a[8],a9=a[9],a10=a[10],a12=a[12],a13=a[13],a14=a[14];
+    const b0=b[off],b1=b[off+1],b2=b[off+2],b4=b[off+4],b5=b[off+5],b6=b[off+6],b8=b[off+8],b9=b[off+9],b10=b[off+10],b12=b[off+12],b13=b[off+13],b14=b[off+14];
+    if(b[off+3]!==0||b[off+7]!==0||b[off+11]!==0||b[off+15]!==1)return false;
+    out[0]=a0*b0+a4*b1+a8*b2; out[1]=a1*b0+a5*b1+a9*b2; out[2]=a2*b0+a6*b1+a10*b2; out[3]=0;
+    out[4]=a0*b4+a4*b5+a8*b6; out[5]=a1*b4+a5*b5+a9*b6; out[6]=a2*b4+a6*b5+a10*b6; out[7]=0;
+    out[8]=a0*b8+a4*b9+a8*b10; out[9]=a1*b8+a5*b9+a9*b10; out[10]=a2*b8+a6*b9+a10*b10; out[11]=0;
+    out[12]=a0*b12+a4*b13+a8*b14+a12; out[13]=a1*b12+a5*b13+a9*b14+a13; out[14]=a2*b12+a6*b13+a10*b14+a14; out[15]=1;
+    const det=out[0]*(out[5]*out[10]-out[6]*out[9])-out[4]*(out[1]*out[10]-out[2]*out[9])+out[8]*(out[1]*out[6]-out[2]*out[5]);
+    return det>1e-16;
+  }
   function append(o:any,m:any,s:any,c:any,l:any,group:any,clip:any,id:any){
     const ctx=renderer._currentRenderContext;
     if(!ctx||ctx.textures!==null||ctx.renderTarget||renderer._currentRenderBundle||group||id!=null)return false;
     if(!context)disabled=!setup(ctx,s,c,l);
+    const count=o.isInstancedMesh?o.count:1;
     if(disabled||ctx!==context||s!==scene||camera!==c||l!==rawLights||current.currentPass!==pass||
-        total>=LIMIT)return reject('pass');
-    // Let the first real TSL receiver update Three's shadow map. It renders
-    // its own nested passes before the first native forward packet.
+        total+count>LIMIT)return reject('pass');
+    // Let the first real TSL receiver update Three's shadow map only when the
+    // shadow map actually needs to render this frame.
     if(lights.shadow && !seeded){
-      if(o.receiveShadow&&m.isMeshStandardMaterial)seeded=true;
-      return reject('shadow');
+      if(!lights.shadow.autoUpdate && !lights.shadow.needsUpdate && lights.shadow.map?.depthTexture){
+        seeded=true;
+      }else{
+        if(o.receiveShadow&&(m.isMeshStandardMaterial||m.isMeshLambertMaterial||m.isMeshPhongMaterial))seeded=true;
+        return reject('shadow');
+      }
     }
     const g=o.geometry;
     if(!g||!compatible(m,o,g,clip)||scene.fog&&!m.fog||
@@ -246,22 +271,45 @@ export function installForward(renderer:any,boot:any){
        Object.hasOwn(o,'onBeforeRender')||Object.hasOwn(o,'onAfterRender'))return reject('material');
     const world=o.matrixWorld;
     if(!(world.determinant()>1e-16))return reject('mirrored');
+    if(o.isInstancedMesh){
+      const arr=o.instanceMatrix.array,we=world.elements;
+      for(let k=0;k<count;k++)if(!mulAffine(we,arr,k*16,tempMat))return reject('mirrored');
+    }
     if(!ready&&!begin()){disabled=true;return reject('setup');}
     const ref=geometry(o,m,g);
     if(!ref)return reject('geometry');
+    const doubleSide=m.side===2?1:0;
+    const lit=m.isMeshBasicMaterial?0:(doubleSide?2:1);
+    const glow=m.emissive,gi=m.emissiveIntensity??1;
+    const gr=glow?glow.r*gi:0,gg=glow?glow.g*gi:0,gb=glow?glow.b*gi:0;
+    const recv=o.receiveShadow?1:0;
+    const rough=m.isMeshPhongMaterial?Math.min(.95,Math.max(.12,1-Math.sqrt((m.shininess??30)/100))):m.isMeshLambertMaterial?1:(m.roughness??1);
+    const metal=m.metalness??0;
+    const cr=m.color.r,cg=m.color.g,cb=m.color.b;
+    if(o.isInstancedMesh){
+      const arr=o.instanceMatrix.array,we=world.elements;
+      for(let k=0;k<count;k++){
+        if(pending===SPAN)flush();
+        const i=(pending++)*ROW;
+        total++;
+        mulAffine(we,arr,k*16,tempMat);
+        data[i]=ref.id;data[i+1]=doubleSide;
+        data.set(tempMat,i+2);
+        data[i+18]=cr;data[i+19]=cg;data[i+20]=cb;data[i+21]=lit;
+        data[i+22]=gr;data[i+23]=gg;data[i+24]=gb;data[i+25]=recv;
+        data[i+26]=rough;data[i+27]=metal;
+      }
+      renderer.info.update(o,ref.count,count);
+      return true;
+    }
     if(pending===SPAN)flush();
     const i=(pending++)*ROW;
     total++;
-    data[i]=ref.id;data[i+1]=0;
+    data[i]=ref.id;data[i+1]=doubleSide;
     world.toArray(data,i+2);
-    m.color.toArray(data,i+18);data[i+21]=m.isMeshBasicMaterial?0:1;
-    const glow=m.emissive;
-    data[i+22]=glow?glow.r*m.emissiveIntensity:0;
-    data[i+23]=glow?glow.g*m.emissiveIntensity:0;
-    data[i+24]=glow?glow.b*m.emissiveIntensity:0;
-    data[i+25]=o.receiveShadow?1:0;
-    data[i+26]=m.roughness??1;
-    data[i+27]=m.metalness??0;
+    data[i+18]=cr;data[i+19]=cg;data[i+20]=cb;data[i+21]=lit;
+    data[i+22]=gr;data[i+23]=gg;data[i+24]=gb;data[i+25]=recv;
+    data[i+26]=rough;data[i+27]=metal;
     renderer.info.update(o,ref.count,1);
     return true;
   }

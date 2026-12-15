@@ -66,21 +66,36 @@ fn floats(c: Ctx, v: Value, max: usize) -> Option<Vec<f32>> {
     f.iter().all(|x| x.is_finite()).then(|| f.to_vec())
 }
 struct Geometry {
-    // xyz remains full precision. Unit normals use three signed normalized bytes.
-    vertices: Vec<[u32; 4]>,
+    // xyz remains full precision. Unit normals use three signed normalized bytes,
+    // and optional vertex colors use four sqrt-encoded normalized bytes.
+    vertices: Vec<[u32; 5]>,
     indices: Vec<u8>,
     count: u32,
     wide: bool,
 }
 impl Geometry {
-    fn from_arrays(c: Ctx, p: Value, n: Value, idx: Value) -> Option<Self> {
+    fn from_arrays(c: Ctx, p: Value, n: Value, idx: Value, col: Option<(Value, u32)>) -> Option<Self> {
         let p = floats(c, p, 3 * MAX_VERTICES)?;
         let n = floats(c, n, p.len())?;
         if p.len() != n.len() || p.len() < 9 || p.len() % 3 != 0 {
             return None;
         }
+        let vcount = p.len() / 3;
+        let colors = match col {
+            None => None,
+            Some((cv, _)) if cv.is_nullish(c) => None,
+            Some((cv, stride)) if (stride == 3 || stride == 4) => {
+                let cf = floats(c, cv, vcount * stride as usize)?;
+                if cf.len() != vcount * stride as usize {
+                    return None;
+                }
+                Some((cf, stride as usize))
+            }
+            _ => return None,
+        };
+        let color_ref = colors.as_ref().map(|(v, s)| (v.as_slice(), *s));
         if idx.is_nullish(c) {
-            Self::pack(&p, &n, &[])
+            Self::pack(&p, &n, &[], color_ref)
         } else {
             let kind = idx.typed_kind(c);
             let bytes = idx.bytes(c)?;
@@ -91,22 +106,27 @@ impl Geometry {
                 Kind::Uint16 if bytes.len() <= MAX_INDICES * 2 => {
                     let ids: &[u16] = bytemuck::try_cast_slice(bytes).ok()?;
                     let ids: Vec<_> = ids.iter().copied().map(u32::from).collect();
-                    Self::pack(&p, &n, &ids)
+                    Self::pack(&p, &n, &ids, color_ref)
                 }
                 Kind::Uint32 if bytes.len() <= MAX_INDICES * 4 => {
                     let ids: &[u32] = bytemuck::try_cast_slice(bytes).ok()?;
-                    Self::pack(&p, &n, ids)
+                    Self::pack(&p, &n, ids, color_ref)
                 }
                 _ => None,
             }
         }
     }
 
-    fn pack(p: &[f32], n: &[f32], ids: &[u32]) -> Option<Self> {
+    fn pack(p: &[f32], n: &[f32], ids: &[u32], colors: Option<(&[f32], usize)>) -> Option<Self> {
         // LOD indices address the source geometry, often retaining under a
         // tenth of its positions. Compact before packing normals or allocating
         // VRAM. Only reorder vertex records, never triangles or winding.
         let size = p.len() / 3;
+        if let Some((c, stride)) = colors
+            && c.len() != size * stride
+        {
+            return None;
+        }
         let count = if ids.is_empty() { size } else { ids.len() };
         if count == 0 || !count.is_multiple_of(3) {
             return None;
@@ -118,6 +138,7 @@ impl Geometry {
             vec![u32::MAX; size]
         };
         let mut indices = Vec::<u32>::with_capacity(ids.len());
+        let qc = |v: f32| (v.clamp(0.0, 1.0).sqrt() * 255.0).round() as u8;
         for i in 0..count {
             let j = if ids.is_empty() { i } else { ids[i] as usize };
             if !ids.is_empty() {
@@ -137,11 +158,18 @@ impl Geometry {
             }
             let s = 127.0 / norm.sqrt();
             let q = |v: f32| (v * s).round() as i8 as u8;
+            let vc = if let Some((c, stride)) = colors {
+                let rgb = &c[stride * j..stride * j + 3];
+                u32::from_ne_bytes([qc(rgb[0]), qc(rgb[1]), qc(rgb[2]), 255])
+            } else {
+                u32::MAX
+            };
             vertices.push([
                 p[0].to_bits(),
                 p[1].to_bits(),
                 p[2].to_bits(),
                 u32::from_ne_bytes([q(n[0]), q(n[1]), q(n[2]), 0]),
+                vc,
             ]);
         }
         let wide = !indices.is_empty() && vertices.len() > u16::MAX as usize;
@@ -162,7 +190,7 @@ impl Geometry {
         })
     }
     fn bytes(&self) -> usize {
-        self.vertices.len() * 16 + self.indices.len().next_multiple_of(4)
+        self.vertices.len() * 20 + self.indices.len().next_multiple_of(4)
     }
     fn register(&self) -> Option<Mesh> {
         let device = &webgpu::device();
@@ -203,6 +231,7 @@ impl Geometry {
 
 struct Program {
     id: u32,
+    double_id: u32,
     layout: wgpu::BindGroupLayout,
     sampler: Option<wgpu::Sampler>,
 }
@@ -218,43 +247,109 @@ impl Program {
         } else {
             TextureFormat::Rgba8Unorm
         };
-        let (pipe, error) = webgpu::gpu::capture(|| {
+        let mut entries = vec![BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new((VIEW * 4) as u64),
+            },
+            count: None,
+        }];
+        if shadow {
+            entries.push(BindGroupLayoutEntry {
+                binding: 1,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: 2,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                count: None,
+            });
+        }
+        let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label,
+            entries: &entries,
+        });
+        let pipe_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label,
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let ((pipe, double_pipe), error) = webgpu::gpu::capture(|| {
             let module = d.create_shader_module(ShaderModuleDescriptor {
                 label,
                 source: ShaderSource::Wgsl(code.into()),
             });
-            d.create_render_pipeline(&RenderPipelineDescriptor{
-              label, layout:None, cache:cache.as_ref(),
-              vertex:VertexState{
-                module:&module,entry_point:Some("vs"),compilation_options:Default::default(),
-                buffers:&[
-                  VertexBufferLayout{array_stride:16,step_mode:VertexStepMode::Vertex,
-                    attributes:&vertex_attr_array![0=>Float32x3,1=>Snorm8x4]},
-                  VertexBufferLayout{array_stride:(STRIDE*4) as u64,step_mode:VertexStepMode::Instance,
-                    attributes:&vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,
-                               6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4]},
-                ],
-              },
-              primitive:PrimitiveState{cull_mode:Some(Face::Back),..Default::default()},
-              depth_stencil:Some(DepthStencilState{
-                format:TextureFormat::Depth24Plus,depth_write_enabled:true,
-                depth_compare:CompareFunction::LessEqual,stencil:Default::default(),bias:Default::default(),
-              }),
-              multisample:Default::default(),
-              fragment:Some(FragmentState{
-                module:&module,entry_point:Some("fs"),compilation_options:Default::default(),
-                targets:&[Some(ColorTargetState{format,blend:None,write_mask:ColorWrites::ALL})],
-              }),
-              multiview:None,
-            })
+            let make = |cull_mode| {
+                d.create_render_pipeline(&RenderPipelineDescriptor {
+                    label,
+                    layout: Some(&pipe_layout),
+                    cache: cache.as_ref(),
+                    vertex: VertexState {
+                        module: &module,
+                        entry_point: Some("vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[
+                            VertexBufferLayout {
+                                array_stride: 20,
+                                step_mode: VertexStepMode::Vertex,
+                                attributes: &vertex_attr_array![0=>Float32x3,1=>Snorm8x4,2=>Unorm8x4],
+                            },
+                            VertexBufferLayout {
+                                array_stride: (STRIDE * 4) as u64,
+                                step_mode: VertexStepMode::Instance,
+                                attributes: &vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,
+                                           7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
+                            },
+                        ],
+                    },
+                    primitive: PrimitiveState {
+                        cull_mode,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(DepthStencilState {
+                        format: TextureFormat::Depth24Plus,
+                        depth_write_enabled: true,
+                        depth_compare: CompareFunction::LessEqual,
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(FragmentState {
+                        module: &module,
+                        entry_point: Some("fs"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview: None,
+                })
+            };
+            (make(Some(Face::Back)), make(None))
         });
         if let Some(reason) = error {
             eprintln!("ThreeRT mobile pipeline: {reason}");
             return None;
         }
-        let layout = pipe.get_bind_group_layout(0);
         let id = gpu::insert_pipeline(pipe);
         if id == 0 {
+            return None;
+        }
+        let double_id = gpu::insert_pipeline(double_pipe);
+        if double_id == 0 {
+            release(id);
             return None;
         }
         let sampler = shadow.then(|| {
@@ -268,6 +363,7 @@ impl Program {
         });
         Some(Self {
             id,
+            double_id,
             layout,
             sampler,
         })
@@ -365,11 +461,12 @@ struct Forward {
     uniforms: u32,
     instances: u32,
     pipeline: u32,
+    double_pipeline: u32,
     group: u32,
     shadow: u32,
     frame: Vec<f32>,
     stream: Vec<[f32; STRIDE]>,
-    pending: Vec<(u32, Mesh, [f32; STRIDE])>,
+    pending: Vec<(u32, bool, Mesh, [f32; STRIDE])>,
     position: usize,
     dirty: Option<(usize, usize)>,
     active: bool,
@@ -428,6 +525,7 @@ impl Forward {
             let group = program.bind(self.uniforms, shadow)?;
             release(self.group);
             self.pipeline = program.id;
+            self.double_pipeline = program.double_id;
             self.group = group;
             self.shadow = shadow;
         }
@@ -453,15 +551,20 @@ impl Forward {
         self.pending.clear();
         for input in io[..INPUT * n].chunks_exact(INPUT) {
             let id = input[0] as u32;
+            let double_sided = match input[1] {
+                0.0 => false,
+                1.0 => true,
+                _ => return None,
+            };
             if id == 0 || input[0] != id as f32 {
                 return None;
             }
             self.pending
-                .push((id, *self.meshes.get(&id)?, instance(input)?));
+                .push((id, double_sided, *self.meshes.get(&id)?, instance(input)?));
         }
         let mut w = 0;
-        let mut previous = 0;
-        for (i, &(id, mesh, value)) in self.pending.iter().enumerate() {
+        let mut previous = (0u32, false);
+        for (i, &(id, double_sided, mesh, value)) in self.pending.iter().enumerate() {
             let which = self.position + i;
             if self.stream.get(which) != Some(&value) {
                 if which == self.stream.len() {
@@ -473,11 +576,16 @@ impl Forward {
             }
             // Preserve material boundaries by merging only consecutive meshes
             // in the same span. Each instance has its own shading parameters.
-            if id == previous {
+            if (id, double_sided) == previous {
                 io[w - PACKET + 2] = f32::from_bits(io[w - PACKET + 2].to_bits() + 1);
             } else {
+                let pipe = if double_sided && self.double_pipeline != 0 {
+                    self.double_pipeline
+                } else {
+                    self.pipeline
+                };
                 let words = [
-                    self.pipeline,
+                    pipe,
                     mesh.count,
                     1,
                     0,
@@ -492,7 +600,7 @@ impl Forward {
                 ];
                 io[w..w + PACKET].copy_from_slice(bytemuck::cast_slice(&words));
                 w += PACKET;
-                previous = id;
+                previous = (id, double_sided);
             }
         }
         self.position += n;
@@ -525,6 +633,7 @@ impl Forward {
         }
         for (_, p) in self.programs.drain() {
             release(p.id);
+            release(p.double_id);
         }
         let next = self.next;
         *self = Self {
@@ -539,7 +648,10 @@ impl Forward {
         }
         let (cmd, args) = a.split_first()?;
         match (cmd.to_u32(c), args) {
-            (1, [p, n, i]) => self.register(Geometry::from_arrays(c, *p, *n, *i)?),
+            (1, [p, n, i]) => self.register(Geometry::from_arrays(c, *p, *n, *i, None)?),
+            (1, [p, n, i, col, stride]) => {
+                self.register(Geometry::from_arrays(c, *p, *n, *i, Some((*col, stride.to_u32(c))))?)
+            }
             (2, [data, fmt, shadow]) => {
                 let bgra = fmt.to_u32(c) == 1;
                 let shadow = shadow.to_u32(c);
@@ -601,6 +713,7 @@ mod tests {
         let mut f = Forward {
             active: true,
             pipeline: 5,
+            double_pipeline: 6,
             group: 7,
             instances: 8,
             ..Default::default()
@@ -629,9 +742,9 @@ mod tests {
             n[3 * i + 1] = 1.;
         }
         let input = ids.map(|x| x as u32);
-        let g = Geometry::pack(&p, &n, &input).unwrap();
+        let g = Geometry::pack(&p, &n, &input, None).unwrap();
         assert_eq!(g.vertices.len(), 4);
-        assert_eq!(g.bytes(), 76);
+        assert_eq!(g.bytes(), 92);
         assert!(!g.wide);
         let emitted: Vec<u32> = g
             .indices
@@ -642,19 +755,19 @@ mod tests {
             })
             .collect();
         assert_eq!(emitted, input);
-        assert!(Geometry::pack(&p, &n, &[1, 12, 100000]).is_none());
-        assert!(Geometry::pack(&p, &n, &[1, 12, 13]).is_none());
-        assert!(Geometry::pack(&p, &n, &[1, 12]).is_none());
+        assert!(Geometry::pack(&p, &n, &[1, 12, 100000], None).is_none());
+        assert!(Geometry::pack(&p, &n, &[1, 12, 13], None).is_none());
+        assert!(Geometry::pack(&p, &n, &[1, 12], None).is_none());
         let indices = (0..65538).collect::<Vec<_>>();
         n.fill(1.);
-        let g = Geometry::pack(&p, &n, &indices).unwrap();
+        let g = Geometry::pack(&p, &n, &indices, None).unwrap();
         assert!(g.wide);
         assert_eq!(
             g.indices.as_slice(),
             bytemuck::cast_slice::<u32, u8>(&indices)
         );
         assert_eq!(g.count, 65538);
-        let nonindexed = Geometry::pack(&p[..9], &n[..9], &[]).unwrap();
+        let nonindexed = Geometry::pack(&p[..9], &n[..9], &[], None).unwrap();
         assert_eq!(nonindexed.vertices.len(), 3);
         assert!(nonindexed.indices.is_empty());
         assert!(!nonindexed.wide);

@@ -192,8 +192,9 @@ impl Page {
                 .unwrap_or_else(|| config["diagnostic"].as_bool().unwrap_or(false)),
         );
         trace::stage("surface");
+        let tuned_display = config["tune"] != "stock";
         let frame_latency = match config.get("frameLatency") {
-            None => 2,
+            None => if tuned_display { 3 } else { 2 },
             Some(n) => n
                 .as_u64()
                 .filter(|v| (1..=3).contains(v))
@@ -201,9 +202,9 @@ impl Page {
         };
         let diagnostic = config["diagnostic"].as_bool().unwrap_or(false);
         let start = Instant::now();
-        let display = if config["prefetch"].as_bool().unwrap_or(false) {
+        let display = if config["prefetch"].as_bool().unwrap_or(tuned_display && config.get("game").is_some()) {
             crate::surface::DisplayMode::Prefetch
-        } else if config["presentWorker"].as_bool().unwrap_or(false) {
+        } else if config["presentWorker"].as_bool().unwrap_or(tuned_display) {
             crate::surface::DisplayMode::Thread
         } else {
             crate::surface::DisplayMode::Direct

@@ -117,14 +117,65 @@ export function installDocument(html:string) {
   set(select,'value',{get(){
     return (this.querySelector('option[selected]')??this.options[0])?.value??'';
   },set(value:string){
-    for(const o of this.options)if(o.value===String(value))o.setAttribute('selected','');else o.removeAttribute('selected');
+    const s=String(value);
+    if(this.value===s)return;
+    for(const o of this.options)if(o.value===s){if(!o.hasAttribute('selected'))o.setAttribute('selected','');}else if(o.hasAttribute('selected'))o.removeAttribute('selected');
   }});
   set(select,'selectedIndex',{get(){
     return Array.from(this.options).indexOf(this.querySelector('option[selected]')??this.options[0]);
   },set(i:number){this.value=this.options[i]?.value??'';}});
   const input=Object.getPrototypeOf(doc.createElement('input'));
-  set(input,'checked',{get(){return this.hasAttribute('checked');},set(value:boolean){this.toggleAttribute('checked',!!value);}});
+  const inputVal=Object.getOwnPropertyDescriptor(input,'value');
+  if(inputVal?.configurable&&inputVal.set&&inputVal.get){
+    set(input,'value',{get:inputVal.get,set(value:string){
+      const s=String(value??'');
+      if(inputVal.get!.call(this)===s)return;
+      inputVal.set!.call(this,s);
+    }});
+  }
+  set(input,'checked',{get(){return this.hasAttribute('checked');},set(value:boolean){
+    const b=!!value;
+    if(this.hasAttribute('checked')===b)return;
+    this.toggleAttribute('checked',b);
+  }});
   set(input,'valueAsNumber',{get(){return Number(this.value);},set(value:number){this.value=String(value);}});
+  if(g.__boot?.tune!=='stock'){
+    let nodeCur=element;
+    while(nodeCur&&!Object.hasOwn(nodeCur,'textContent'))nodeCur=Object.getPrototypeOf(nodeCur);
+    const tc=nodeCur&&Object.getOwnPropertyDescriptor(nodeCur,'textContent');
+    if(tc?.configurable&&tc.set&&tc.get){
+      set(nodeCur,'textContent',{get:tc.get,set(this:any,value:any){
+        const s=value==null?'':String(value);
+        const first=this.firstChild;
+        if(first&&first===this.lastChild&&first.nodeType===3){
+          if(first.nodeValue===s)return;
+          first.nodeValue=s;
+          return;
+        }
+        if(!first&&s==='')return;
+        tc.set!.call(this,s);
+      }});
+    }
+    const tokenProto=doc.body?.classList&&Object.getPrototypeOf(doc.body.classList);
+    if(tokenProto&&typeof tokenProto.toggle==='function'&&typeof tokenProto.contains==='function'){
+      const origToggle=tokenProto.toggle,origAdd=tokenProto.add,origRemove=tokenProto.remove;
+      tokenProto.toggle=function(token:string,force?:boolean){
+        if(force!==undefined){
+          const want=!!force;
+          if(this.contains(token)===want)return want;
+        }
+        return origToggle.call(this,token,force);
+      };
+      if(typeof origAdd==='function')tokenProto.add=function(...tokens:string[]){
+        if(tokens.length===1&&this.contains(tokens[0]))return;
+        return origAdd.apply(this,tokens);
+      };
+      if(typeof origRemove==='function')tokenProto.remove=function(...tokens:string[]){
+        if(tokens.length===1&&!this.contains(tokens[0]))return;
+        return origRemove.apply(this,tokens);
+      };
+    }
+  }
   const innerText=Object.getOwnPropertyDescriptor(element,'innerText');
   if(innerText?.get&&!innerText.set)set(element,'innerText',{get:innerText.get,set(value:string){this.textContent=value;}});
   const textBoxes=new WeakMap<any,ReturnType<typeof rect>>();
@@ -231,14 +282,49 @@ export function installDocument(html:string) {
 
   const tracked='button,a,input,select,textarea,label,canvas,[role=button],[data-action],[tabindex],[data-trt-id]';
   const mutations=new OverlayChanges(doc,g.MutationObserver);
+  if(g.__boot?.tune!=='stock'){
+    for(const target of [Object.getPrototypeOf(doc),element]){
+      if(!target)continue;
+      const qs=target.querySelector,qsa=target.querySelectorAll;
+      if(typeof qs==='function'&&Object.hasOwn(target,'querySelector')){
+        let gen=-1;
+        let map=new WeakMap<object,Map<string,any>>();
+        target.querySelector=function(sel:string){
+          if(typeof sel!=='string'||sel.length>96)return qs.call(this,sel);
+          if(gen!==mutations.generation){gen=mutations.generation;map=new WeakMap();}
+          let m=map.get(this);
+          if(!m)map.set(this,m=new Map());
+          else if(m.has(sel))return m.get(sel);
+          const res=qs.call(this,sel);
+          if(m.size<64)m.set(sel,res);
+          return res;
+        };
+      }
+      if(typeof qsa==='function'&&Object.hasOwn(target,'querySelectorAll')){
+        let gen=-1;
+        let map=new WeakMap<object,Map<string,any[]>>();
+        target.querySelectorAll=function(sel:string){
+          if(typeof sel!=='string'||sel.length>96||sel===tracked||sel==='style,link[rel=stylesheet]')return qsa.call(this,sel);
+          if(gen!==mutations.generation){gen=mutations.generation;map=new WeakMap();}
+          let m=map.get(this);
+          if(!m)map.set(this,m=new Map());
+          else if(m.has(sel))return m.get(sel)!;
+          const res=Array.from(qsa.call(this,sel));
+          if(m.size<32)m.set(sel,res);
+          return res;
+        };
+      }
+    }
+  }
   const smallCanvases=new Set<any>();
   const bitmaps=new WeakMap<any,string>();
   let sentHead:string|undefined,sentBody='';
-  let lastTime=-1e3;
+  let lastTime=-1e3,lastCanvasTime=-1e3;
   function flush(time:number) {
     // Reduce bridge work on unchanged HUDs. Only the DOM, never a captured 3D frame, is sent.
     if(time-lastTime<80)return;
-    if(!mutations.dirty&&!smallCanvases.size&&!previews.pending)return;
+    const dueCanvases=smallCanvases.size>0&&time-lastCanvasTime>=160;
+    if(!mutations.dirty&&!dueCanvases&&!previews.pending)return;
     lastTime=time;
     const patches=mutations.take();
     if(!patches)mutations.snapshot(()=>{
@@ -255,9 +341,12 @@ export function installDocument(html:string) {
     const images:Array<[number,string]>=[];
     if(previews.pending)previews.take(images);
     // A game's tiny 2D widgets (such as a radar) are independent of its GPU surface.
-    for(const c of smallCanvases){
-      const data=c.toDataURL();
-      if(data!==bitmaps.get(c)){bitmaps.set(c,data);images.push([c.__trtKey,data]);}
+    if(!patches||dueCanvases){
+      if(smallCanvases.size)lastCanvasTime=time;
+      for(const c of smallCanvases){
+        const data=c.toDataURL();
+        if(data!==bitmaps.get(c)){bitmaps.set(c,data);images.push([c.__trtKey,data]);}
+      }
     }
     if(patches){
       if(patches.length)sentBody='';
@@ -279,7 +368,7 @@ export function installDocument(html:string) {
   const touch=installTouch(g,e=>active.get(e.target??0)??chosen(e.x,e.y),captures);
   g.__inputEvent=(e:any)=>{
     if(e.type==='hud-ready'){
-      mutations.invalidate();sentHead=undefined;sentBody='';lastTime=-1e3;
+      mutations.invalidate();sentHead=undefined;sentBody='';lastTime=-1e3;lastCanvasTime=-1e3;
       previews.reset();
       for(const canvas of smallCanvases)bitmaps.delete(canvas);
       flush(performance.now());

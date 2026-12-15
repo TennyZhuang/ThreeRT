@@ -2,11 +2,13 @@
 // when the light list has no shadow casters. ENT changes that preference
 // during playback. The switch is inert for these four lights, but letting
 // it into the key can discard every resident TSL graph in the same frame.
+import {guardShadowToggle} from './lighting.ts';
 const installed=new WeakSet<object>();
 export function installUnshadowedKeys(renderer:any,boot:any){
   if(boot?.game?.trial!=='anatomy'||boot.preset!=='rapid'||boot.tune==='stock'||
       !renderer.backend?.isWebGPUBackend||installed.has(renderer))return;
   installed.add(renderer);
+  guardShadowToggle(renderer);
   function attach(manager:any){
     const get=manager.getCacheKey;
     if(!get||!renderer.shadowMap||!renderer.info)return;
@@ -25,9 +27,9 @@ export function installUnshadowedKeys(renderer:any,boot:any){
       if(!none)return get.call(this,scene,lights);
       const enabled=policy.enabled;
       try{
-        policy.enabled=false;
+        policy.__trtSetEnabled ? policy.__trtSetEnabled(false) : (policy.enabled=false);
         return get.call(this,scene,lights);
-      }finally{policy.enabled=enabled;}
+      }finally{policy.__trtSetEnabled ? policy.__trtSetEnabled(enabled) : (policy.enabled=enabled);}
     };
   }
   if(renderer._nodes)return attach(renderer._nodes);
