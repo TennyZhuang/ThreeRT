@@ -2,6 +2,7 @@ import "./polyfills.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { seedRandom } from "../bench/seed.ts";
 import './platform.ts';
+import { installCompanion } from './companion.ts';
 const g=globalThis as any;
 const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
 const net=g.__native.net;
@@ -11,6 +12,7 @@ if(net){
   net.wsOpen=(id:number)=>queueMicrotask(()=>net.dispatch(13,id,1006,'Use the official room service',false));
 }
 g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
+  if(event.type==='companion'){g.__companion?.(event);return;}
   if(event.type==='budget') {
     const b=g.__boot;
     const h=event.height;
@@ -33,6 +35,7 @@ g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
     g.__stopTrial?.();
     if(event.type==='measured')return;
     g.__pad?.({type:'cancel'});
+    g.__companionRelease?.();
     dispatchEvent(new Event('blur'));
   }
   if(g.__shellEvent)return g.__shellEvent(event);
@@ -40,6 +43,7 @@ g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
   if(event.type==='button'||event.type==='axis')g.__pad?.(event);
 };
 g.__androidSurfaces=surfaces;
+installCompanion();
 if(g.__boot.benchmark) seedRandom(g.__boot.seed);
 
 if(g.__boot.diagnostic) {

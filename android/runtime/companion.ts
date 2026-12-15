@@ -1,0 +1,230 @@
+// Guest half of the game menu (android/app/src/dev/threert/play/menu).
+// Installed in every game realm the Activity launches (boot.companion). It
+// turns menu input — the second screen's touchpad, keycaps on either host —
+// into the DOM events a desktop page already handles: mouse-type pointer,
+// mouse, wheel and keyboard events. It reports what the menu shows: console
+// lines and pointer lock. A page needs no change. Nothing here runs per frame.
+const g = globalThis as any;
+const post = (m: object) => g.__androidPost(JSON.stringify({ type: 'companion', ...m }));
+
+type Bridge = {
+  pick(x: number, y: number): any;
+  captures: Map<number, any>;
+};
+const bridge = (): Bridge | undefined => g.__domBridge;
+
+const MOUSE = 1; // browsers give the mouse pointerId 1
+const LOGICAL_W = 960, LOGICAL_H = 540;
+
+// ---- Console -------------------------------------------------------------
+
+function describe(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v instanceof Error) return v.stack && !String(v.stack).startsWith(String(v.message)) ? `${v.message}\n${v.stack}` : String(v.stack ?? v.message);
+  if (v === null || v === undefined || typeof v !== 'object') return String(v);
+  try {
+    const s = JSON.stringify(v);
+    return s === undefined ? String(v) : s;
+  } catch {
+    return Object.prototype.toString.call(v);
+  }
+}
+
+function installConsole() {
+  const pending: Array<[string, string]> = [];
+  let dropped = 0, timer: unknown = 0;
+  const flush = () => {
+    timer = 0;
+    if (!pending.length && !dropped) return;
+    post({ console: pending.splice(0), dropped });
+    dropped = 0;
+  };
+  for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+    const original = g.console[level];
+    if (typeof original !== 'function') continue;
+    g.console[level] = (...args: unknown[]) => {
+      original.apply(g.console, args);
+      // Bounded: a page logging every frame costs one short array per 300 ms.
+      if (pending.length >= 60) { dropped++; return; }
+      let text = args.map(describe).join(' ');
+      if (text.length > 400) text = text.slice(0, 400) + '…';
+      pending.push([level, text]);
+      if (!timer) timer = setTimeout(flush, 300);
+    };
+  }
+}
+
+// ---- Keyboard ------------------------------------------------------------
+
+function keyOf(code: string) {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (code === 'Space') return ' ';
+  const named: Record<string, string> = {
+    ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Control', ControlRight: 'Control',
+    AltLeft: 'Alt', AltRight: 'Alt',
+  };
+  return named[code] ?? code;
+}
+
+const held = new Set<string>();
+const modifiers = () => ({
+  shiftKey: held.has('ShiftLeft') || held.has('ShiftRight'),
+  ctrlKey: held.has('ControlLeft') || held.has('ControlRight'),
+  altKey: held.has('AltLeft') || held.has('AltRight'),
+  metaKey: false,
+});
+
+function key(code: string, down: boolean) {
+  if (typeof code !== 'string' || down === held.has(code)) return;
+  if (down) held.add(code); else held.delete(code);
+  const doc = g.document;
+  const target = doc ? (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : doc.body ?? doc) : g;
+  const init = { key: keyOf(code), code, bubbles: true, cancelable: true, view: g, ...modifiers() };
+  // Without a document (local ThreeRT projects) the window is the target.
+  (target ?? g).dispatchEvent(new g.KeyboardEvent(down ? 'keydown' : 'keyup', init));
+}
+
+// ---- Pointer -------------------------------------------------------------
+
+let buttons = 0, hover: any, downTarget: any, downX = 0, downY = 0, travel = 0;
+let lastClick = 0, lastClickX = 0, lastClickY = 0;
+
+function scale(x: number, y: number) {
+  const w = g.innerWidth || LOGICAL_W, h = g.innerHeight || LOGICAL_H;
+  return { x: x * w / LOGICAL_W, y: y * h / LOGICAL_H };
+}
+
+function targetAt(x: number, y: number) {
+  const doc = g.document;
+  if (!doc) return g;
+  if (doc.pointerLockElement) return doc.pointerLockElement;
+  const b = bridge();
+  const captured = b?.captures.get(MOUSE);
+  if (captured?.isConnected) return captured;
+  return b?.pick(x, y) ?? doc.querySelector('canvas') ?? doc.body ?? g;
+}
+
+function fire(target: any, type: string, x: number, y: number, extra: Record<string, unknown>) {
+  const mouse = !type.startsWith('pointer');
+  const Kind = type === 'wheel' ? g.WheelEvent : mouse ? g.MouseEvent : g.PointerEvent;
+  const init = {
+    clientX: x, clientY: y, screenX: x, screenY: y, pageX: x, pageY: y,
+    bubbles: type !== 'pointerenter' && type !== 'pointerleave' && type !== 'mouseenter' && type !== 'mouseleave',
+    cancelable: true, view: g, buttons, pointerId: MOUSE, pointerType: 'mouse', isPrimary: true,
+    ...modifiers(), ...extra,
+  };
+  const event = new Kind(type, init);
+  const box = target?.getBoundingClientRect?.();
+  if (box) { event.offsetX = x - box.left; event.offsetY = y - box.top; }
+  return target.dispatchEvent(event);
+}
+
+function hoverTo(target: any, x: number, y: number) {
+  if (target === hover) return;
+  const previous = hover;
+  hover = target;
+  if (previous?.isConnected) {
+    fire(previous, 'pointerout', x, y, { relatedTarget: target });
+    fire(previous, 'mouseout', x, y, { relatedTarget: target });
+    fire(previous, 'pointerleave', x, y, { relatedTarget: target });
+  }
+  if (target && target !== g) {
+    fire(target, 'pointerover', x, y, { relatedTarget: previous });
+    fire(target, 'mouseover', x, y, { relatedTarget: previous });
+    fire(target, 'pointerenter', x, y, { relatedTarget: previous });
+  }
+}
+
+function pointer(e: any) {
+  const { x, y } = scale(+e.x || 0, +e.y || 0);
+  const locked = !!g.document?.pointerLockElement;
+  buttons = e.buttons | 0;
+  const button = e.button | 0;
+  const target = targetAt(x, y);
+  if (e.phase === 'move') {
+    // Pointer lock reports motion only; the position stays where it locked.
+    const extra = { button: -1, movementX: +e.dx || 0, movementY: +e.dy || 0 };
+    if (!locked && !buttons) hoverTo(target, x, y);
+    travel += Math.abs(+e.dx || 0) + Math.abs(+e.dy || 0);
+    fire(target, 'pointermove', x, y, extra);
+    fire(target, 'mousemove', x, y, extra);
+    return;
+  }
+  if (e.phase === 'down') {
+    if (!locked) hoverTo(target, x, y);
+    downTarget = target; downX = x; downY = y; travel = 0;
+    const wanted = fire(target, 'pointerdown', x, y, { button });
+    if (wanted) fire(target, 'mousedown', x, y, { button });
+    if (target?.focus && target.matches?.('input,select,textarea,button')) target.focus();
+    return;
+  }
+  if (e.phase === 'up' || e.phase === 'cancel') {
+    fire(target, 'pointerup', x, y, { button });
+    fire(target, 'mouseup', x, y, { button });
+    b0: {
+      if (e.phase === 'cancel' || travel > 12 || Math.hypot(x - downX, y - downY) > 12) break b0;
+      const same = downTarget === target || downTarget?.contains?.(target) || target?.contains?.(downTarget);
+      if (!same) break b0;
+      if (button === 2) { fire(target, 'contextmenu', x, y, { button }); break b0; }
+      if (button !== 0) break b0;
+      fire(target, 'click', x, y, { button, detail: 1 });
+      const now = performance.now();
+      if (now - lastClick < 400 && Math.hypot(x - lastClickX, y - lastClickY) < 16) {
+        fire(target, 'dblclick', x, y, { button, detail: 2 });
+        lastClick = 0;
+      } else { lastClick = now; lastClickX = x; lastClickY = y; }
+    }
+    if (!buttons) downTarget = undefined;
+    const captured = bridge()?.captures;
+    if (!buttons && captured?.get(MOUSE)) captured.delete(MOUSE);
+  }
+}
+
+function wheel(e: any) {
+  const { x, y } = scale(+e.x || 0, +e.y || 0);
+  const target = targetAt(x, y);
+  fire(target, 'wheel', x, y, { deltaX: +e.dx || 0, deltaY: +e.dy || 0, deltaMode: 0, ctrlKey: !!e.ctrl || modifiers().ctrlKey });
+}
+
+/** Releases everything the menu holds, as a window blur would. */
+function release() {
+  for (const code of Array.from(held)) key(code, false);
+  if (buttons) {
+    const t = downTarget ?? hover ?? g;
+    buttons = 0;
+    fire(t, 'pointercancel', 0, 0, { button: 0 });
+  }
+  downTarget = undefined;
+}
+
+let locked = false;
+
+export function installCompanion(): (() => void) | undefined {
+  const boot = g.__boot, doc = g.document;
+  if (!boot?.companion || !boot.game || !doc) return;
+  locked = false;
+  buttons = 0; hover = downTarget = undefined; held.clear();
+  installConsole();
+  g.__companion = (e: any) => {
+    switch (e.op) {
+      case 'pointer': return pointer(e);
+      case 'wheel': return wheel(e);
+      case 'key': return key(e.code, !!e.down);
+    }
+  };
+  g.__companionRelease = release;
+  // The second screen's touchpad turns into a look surface under pointer lock.
+  const lock = () => {
+    const now = !!doc.pointerLockElement;
+    if (now !== locked) { locked = now; post({ pointerLock: now }); }
+  };
+  // Browsers release pointer lock on Escape themselves; so does the shell.
+  const escape = (e: any) => { if (e.code === 'Escape' && doc.pointerLockElement) doc.exitPointerLock?.(); };
+  doc.addEventListener('pointerlockchange', lock);
+  doc.addEventListener('keydown', escape);
+  return () => {
+    doc.removeEventListener('pointerlockchange', lock);
+    doc.removeEventListener('keydown', escape);
+  };
+}

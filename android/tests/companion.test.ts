@@ -1,0 +1,86 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DOMParser} from 'linkedom';
+import {installCompanion} from '../runtime/companion.ts';
+
+// The guest half of the game menu, against a linkedom page and a stand-in
+// for dom.ts's bridge (hit testing and pointer capture).
+const g=globalThis as any;
+const nativeEvent=g.Event;
+const html=`<html><body>
+  <canvas id="stage"></canvas>
+  <div id="hud"><button id="play">Play</button></div></body></html>`;
+
+// Linkedom dispatches its own Event class; on a device dom.ts routes every
+// node through the runtime's EventTarget instead. Its fields are getters.
+const DomEvent:any=(new DOMParser().parseFromString('<html></html>','text/html') as any).defaultView.Event;
+const own=(e:any,init:any)=>{for(const k in init)if(!(k in DomEvent.prototype))e[k]=init[k];};
+class Mouse extends DomEvent {
+  constructor(type:string,init:any={}){super(type,init);own(this,{button:0,buttons:0,clientX:0,clientY:0,...init});}
+}
+
+function page(){
+  const doc:any=new DOMParser().parseFromString(html,'text/html');
+  const posts:any[]=[];
+  Object.assign(g,{
+    document:doc,innerWidth:960,innerHeight:540,
+    MouseEvent:Mouse,PointerEvent:Mouse,WheelEvent:Mouse,
+    Event:DomEvent,
+    KeyboardEvent:class extends DomEvent{constructor(t:string,i:any={}){super(t,i);own(this,i);}},
+    __boot:{companion:true,game:{slug:'test'}},
+    __androidPost:(s:string)=>posts.push(JSON.parse(s)),
+    __domBridge:{
+      captures:new Map(),
+      pick:(x:number,y:number)=>x>=100&&x<180&&y>=200&&y<240?doc.getElementById('play'):doc.getElementById('stage'),
+    },
+  });
+  doc.exitPointerLock=()=>{doc.pointerLockElement=null;doc.dispatchEvent(new DomEvent('pointerlockchange'));};
+  const dispose=installCompanion();
+  return {doc,posts,dispose:()=>{dispose?.();g.Event=nativeEvent;}};
+}
+
+test('the touchpad clicks what is under the pointer and drags without clicking',()=>{
+  const {doc,dispose}=page();
+  const play:string[]=[],stage:string[]=[];
+  for(const t of ['pointerdown','pointerup','click','pointermove','mousemove'])doc.getElementById('play').addEventListener(t,()=>play.push(t));
+  for(const t of ['pointerdown','click','contextmenu','wheel'])doc.getElementById('stage').addEventListener(t,(e:any)=>stage.push(t+(e.deltaY?':'+e.deltaY:'')));
+  g.__companion({op:'pointer',phase:'move',x:120,y:210,dx:3,dy:1,buttons:0});
+  g.__companion({op:'pointer',phase:'down',x:120,y:210,button:0,buttons:1});
+  g.__companion({op:'pointer',phase:'up',x:120,y:210,button:0,buttons:0});
+  assert.deepEqual(play,['pointermove','mousemove','pointerdown','pointerup','click']);
+  g.__companion({op:'pointer',phase:'down',x:500,y:300,button:0,buttons:1});
+  g.__companion({op:'pointer',phase:'move',x:560,y:300,dx:60,dy:0,buttons:1});
+  g.__companion({op:'pointer',phase:'up',x:560,y:300,button:0,buttons:0});
+  g.__companion({op:'pointer',phase:'down',x:500,y:300,button:2,buttons:2});
+  g.__companion({op:'pointer',phase:'up',x:500,y:300,button:2,buttons:0});
+  g.__companion({op:'wheel',x:500,y:300,dx:0,dy:-40});
+  assert.deepEqual(stage,['pointerdown','pointerdown','contextmenu','wheel:-40']);
+  dispose();
+});
+
+test('keycaps send key events with modifiers, and Escape releases pointer lock',()=>{
+  const {doc,dispose}=page();
+  const keys:string[]=[];
+  doc.addEventListener('keydown',(e:any)=>keys.push(`${e.key}/${e.code}${e.shiftKey?'+shift':''}`));
+  g.__companion({op:'key',code:'ShiftLeft',down:true});
+  g.__companion({op:'key',code:'KeyE',down:true});
+  g.__companion({op:'key',code:'KeyE',down:true});
+  g.__companion({op:'key',code:'KeyE',down:false});
+  g.__companion({op:'key',code:'ShiftLeft',down:false});
+  assert.deepEqual(keys,['Shift/ShiftLeft+shift','e/KeyE+shift']);
+  doc.pointerLockElement=doc.getElementById('stage');
+  doc.dispatchEvent(new DomEvent('pointerlockchange'));
+  g.__companion({op:'key',code:'Escape',down:true});
+  assert.equal(doc.pointerLockElement,null);
+  dispose();
+});
+
+test('pointer lock changes are reported to the menu once each',()=>{
+  const {doc,posts,dispose}=page();
+  doc.pointerLockElement=doc.getElementById('stage');
+  doc.dispatchEvent(new DomEvent('pointerlockchange'));
+  doc.dispatchEvent(new DomEvent('pointerlockchange'));
+  doc.exitPointerLock();
+  assert.deepEqual(posts.filter(p=>'pointerLock' in p).map(p=>p.pointerLock),[true,false]);
+  dispose();
+});

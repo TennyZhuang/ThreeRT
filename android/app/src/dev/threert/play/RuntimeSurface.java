@@ -211,7 +211,13 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
         JSONObject msg=parse(raw);
         String type=msg.optString("type");
         switch(type){
-            case "fetch": if(resources!=null) resources.request(msg,this::deliver); break;
+            case "fetch":
+                if(resources!=null) resources.request(msg,(info,body)->{
+                    // The second screen reads the page's own code for the keys it uses.
+                    if(boot.optBoolean("companion"))activity.source(info,body);
+                    deliver(info,body);
+                });
+                break;
             case "abort": if(resources!=null) resources.abort(msg.optInt("id"));break;
             case "storage":
                 if(!library && !boot.optBoolean("benchmark") && msg.optString("value").length()<1_048_576)
@@ -270,6 +276,8 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
             long deadline=budget==null||budget.target()!=30||!timestamps?0:
                 FrameBudget.presentationTime(timeNanos,hints.modeHz(),presentation<0?budget.lead():presentation);
             check(NativeHost.frame(timeNanos,deadline,stats));
+            if(!library && boot.optBoolean("companion"))
+                activity.frameSample(timeNanos,stats,lastHeight,budget==null?0:budget.target(),hints==null?-1:hints.thermalStatus());
             if(!library && !paused && stats[0]!=0){
                 if(metrics.first())activity.runOnUiThread(()->{if(!disposed)activity.drew();});
                 if(budget!=null)pace(timeNanos);
