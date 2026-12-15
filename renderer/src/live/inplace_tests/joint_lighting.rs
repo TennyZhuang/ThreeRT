@@ -771,3 +771,337 @@ fn joint_narrow_spot_edit_clears_the_glossy_highlight_behind_glass() {
     assert!(diffuse.iter().all(|d| d.abs() < 0.05), "diffuse control {diffuse:?}");
     assert!(spec[0] < 0.75 && spec[3..].iter().all(|&s| s < 0.10), "stale highlight {spec:?}");
 }
+
+#[test]
+fn joint_moving_glossy_floor_preserves_strip_light_directly_and_through_glass() {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let Ok(g) = gpu::Gpu::new() else { return };
+    if !g.is_native_tier() { return eprintln!("skipped: joint probe requires Native"); }
+    let mut w = window_world(1.0);
+    w.set_object(4, "camera".into(), None, Kind::Camera(super::camera(62.0, None, manual(4.0))), true, false).unwrap();
+    let mut floor = w.materials[&1].clone();
+    floor.color = [0.0, 0.045, 0.055]; // red sees only the dielectric highlight
+    floor.roughness = 0.167;
+    floor.specular_intensity = Some(0.5);
+    w.set_material(1, floor);
+    w.set_transform(10, Vec3::new(0.0, 0.0, -5.2), glam::Quat::from_rotation_x(-FRAC_PI_2),
+        Vec3::new(3.0, 2.4, 1.0)).unwrap();
+    let mut pane = w.materials[&3].clone();
+    pane.color = [0.90, 0.96, 0.98];
+    w.set_material(3, pane);
+    let place = |w: &mut World, x| w.set_transform(11, Vec3::new(x, 1.39, -1.0),
+        glam::Quat::IDENTITY, Vec3::new(1.8, 0.21, 1.0)).unwrap();
+    place(&mut w, 8.0);
+    // Two 4.8 x 0.1 m ceiling strips straddle the mirror point at z = -14.16.
+    let mut lamp = w.materials[&2].clone();
+    lamp.emissive = [1.0; 3];
+    lamp.emissive_intensity = 275.0;
+    lamp.specular_intensity = Some(0.0);
+    w.set_material(2, lamp);
+    for (id, x, z) in [(12, -0.20, -13.84), (13, 0.20, -14.48)] {
+        let mesh = Kind::Mesh { geometry: 1, material: 2, materials: vec![], own_blas: false };
+        w.set_object(id, "strip".into(), None, mesh, true, false).unwrap();
+        w.set_transform(id, Vec3::new(x, 3.0, z), glam::Quat::from_rotation_x(FRAC_PI_2),
+            Vec3::new(2.4, 0.05, 1.0)).unwrap();
+    }
+    let camera = Camera::look_at(Vec3::new(0.0, 1.72, 0.0), Vec3::new(0.0, 0.0, -5.16),
+        31.0_f32.to_radians().tan() * 64.0 / 360.0);
+    let mut live = probe(g, &w);
+    live.bounces = 2;
+    w.take_changes();
+
+    // Parallel planes give equal cosines at the light and floor. Integrating
+    // 275 * GGX_BRDF * cos²(theta) / distance² over each strip (96 x 4 midpoints,
+    // F0 = 0.02) gives an open 9 x 9 mean of 2.25 to 2.29 across the slide.
+    // The IOR 1.5 sheet transmits nearly 12/13 before tint.
+    let transmission = 0.90 * 12.0 / 13.0;
+    let mut means = [0.0; 2];
+    let mut rms = [0.0; 2];
+    for side in 0..2 {
+        if side == 1 {
+            place(&mut w, 0.0);
+            assert!(!live.commit(&mut w).unwrap(), "move the pane into view");
+        }
+        // Warm up for a full slide. Measure the same two periods in each case.
+        let mut patch = [0.0; 96];
+        for t in 0..144 {
+            let x = 0.12 * (TAU * (t % 48) as f32 / 48.0).sin();
+            live.set_camera(Camera { pos: camera.pos + Vec3::X * x, ..camera });
+            if t < 48 { live.render(1, |_, _| {}); continue; }
+            let pixels = crop(&mut live, PROBE, 5);
+            patch[t - 48] = pixels.chunks_exact(10).skip(1).map(|row| mean(&row[1..]).x).sum::<f32>() / 9.0;
+        }
+        means[side] = patch.iter().sum::<f32>() / 96.0;
+        let delta = patch.windows(2).map(|p| (p[1] - p[0]).powi(2)).sum::<f32>();
+        rms[side] = (delta / 95.0).sqrt() / means[side].max(1e-6);
+    }
+    eprintln!("strip open and pane means {means:?}, relative patch delta RMS {rms:?}");
+    for (side, expected) in [2.27, 2.27 * transmission].into_iter().enumerate() {
+        assert!((means[side] / expected - 1.0).abs() < 0.10, "strip energy {means:?} vs {expected}");
+        // The ideal relative delta RMS is 0.010. Allow about 10% independent noise per frame.
+        assert!(rms[side] < 0.14, "unstable strip energy, relative delta RMS {rms:?}");
+    }
+    assert!((means[1] / means[0] - transmission).abs() < 0.06, "strip transmission {means:?}");
+}
+
+/// A small red lamp competes with two green strips and 256 blue ceiling tiles.
+/// The floor has no diffuse red or green. Both highlights pass through the pane.
+#[test]
+fn joint_many_lights_preserve_a_glossy_highlight_through_glass_during_motion() {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let Ok(g) = gpu::Gpu::new() else { return };
+    if !g.is_native_tier() { return eprintln!("skipped: joint probe requires Native"); }
+    let room = |width, red| {
+        let mut w = window_world(1.0);
+        w.set_object(4, "camera".into(), None, Kind::Camera(super::camera(62.0, None, manual(10.0))), true, false).unwrap();
+        let mut floor = w.materials[&1].clone();
+        floor.color = [0.0, 0.0, 0.055];
+        floor.roughness = 0.167;
+        floor.specular_intensity = Some(0.5);
+        w.set_material(1, floor);
+        w.set_transform(10, Vec3::new(0.0, 0.0, -5.2), glam::Quat::from_rotation_x(-FRAC_PI_2),
+            Vec3::new(3.0, 2.4, 1.0)).unwrap();
+        let mut pane = w.materials[&3].clone();
+        pane.color = [0.95; 3];
+        w.set_material(3, pane);
+        w.set_transform(11, Vec3::new(0.0, 1.39, -1.0), glam::Quat::IDENTITY, Vec3::new(1.8, 0.21, 1.0)).unwrap();
+
+        let black = w.materials[&2].clone();
+        for (id, color, radiance) in [(2, Vec3::X, red), (4, Vec3::Y, 275.0), (5, Vec3::Z, 275.0)] {
+            let mut lamp = black.clone();
+            lamp.specular_intensity = Some(0.0);
+            lamp.emissive = color.to_array();
+            lamp.emissive_intensity = radiance;
+            w.set_material(id, lamp);
+        }
+        let mut rect = |id, material, x, z, dx: f32, dz: f32| {
+            let mesh = Kind::Mesh { geometry: 1, material, materials: vec![], own_blas: false };
+            w.set_object(id, "lamp".into(), None, mesh, true, false).unwrap();
+            w.set_transform(id, Vec3::new(x, 3.0, z), glam::Quat::from_rotation_x(FRAC_PI_2),
+                Vec3::new(dx * 0.5, dz * 0.5, 1.0)).unwrap();
+        };
+        rect(12, 2, 0.0, -14.16, width, width);
+        rect(13, 4, -0.20, -13.84, 4.8, 0.10);
+        rect(14, 4, 0.20, -14.48, 4.8, 0.10);
+        for (first, x) in [(20u32, -7.0), (148, 7.0)] {
+            for k in 0..128 {
+                let cx = x - 3.75 + 0.5 * (k % 16) as f32;
+                let cz = -14.16 + 1.75 - 0.5 * (k / 16) as f32;
+                rect(first + k, 5, cx, cz, 0.5, 0.5);
+            }
+        }
+        w
+    };
+
+    let camera = Camera::look_at(Vec3::new(0.0, 1.72, 0.0), Vec3::new(0.0, 0.0, -5.16),
+        31.0_f32.to_radians().tan() * 64.0 / 360.0);
+    let slide = |live: &mut LiveCore| {
+        live.frame = 0;
+        live.empty_cache();
+        live.reset_history();
+        let mut patch = [Vec3::ZERO; 96];
+        for t in 0..120 {
+            let x = 0.12 * (TAU * ((t + 24) % 48) as f32 / 48.0).sin();
+            live.set_camera(Camera { pos: camera.pos + Vec3::X * x, ..camera });
+            if t < 24 { live.render(1, |_, _| {}); continue; }
+            patch[t - 24] = mean(&crop(live, PROBE, 10));
+        }
+        let rgb = mean(&patch);
+        let delta = patch.windows(2).map(|p| (p[1].x - p[0].x).powi(2)).sum::<f32>();
+        (rgb, (delta / 95.0).sqrt() / rgb.x.max(1e-6))
+    };
+    // Quadruple each dimension at fixed emitted power. Repeat the same two slides.
+    let mut live = probe(g, &room(0.06, 20_000.0));
+    live.bounces = 2;
+    let small = slide(&mut live);
+    live.rebuild(&room(0.24, 1_250.0)).unwrap();
+    let wide = slide(&mut live);
+    eprintln!("many lights, mean RGB and relative red patch delta RMS, 6 cm {small:?}, 24 cm {wide:?}");
+
+    // Midpoint quadrature of radiance * GGX_BRDF * cos²(theta) / distance²
+    // at the 20 x 20 jittered pixels, with F0 = 0.02 and thin-sheet transmission.
+    // 24 x 16 points per red lamp and 192 x 8 per strip give ideal delta RMS < 0.005.
+    for ((rgb, rms), expected) in [(small, 2.134), (wide, 2.127)] {
+        assert!((rgb.x / expected - 1.0).abs() < 0.10, "red lamp {rgb:?} vs {expected}");
+        assert!((rgb.y / 1.633 - 1.0).abs() < 0.15, "strip control {rgb:?}");
+        assert!(rms < 1.0 / 3.0, "unstable highlight, relative red patch delta RMS {rms}");
+    }
+}
+
+#[test]
+fn joint_moving_floor_sees_a_lamp_reflected_by_a_pane_unless_blocked() {
+    use glam::Quat;
+    use std::f32::consts::{FRAC_PI_2, PI};
+    use std::f64::consts::TAU;
+    const AREA: usize = 16 * 16;
+    let Ok(g) = gpu::Gpu::new() else { return };
+    if !g.is_native_tier() { return eprintln!("skipped: joint probe requires Native"); }
+    let mut w = window_world(1.0);
+    w.set_object(4, "camera".into(), None, Kind::Camera(super::camera(62.0, None, manual(10.0))), true, false).unwrap();
+    let mut floor = w.materials[&1].clone();
+    floor.color = [0.0, 0.045, 0.055]; // red isolates the specular response
+    floor.roughness = 0.17;
+    floor.specular_intensity = Some(0.5);
+    w.set_material(1, floor);
+    w.set_transform(10, Vec3::ZERO, Quat::from_rotation_x(-FRAC_PI_2), Vec3::new(3.0, 3.0, 1.0)).unwrap();
+    let mesh = |material| Kind::Mesh { geometry: 1, material, materials: vec![], own_blas: false };
+    let mut black = w.materials[&2].clone();
+    black.specular_intensity = Some(0.0);
+    w.set_material(4, black.clone());
+    // In the crop all direct paths to the real lamp cross this screen below
+    // 0.757 m. Paths via its mirror image clear the top, crossing above 0.786 m.
+    w.set_object(12, "baffle".into(), None, mesh(4), true, false).unwrap();
+    w.set_transform(12, Vec3::new(1.05, 0.385, -0.3), Quat::IDENTITY, Vec3::new(1.2, 0.385, 1.0)).unwrap();
+    black.emissive = [1.0; 3];
+    black.emissive_intensity = 20_000.0;
+    w.set_material(2, black);
+    w.set_object(13, "lamp".into(), None, mesh(2), true, false).unwrap();
+    let down = Quat::from_rotation_x(FRAC_PI_2);
+    let lamp = Vec3::new(23.073, 10.082, -7.046);
+    let size = Vec3::new(0.302, 0.509, 1.0);
+    let place = |w: &mut World, x, source, roughness, half_width| {
+        let mut pane = w.materials[&3].clone();
+        pane.roughness = roughness;
+        pane.ior = Some(1.46);
+        w.set_material(3, pane);
+        w.set_transform(11, Vec3::new(x, 0.5, 0.26), Quat::from_rotation_y(PI), Vec3::new(half_width, 0.5, 1.0)).unwrap();
+        w.set_transform(13, source, down, size).unwrap();
+    };
+    let cam = Camera::look_at(Vec3::new(-3.08, 1.22, -1.25), Vec3::ZERO, 31.0_f32.to_radians().tan() * 64.0 / 360.0);
+    let slide = |live: &mut LiveCore, frames: usize| {
+        live.frame = 0;
+        live.empty_cache();
+        live.reset_history();
+        let mut pixels = Vec::<Vec3>::with_capacity(frames * AREA);
+        for t in 0..24 + frames {
+            let x = (0.18 * (TAU * ((t + 24) % 48) as f64 / 48.0).sin()) as f32;
+            live.set_camera(Camera { pos: cam.pos + Vec3::X * x, ..cam });
+            if t < 24 { live.render(1, |_, _| {}); continue; }
+            pixels.extend(crop(live, PROBE, 8));
+        }
+        pixels
+    };
+
+    // First put the lamp at its virtual position, with the pane out of sight.
+    place(&mut w, -8.0, Vec3::new(lamp.x, lamp.y, 2.0 * 0.26 - lamp.z), 0.035, 1.0);
+    let mut live = probe(g, &w);
+    live.bounces = 2;
+    let direct = mean(&slide(&mut live, 48)).x;
+    place(&mut w, 0.8, lamp, 0.035, 1.0);
+    live.rebuild(&w).unwrap();
+    let image = slide(&mut live, 192);
+
+    // A ray from the lamp to the pane or floor moves less than 22 mm sideways
+    // in the first 7.5 mm of descent. The shade extends 110 mm past every
+    // edge, so changing pane width or roughness must leave the crop dark.
+    w.set_object(14, "shade".into(), None, mesh(4), true, false).unwrap();
+    w.set_transform(14, lamp - Vec3::Y * 0.0075, down, size + Vec3::new(0.11, 0.11, 0.0)).unwrap();
+    let blocked = [(0.035, 1.0, 48), (0.055, 1.0, 96), (0.035, 0.1, 96)].map(|(roughness, half_width, frames)| {
+        place(&mut w, 0.8, lamp, roughness, half_width);
+        live.rebuild(&w).unwrap();
+        let pixels = slide(&mut live, frames);
+        assert!(pixels.iter().all(|v| v.is_finite()), "non-finite signal at {roughness}, half width {half_width}");
+        let peak = pixels.iter().map(|v| v.abs().max_element()).fold(0.0, f32::max);
+        (roughness, half_width, peak)
+    });
+
+    // Quadrature over the lamp (6 x 10) and GGX pane normals (8 radii x 12
+    // azimuths) gives a red mean of 1.53, peak 9.93 and direct control 4.33.
+    // Count isolated spikes above 32 times the brightest expected value
+    // anywhere in the crop. Allow fewer than one per 10,000 samples.
+    let flashes = image.windows(2 * AREA + 1).filter(|p| {
+        let red = p[AREA].x;
+        red > 320.0 && p[0].x.max(p[2 * AREA].x) < red * 0.25
+    }).count();
+    let reflected = mean(&image).x;
+    eprintln!("floor red direct {direct:.4}, via pane {reflected:.4}, flashes {flashes}, blocked (roughness, half width, RGB peak) {blocked:?}");
+    assert!((direct / 4.33 - 1.0).abs() < 0.15, "virtual lamp control {direct}");
+    assert!((reflected / 1.53 - 1.0).abs() < 0.15, "pane reflection {reflected}");
+    assert!(10_000 * flashes < image.len() - 2 * AREA, "isolated reflected flashes {flashes}");
+    for (roughness, half_width, peak) in blocked {
+        assert!(peak < 1e-4, "light through shade {peak} at roughness {roughness}, half width {half_width}");
+    }
+}
+
+/// One point lights a tilted metal panel. A glossy floor sees that highlight.
+/// Adding lights that cannot reach either surface must preserve this image.
+#[test]
+fn joint_unreachable_point_lights_preserve_a_twice_reflected_highlight() {
+    use glam::{DVec3, Quat};
+    use std::f64::consts::TAU;
+    let Ok(g) = gpu::Gpu::new() else { return };
+    if !g.is_native_tier() { return eprintln!("skipped: joint probe requires Native"); }
+
+    // The axial mirror path leaves the floor at the origin, meets the panel
+    // at its centre and reaches the point another metre away.
+    let (floor_cos, panel_cos) = (0.358_f64, 0.70985_f64);
+    let ray = DVec3::new(0.0, floor_cos, -(1.0 - floor_cos.powi(2)).sqrt());
+    let q = ray * 2.4651;
+    let tilt = panel_cos.acos() - floor_cos.asin();
+    let normal = DVec3::new(0.0, tilt.sin(), tilt.cos());
+    let source = (q + ray + 2.0 * panel_cos * normal).as_vec3();
+    let mut w = wall_world(2.0, json!({
+        "name":"panel", "color":[1,1,1], "opacity":1, "metalness":1, "roughness":0.14,
+        "emissive":[0,0,0], "emissiveIntensity":0, "doubleSided":true
+    }));
+    w.set_object(4, "camera".into(), None, Kind::Camera(super::camera(62.0, None, manual(12.0))), true, false).unwrap();
+    let mut floor = w.materials[&1].clone();
+    floor.color = [0.0; 3];
+    floor.roughness = 0.183;
+    floor.specular_intensity = Some(0.5);
+    w.set_material(1, floor);
+    w.set_transform(10, Vec3::ZERO, Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), Vec3::new(1.5, 1.5, 1.0)).unwrap();
+    let mesh = Kind::Mesh { geometry: 1, material: 3, materials: vec![], own_blas: false };
+    w.set_object(11, "panel".into(), None, mesh, true, false).unwrap();
+    w.set_transform(11, q.as_vec3(), Quat::from_rotation_x(-tilt as f32), Vec3::new(0.3, 0.3, 1.0)).unwrap();
+
+    let point = |w: &mut World, id, p| {
+        let light = serde_json::from_value(json!({
+            "type":"point", "color":[1,1,1], "intensity":11, "radius":0, "range":1.5, "castShadow":true, "specularScale":1
+        })).unwrap();
+        w.set_object(id, "point".into(), None, Kind::Light(light), true, false).unwrap();
+        w.set_transform(id, p, Quat::IDENTITY, Vec3::ONE).unwrap();
+    };
+    point(&mut w, 20, source);
+    let cam = Camera::look_at(Vec3::new(0.0, 1.36, (-1.36 * ray.z / floor_cos) as f32), Vec3::ZERO,
+        31.0_f32.to_radians().tan() * 64.0 / 360.0);
+    let slide = |live: &mut LiveCore| {
+        live.frame = 0;
+        live.empty_cache();
+        live.reset_history();
+        let (mut sum, mut squares) = (0.0_f64, 0.0_f64);
+        for t in 0..24 + 192 {
+            let x = (0.06 * (TAU * ((t + 24) % 48) as f64 / 48.0).sin()) as f32;
+            live.set_camera(Camera { pos: cam.pos + Vec3::X * x, ..cam });
+            if t < 24 { live.render(1, |_, _| {}); continue; }
+            for rgb in crop(live, PROBE, 8) {
+                let red = f64::from(rgb.x);
+                sum += red;
+                squares += red * red;
+            }
+        }
+        let n = 192.0 * 16.0 * 16.0;
+        (sum / n, (squares / n).sqrt())
+    };
+    let mut live = probe(g, &w);
+    live.bounces = 2;
+    let one = slide(&mut live);
+    // All lights are 1.81 m above the floor. These 255 are also at least
+    // 2.7 m laterally from the panel, well beyond their 1.5 m range.
+    for i in 1u32..256 {
+        point(&mut w, 20 + i, source + Vec3::X * (3.0 + 0.05 * (i % 16) as f32));
+    }
+    live.rebuild(&w).unwrap();
+    let many = slide(&mut live);
+    eprintln!("glossy point highlight (mean, RMS), one {one:?}, many {many:?}");
+
+    // Integrating the point-lit GGX response over the panel (96 x 96
+    // midpoints) gives mean 3.24 and RMS 16.61 for one visible-normal
+    // floor sample with exact lighting. RMS measures the contribution of
+    // bright samples across 49,152 observations.
+    for (energy, rms) in [one, many] {
+        assert!((energy / 3.24 - 1.0).abs() < 0.20, "point highlight energy {energy}");
+        assert!(rms < 25.0, "point highlight RMS {rms}");
+    }
+    assert!((one.0 - many.0).abs() < 0.15 * 3.24, "unreachable points changed energy {one:?} -> {many:?}");
+}

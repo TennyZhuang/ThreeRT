@@ -836,6 +836,8 @@ const DL_REST: u32 = 1u;
 const DL_SAMPLED: u32 = 2u;
 // (The directional lights alone: the guides' pass, each output pixel's own.)
 const DL_SUN: u32 = 3u;
+// A thin sheet whose mesh lighting is sampled via its reflected image.
+const DL_IMAGE: u32 = 4u;
 var<private> dl_part: u32 = 0u;
 
 // `direct_light` without the sky: a surface seen in a reflection lights itself from the lights, the sky's light
