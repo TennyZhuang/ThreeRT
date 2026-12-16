@@ -336,6 +336,9 @@ final class LibraryPages {
                 list.addView(card, lp);
                 cards.add(card);
             }
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-1, -2);
+            ap.bottomMargin = Theme.px(c, 10);
+            list.addView(new AddSource(c), ap);
             Catalog.Source home = catalog.defaultSource();
             TextView note = Widgets.text(c, "ThreeRT is a player. Sources list the titles it plays, as package sources do for a "
                 + "package manager. " + home.name() + " is the default source: it comes with ThreeRT, so the library is ready "
@@ -487,6 +490,94 @@ final class LibraryPages {
                 Theme.line(c, meta, String.join("  ·  ", parts), tx, 51 * d, right - tx);
                 if (!source.description().isEmpty()) Theme.line(c, about, source.description(), tx, 72 * d, w - 14 * d - tx);
             }
+        }
+    }
+
+    /**
+     * Adding a source: a feed address ThreeRT would follow for new titles, as
+     * an RSS reader follows a feed or a package manager its sources. Not built
+     * yet, so pressing the card says so instead of asking for an address.
+     */
+    static final class AddSource extends View implements Nav.Target {
+        private static final String NOTE = "You can't add your own sources yet. A source will be a feed address: "
+            + "ThreeRT follows it and lists new titles as they appear, as an RSS reader or a package manager does.";
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint name, meta, badge, body;
+        private final float d;
+        private boolean pressed, open;
+        private android.text.StaticLayout note;
+
+        AddSource(Context c) {
+            super(c);
+            d = Theme.dp(c, 1);
+            name = Theme.ink(c, Theme.MEDIUM, 16, Theme.IVORY);
+            meta = Theme.ink(c, Theme.REGULAR, 12.5f, Theme.FAINT);
+            badge = Theme.ink(c, Theme.BOLD, 11.5f, Theme.ACCENT);
+            badge.setLetterSpacing(.08f);
+            body = Theme.ink(c, Theme.REGULAR, 13, Theme.MUTED);
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(1.5f * d);
+            edge.setColor(Theme.GHOST);
+            edge.setPathEffect(new DashPathEffect(new float[]{6 * d, 5 * d}, 0));
+            setContentDescription("Add a source");
+        }
+
+        private android.text.StaticLayout note(int width) {
+            if (note == null || note.getWidth() != width)
+                note = android.text.StaticLayout.Builder.obtain(NOTE, 0, NOTE.length(), body, Math.max(1, width))
+                    .setLineSpacing(3 * d, 1).setIncludePad(false).build();
+            return note;
+        }
+
+        @Override protected void onMeasure(int w, int h) {
+            int width = MeasureSpec.getSize(w);
+            float extra = open ? note(Math.round(width - 28 * d)).getHeight() + 46 * d : 0;
+            setMeasuredDimension(width, Math.round(68 * d + extra));
+        }
+
+        @Override public void press() {
+            Theme.tick(this);
+            open = !open;
+            requestLayout();
+            invalidate();
+        }
+        @Override public float radius(Context c) { return Theme.dp(c, 16); }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> { pressed = true; invalidate(); }
+                case MotionEvent.ACTION_UP -> {
+                    if (pressed && e.getY() >= 0 && e.getY() <= getHeight()) press();
+                    pressed = false; invalidate();
+                }
+                case MotionEvent.ACTION_CANCEL -> { pressed = false; invalidate(); }
+                default -> {}
+            }
+            return true;
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), r = 16 * d;
+            if (pressed || open) {
+                fill.setColor(pressed ? Theme.PRESSED : Theme.SURFACE);
+                c.drawRoundRect(0, 0, w, h, r, r, fill);
+            }
+            c.drawRoundRect(d, d, w - d, h - d, r, r, edge);
+            // A dashed tile where a source's covers would be, with a plus in it.
+            float x = 14 * d, cw = 76 * d, ch = 38 * d, y = 15 * d;
+            c.drawRoundRect(x, y, x + cw, y + ch, 8 * d, 8 * d, edge);
+            Theme.icon(c, fill, "add", x + cw / 2, y + ch / 2, 22 * d, Theme.MUTED);
+            float tx = x + cw + 14 * d;
+            Theme.line(c, name, "Add a source", tx, 32 * d, w - 14 * d - tx);
+            Theme.line(c, meta, "A feed of titles, as RSS or a package source", tx, 51 * d, w - 14 * d - tx);
+            if (!open) return;
+            fill.setColor(Theme.LINE);
+            c.drawRect(14 * d, 68 * d, w - 14 * d, 69 * d, fill);
+            c.drawText("IN DEVELOPMENT", 14 * d, 92 * d, badge);
+            c.save();
+            c.translate(14 * d, 102 * d);
+            note(Math.round(w - 28 * d)).draw(c);
+            c.restore();
         }
     }
 

@@ -103,6 +103,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         catalog=parse(text(this,"catalog.json"));
         appMode=catalog.optBoolean("app");
         menu.app=appMode;
+        // A packaged game's window is its splash colour from launch (build.ts --app).
+        if(appMode)window.setBackgroundColor(Splash.background(find("app")));
         menu.catalog(catalog);
         refreshInput();
         selected=store.getString("selected","");
@@ -294,14 +296,14 @@ public final class MainActivity extends Activity implements Menu.Host {
             web=Development.reference(this,boot);
             root.addView(web);
         } else nativeSurface(code);
-        notice=SessionNotice.loading(this,boot).input(Admission.TOUCH.equals(inputMode),menu.docked()||menu.auxiliary());
+        notice=SessionNotice.loading(this,boot,appMode).input(Admission.TOUCH.equals(inputMode),menu.docked()||menu.auxiliary(),appMode);
         root.addView(notice);
     }
     private boolean terminal(){return notice!=null && notice.terminal();}
     private void end(SessionNotice card) {
         if(stopped||terminal())return;
         drew();
-        notice=card.input(Admission.TOUCH.equals(inputMode),menu.docked());
+        notice=card.input(Admission.TOUCH.equals(inputMode),menu.docked(),appMode);
         pad.clear();
         // Keep the final presented buffer behind the card. Stop the owner now
         // and leave Surface destruction to the ordinary library/cleanup path.
@@ -465,6 +467,12 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(terminal())return;
         if(runtime!=null&&!userPaused)runtime.pause(false);
         if(web!=null)web.onResume();
+    }
+    // A launcher on a dual-screen handheld's lower panel can pull a running
+    // task onto that panel: send it back to the main screen (Menu.claimMainScreen).
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        if(menu!=null)menu.claimMainScreen();
     }
     @Override protected void onDestroy(){
         stopped=true;

@@ -43,6 +43,14 @@ test("the manifest rejects bad ids, reserved ids, paths outside the project and 
   assert.match(problems({ version: "v1" }).join(), /version/);
   assert.match(problems({ colour: "red" }).join(), /unknown field colour/);
   assert.match(problems({ input: { touch: { needs: ["input.mouse"] } } }).join(), /input/);
+  assert.deepEqual(problems({ splash: "threert" }), []);
+  assert.match(problems({ splash: "orange" }).join(), /splash must be/);
+  assert.match(problems({ splash: { image: "splash.jpg" } }).join(), /splash.image must be a PNG/);
+  assert.match(problems({ splash: { image: "missing.png" } }).join(), /splash.image missing.png does not exist/);
+  assert.match(problems({ splash: { image: "../outside.png" } }).join(), /splash.image must stay inside/);
+  assert.match(problems({ splash: { background: "red" } }).join(), /splash.background/);
+  assert.match(problems({ splash: { fit: "stretch" } }).join(), /splash.fit/);
+  assert.match(problems({ splash: { sound: "boom.wav" } }).join(), /unknown field splash.sound/);
   assert.throws(() => loadManifest(join(root, "nowhere")), /No threert.json/);
 });
 
@@ -52,7 +60,8 @@ test("bundling maps three.js onto the runtime and stages the game's files", asyn
     "assets/level.json": "{}",
     "assets/.hidden": "secret",
     "icon.png": "png",
-  }, { assets: "assets", icon: "icon.png" });
+    "art/title.png": "title",
+  }, { assets: "assets", icon: "icon.png", splash: { image: "art/title.png", background: "#101418", fit: "cover" } });
   const m = loadManifest(root);
   const out = await bundle(root, m, { release: true });
   const code = readFileSync(join(out.out, "game.js"), "utf8");
@@ -63,7 +72,11 @@ test("bundling maps three.js onto the runtime and stages the game's files", asyn
   assert.ok(existsSync(join(out.out, "assets/level.json")));
   assert.ok(!existsSync(join(out.out, "assets/.hidden")));
   assert.equal(readFileSync(join(out.out, "icon.png"), "utf8"), "png");
-  assert.equal(JSON.parse(readFileSync(join(out.out, "app.json"), "utf8")).id, "com.example.test");
+  const app = JSON.parse(readFileSync(join(out.out, "app.json"), "utf8"));
+  assert.equal(app.id, "com.example.test");
+  // The splash image is staged beside app.json, which names it there.
+  assert.equal(readFileSync(join(out.out, "splash.png"), "utf8"), "title");
+  assert.deepEqual(app.splash, { image: "splash.png", background: "#101418", fit: "cover" });
 });
 
 test("bundling refuses three.js paths the runtime does not provide", async () => {

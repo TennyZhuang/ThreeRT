@@ -13,6 +13,17 @@ type Bridge = {
 };
 const bridge = (): Bridge | undefined => g.__domBridge;
 
+/**
+ * The page's DOM (dom.ts), or undefined where the document only makes
+ * canvases: a local or packaged ThreeRT project and the built-in sample
+ * (runtime/js). Such a page listens on the window, so the window is the
+ * target of every event there.
+ */
+function dom(): any {
+  const doc = g.document;
+  return doc && typeof doc.querySelector === 'function' && doc.body ? doc : undefined;
+}
+
 const MOUSE = 1; // browsers give the mouse pointerId 1
 const LOGICAL_W = 960, LOGICAL_H = 540;
 
@@ -56,15 +67,24 @@ function installConsole() {
 
 // ---- Keyboard ------------------------------------------------------------
 
-function keyOf(code: string) {
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+// A US layout's characters, unshifted and shifted.
+const PUNCTUATION: Record<string, string> = {
+  Minus: '-_', Equal: '=+', BracketLeft: '[{', BracketRight: ']}', Backslash: '\\|', Semicolon: ';:',
+  Quote: '\'"', Comma: ',<', Period: '.>', Slash: '/?', Backquote: '`~',
+};
+const NAMED: Record<string, string> = {
+  ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Control', ControlRight: 'Control',
+  AltLeft: 'Alt', AltRight: 'Alt',
+};
+
+/** KeyboardEvent.key for a code, as a US keyboard types it. Other codes (Enter, ArrowUp, F1…) are their own key. */
+export function keyOf(code: string, shift = false) {
+  if (/^Key[A-Z]$/.test(code)) return shift ? code.slice(3) : code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return shift ? ')!@#$%^&*('[+code.slice(5)] : code.slice(5);
   if (code === 'Space') return ' ';
-  const named: Record<string, string> = {
-    ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Control', ControlRight: 'Control',
-    AltLeft: 'Alt', AltRight: 'Alt',
-  };
-  return named[code] ?? code;
+  const pair = PUNCTUATION[code];
+  if (pair) return pair[shift ? 1 : 0];
+  return NAMED[code] ?? code;
 }
 
 const held = new Set<string>();
@@ -78,11 +98,11 @@ const modifiers = () => ({
 function key(code: string, down: boolean) {
   if (typeof code !== 'string' || down === held.has(code)) return;
   if (down) held.add(code); else held.delete(code);
-  const doc = g.document;
-  const target = doc ? (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : doc.body ?? doc) : g;
-  const init = { key: keyOf(code), code, bubbles: true, cancelable: true, view: g, ...modifiers() };
-  // Without a document (local ThreeRT projects) the window is the target.
-  (target ?? g).dispatchEvent(new g.KeyboardEvent(down ? 'keydown' : 'keyup', init));
+  const doc = dom();
+  const target = doc ? (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : doc.body) : g;
+  const mods = modifiers();
+  const init = { key: keyOf(code, mods.shiftKey), code, bubbles: true, cancelable: true, view: g, ...mods };
+  target.dispatchEvent(new g.KeyboardEvent(down ? 'keydown' : 'keyup', init));
 }
 
 // ---- Pointer -------------------------------------------------------------
@@ -96,7 +116,7 @@ function scale(x: number, y: number) {
 }
 
 function targetAt(x: number, y: number) {
-  const doc = g.document;
+  const doc = dom();
   if (!doc) return g;
   if (doc.pointerLockElement) return doc.pointerLockElement;
   const b = bridge();

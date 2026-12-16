@@ -18,6 +18,8 @@ In a game, press **Back**, **L3** or the controller's menu button.
 
 The second screen's window never takes focus, so touching it does not take the controller from the game.
 
+A dual-screen launcher can sit on the second screen, and Android opens an app on the screen it was opened from. When ThreeRT opens on the second screen, it moves to the main screen at once, so the game is on top and the menu below whichever screen you opened it from. The move keeps the running app and its game. `--es dual off` turns this off along with the menu's second screen.
+
 In the library, **L3** and the menu buttons open the menu too: the sheet on a single screen, or the controller on the second screen. **Back** still leaves the library.
 
 | Key | In the menu |
@@ -60,6 +62,7 @@ The default source stays out of the way. The first screen is the library, with n
 - A switch shows or hides the source's titles on both screens. The last shown source cannot be turned off. The choice persists.
 - **Show every source** appears when a source is hidden and turns them all back on.
 - On the second screen, tap a source to list only its titles.
+- **Add a source** sits below the list. Adding your own sources is in development: a source will be a feed address that ThreeRT follows for new titles, as an RSS reader follows a feed or a package manager its sources. Until then, pressing the card says so.
 
 A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exactly one source is `default`. A source either names a hosted `catalog` file, whose titles need [module plans](catalog/README.md), or lists its `games` inline.
 
@@ -84,9 +87,9 @@ Each feed row shows a 2:1 cover beside the title. Each source card shows a fan o
 
 | Page | Contents |
 |---|---|
-| Touchpad (second screen) | A laptop-style touchpad with **Click** and **Right click**, and a column of keycaps for the keys found in the game's source |
-| Keys (sheet) | The same keycaps in a grid. Touch to hold a key. With the controller, **A** taps the focused key. |
-| Controls | How to start, then each controller button and its action |
+| Touchpad (second screen) | A laptop-style touchpad that fills the page, with **Click**, **Right click** and the keyboard key below it. The keyboard key opens a full keyboard over the top half of the second screen, with the touchpad below it. |
+| Keys (sheet) | Keycaps for the keys found in the game's source, in a grid. Touch to hold a key. With the controller, **A** taps the focused key. |
+| Controls | Each controller button and its action. How to start a title is on the main screen in the library, not repeated here |
 | Stats | Frame rate, frame time, script CPU, GPU, render height, graphics preference and thermal state, with a 10-second frame time chart. Hitch markers use the recent median frame time. |
 | Console | The page's `console` output with timestamps. Filter by warnings or errors, or clear it. A dot on the rail marks new warnings or errors. |
 
@@ -108,11 +111,32 @@ The pointer appears on the main screen while you use the touchpad and fades afte
 
 When the page locks the pointer, the touchpad becomes a look surface and shows a crosshair. Movement is sent as `movementX`/`movementY`. To leave, tap **Esc Release** at the top right of the pad. It sends Escape, as a browser does.
 
+### Keyboard
+
+The keyboard is only on a dual-screen handheld's second screen; a single screen keeps the **Keys** page. The key at the right end of the touchpad's button row opens it. It takes the top half of the second screen, and the touchpad moves below it, as on Omarchy Pocket's lower screen. The rail and the header come back when it closes. The menu remembers per title whether it was open.
+
+| Row | Keys |
+|---|---|
+| 1 | Esc, 1 to 0 |
+| 2 | Tab, Q to P |
+| 3 | Ctrl, A to L, Backspace |
+| 4 | Shift, Z to M, ↑, Enter |
+| 5 | Fn, Alt, Space, ← ↓ → |
+
+**Fn** swaps in F1 to F12, the punctuation keys (`-` `=` `[` `]` `\` `;` `'` `` ` `` `,` `.` `/`), Insert, Delete, Home, End, Page Up and Page Down. It stays on until it is tapped again.
+
+- Every key is held while it is touched, so keys chord across both thumbs: hold Shift and W to run.
+- A quick tap of Shift, Ctrl or Alt applies it to the next key, as on a phone. Tap it again to take it back.
+- Keys the game reads are lit: their labels turn orange over an orange rim. That includes keys the controller already sends. A dot on **Fn** means some are on the other layer.
+- With the controller, the D-pad moves between keys and **A** taps the focused one.
+- Keys are sent with US-layout `key` values, so Shift + 1 types `!`.
+
 ## How the shell adapts a page
 
 - **Pointer and wheel events.** The touchpad drives a virtual mouse with `pointerover`, `pointermove`, `pointerdown`, `pointerup`, `click`, `dblclick`, `contextmenu` and `wheel`, and the matching mouse events. Events go to the element under the pointer and honour pointer capture and pointer lock. The element under the pointer is the topmost one that takes presses, including a `div` with a click listener, and boxes follow CSS `zoom` ([details](INPUT.md#the-touchpad-and-the-page)).
 - **Input mode.** In touch mode the page sees a coarse pointer and shows its own touch controls; in controller mode it sees what the title declares. The controller works in both. A title the device cannot play is marked in the library and does not launch ([Input capabilities](INPUT.md)).
-- **Key scan.** The shell reads the JavaScript files the game loads. It looks for `KeyboardEvent.code` literals such as `'KeyM'` and single-character `.key` comparisons. Keys already mapped to the controller are left out, and up to 18 keys are offered. Three.js and its add-ons are skipped. **Shift**, **Ctrl** and **Alt** apply to the keys and clicks that follow.
+- **Key scan.** The shell reads the JavaScript files the game loads. It looks for `KeyboardEvent.code` literals such as `'KeyM'` and single-character `.key` comparisons. Three.js and its add-ons are skipped. On a single screen, keys already mapped to the controller are left out, and up to 18 keys get keycaps. On a second screen, the keyboard lights every key found and every key the controller sends. **Shift**, **Ctrl** and **Alt** apply to the keys and clicks that follow.
+- **A page without a DOM.** A local or packaged ThreeRT project, and the built-in sample, has a document that only makes canvases. There the touchpad's pointer events and the keys go to the window.
 - **Console capture.** `console.log`, `info`, `warn`, `error` and `debug` are forwarded in batches. The original console still runs.
 
 ## Architecture
@@ -126,7 +150,7 @@ The Java half is in `app/src/dev/threert/play/menu`. The guest half is `runtime/
 | `MenuView` | The menu itself: rail, header and pages, the same for both hosts |
 | `Rail`, `Nav` | The navigation rail and key navigation. `Nav` moves a focus ring between `Nav.Target`s by geometry. Composite controls move inside themselves first. |
 | `Catalog`, `Feed`, `LibraryPages` | Sources and which are shown, the virtualized feed and the library pages |
-| `Touchpad`, `KeyDeck`, `Legend`, `PerfView` | The game pages |
+| `Touchpad`, `Keyboard`, `KeyDeck`, `Legend`, `PerfView` | The game pages: the second screen's touchpad and keyboard, the sheet's keycaps, controls and stats |
 | `Theme`, `Widgets` | The palette, type, mark, icons and controller glyphs, and the shared buttons, chips, segmented control, stepper and scroll pane |
 | `Cursor` | The pointer overlay on the main screen. It never takes input. |
 | `KeyScan`, `Console`, `Stats` | Source key scan, console ring buffer and lock-free frame samples |
@@ -146,7 +170,11 @@ Pointer coordinates use the 960 × 540 logical space of the main screen and are 
 
 ## Using it as a template
 
-To port a desktop three.js app, start with the page as it is. The touchpad and keycaps cover mouse-and-keyboard input, and the menu needs nothing from the page. Add a [catalog profile](catalog/README.md) for controller bindings. Declare its `input` so devices that cannot play it say so before it opens ([Input capabilities](INPUT.md)). Keys bound there leave the keycaps, and the bindings appear on the Controls tab.
+To port a desktop three.js app, start with the page as it is. The touchpad, the keyboard and the keycaps cover mouse-and-keyboard input, and the menu needs nothing from the page. Add a [catalog profile](catalog/README.md) for controller bindings. Declare its `input` so devices that cannot play it say so before it opens ([Input capabilities](INPUT.md)). Keys bound there leave the sheet's keycaps, and the bindings appear on the Controls tab.
+
+## Starting a title
+
+While a title starts, the main screen shows its splash until the game's first frame. By default that is the ThreeRT mark as it plays at the end of [threert.dev](https://threert.dev): the path of light turns inside the triangle and leaves afterimages, and a glint runs round it. The title, what is loading, and how to open the menu sit below it. A title's `threert.json` can replace it with its own `splash` ([cli/README.md](../cli/README.md#splash)): an image on a colour, or only the colour. Then nothing of ThreeRT's is drawn over it. A game can also show its own splash from its first frame.
 
 To add a page, give it an id in `MenuView.items()`, build its view in `MenuView`, and implement `Nav.Target` on its controls for key navigation. To ship your own titles, add a source to [`catalog/sources.json`](catalog/sources.json), or make yours the `default` source in place of Meshy Land. To change the look, edit `Theme`.
 
@@ -178,7 +206,8 @@ The Derby rounds vary more than the difference between having the second screen 
 
 ## Limitations
 
-- There is no text entry in the menu. Pages that need typing still need an on-screen or physical keyboard.
+- On a single screen the menu has no full keyboard: the **Keys** page offers only the keys found in the game's source. A page that needs typing needs a dual-screen handheld's keyboard or a physical one.
+- The second screen's keyboard does not repeat a held key, and it types a US layout only.
 - Two-finger scroll, pinch, the pointer-lock look mode and **Esc Release** have not been checked on the device. `adb input` cannot send multi-touch, and a title that requests pointer lock was not tested. The guest side has unit tests.
 - The key scan finds literal key names. Keys built at run time, or read from `keyCode`, are not found.
 - Sources come with the build. There is no way to add a source by address on the device.

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { cards, detect, versionOf } from "../discover.ts";
-import { validateManifestSchema } from "../manifest.ts";
+import { validateManifestSchema, validateSplash, manifestToCatalogGame } from "../manifest.ts";
 import { loadCatalogManifests, readSources } from "../sources.ts";
 import { entriesLock } from "../../tools/plan-cache.ts";
 
@@ -83,4 +83,14 @@ test("discovery helpers parse Next flight cards and detect Three.js vs Unity bun
   assert.equal(detect("createUnityInstance()"), "unity");
   assert.equal(detect("__THREE__; THREE.BufferGeometry; THREE.WebGPURenderer"), "webgpu");
   assert.equal(detect("__THREE__; THREE.BufferGeometry; THREE.WebGLRenderer"), "webgl");
+});
+
+test("a title's splash passes to the catalog record; the ThreeRT mark needs nothing", () => {
+  const base = { id: "com.example.g", name: "G", version: "1", entry: "index.js", input: { gamepad: { needs: ["input.buttons"] } } };
+  assert.equal("splash" in manifestToCatalogGame(base as any, "s"), false);
+  assert.equal("splash" in manifestToCatalogGame({ ...base, splash: "threert" } as any, "s"), false);
+  const own = { image: "title.png", background: "#000000", fit: "cover" as const };
+  assert.deepEqual(manifestToCatalogGame({ ...base, splash: own } as any, "s").splash, own);
+  assert.deepEqual(validateSplash(own), []);
+  assert.match(validateSplash({ background: "#12345" }).join(), /splash.background/);
 });

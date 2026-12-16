@@ -64,6 +64,20 @@ if (existsSync(icon)) {
     (icons[idiom] ??= []).push(name.replace(/@.*$/, ""));
   }
 }
+// The launch screen is the splash's colour (threert.json splash.background,
+// else ThreeRT's dark under the mark), so nothing flashes before the splash.
+const launch: string = typeof app.splash === "object" ? app.splash.background ?? "#000000" : "#0A0D12";
+const catalog = join(work, "Assets.xcassets");
+rmSync(catalog, { recursive: true, force: true });
+mkdirSync(join(catalog, "LaunchBackground.colorset"), { recursive: true });
+writeFileSync(join(catalog, "Contents.json"), JSON.stringify({ info: { author: "threert", version: 1 } }));
+const [red, green, blue] = [1, 3, 5].map(i => (parseInt(launch.slice(i, i + 2), 16) / 255).toFixed(3));
+writeFileSync(join(catalog, "LaunchBackground.colorset/Contents.json"), JSON.stringify({
+  colors: [{ idiom: "universal", color: { "color-space": "srgb", components: { red, green, blue, alpha: "1.000" } } }],
+  info: { author: "threert", version: 1 },
+}));
+execFileSync("xcrun", ["actool", catalog, "--compile", output, "--platform", sdk, "--minimum-deployment-target", minimum,
+  "--target-device", "iphone", "--target-device", "ipad", "--output-partial-info-plist", join(work, "assets-info.plist")], { stdio: "pipe" });
 const plist: Record<string, unknown> = {
   CFBundleDevelopmentRegion: "en",
   CFBundleExecutable: executable,
@@ -84,7 +98,7 @@ const plist: Record<string, unknown> = {
   "UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
   UIRequiresFullScreen: true,
   UIStatusBarHidden: true,
-  UILaunchScreen: { UIColorName: "", UIImageRespectsSafeAreaInsets: false },
+  UILaunchScreen: { UIColorName: "LaunchBackground", UIImageRespectsSafeAreaInsets: false },
   UIApplicationSceneManifest: {
     UIApplicationSupportsMultipleScenes: false,
     UISceneConfigurations: { UIWindowSceneSessionRoleApplication: [{ UISceneConfigurationName: "Default", UISceneDelegateClassName: "SceneDelegate" }] },

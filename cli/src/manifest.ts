@@ -52,6 +52,13 @@ export function validateManifest(raw: unknown, root?: string): string[] {
   if (typeof m.icon === "string" && !m.icon.toLowerCase().endsWith(".png")) {
     problems.push("icon must be a PNG");
   }
+  const splash = m.splash as Record<string, unknown> | undefined;
+  if (!isHosted && root && splash && typeof splash === "object" && typeof splash.image === "string" && splash.image) {
+    const path = resolve(root, splash.image);
+    const inside = relative(root, path);
+    if (isAbsolute(splash.image) || inside.startsWith("..") || isAbsolute(inside)) problems.push("splash.image must stay inside the project");
+    else if (!existsSync(path) || !statSync(path).isFile()) problems.push(`splash.image ${splash.image} does not exist`);
+  }
   return problems;
 }
 
@@ -86,5 +93,7 @@ export function shellConfig(m: AppManifest) {
     ...(m.quality ? { quality: m.quality } : {}),
     ...(m.trial ? { trial: m.trial } : {}),
     ...(m.cover ? { cover: m.cover } : {}),
+    // The bundle stages a splash image as splash.png beside app.json.
+    ...(typeof m.splash === "object" ? { splash: { ...m.splash, ...(m.splash.image ? { image: "splash.png" } : {}) } } : {}),
   };
 }

@@ -1,6 +1,8 @@
 package dev.threert.play.menu;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
@@ -73,6 +75,8 @@ public final class Menu implements DisplayManager.DisplayListener {
     String stage = "", endHeading = "", endDetail = "";
     boolean endFailure, paused;
     final LinkedHashSet<String> keys = new LinkedHashSet<>();
+    /** Every key found in the game's code, mapped to the controller or not: the second screen's keyboard lights them. */
+    final LinkedHashSet<String> read = new LinkedHashSet<>();
     final Console console = new Console(400);
     boolean pointerLock;
     final Stats stats = new Stats();
@@ -156,7 +160,32 @@ public final class Menu implements DisplayManager.DisplayListener {
         return libraryDual;
     }
 
-    public void resume() { resumed = true; sync(); }
+    // A dual-screen handheld's launcher can sit on the lower panel (Retroid's
+    // can): opened from there, the whole app lands on the panel and the menu
+    // has no second screen left. Asking for the main screen moves the task,
+    // the same Activity and a game in it included. Once per landing, so a
+    // device that refuses the move is left alone.
+    private boolean moving;
+
+    /** Moves the app to the main screen when it opened on a panel the menu would use.
+     * Call on resume and on configuration changes (a task moved to another display). */
+    public void claimMainScreen() {
+        Display own = activity.getWindowManager().getDefaultDisplay();
+        if (own == null || own.getDisplayId() == Display.DEFAULT_DISPLAY) { moving = false; return; }
+        if (moving || !enabled || (own.getFlags() & Display.FLAG_PRESENTATION) == 0 || displays == null) return;
+        Display main = displays.getDisplay(Display.DEFAULT_DISPLAY);
+        if (main == null || main.getState() == Display.STATE_OFF) return;
+        moving = true;
+        Intent again = new Intent(activity.getIntent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            activity.startActivity(again, ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle());
+            Log.i(TAG, "Opened on display " + own.getDisplayId() + ", moving to the main screen");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not move to the main screen", e);
+        }
+    }
+
+    public void resume() { resumed = true; claimMainScreen(); sync(); }
     public void pause() { resumed = false; engage(false); sync(); cursor.hide(true); }
     public void destroy() {
         resumed = false;
@@ -339,6 +368,7 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     private void resetSession() {
         keys.clear();
+        read.clear();
         console.clear();
         pointerLock = false;
         stats.reset();
@@ -373,7 +403,9 @@ public final class Menu implements DisplayManager.DisplayListener {
         Set<String> mapped = mappedKeys();
         for (int i = 0; list != null && i < list.length(); i++) {
             String k = list.optString(i);
-            if (Theme.isKey(k) && !mapped.contains(k) && keys.size() < 18) changed |= keys.add(k);
+            if (!Theme.isKey(k)) continue;
+            changed |= read.add(k);
+            if (!mapped.contains(k) && keys.size() < 18) changed |= keys.add(k);
         }
         if (changed) for (MenuView v : views()) v.keysChanged();
     }

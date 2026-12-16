@@ -75,8 +75,13 @@ if(app){
   if(!existsSync(join(assets,'app/game.js')))throw Error(`${appDir} has no game.js. Run threert bundle first.`);
   const validInput=validateInput(app.input,'app.json input');
   if(validInput.length)throw Error(validInput.join('\n'));
-  const appGame=manifestToCatalogGame(app as ThreeRTManifest,'app','app');
-  delete (appGame as Record<string,unknown>).entry;
+  const appGame:Record<string,any>=manifestToCatalogGame(app as ThreeRTManifest,'app','app');
+  delete appGame.entry;
+  // The splash image is staged beside app.json (threert bundle).
+  if(appGame.splash?.image){
+    if(!existsSync(join(appDir!,appGame.splash.image)))throw Error(`${appDir} has no ${appGame.splash.image}. Run threert bundle first.`);
+    appGame.splash={...appGame.splash,image:'app/'+appGame.splash.image};
+  }
   writeFileSync(join(assets,'catalog.json'),JSON.stringify({provider:app.name,app:true,
     sources:[{id:'app',name:app.name,kind:'app',default:true}],
     games:[appGame]}));
@@ -88,6 +93,14 @@ const {games,sources}=catalog;
 const local=new Set(sources.filter(s=>s.kind==='local').map(s=>s.id));
 const inputProblems=games.flatMap(game=>local.has(game.source)&&!game.input?[]:validateInput(game.input,game.slug));
 if(inputProblems.length)throw Error('Catalog input declarations:\n'+inputProblems.join('\n'));
+// A title's own splash image (threert.json splash.image) ships as assets/splash/<slug>.png.
+for(const game of games as Record<string,any>[]){
+  if(!game.splash?.file)continue;
+  mkdirSync(join(assets,'splash'),{recursive:true});
+  copyFileSync(game.splash.file,join(assets,'splash',game.slug+'.png'));
+  const {file:_,...splash}=game.splash;
+  game.splash={...splash,image:`splash/${game.slug}.png`};
+}
 const lock=entriesLock(hosted);
 mkdirSync(join(assets,'plans'));
 for(const game of hosted) {
@@ -133,6 +146,14 @@ if(app){
     writeFileSync(join(res,'drawable/icon.xml'),'<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'+
       '  <background android:drawable="@drawable/app_icon"/>\n  <foreground android:drawable="@android:color/transparent"/>\n</adaptive-icon>\n');
   }
+  // The window at launch is the splash's colour, without Android's icon splash
+  // in front of it: the game's own splash, or the ThreeRT mark, follows at once.
+  const splash=typeof app.splash==='object'?app.splash:undefined;
+  const launch=splash?splash.background??'#000000':'#0A0D12';
+  const styles=join(res,'values/styles.xml');
+  writeFileSync(styles,readFileSync(styles,'utf8').replace('<item name="android:windowBackground">#0A0D12</item>',
+    `<item name="android:windowBackground">${launch}</item>\n  <item name="android:windowSplashScreenBackground">${launch}</item>\n`+
+    '  <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>'));
   const escape=(v:string)=>v.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
   let text=readFileSync(manifest,'utf8').replace('android:label="ThreeRT"',`android:label="${escape(app.name)}"`)
     .replace('\n        <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>','');

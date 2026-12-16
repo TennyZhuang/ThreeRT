@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DOMParser} from 'linkedom';
-import {installCompanion} from '../runtime/companion.ts';
+import {installCompanion,keyOf} from '../runtime/companion.ts';
 
 // The guest half of the game menu, against a linkedom page and a stand-in
 // for dom.ts's bridge (hit testing and pointer capture).
@@ -67,7 +67,7 @@ test('keycaps send key events with modifiers, and Escape releases pointer lock',
   g.__companion({op:'key',code:'KeyE',down:true});
   g.__companion({op:'key',code:'KeyE',down:false});
   g.__companion({op:'key',code:'ShiftLeft',down:false});
-  assert.deepEqual(keys,['Shift/ShiftLeft+shift','e/KeyE+shift']);
+  assert.deepEqual(keys,['Shift/ShiftLeft+shift','E/KeyE+shift']);
   doc.pointerLockElement=doc.getElementById('stage');
   doc.dispatchEvent(new DomEvent('pointerlockchange'));
   g.__companion({op:'key',code:'Escape',down:true});
@@ -83,4 +83,39 @@ test('pointer lock changes are reported to the menu once each',()=>{
   doc.exitPointerLock();
   assert.deepEqual(posts.filter(p=>'pointerLock' in p).map(p=>p.pointerLock),[true,false]);
   dispose();
+});
+
+test('keys type what a US keyboard types, with and without Shift',()=>{
+  assert.deepEqual(['KeyQ','Digit1','Minus','Quote','Backslash','Space','Enter','F5'].map(c=>keyOf(c)),['q','1','-',"'",'\\',' ','Enter','F5']);
+  assert.deepEqual(['KeyQ','Digit1','Digit0','Slash','Backquote'].map(c=>keyOf(c,true)),['Q','!',')','?','~']);
+});
+
+// A local or packaged project and the built-in sample have a document that only
+// makes canvases (runtime/js): no body, no querySelector, no hit testing.
+test('without a DOM the touchpad and keys reach the window and never throw',()=>{
+  const target=new EventTarget();
+  const minimal=Object.assign(target,{createElement:(tag:string)=>{if(tag!=='canvas')throw Error('no DOM');return {};}});
+  const seen:string[]=[];
+  const win=new EventTarget();
+  const saved={dispatchEvent:g.dispatchEvent,addEventListener:g.addEventListener};
+  Object.assign(g,{
+    document:minimal,innerWidth:960,innerHeight:540,
+    MouseEvent:Event,PointerEvent:Event,WheelEvent:Event,KeyboardEvent:class extends Event{constructor(t:string,i:any={}){super(t,i);Object.assign(this,{key:i.key,code:i.code});}},
+    __boot:{companion:true,game:{slug:'showcase'}},
+    __androidPost:()=>{},
+    __domBridge:undefined,
+    dispatchEvent:(e:Event)=>win.dispatchEvent(e),
+  });
+  for(const t of ['pointermove','pointerdown','pointerup','click','wheel','keydown','keyup'])
+    win.addEventListener(t,(e:any)=>seen.push(e.type+(e.key?':'+e.key:'')));
+  const dispose=installCompanion();
+  g.__companion({op:'pointer',phase:'move',x:300,y:200,dx:2,dy:0,buttons:0});
+  g.__companion({op:'pointer',phase:'down',x:300,y:200,button:0,buttons:1});
+  g.__companion({op:'pointer',phase:'up',x:300,y:200,button:0,buttons:0});
+  g.__companion({op:'wheel',x:300,y:200,dx:0,dy:10});
+  g.__companion({op:'key',code:'KeyW',down:true});
+  g.__companion({op:'key',code:'KeyW',down:false});
+  assert.deepEqual(seen,['pointermove','pointerdown','pointerup','click','wheel','keydown:w','keyup:w']);
+  dispose?.();
+  Object.assign(g,saved);
 });

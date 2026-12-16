@@ -20,6 +20,9 @@ function installed<T>(feed: Feed<T>): T[] {
   return [...feed.games, ...(feed.supplemental ?? []).slice(0, 1), ...(feed.pinned ?? [])];
 }
 
+/** The folder each loaded sidecar came from: files it names (a splash image) sit beside it. */
+export const manifestFolders = new WeakMap<ThreeRTManifest, string>();
+
 export function loadCatalogManifests(dir: string): ThreeRTManifest[] {
   if (!existsSync(dir)) throw Error(`Catalog manifests folder missing: ${dir}`);
   const entries = readdirSync(dir, { withFileTypes: true })
@@ -39,6 +42,13 @@ export function loadCatalogManifests(dir: string): ThreeRTManifest[] {
     if (m.origin?.slug && m.origin.slug !== sub) {
       throw Error(`${file}: origin.slug (${m.origin.slug}) must match folder name (${sub})`);
     }
+    if (typeof m.splash === "object" && m.splash.image) {
+      const image = join(dir, sub, m.splash.image);
+      if (m.splash.image.includes("..") || m.splash.image.startsWith("/") || !existsSync(image)) {
+        throw Error(`${file}: splash.image ${m.splash.image} must be a PNG in ${join(dir, sub)}`);
+      }
+    }
+    manifestFolders.set(m, join(dir, sub));
     out.push(m);
   }
   out.sort((a, b) => (a.origin?.rank ?? 999) - (b.origin?.rank ?? 999) || a.id.localeCompare(b.id, "en"));
@@ -59,6 +69,8 @@ export function readSources(root = import.meta.dirname) {
       for (const m of loaded) {
         manifests.push(m);
         const game = manifestToCatalogGame(m, source.id) as Hosted & { source: string };
+        // build.ts packs the image as assets/splash/<slug>.png.
+        if (game.splash?.image) game.splash = { ...game.splash, file: join(manifestFolders.get(m)!, game.splash.image) };
         hosted.push(game);
         games.push(game);
       }

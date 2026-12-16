@@ -30,6 +30,21 @@ export interface OriginSpec {
   multiplayer?: boolean;
 }
 
+/**
+ * What a shell shows while the game starts, until its first frame. Without it,
+ * the ThreeRT mark turns as it does at the end of threert.dev. With it, the
+ * publisher's own image, or only a colour so the game's first frame can be
+ * its own splash.
+ */
+export interface SplashSpec {
+  /** A PNG shown instead of the ThreeRT mark: in a project, a path inside it; in a catalog sidecar, beside it. */
+  image?: string;
+  /** #rrggbb behind the image, and the window colour at launch. Default black. */
+  background?: string;
+  /** The whole image, letterboxed (contain, the default), or the screen filled edge to edge (cover). */
+  fit?: "contain" | "cover";
+}
+
 export interface LimitsSpec {
   minMemoryMB?: number;
   requires?: ("float16-filterable" | "web-audio")[];
@@ -203,6 +218,7 @@ export interface ThreeRTManifest {
   assets?: string;
   icon?: string;
   cover?: string | CoverSpec;
+  splash?: "threert" | SplashSpec;
   resolution?: ResolutionHeight;
   origin?: OriginSpec;
   input: TitleInput;
@@ -222,7 +238,7 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 
 const KNOWN_FIELDS = new Set([
   "$schema", "schemaVersion", "id", "aliases", "name", "shortName", "author", "genre", "badge",
-  "version", "build", "entry", "assets", "icon", "cover", "resolution", "origin",
+  "version", "build", "entry", "assets", "icon", "cover", "splash", "resolution", "origin",
   "input", "limits", "controls", "guide", "companion", "quality", "trial", "pgo",
 ]);
 
@@ -256,6 +272,25 @@ export function validateControlTarget(target: unknown, where: string): string[] 
     }
   }
   return [];
+}
+
+export function validateSplash(splash: unknown): string[] {
+  if (splash === undefined || splash === "threert") return [];
+  if (!isRecord(splash)) return ['splash must be "threert" or an object with image, background and fit'];
+  const problems: string[] = [];
+  for (const key of Object.keys(splash)) {
+    if (key !== "image" && key !== "background" && key !== "fit") problems.push(`unknown field splash.${key}`);
+  }
+  if (splash.image !== undefined && (typeof splash.image !== "string" || !splash.image.toLowerCase().endsWith(".png"))) {
+    problems.push("splash.image must be a PNG");
+  }
+  if (splash.background !== undefined && (typeof splash.background !== "string" || !/^#[0-9a-fA-F]{6}$/.test(splash.background))) {
+    problems.push("splash.background must be a colour such as #101418");
+  }
+  if (splash.fit !== undefined && splash.fit !== "contain" && splash.fit !== "cover") {
+    problems.push('splash.fit must be "contain" or "cover"');
+  }
+  return problems;
 }
 
 /** Pure schema validation (no filesystem checks). */
@@ -354,6 +389,8 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
       problems.push("cover must be a path or { motif } object");
     }
   }
+
+  problems.push(...validateSplash(m.splash));
 
   problems.push(...validateInput(m.input, "input"));
 
@@ -547,6 +584,7 @@ export function manifestToCatalogGame(m: ThreeRTManifest, sourceId: string, slug
     ...(m.origin?.entrySha256 ? { entrySha256: m.origin.entrySha256 } : {}),
     ...(m.origin?.pinnedAssets?.length ? { pinnedAssets: m.origin.pinnedAssets } : {}),
     ...(typeof m.cover === "object" && m.cover ? { coverMotif: m.cover.motif, ...(m.cover.accent ? { coverAccent: m.cover.accent } : {}) } : {}),
+    ...(typeof m.splash === "object" && m.splash ? { splash: m.splash } : {}),
     input: m.input,
     ...(m.limits ? { limits: m.limits } : {}),
     ...(m.guide?.hint ? { hint: m.guide.hint } : {}),
