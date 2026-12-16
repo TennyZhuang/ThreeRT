@@ -249,7 +249,7 @@ public final class Theme {
     public static boolean isKey(String code) {
         return code != null && code.matches("Key[A-Z]|Digit[0-9]|Numpad[0-9]|F[0-9]{1,2}|Space|Enter|Escape|Tab|Backspace|"
             + "ShiftLeft|ShiftRight|ControlLeft|ControlRight|AltLeft|AltRight|Arrow(Up|Down|Left|Right)|"
-            + "Minus|Equal|BracketLeft|BracketRight|Semicolon|Quote|Comma|Period|Slash|Backquote|Delete|Home|End|PageUp|PageDown");
+            + "Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Backquote|Insert|Delete|Home|End|PageUp|PageDown");
     }
 
     /**
@@ -385,10 +385,13 @@ public final class Theme {
                 c.drawPath(q, p);
             }
             case "restart" -> {
-                c.drawArc(4.5f, 4.5f, 19.5f, 19.5f, -60, 300, false, p);
-                q.moveTo(15.4f, 3.6f);
-                q.lineTo(16.3f, 6.6f);
-                q.lineTo(13.2f, 7.3f);
+                // A clockwise turn, one stroke from the right round to the
+                // upper right, with its head at the end of the stroke.
+                q.addArc(5, 5, 19, 19, 0, 315);
+                q.lineTo(19, 8.9f);
+                q.moveTo(19, 5);
+                q.lineTo(19, 8.9f);
+                q.lineTo(15.1f, 8.9f);
                 c.drawPath(q, p);
             }
             case "close" -> {

@@ -29,6 +29,10 @@ import org.json.JSONObject;
  * game, sheet              Keys (when the game reads keys) · Controls · Performance · Console
  * </pre>
  *
+ * On a second screen the touchpad's keyboard key opens a full keyboard over
+ * the top half of the screen, with the touchpad below it; the rail and the
+ * header return when it closes.
+ *
  * New tools, such as in-app creation, join as further rail pages.
  */
 final class MenuView extends FrameLayout {
@@ -43,6 +47,7 @@ final class MenuView extends FrameLayout {
     private final Widgets.IconButton pause, restart, close;
     private final Widgets.Pill leave;
     private final FrameLayout body;
+    private final LinearLayout row;
     private final Map<String, View> pages = new HashMap<>();
     private boolean gameMode;
 
@@ -52,8 +57,12 @@ final class MenuView extends FrameLayout {
     private LibraryPages.Settings settings;
     // Game pages.
     private Touchpad pad;
-    private KeyDeck padKeys, keyGrid;
-    private View padKeysColumn;
+    private KeyDeck keyGrid;
+    // The second screen's keyboard: the top half while it is open, the touchpad moved below it.
+    private Keyboard keyboard;
+    private LinearLayout typing;
+    private FrameLayout padHome, padTyping;
+    private boolean typingOpen;
     private Legend legend;
     private PerfView perf;
     private TextView consoleText;
@@ -75,7 +84,7 @@ final class MenuView extends FrameLayout {
         prefs = c.getSharedPreferences("menu", Context.MODE_PRIVATE);
         setBackgroundColor(Theme.BG);
 
-        LinearLayout row = new LinearLayout(c);
+        row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         rail = new Rail(c);
         rail.onSelect = i -> { pageChosen = true; show(rail.items.get(i).id(), true); };
@@ -108,9 +117,10 @@ final class MenuView extends FrameLayout {
 
         buildLibrary();
         buildGame();
+        if (docked) buildTyping();
         // Last, so the ring draws above everything.
         nav = new Nav(this);
-        nav.fallback = () -> rail;
+        nav.fallback = () -> typingOpen ? keyboard : rail;
         rail.onPress = () -> nav.move(1, 0);
     }
 
@@ -139,9 +149,8 @@ final class MenuView extends FrameLayout {
 
     private void buildGame() {
         if (docked) {
-            // Touchpad with a column of keycaps.
-            LinearLayout play = new LinearLayout(ctx);
-            play.setOrientation(LinearLayout.HORIZONTAL);
+            // The touchpad fills the page; its keyboard key opens the keyboard (buildTyping).
+            padHome = new FrameLayout(ctx);
             pad = new Touchpad(ctx, new Touchpad.Sink() {
                 @Override public void move(float dx, float dy, boolean locked) { pointerMove(dx, dy, locked); }
                 @Override public void button(int b, boolean down) { pointerButton(b, down); }
@@ -151,20 +160,10 @@ final class MenuView extends FrameLayout {
                     menu.sendGuest("op", "key", "code", "Escape", "down", true);
                     menu.sendGuest("op", "key", "code", "Escape", "down", false);
                 }
+                @Override public void keyboard() { typing(!typingOpen, true); }
             });
-            play.addView(pad, new LinearLayout.LayoutParams(0, -1, 1));
-            Widgets.ScrollPane keys = new Widgets.ScrollPane(ctx);
-            LinearLayout list = new LinearLayout(ctx);
-            list.setOrientation(LinearLayout.VERTICAL);
-            list.addView(new Widgets.Caption(ctx, "Keys"));
-            padKeys = new KeyDeck(ctx, 3, this::key);
-            list.addView(padKeys, new LinearLayout.LayoutParams(-1, -2));
-            keys.addView(list);
-            LinearLayout.LayoutParams kp = new LinearLayout.LayoutParams(Theme.px(ctx, 196), -1);
-            kp.leftMargin = Theme.px(ctx, 12);
-            play.addView(keys, kp);
-            padKeysColumn = keys;
-            page("touchpad", play);
+            padHome.addView(pad, new LayoutParams(-1, -1));
+            page("touchpad", padHome);
         } else {
             Widgets.ScrollPane keys = new Widgets.ScrollPane(ctx);
             LinearLayout list = new LinearLayout(ctx);
@@ -219,6 +218,59 @@ final class MenuView extends FrameLayout {
 
     private void key(String code, boolean down) { menu.sendGuest("op", "key", "code", code, "down", down); }
 
+    /** The keyboard layer: a full keyboard over the top half of the second screen, the touchpad below. */
+    private void buildTyping() {
+        typing = new LinearLayout(ctx);
+        typing.setOrientation(LinearLayout.VERTICAL);
+        typing.setBackgroundColor(Theme.BG);
+        int p = Theme.px(ctx, 8);
+        typing.setPadding(p, p, p, p);
+        typing.setClickable(true);
+        keyboard = new Keyboard(ctx, this::key);
+        typing.addView(keyboard, new LinearLayout.LayoutParams(-1, 0, 1));
+        padTyping = new FrameLayout(ctx);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, 0, 1);
+        pp.topMargin = Theme.px(ctx, 6);
+        typing.addView(padTyping, pp);
+        typing.setVisibility(GONE);
+        addView(typing, new LayoutParams(-1, -1));
+    }
+
+    /** Opens or closes the keyboard. Every held key and button is let go either way. */
+    private void typing(boolean open, boolean animate) {
+        if (typing == null || open == typingOpen) return;
+        typingOpen = open;
+        pad.releaseAll();
+        keyboard.releaseAll();
+        ((ViewGroup) pad.getParent()).removeView(pad);
+        (open ? padTyping : padHome).addView(pad, new LayoutParams(-1, -1));
+        pad.typing = open;
+        typing.setVisibility(open ? VISIBLE : GONE);
+        row.setVisibility(open ? INVISIBLE : VISIBLE);
+        if (open && animate) {
+            keyboard.setTranslationY(-Theme.dp(ctx, 24));
+            keyboard.setAlpha(0);
+            keyboard.animate().translationY(0).alpha(1).setDuration(220).setInterpolator(Theme.EMPHASIZED).start();
+        }
+        JSONObject game = menu.game();
+        if (game != null && rememberTyping) prefs.edit().putBoolean("keyboard:" + game.optString("slug"), open).apply();
+        if (open && nav.active) nav.focus(keyboard, 0, 0, null);
+        post(nav::validate);
+    }
+
+    /** The keyboard comes back with the touchpad for a title it was open in. */
+    private void restoreTyping() {
+        JSONObject game = menu.game();
+        boolean open = game != null && typing != null && pages.get("touchpad").getVisibility() == VISIBLE
+            && menu.mode == Menu.Mode.PLAYING && prefs.getBoolean("keyboard:" + game.optString("slug"), false);
+        rememberTyping = false;
+        typing(open, false);
+        rememberTyping = true;
+    }
+
+    /** Whether opening or closing the keyboard is the user's choice, kept per title. */
+    private boolean rememberTyping = true;
+
     // ---- Pages -------------------------------------------------------------------
 
     private List<Rail.Item> items() {
@@ -263,7 +315,8 @@ final class MenuView extends FrameLayout {
             } else if (!on) p.setVisibility(GONE);
         }
         if (id.equals("console")) refreshConsole(true);
-        if (!id.equals("touchpad") && pad != null) { pad.releaseAll(); padKeys.releaseAll(); }
+        if (!id.equals("touchpad") && pad != null) { pad.releaseAll(); closeTyping(); }
+        else if (pad != null) restoreTyping();
         if (!id.equals("keys") && keyGrid != null) keyGrid.releaseAll();
         if (gameMode && pageChosen) remember(id);
         if (!gameMode) libraryTitle(id);
@@ -273,9 +326,17 @@ final class MenuView extends FrameLayout {
 
     void show(String id) { pageChosen = true; show(id, true); }
 
+    /** Closes the keyboard without forgetting that the title had it open. */
+    private void closeTyping() {
+        rememberTyping = false;
+        typing(false, false);
+        rememberTyping = true;
+    }
+
     /** L1 and R1: the previous or next page. */
     void cycle(int dir) {
         if (rail.items.isEmpty()) return;
+        closeTyping();
         int next = Math.floorMod(rail.selected + dir, rail.items.size());
         pageChosen = true;
         show(rail.items.get(next).id(), true);
@@ -323,6 +384,7 @@ final class MenuView extends FrameLayout {
         release();
         gameMode = menu.mode != Menu.Mode.NONE && menu.mode != Menu.Mode.LIBRARY;
         pageChosen = false;
+        closeTyping();
         if (!gameMode) {
             String first = docked ? "library" : "sources";
             rebuildRail(first);
@@ -349,6 +411,7 @@ final class MenuView extends FrameLayout {
             String page = menu.mode == Menu.Mode.LOADING ? "controls" : saved().isEmpty() ? first : saved();
             rebuildRail(page);
             show(rail.selectedId(), false);
+            restoreTyping();
             stage();
             actions();
             if (menu.mode == Menu.Mode.ENDED && docked) showEnd();
@@ -413,15 +476,18 @@ final class MenuView extends FrameLayout {
             String first = docked ? "touchpad" : !menu.keys.isEmpty() ? "keys" : "controls";
             show(saved().isEmpty() ? first : saved(), true);
         }
+        restoreTyping();
         actions();
         tick();
     }
 
     void keysChanged() {
         List<String> keys = new ArrayList<>(menu.keys);
-        if (padKeys != null) {
-            padKeys.set(keys);
-            padKeysColumn.setVisibility(keys.isEmpty() ? GONE : VISIBLE);
+        if (keyboard != null) {
+            // Every key the game reads, including those the controller already sends.
+            Set<String> lit = new HashSet<>(menu.read);
+            for (String k : menu.mappedKeys()) if (Theme.isKey(k)) lit.add(k);
+            keyboard.lit(lit);
         }
         if (keyGrid != null) {
             keyGrid.set(keys);
@@ -543,7 +609,7 @@ final class MenuView extends FrameLayout {
 
     private void release() {
         if (pad != null) pad.releaseAll();
-        if (padKeys != null) padKeys.releaseAll();
+        if (keyboard != null) keyboard.releaseAll();
         if (keyGrid != null) keyGrid.releaseAll();
     }
 

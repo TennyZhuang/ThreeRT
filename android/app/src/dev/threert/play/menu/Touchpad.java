@@ -9,7 +9,8 @@ import android.view.View;
 
 /**
  * A laptop-style touchpad for desktop pages: the pad moves the main screen's
- * pointer, the two keys below it are the mouse buttons.
+ * pointer, the two keys below it are the mouse buttons, and the key at the
+ * end of that row opens or closes the keyboard (Keyboard) above the pad.
  *
  * One finger moves (hover), a tap clicks, tap-and-slide drags. Two fingers
  * scroll, pinch zooms (a ctrl+wheel, as browsers report trackpad pinches) and
@@ -23,9 +24,11 @@ final class Touchpad extends View {
         void wheel(float dx, float dy, boolean zoom);
         /** Leave pointer lock, as Escape does in a browser. */
         void escape();
+        /** Open or close the keyboard. */
+        void keyboard();
     }
 
-    private static final int TAP_MS = 220, TAP_DRAG_MS = 300;
+    private static final int TAP_MS = 220, TAP_DRAG_MS = 300, KEYBOARD = -2;
     private final Sink sink;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint hintInk, buttonInk, captionInk, keyInk;
@@ -46,6 +49,9 @@ final class Touchpad extends View {
     private float lastSpan, lastCx, lastCy, travel;
     boolean locked;
     boolean used;
+    /** The keyboard is open above the pad: its key is lit. */
+    boolean typing;
+    private boolean keyboardHeld;
 
     Touchpad(Context c, Sink sink) {
         super(c);
@@ -60,6 +66,8 @@ final class Touchpad extends View {
     }
 
     private float buttonsTop() { return getHeight() - 58 * d; }
+    /** Where the keyboard key starts: the mouse buttons share the rest of the row. */
+    private float keyboardLeft() { return getWidth() - 76 * d; }
 
     // The release chip shown at the top right while the page holds pointer lock.
     private final RectF release = new RectF();
@@ -107,8 +115,12 @@ final class Touchpad extends View {
                 }
                 fingers.put(e.getPointerId(i), f);
                 used = true;
-                if (!f.pad) {
-                    f.button = f.x < getWidth() / 2f ? 0 : 2;
+                if (!f.pad && f.x >= keyboardLeft()) {
+                    f.button = KEYBOARD;
+                    keyboardHeld = true;
+                    Theme.tick(this);
+                } else if (!f.pad) {
+                    f.button = f.x < keyboardLeft() / 2f ? 0 : 2;
                     press(f.button, true);
                 } else {
                     padCount++;
@@ -166,6 +178,11 @@ final class Touchpad extends View {
                     Finger f = fingers.get(id);
                     if (f == null) continue;
                     fingers.remove(id);
+                    if (f.button == KEYBOARD) {
+                        keyboardHeld = false;
+                        if (!cancel && e.getX(i) >= keyboardLeft() - 8 * d && e.getY(i) >= buttonsTop() - 8 * d) sink.keyboard();
+                        continue;
+                    }
                     if (!f.pad) { press(f.button, false); continue; }
                     padCount--;
                     if (padCount == 0) endGesture(now, cancel);
@@ -234,6 +251,7 @@ final class Touchpad extends View {
     void releaseAll() {
         for (int b = 0; b < held.length; b++) if (held[b]) press(b, false);
         fingers.clear();
+        keyboardHeld = false;
         padCount = maxPad = 0;
         dragging = scrolling = pinching = false;
         invalidate();
@@ -248,17 +266,28 @@ final class Touchpad extends View {
         float step = 22 * d;
         for (float y = step; y < top - step / 2; y += step)
             for (float x = step; x < w - step / 2; x += step) c.drawCircle(x, y, 1.1f * d, fill);
-        // Divider and buttons.
+        // Divider and buttons: Click, Right click, then the keyboard key.
+        float kb = keyboardLeft();
         fill.setColor(Theme.LINE);
         c.drawRect(12 * d, top, w - 12 * d, top + d, fill);
-        c.drawRect(w / 2 - d / 2, top + 12 * d, w / 2 + d / 2, h - 12 * d, fill);
+        c.drawRect(kb / 2 - d / 2, top + 12 * d, kb / 2 + d / 2, h - 12 * d, fill);
+        c.drawRect(kb - d / 2, top + 12 * d, kb + d / 2, h - 12 * d, fill);
+        if (keyboardHeld || typing) {
+            fill.setColor(Theme.alpha(Theme.ACCENT, keyboardHeld ? .24f : .12f));
+            c.save();
+            c.clipRect(kb + d, top + d, w, h);
+            c.drawRoundRect(0, 0, w, h, r, r, fill);
+            c.restore();
+        }
+        Theme.icon(c, fill, "keys", (kb + w) / 2, (top + h) / 2, 26 * d, typing || keyboardHeld ? Theme.ACCENT : Theme.MUTED);
+        fill.setStyle(Paint.Style.FILL);
         for (int b = 0; b < 2; b++) {
             int btn = b == 0 ? 0 : 2;
-            float l = b == 0 ? 0 : w / 2, rr = b == 0 ? w / 2 : w;
+            float l = b == 0 ? 0 : kb / 2, rr = b == 0 ? kb / 2 : kb;
             if (held[btn]) {
                 fill.setColor(Theme.alpha(Theme.ACCENT, .18f));
                 c.save();
-                c.clipRect(l, top + d, rr, h);
+                c.clipRect(l + (b == 1 ? d : 0), top + d, rr - d, h);
                 c.drawRoundRect(0, 0, w, h, r, r, fill);
                 c.restore();
             }

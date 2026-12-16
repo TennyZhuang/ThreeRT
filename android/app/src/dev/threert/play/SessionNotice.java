@@ -12,7 +12,9 @@ import java.util.Locale;
 import org.json.JSONObject;
 
 /** Session UI lives outside the guest, so a failed JS or GPU startup can still
- * offer a way back. The drawing grid and palette match the PocketJS library. */
+ * offer a way back. While a game starts it is the game's splash (Splash): the
+ * turning ThreeRT mark by default, or the publisher's own. The end cards'
+ * drawing grid and palette match the PocketJS library. */
 final class SessionNotice extends View {
     private static final int BG=0xff101115, CARD=0xff22252c, LINE=0xff3b3e47;
     private static final int IVORY=0xfff5f4ef, MUTED=0xffbcc1cc, ORANGE=0xffff9145;
@@ -24,16 +26,27 @@ final class SessionNotice extends View {
     private final boolean loading;
     private String detail;
     // Where the menu is and how to leave, for the input mode in effect (android/INPUT.md).
-    private String menuHint="L3 / Back   ·   Menu", leaveHint="L3 / Back   ·   Return to library";
+    private String menuHint="L3 / Back   ·   Menu", leaveHint="L3 / Back   ·   Return to library", button="Library";
     private boolean touch;
+    // While loading: the splash, whether ThreeRT's words go under the mark
+    // (the library's titles, not a packaged game or a publisher's splash).
+    private Splash splash;
+    private boolean words;
+    private Mark mark;
+    private long since=-1;
 
-    static SessionNotice loading(Context context,JSONObject session) {
+    static SessionNotice loading(Context context,JSONObject session,boolean app) {
         boolean web="web".equals(session.optString("renderer"));
         String name=web?"Reference":"ThreeRT";
         String mode=session.optBoolean("benchmark")?"Benchmark":"Play";
         String size=session.optBoolean("adaptive")?GraphicsMode.restore(session.optString("quality")).label:session.optInt("resolution")+"p";
-        return new SessionNotice(context,session.optString("title"),mode,name+"   ·   "+size,
+        SessionNotice notice=new SessionNotice(context,session.optString("title"),mode,name+"   ·   "+size,
             "Starting runtime",true,null);
+        android.util.DisplayMetrics screen=context.getResources().getDisplayMetrics();
+        notice.splash=Splash.of(context.getAssets(),session.optJSONObject("game"),screen.widthPixels,screen.heightPixels);
+        notice.words=!app&&notice.splash.mark;
+        if(notice.splash.mark)notice.mark=new Mark();
+        return notice;
     }
 
     static SessionNotice failure(Context context,String title,String message) {
@@ -102,12 +115,17 @@ final class SessionNotice extends View {
 
     boolean terminal(){return !loading;}
 
-    /** In touch mode the hints name the handle or the second screen, and the card's button drops its A. */
-    SessionNotice input(boolean touch,boolean docked){
+    /** In touch mode the hints name the handle or the second screen, and the card's button drops its A.
+     * In a packaged game the card starts the game again, and B quits. */
+    SessionNotice input(boolean touch,boolean docked,boolean app){
         this.touch=touch;
         if(touch){
             menuHint=docked?"Game menu on the second screen":"Tap the mark at the top right   ·   Menu";
             leaveHint="Tap the card   ·   Return to library";
+        }
+        if(app){
+            button="Try again";
+            leaveHint=touch?"Tap the card   ·   Try again":"B   ·   Quit";
         }
         invalidate();
         return this;
@@ -165,7 +183,11 @@ final class SessionNotice extends View {
 
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);
-        c.drawColor(loading?BG:0x5307090e);
+        if(loading&&splash!=null){
+            c.drawColor(splash.background);
+            if(splash.image!=null){drawImage(c,splash.image,splash.cover);return;}
+            if(!splash.mark)return;
+        }else c.drawColor(loading?BG:0x5307090e);
         float scale=Math.min(getWidth()/960f,getHeight()/540f);
         c.save();
         c.translate((getWidth()-960*scale)/2,(getHeight()-540*scale)/2);
@@ -174,26 +196,34 @@ final class SessionNotice extends View {
         c.restore();
     }
 
+    /** A publisher's splash image, whole (contain) or edge to edge (cover). */
+    private void drawImage(Canvas c,Bitmap image,boolean cover){
+        float w=getWidth(),h=getHeight(),iw=image.getWidth(),ih=image.getHeight();
+        float k=cover?Math.max(w/iw,h/ih):Math.min(w/iw,h/ih);
+        RectF to=new RectF((w-iw*k)/2,(h-ih*k)/2,(w+iw*k)/2,(h+ih*k)/2);
+        pen.setFilterBitmap(true);
+        c.drawBitmap(image,null,to,pen);
+    }
+
     private void drawLoading(Canvas c){
         // Only this transient view animates. A real frame or visible publisher
         // HUD removes it immediately, and later status messages cannot restore it.
-        box(c,72,168,6,108,3,ORANGE);
-        text(c,heading.toUpperCase(Locale.ROOT),100,186,760,16,ORANGE,BOLD);
-        text(c,title,98,234,790,36,IVORY,BOLD);
-        text(c,profile,100,272,760,19,MUTED,MEDIUM);
         boolean animate=ValueAnimator.areAnimatorsEnabled()&&isShown();
-        float start=animate?(AnimationUtils.currentAnimationTimeMillis()%1100)*360f/1100:-90;
-        pen.setStrokeWidth(3);
-        pen.setStyle(Paint.Style.STROKE);
-        pen.setStrokeCap(Paint.Cap.ROUND);
-        pen.setColor(LINE);
-        c.drawCircle(84,462,10,pen);
-        pen.setColor(ORANGE);
-        c.drawArc(74,452,94,472,start,106,false,pen);
-        text(c,detail,108,469,530,18,IVORY,MEDIUM);
-        type(MEDIUM,17,MUTED);
-        text(c,menuHint,Math.min(718,904-pen.measureText(menuHint)),469,400,17,MUTED,MEDIUM);
-        if(animate)postInvalidateDelayed(32);
+        long now=AnimationUtils.currentAnimationTimeMillis();
+        if(since<0)since=now;
+        mark.draw(c,480,words?226:270,words?136:150,animate?now-since:0,1);
+        if(words){
+            centered(c,title,392,760,26,IVORY,BOLD);
+            centered(c,(heading.equals("Benchmark")?"Benchmark   ·   ":"")+detail,424,760,17,MUTED,MEDIUM);
+            centered(c,menuHint,510,760,15,0xff7b808a,MEDIUM);
+        }
+        if(animate)postInvalidateOnAnimation();
+    }
+
+    private void centered(Canvas c,String s,float baseline,float width,float size,int color,Typeface face){
+        type(face,size,color);
+        float measured=pen.measureText(s);
+        text(c,s,480-Math.min(measured,width)/2,baseline,width,size,color,face);
     }
 
     private void drawCard(Canvas c){
@@ -223,12 +253,14 @@ final class SessionNotice extends View {
         text(c,profile,56,466,640,17,IVORY,MEDIUM);
         text(c,leaveHint,56,490,640,15,MUTED,MEDIUM);
         box(c,740,446,164,54,10,ORANGE);
-        if(touch)text(c,"Library",784,480,110,19,BG,BOLD);
+        type(BOLD,19,BG);
+        float word=Math.min(pen.measureText(button),touch?140:96);
+        if(touch)text(c,button,822-word/2,480,140,19,BG,BOLD);
         else {
             pen.setColor(BG);
             c.drawCircle(771,473,13,pen);
             text(c,"A",766,478,13,14,ORANGE,BOLD);
-            text(c,"Library",798,480,96,19,BG,BOLD);
+            text(c,button,846-word/2,480,96,19,BG,BOLD);
         }
     }
 

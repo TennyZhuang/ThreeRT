@@ -5,8 +5,8 @@
 // id, name, icon and input). Started with a dev server address it reads
 // game.js and every file from that server instead of from inside the app, so a
 // change to the code or to the assets needs no reinstall. The shell itself is
-// rebuilt only when what it bakes in changes: threert.json, the icon, or the
-// ThreeRT checkout (or with --rebuild).
+// rebuilt only when what it bakes in changes: threert.json, the icon, the
+// splash image or the ThreeRT checkout (or with --rebuild).
 import { createServer, type Server } from "node:http";
 import { createHash } from "node:crypto";
 import { execFileSync, type ChildProcess } from "node:child_process";
@@ -69,6 +69,7 @@ export function serve(project: string, m: AppManifest, out: string, port: number
 function shellStamp(project: string, m: AppManifest, platform: string) {
   const hash = createHash("sha256").update(platform).update(JSON.stringify(shellConfig(m)));
   if (m.icon) hash.update(readFileSync(resolve(project, m.icon)));
+  if (typeof m.splash === "object" && m.splash.image) hash.update(readFileSync(resolve(project, m.splash.image)));
   try { hash.update(execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"], { encoding: "utf8" })); } catch { /* not a checkout */ }
   return hash.digest("hex").slice(0, 16);
 }

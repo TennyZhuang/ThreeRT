@@ -1,6 +1,6 @@
 ---
 name: threert-game-shell
-description: Package one three.js game as a standalone Android app and iOS app on ThreeRT with the `threert` CLI — start from templates/game or port an existing three.js / WebGL game (imports, renderer, DOM UI, assets, input), configure threert.json (name, id, icon, input), run the dev loop on a device or the iOS Simulator, verify, and make release builds. Use when someone wants their own three.js game as an APK or iOS app, asks for a "shell", "wrapper" or "template" for one game, or when changing cli/, ios/, templates/game, android/build.ts --app, Bundled*.java or android/native/src/ios.rs.
+description: Package one three.js game as a standalone Android app and iOS app on ThreeRT with the `threert` CLI — start from templates/game or port an existing three.js / WebGL game (imports, renderer, DOM UI, assets, input), configure threert.json (name, id, icon, splash, input), run the dev loop on a device or the iOS Simulator, verify, and make release builds. Use when someone wants their own three.js game as an APK or iOS app, asks for a "shell", "wrapper" or "template" for one game, or when changing cli/, ios/, templates/game, android/build.ts --app, Bundled*.java or android/native/src/ios.rs.
 ---
 
 # Package a three.js game as an app
@@ -34,7 +34,9 @@ port is removing what assumed a page.
 
 6. **Verify** (below) on a real Android device and in the iOS Simulator, in both input modes.
 
-7. **Release.** Set `version` and `build`, replace `icon.png`, then `threert build android --release` (with your own
+7. **Release.** Set `version` and `build`, replace `icon.png`, choose the splash (keep the ThreeRT mark, or set
+   `splash` to the game's own image and colour, or to only a colour when the game draws its own title card:
+   cli/README.md#splash), then `threert build android --release` (with your own
    signing key in `THREERT_ANDROID_KEY` / `THREERT_ANDROID_CERT` for distribution) and
    `threert build ios --release` (add `--iphone --identity … --profile …` for a device).
 
@@ -82,6 +84,9 @@ Prove each item with a screenshot or a log line, not by reading code.
 - Dev loop: an asset edit and a code edit each relaunch the game with the change; a syntax error prints and keeps
   the old game.
 - Release builds start with no dev server and show the same game.
+- The splash: the ThreeRT mark turning by default, or the game's `splash` image on its colour. A game that starts
+  too fast to see it can be held for a check with a temporary `await new Promise(r => setTimeout(r, 4000))` at the
+  top of its entry. iOS caches the launch screen per app id: delete the app before checking a new `background`.
 
 On a dual-screen handheld, `adb exec-out screencap -p` needs `-d <display id>` (list them with
 `adb shell dumpsys SurfaceFlinger --display-id`), and `adb shell input -d <display>` taps the second screen. Keep

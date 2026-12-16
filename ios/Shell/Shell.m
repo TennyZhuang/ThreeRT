@@ -49,6 +49,171 @@ static NSString *JSON(id object) {
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
 }
 
+/** #rrggbb, or nil. */
+static UIColor *Hex(id value) {
+    if (![value isKindOfClass:NSString.class] || [value length] != 7 || ![value hasPrefix:@"#"]) return nil;
+    unsigned rgb = 0;
+    if (![[NSScanner scannerWithString:[value substringFromIndex:1]] scanHexInt:&rgb]) return nil;
+    return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
+}
+
+// ---- The splash ------------------------------------------------------------------------
+
+/**
+ * What shows until the game's first frame, from threert.json's splash (as
+ * android/app/.../Splash.java): by default the ThreeRT mark turning as it does
+ * at the end of threert.dev (Mark.java has the same drawing and timing);
+ * otherwise the publisher's image on their colour, or only the colour.
+ */
+@interface SplashView : UIView
+- (void)splash:(NSDictionary *)splash;
+- (void)image:(UIImage *)image;
+- (void)start;
+- (void)stop;
+@end
+
+static const CGFloat Mesh[3][2] = {{18.39, 59.5}, {4.78, 4.5}, {59.22, 20.21}};
+
+static CGFloat Ease(CGFloat t) { return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2; }
+static CGFloat Clamp(CGFloat t) { return MAX(0, MIN(1, t)); }
+
+/** The triangle inscribed in the mesh whose corners have each gone u of the way along their edge. */
+static CGPathRef Inscribed(CGFloat u, CGFloat *length) {
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPoint p[3];
+    for (int k = 0; k < 3; k++) {
+        CGFloat s = fmod(k + u, 3);
+        int i = (int)s;
+        CGFloat f = s - i;
+        const CGFloat *a = Mesh[i], *b = Mesh[(i + 1) % 3];
+        p[k] = CGPointMake(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f);
+    }
+    CGPathAddLines(path, NULL, p, 3);
+    CGPathCloseSubpath(path);
+    if (length) *length = hypot(p[1].x - p[0].x, p[1].y - p[0].y) + hypot(p[2].x - p[1].x, p[2].y - p[1].y) + hypot(p[0].x - p[2].x, p[0].y - p[2].y);
+    return path;
+}
+
+@implementation SplashView {
+    BOOL _mark, _cover;
+    UIImage *_image;
+    CADisplayLink *_link;
+    CFTimeInterval _since;
+    CGGradientRef _light;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.userInteractionEnabled = NO;
+    self.contentMode = UIViewContentModeRedraw;
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGFloat stops[] = {1, 0x6a / 255.0, 0x13 / 255.0, 1, 1, 0xb4 / 255.0, 0x54 / 255.0, 1, 1, 0xeb / 255.0, 0xc4 / 255.0, 1};
+    CGFloat at[] = {0, 0.5, 1};
+    _light = CGGradientCreateWithColorComponents(rgb, stops, at, 3);
+    CGColorSpaceRelease(rgb);
+    self.backgroundColor = UIColor.blackColor;
+    return self;
+}
+
+- (void)dealloc { CGGradientRelease(_light); }
+
+/** app.json's splash: nil or "threert" for the mark, else {image, background, fit}. */
+- (void)splash:(NSDictionary *)splash {
+    BOOL custom = [splash isKindOfClass:NSDictionary.class];
+    _mark = !custom;
+    _cover = custom && [splash[@"fit"] isEqual:@"cover"];
+    self.backgroundColor = custom ? (Hex(splash[@"background"]) ?: UIColor.blackColor) : [UIColor colorWithRed:10 / 255.0 green:13 / 255.0 blue:18 / 255.0 alpha:1];
+    [self setNeedsDisplay];
+    [self start];
+}
+
+- (void)image:(UIImage *)image { _image = image; [self setNeedsDisplay]; }
+
+- (void)start {
+    if (_link || !_mark || UIAccessibilityIsReduceMotionEnabled()) return;
+    _since = CACurrentMediaTime();
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(setNeedsDisplay)];
+    [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)stop { [_link invalidate]; _link = nil; }
+
+- (void)drawRect:(CGRect)rect {
+    CGSize size = self.bounds.size;
+    if (_image) {
+        CGSize i = _image.size;
+        CGFloat k = _cover ? MAX(size.width / i.width, size.height / i.height) : MIN(size.width / i.width, size.height / i.height);
+        [_image drawInRect:CGRectMake((size.width - i.width * k) / 2, (size.height - i.height * k) / 2, i.width * k, i.height * k)];
+        return;
+    }
+    if (!_mark) return;
+    // The game's 16:9 box, as on Android: the mark is 150 of its 540 lines.
+    CGFloat w = MIN(size.width, size.height * 16 / 9), side = w * 150 / 960;
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    CGContextTranslateCTM(c, (size.width - side) / 2, (size.height - side) / 2);
+    CGContextScaleCTM(c, side / 64, side / 64);
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    CGContextSetLineCap(c, kCGLineCapRound);
+    double ms = _link ? (CACurrentMediaTime() - _since) * 1000 : 0;
+    // One 1.7 s turn, ten afterimages each 3.4 % behind, a breath, then the next.
+    const CGFloat turn = 1700, lag = 0.034, rest = 0.25;
+    const int ghosts = 10;
+    CGFloat tau = fmod(ms, turn * (1 + ghosts * lag + rest)) / turn, e = Ease(Clamp(tau)), lit = sin(M_PI * Clamp(tau));
+
+    CGPathRef mesh = Inscribed(0, NULL);
+    CGContextSetRGBStrokeColor(c, 0xec / 255.0, 0xe8 / 255.0, 0xe1 / 255.0, 0.9);
+    CGContextSetLineWidth(c, 2);
+    CGContextAddPath(c, mesh);
+    CGContextStrokePath(c);
+    CGPathRelease(mesh);
+
+    void (^stroke)(CGPathRef, CGFloat, CGFloat) = ^(CGPathRef path, CGFloat width, CGFloat alpha) {
+        CGContextSaveGState(c);
+        CGContextSetAlpha(c, alpha);
+        CGContextSetLineWidth(c, width);
+        CGContextAddPath(c, path);
+        CGContextReplacePathWithStrokedPath(c);
+        CGContextClip(c);
+        CGContextDrawLinearGradient(c, self->_light, CGPointMake(11.59, 32), CGPointMake(32, 12.36), kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        CGContextRestoreGState(c);
+    };
+    for (int k = 0; k < ghosts; k++) {
+        CGFloat ek = Ease(Clamp(tau - (k + 1) * lag));
+        if (e - ek < 0.003) continue;
+        CGPathRef ghost = Inscribed(0.5 + ek, NULL);
+        stroke(ghost, 1.08, 0.6 * pow(1 - (CGFloat)k / ghosts, 1.5));
+        CGPathRelease(ghost);
+    }
+
+    // The path: faint at rest, lit while it turns.
+    CGFloat length = 0, alpha = 0.45 + 0.55 * MIN(1, lit * 1.6);
+    CGPathRef path = Inscribed(0.5 + e, &length);
+    CGContextSaveGState(c);
+    CGContextSetAlpha(c, 0.1 * alpha);
+    CGContextAddPath(c, path);
+    CGContextClip(c);
+    CGContextDrawLinearGradient(c, _light, CGPointMake(11.59, 32), CGPointMake(32, 12.36), kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+    CGContextRestoreGState(c);
+    stroke(path, 1.8, alpha);
+
+    // The glint: a short dash running round the path, soft as the site's blur.
+    CGFloat f = fmod(ms, 2400) / 2400, dash[] = {length * 0.09, length * 0.91};
+    CGContextSaveGState(c);
+    CGContextSetLineDash(c, length * (1 - f), dash, 2);
+    CGContextSetRGBStrokeColor(c, 1, 0xeb / 255.0, 0xc4 / 255.0, 1);
+    CGContextSetShadowWithColor(c, CGSizeZero, side / 64 * 2.4, [UIColor colorWithRed:1 green:0xb4 / 255.0 blue:0x54 / 255.0 alpha:0.9].CGColor);
+    const CGFloat glow[3][2] = {{5, 0.16}, {3.2, 0.3}, {1.6, 0.7}};
+    for (int g = 0; g < 3; g++) {
+        CGContextSetAlpha(c, glow[g][1]);
+        CGContextSetLineWidth(c, glow[g][0]);
+        CGContextAddPath(c, path);
+        CGContextStrokePath(c);
+    }
+    CGContextRestoreGState(c);
+    CGPathRelease(path);
+}
+@end
+
 // ---- The view the page draws into ------------------------------------------------
 
 @protocol TouchSink
@@ -79,7 +244,7 @@ static void Sink(const char *message, void *context) {
 
 @implementation ShellViewController {
     GameView *_game;
-    UILabel *_status;
+    SplashView *_splash;
     UIButton *_card;
     CADisplayLink *_link;
     NSDictionary *_app;
@@ -104,12 +269,8 @@ static void Sink(const char *message, void *context) {
     _game.sink = self;
     _game.backgroundColor = UIColor.blackColor;
     [self.view addSubview:_game];
-    _status = [[UILabel alloc] init];
-    _status.textColor = [UIColor colorWithWhite:0.85 alpha:1];
-    _status.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    _status.textAlignment = NSTextAlignmentCenter;
-    _status.numberOfLines = 0;
-    [self.view addSubview:_status];
+    _splash = [[SplashView alloc] initWithFrame:self.view.bounds];
+    [self.view addSubview:_splash];
 #if THREERT_DEV
     _dev = [NSUserDefaults.standardUserDefaults stringForKey:@"threertDev"];
 #endif
@@ -136,7 +297,7 @@ static void Sink(const char *message, void *context) {
     CGRect bounds = self.view.bounds;
     CGFloat w = MIN(bounds.size.width, bounds.size.height * 16 / 9), h = round(w * 9 / 16);
     _game.frame = CGRectMake(round((bounds.size.width - w) / 2), round((bounds.size.height - h) / 2), w, h);
-    _status.frame = CGRectInset(bounds, 40, 40);
+    _splash.frame = bounds;
     _card.frame = bounds;
     CGFloat scale = self.view.window.screen.scale ?: UIScreen.mainScreen.scale;
     CGFloat height = MIN([_app[@"resolution"] doubleValue] ?: 720, round(h * scale));
@@ -152,14 +313,25 @@ static void Sink(const char *message, void *context) {
 
 /** Reads app.json, from the bundle or the dev server, then starts once the view has a size. */
 - (void)load {
-    _status.text = @"Loading";
     [self read:@"app.json" done:^(NSData *data, NSString *error) {
         NSDictionary *app = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         if (![app isKindOfClass:NSDictionary.class]) { [self fail:error ?: @"app.json is not valid JSON"]; return; }
         self->_app = app;
-        self->_status.text = app[@"name"];
+        [self splash];
         self->_drawable = CGSizeZero;
         [self.view setNeedsLayout];
+    }];
+}
+
+/** The game's splash until its first frame; its colour behind the game's box as well. */
+- (void)splash {
+    NSDictionary *splash = _app[@"splash"];
+    [_splash splash:splash];
+    self.view.backgroundColor = _game.backgroundColor = _splash.backgroundColor;
+    NSString *image = [splash isKindOfClass:NSDictionary.class] ? splash[@"image"] : nil;
+    if ([image isKindOfClass:NSString.class] && image.length) [self read:image done:^(NSData *data, NSString *error) {
+        UIImage *picture = data ? [UIImage imageWithData:data] : nil;
+        if (picture) [self->_splash image:picture];
     }];
 }
 
@@ -255,7 +427,12 @@ static void Sink(const char *message, void *context) {
     if (_background || _failed) return;
     bool presented = false;
     if (![self check:threert_frame(&presented)]) return;
-    if (presented && !_presented) { _presented = YES; _status.hidden = YES; [self drive]; }
+    if (presented && !_presented) {
+        _presented = YES;
+        [_splash stop];
+        [UIView animateWithDuration:0.15 animations:^{ self->_splash.alpha = 0; } completion:^(BOOL done) { self->_splash.hidden = YES; }];
+        [self drive];
+    }
 }
 
 /** -threertDrive '[[ms, event], …]' in a development build: input events at
@@ -290,6 +467,7 @@ static void Sink(const char *message, void *context) {
     if (_failed) return;
     _failed = YES;
     NSLog(@"ThreeRT: %@", reason);
+    [_splash stop];
     [_link invalidate];
     _link = nil;
     for (NSURLSessionTask *task in _tasks.allValues) [task cancel];
@@ -312,7 +490,9 @@ static void Sink(const char *message, void *context) {
     [_card removeFromSuperview];
     _card = nil;
     _failed = _presented = NO;
-    _status.hidden = NO;
+    _splash.hidden = NO;
+    _splash.alpha = 1;
+    [_splash start];
     _drawable = CGSizeZero;
     if (_app) [self.view setNeedsLayout]; else [self load];
 }
@@ -325,7 +505,6 @@ static void Sink(const char *message, void *context) {
     if ([type isEqualToString:@"fetch"]) [self fetch:m];
     else if ([type isEqualToString:@"abort"]) { [_tasks[m[@"id"]] cancel]; [_tasks removeObjectForKey:m[@"id"]]; }
     else if ([type isEqualToString:@"storage"]) [NSUserDefaults.standardUserDefaults setObject:m[@"value"] forKey:@"storage"];
-    else if ([type isEqualToString:@"status"]) { if (!_presented) _status.text = m[@"message"]; }
     else if ([type isEqualToString:@"error"]) dispatch_async(dispatch_get_main_queue(), ^{ [self fail:m[@"message"] ?: @"The game stopped"]; });
 }
 

@@ -4,6 +4,7 @@
 //   game.js       the entry and everything it imports, as one IIFE
 //   app.json      the validated manifest fields the shells read at launch
 //   icon.png      the app icon, when the manifest names one
+//   splash.png    the splash image, when the manifest names one
 //   <assets>/     the manifest's asset folder, copied under the same path
 //   _imports/     files the code imports directly (import url from "./x.png")
 //
@@ -83,6 +84,7 @@ function stageStatic(root: string, m: AppManifest, out: string) {
   writeFileSync(join(out, "app.json"), JSON.stringify(shellConfig(m), null, 2) + "\n");
   if (m.assets) cpSync(resolve(root, m.assets), join(out, m.assets), { recursive: true, filter: src => !src.split(/[\\/]/).pop()!.startsWith(".") });
   if (m.icon) copyFileSync(resolve(root, m.icon), join(out, "icon.png"));
+  if (typeof m.splash === "object" && m.splash.image) copyFileSync(resolve(root, m.splash.image), join(out, "splash.png"));
 }
 
 function checkSize(out: string) {

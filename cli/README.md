@@ -33,7 +33,7 @@ threert doctor                 # what this machine has for each platform
 
 ```
 star-hop/
-  threert.json       name, id, version, entry, assets, icon, resolution, input
+  threert.json       name, id, version, entry, assets, icon, splash, resolution, input
   src/main.ts        the entry; imports are bundled into one script
   src/threert.d.ts   types for ThreeRT, the HUD hooks and __boot
   assets/            copied beside the script; fetched by relative URL
@@ -50,11 +50,36 @@ star-hop/
 | `entry` | The module bundled into `game.js` |
 | `assets` | A folder copied as-is. The game reads `assets/level.json` with `fetch("assets/level.json")`. |
 | `icon` | A square PNG, 1024 px. Without one the app uses the ThreeRT mark. |
+| `splash` | What shows from launch to the game's first frame. Without it, the ThreeRT mark turns on a dark screen. See [Splash](#splash). |
 | `resolution` | Height of the image the game draws: 540, 720 (default), 900 or 1080. The shell scales it to the screen. |
 | `input` | How the game is played and what each way needs, as in [android/INPUT.md](../android/INPUT.md) |
 
 `threert init` fills in the name and id from the folder name. Change them before the first release: the id is how
 stores and devices tell apps apart.
+
+### Splash
+
+From launch until the game draws its first frame, the app shows a splash. The default is the ThreeRT mark as it
+plays at the end of [threert.dev](https://threert.dev): the path of light turns inside the triangle, leaving
+afterimages, and a glint runs round it, on ThreeRT's dark. Nothing else is drawn, not even the game's name.
+
+To use your own, give `splash` an object:
+
+```json
+"splash": { "image": "splash.png", "background": "#101418", "fit": "contain" }
+```
+
+| Field | |
+| --- | --- |
+| `image` | A PNG in the project, shown in place of the mark. Without it the splash is only the colour. |
+| `background` | `#rrggbb` behind the image. Default black. It is also the window's colour from the moment the app opens: Android's launch screen (without its icon) and iOS's launch screen. |
+| `fit` | `contain` (default) shows the whole image, letterboxed; `cover` fills the screen and crops. |
+
+A splash that is only a colour lets the game's first frame be its splash: draw your own title card and fade it
+out when you are ready. `"splash": "threert"` is the default spelled out.
+
+iOS keeps a launch screen until the app is deleted. After changing `background`, delete the app from the device or
+simulator to see the new colour at launch.
 
 ## Commands
 
@@ -73,7 +98,7 @@ Options: `--project <dir>` (default: the current folder), `--release`, `--device
 ### The dev loop
 
 `threert dev` builds a development app with the game's own id, name, icon and input, and installs it. It rebuilds the
-app only when `threert.json`, the icon or the ThreeRT checkout changes. Then it serves `game.js` and the asset folder
+app only when `threert.json`, the icon, the splash image or the ThreeRT checkout changes. Then it serves `game.js` and the asset folder
 on `127.0.0.1` and starts the app pointed at that server. Saving a source file rebuilds the script; saving an asset
 needs no rebuild. Either one relaunches the game. A build error prints and keeps the running game.
 
@@ -124,7 +149,7 @@ three.js game.
 ## How it works
 
 `threert bundle` runs esbuild on the entry with three.js mapped onto the runtime's globals and writes `game.js`,
-`app.json` (the shell's part of `threert.json`), the icon and the asset folder.
+`app.json` (the shell's part of `threert.json`), the icon, the splash image as `splash.png` and the asset folder.
 
 - **Android** ([android/README.md](../android/README.md)): `node android/build.ts --app <staged>` builds the same APK
   as the ThreeRT player with the staged folder in `assets/app/` and a catalog of one game. The application id, label,

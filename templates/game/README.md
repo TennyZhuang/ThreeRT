@@ -36,3 +36,5 @@ The CLI and what a game can use are described in
 4. Read `__boot.input.scheme` to decide whether to show touch controls, and keep the controller working in both
    modes. Update `input` in `threert.json` if the game needs more than buttons (a stick, a second stick).
 5. Replace `icon.png` and bump `version` and `build` for each release.
+6. Keep the ThreeRT splash, or set `splash` in `threert.json` to your own image and colour, or to only a colour so
+   your first frame is the splash ([cli/README.md](../../cli/README.md#splash)).

@@ -16,7 +16,7 @@ Meshy Land is the default source of hosted projects in the Android library: it s
 | 6 | Lockdown | v1 | — | ThreeRT | Deploy into a solo sector wave. Move with the left stick, aim with the right stick, fire with RT and reload with X. |
 | 7 | Brick Siege | v1 | — | ThreeRT | Aim with the right stick or touch, launch projectiles with RT or A, orbit with the left stick and swap ammo with Y. |
 
-Each `threert.json` manifest declares the title's `input` capabilities, declarative `controls` / `guide`, dual-axis `quality` ladder (`gpu` × `cpu`) and `trial` specification. All seven hosted solo titles play with a controller or by touch. Snowball Showdown and Lockdown need analog sticks in controller mode, so a D-pad-only device plays them by touch when a touchscreen is present. `node android/catalog/admit.ts` prints the matrix ([Input capabilities](../INPUT.md)).
+Each `threert.json` manifest declares the title's `input` capabilities, declarative `controls` / `guide`, dual-axis `quality` ladder (`gpu` × `cpu`) and `trial` specification. All seven hosted solo titles play with a controller or by touch. Snowball Showdown and Lockdown need analog sticks in controller mode, so a D-pad-only device plays them by touch when a touchscreen is present. `node android/catalog/admit.ts` prints the matrix ([Input capabilities](../INPUT.md)). A manifest may set its own `splash` ([cli/README.md](../../cli/README.md#splash)); its `image` is a PNG beside the manifest, and the build packs it as `assets/splash/<slug>.png`. Without one, the title starts with the ThreeRT mark ([Starting a title](../MENU.md#starting-a-title)).
 
 ## How a hosted project starts
 

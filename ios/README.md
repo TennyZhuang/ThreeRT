@@ -18,17 +18,19 @@ threert build ios --release --iphone --identity "Apple Development: …" --profi
 
 | | |
 | --- | --- |
-| `Shell/Shell.m` | The UIKit shell: one scene, a `CAMetalLayer` view letterboxed to 16:9, a `CADisplayLink`, touches, game controllers, a hardware keyboard, the game's files, `localStorage`, and an error card that retries on tap |
+| `Shell/Shell.m` | The UIKit shell: one scene, a `CAMetalLayer` view letterboxed to 16:9, a `CADisplayLink`, the splash, touches, game controllers, a hardware keyboard, the game's files, `localStorage`, and an error card that retries on tap |
 | `Shell/threert.h` | The C interface of the native page |
 | `../android/native` | The native page, built as a static library (`cargo rustc --crate-type staticlib`, targets `aarch64-apple-ios-sim` and `aarch64-apple-ios`). `src/ios.rs` exports the C interface; wgpu renders with Metal. |
-| `build.ts` | clang, `plutil`, `sips` and `codesign`. No Xcode project. |
+| `build.ts` | clang, `actool` (the launch screen's colour), `plutil`, `sips` and `codesign`. No Xcode project. |
 
 The app bundle holds the executable, `runtime.js` and `three.js` (the same bundles as the Android build), the staged
-game in `app/`, the icons, and the licenses. It is landscape only, full screen, iOS 16 or newer, iPhone and iPad.
+game in `app/`, the icons, an asset catalog with the launch screen's colour, and the licenses. It is landscape only, full screen, iOS 16 or newer, iPhone and iPad.
 
 ## How it runs a game
 
-1. The shell reads `app/app.json` and decides how the game will be played: with a connected controller it is
+1. The launch screen is the splash's colour. The shell reads `app/app.json` and shows the splash until the game's
+   first frame: the turning ThreeRT mark, or the game's own image and colour ([cli/README.md](../cli/README.md#splash)).
+   It decides how the game will be played: with a connected controller it is
    controller mode, otherwise touch mode. Capabilities follow [android/INPUT.md](../android/INPUT.md): touch always;
    buttons and both sticks with an extended gamepad; text with a keyboard. A game that cannot be played on this
    device gets the error card with the reason.

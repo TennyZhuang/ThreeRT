@@ -2,10 +2,7 @@ package dev.threert.play.menu;
 
 import android.content.Context;
 import android.graphics.*;
-import android.text.Layout;
-import android.text.StaticLayout;
 import android.text.TextPaint;
-import android.text.TextUtils;
 import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,9 +11,9 @@ import org.json.JSONObject;
 
 /**
  * The controller map of the running title, built from its binding profile:
- * a "how to start" card and every button with what it does. Projects without
- * a profile read the controller themselves; the legend then explains the
- * shell's own gestures.
+ * every button with what it does. Projects without a profile read the
+ * controller themselves; the legend then lists only the shell's own buttons.
+ * How to start a title is on the library's main screen, not repeated here.
  */
 final class Legend extends View {
     static final class Row {
@@ -24,18 +21,15 @@ final class Legend extends View {
         Row(String button, String action) { this.button = button; this.action = action; }
     }
 
-    private String intro = "", hint = "";
     private final List<Row> rows = new ArrayList<>();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint body, label, glyphInk, caption;
-    private StaticLayout introLayout;
+    private final TextPaint label, glyphInk, caption;
     private final float d;
     boolean compact;
 
     Legend(Context c) {
         super(c);
         d = Theme.dp(c, 1);
-        body = Theme.ink(c, Theme.REGULAR, 14.5f, Theme.IVORY);
         label = Theme.ink(c, Theme.MEDIUM, 14, Theme.IVORY);
         glyphInk = Theme.ink(c, Theme.BOLD, 12, Theme.IVORY);
         caption = Theme.ink(c, Theme.BOLD, 11.5f, Theme.FAINT);
@@ -96,56 +90,24 @@ final class Legend extends View {
                     rows.add(new Row(normalizeGlyph(pair.optString(0)), pair.optString(1)));
                 }
             }
-            intro = guide.optString("start", game.optString("start", ""));
-            hint = guide.optString("hint", game.optString("hint", ""));
         } else if (controls != null) {
             rows.addAll(rows(controls));
-            intro = game.optString("start", "");
-            hint = game.optString("hint", "");
-        } else {
-            intro = "This project reads the controller itself. Use the touchpad for the pointer, mouse buttons and "
-                + "scrolling, and the keycaps for keys it listens to.";
-            hint = "";
         }
         rows.add(new Row("L3", "Game menu, as Back does"));
-        introLayout = null;
         requestLayout();
         invalidate();
     }
 
-    private StaticLayout intro(float width) {
-        if (introLayout == null || introLayout.getWidth() != (int) width) {
-            String text = intro.isEmpty() ? hint : intro;
-            introLayout = StaticLayout.Builder.obtain(text, 0, text.length(), body, Math.max(1, (int) width))
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(3 * d, 1).setMaxLines(compact ? 2 : 4)
-                .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build();
-        }
-        return introLayout;
-    }
-
     @Override protected void onMeasure(int w, int h) {
         int width = MeasureSpec.getSize(w);
-        float card = intro(width - 40 * d).getHeight() + 56 * d;
         int perRow = compact ? 3 : 2;
-        float grid = 36 * d + (float) Math.ceil(rows.size() / (double) perRow) * 46 * d;
-        setMeasuredDimension(width, Math.round(card + grid + 8 * d));
+        float grid = 30 * d + (float) Math.ceil(rows.size() / (double) perRow) * 46 * d;
+        setMeasuredDimension(width, Math.round(grid + 2 * d));
     }
 
     @Override protected void onDraw(Canvas c) {
         float w = getWidth();
-        StaticLayout l = intro(w - 40 * d);
-        float cardH = l.getHeight() + 56 * d;
-        fill.setColor(Theme.SURFACE);
-        c.drawRoundRect(0, 0, w, cardH, 16 * d, 16 * d, fill);
-        fill.setColor(Theme.ACCENT);
-        c.drawRoundRect(0, 0, 4 * d, cardH, 2 * d, 2 * d, fill);
-        c.drawText("HOW TO START", 20 * d, 26 * d, caption);
-        c.save();
-        c.translate(20 * d, 38 * d);
-        body.setColor(Theme.IVORY);
-        l.draw(c);
-        c.restore();
-        float y = cardH + 30 * d;
+        float y = 30 * d;
         c.drawText("CONTROLLER", 2 * d, y - 6 * d, caption);
         int perRow = compact ? 3 : 2;
         float cw = (w - (perRow - 1) * 12 * d) / perRow, gh = 26 * d;
