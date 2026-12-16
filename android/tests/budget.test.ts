@@ -2,9 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {composition} from '../runtime/composition.ts';
 import {defaults,installEnvironment,reducedLighting,singleView,workload} from '../runtime/budget.ts';
-import {scenePressure} from '../runtime/pressure.ts';
+import {scenePressure,highPressure} from '../runtime/pressure.ts';
 import {limitSampling} from '../runtime/draw-budget.ts';
-import {entry,policy} from '../catalog/test/tuning.ts';
+import {installProfileBridge} from '../runtime/profile.ts';
+import {readSources} from '../catalog/sources.ts';
 
 function mock(){
   let original=0,direct=0,compiled=0;
@@ -187,17 +188,83 @@ test('automatic geometry limits respond to missed frames, recover slowly and ign
   assert.deepEqual(base,defaults);
 });
 
-test('Auto uses reviewed limits when available and falls back without a matching revision',()=>{
-  const game=entry('coast');
-  const setup={...boot, game, quality:"auto"};
-  const normal=policy(setup).drawLimits!;
-  assert.deepEqual(normal,policy({...setup,quality:"quality"}).drawLimits);
-  assert.ok(normal.detailPixels<policy({...setup,quality:"performance"}).drawLimits!.detailPixels);
-  normal.detailPixels=0;
-  assert.ok(policy(setup).drawLimits!.detailPixels>0);
-  assert.equal(policy({...setup,generic:true}).drawLimits,undefined);
-  for (const digest of ['unknown','constructor','']){
-    const other={...game,trial:'coast',revision:{modules:{fixture:{sha256:digest}}}};
-    assert.equal(policy({...setup,game:other}).drawLimits,undefined);
+test('Auto uses declarative threert.json quality limits and skips them when generic=true',()=>{
+  const coast=readSources().hosted.find(g=>g.aliases?.includes('coast'))!;
+  const runPolicy=(overrides:Record<string,unknown>)=>{
+    const host:any={__boot:{...boot,deviceProfile:{tier:'low',tileBandwidthConstrained:true},game:coast,quality:'auto',...overrides}};
+    installProfileBridge(host,()=>{});
+    return host.__boot.renderPolicy;
+  };
+  const normal=runPolicy({quality:'auto'}).drawLimits!;
+  assert.deepEqual(normal,runPolicy({quality:'quality'}).drawLimits);
+  assert.ok(normal.detailPixels<runPolicy({quality:'performance'}).drawLimits!.detailPixels);
+  assert.equal(runPolicy({generic:true}),undefined);
+});
+
+test('high and ultra presets preserve full RenderPipeline, shadows, IBL and stagger dynamic CubeCamera updates',()=>{
+  const {scene,environment,pass,renderer,pipeline,counts}=mock();
+  let face=0,cubeRenders=0,filters=0;
+  const cube={isCubeTexture:true,isRenderTargetTexture:true},target={texture:cube};
+  let output:any=null;
+  renderer.getRenderTarget=()=>output;
+  renderer.getActiveCubeFace=()=>face;
+  renderer.render=(s:any,c:any)=>{
+    if(output===target&&c!==pass.camera){cubeRenders++;return;}
+    assert.fail('fullPipelineBudget must not bypass pipeline.render into direct renderer.render');
+  };
+  const generator:any={_renderer:renderer,fromScene:(x:any)=>x,fromCubemap(_t:any,dest:any){filters++;return dest;}};
+  installEnvironment(generator);
+  const graph=composition({adaptive:true,preset:'high',quality:'auto',tune:'handheld',probeFaces:1},()=>{});
+  graph(pass);graph(pipeline);
+  const filtered={};
+  const captureProbe=()=>{
+    output=target;
+    for(face=0;face<6;face++)renderer.render(scene,{});
+    output=null;
+    return generator.fromCubemap(cube,filtered);
+  };
+  // Frame 1: initial 6-face capture completes full IBL + 1 PMREM prefilter, then full pipeline.render() runs.
+  captureProbe();
+  pipeline.render();
+  assert.equal(cubeRenders,6);
+  assert.equal(filters,1);
+  assert.deepEqual(counts(),[1,0,0]);
+  assert.equal(renderer.shadowMap.enabled,true);
+  assert.equal(scene.environment,environment);
+  // Frames 2..6: 1 staggered face per frame, reusing cached PMREM until face 5 completes the 6-face cycle.
+  for(let f=0;f<5;f++){
+    captureProbe();
+    pipeline.render();
   }
+  assert.equal(cubeRenders,11);
+  assert.equal(filters,1);
+  // Frame 7: face 5 completes the 6-face cycle and triggers exactly one fresh PMREM prefilter.
+  captureProbe();
+  pipeline.render();
+  assert.equal(cubeRenders,12);
+  assert.equal(filters,2);
+  assert.deepEqual(counts(),[7,0,0]);
+});
+
+test('highPressure promotes under sustained 60Hz headroom and tightens auxiliary cadence without pipeline drop',()=>{
+  const auto=highPressure(false,'auto',60);
+  const qual=highPressure(true,'quality',60);
+  let t=1000;
+  const step=(p:ReturnType<typeof highPressure>,n:number,ms:number)=>{
+    let last:number|undefined;
+    for(let i=0;i<n;i++)last=p.observe(t+=ms)??last;
+    return last;
+  };
+  // Sustained 16ms frames promote Auto to step -1 (60Hz shadows & reflections).
+  assert.equal(step(auto,200,16),-1);
+  assert.equal(auto.limits.reflectionHz,60);
+  assert.equal(auto.limits.shadowHz,60);
+  // Strain tightens auxiliary cadence and detail thresholds cleanly without dropping RenderPipeline.
+  step(auto,50,24);
+  step(auto,50,24);
+  step(auto,50,24);
+  assert.equal(auto.limits.shadowHz,15);
+  assert.equal(auto.limits.reflectionHz,20);
+  step(qual,120,55);
+  assert.equal(qual.limits.shadowMaxSize,3072);
 });

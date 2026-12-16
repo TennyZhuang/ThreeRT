@@ -12,5 +12,7 @@ trap 'rm -rf "$classes"' EXIT
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.menu.KeyScanTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/Admission.java AdmissionTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.AdmissionTest
+"$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/FrameBudget.java ../app/src/dev/threert/play/GraphicsMode.java ../app/src/dev/threert/play/DeviceTier.java DeviceTierTest.java
+"$java_home/bin/java" -ea -cp "$classes" dev.threert.play.DeviceTierTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/Bundled.java BundledTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.BundledTest
