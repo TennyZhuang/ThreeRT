@@ -49,8 +49,14 @@ export class WebGPURenderer extends Base {
 
   override compileAsync(scene: Object3D, camera: Camera, ...options: HybridCompileOptions) {
     const args: Parameters<Base["compileAsync"]> = [scene,camera,...options];
-    return compileHybridView(this,args,()=>super.compileAsync(...args),()=>
-      !this.drawing && !this.released && sys.mode !== "raster" && sys.mode !== "maps" ? this.ensurePass() : undefined);
+    return compileHybridView(this,args,()=>super.compileAsync(...args),()=>{
+      if (this.drawing || this.released || sys.mode === "raster" || sys.mode === "maps") return;
+      // A running game may compile a partial scene before the loader adds
+      // the last materials. Finish Three's compile, then use the actual view
+      // for the optional RT work. Explicit prewarming still waits for both.
+      if (sys.backgroundCompile && !prewarm && this.getAnimationLoop() && this.pass?.stats.rasterReason !== "pipeline-error") return;
+      return this.ensurePass();
+    });
   }
 
   override render(scene: Object3D, camera: Camera) {

@@ -318,6 +318,20 @@ if (!log.includes("hardware ray queries: true")) {
   }
   await runFixture("pipeline-api",/pipeline API checks passed true/);
   await runFixture("compile-api",/compile API checks passed/);
+  // Exercise the native entry policy without needing an OS window. Both
+  // variants still call Three's compileAsync and finish with active RT.
+  for (const prewarm of [false, true]) {
+    const script = join(out, "test/loop-compile-" + prewarm + ".js");
+    writeFileSync(script, "__native.sys.backgroundCompile = 1;\n" + await bundleHybridEntry(
+      join(root, "webgpu/tests/entries/loop-compile.ts"), { defaults: { quality: "balanced", reflectionSamples: 1, prewarm } }));
+    const states = readings(run(["--script", script, "--frames", "2", "--mode", "hybrid",
+      "--shot", file("loop-compile-" + prewarm)], true));
+    assert.equal(states[0].active, prewarm);
+    assert.equal(states[0].rasterReason, prewarm ? null : "pipeline-compiling");
+    assert.equal(states.at(-1).active, true);
+    assert.equal(states.at(-1).pipelineSource, prewarm ? "cache" : "compileAsync");
+  }
+  equivalent("loop-compile-true","loop-compile-false");
   await runFixture("render-alignment",/render alignment checks passed/);
   // Sample the three reflected panels well inside their edges. They use
   // a texture-backed irradiance node, an analytic direct light and both.
