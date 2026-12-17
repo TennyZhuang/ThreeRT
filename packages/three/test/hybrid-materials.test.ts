@@ -113,7 +113,8 @@ test("independent motion identities follow materials through group reorder", () 
   const [v,u] = frame([b,a]);
   assert.notEqual(x.id,y.id);
   assert.deepEqual([v.id,u.id],[y.id,x.id]);
-  assert.deepEqual([v.rough,u.rough],[0.9,0.1]);
+  const half = (m: T.MeshStandardMaterial) => T.DataUtils.fromHalfFloat(T.DataUtils.toHalfFloat(m.roughness));
+  assert.deepEqual([v.rough,u.rough],[half(b),half(a)]);
   assert.deepEqual([v.offset,u.offset],[0,1]);
 });
 

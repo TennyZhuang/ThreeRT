@@ -37,6 +37,16 @@ type MotionBatch = {
 
 const MAX_ROWS = 2048 * 2048;
 
+// One guide uses an rgba16float attachment. The motion path moves this
+// component to an f32 storage row. Choose the same representable value on
+// the CPU so even grazing GGX rays agree across reflection modes and GPUs.
+export function guideRoughness(m: THREE.Material) {
+  if ((m as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
+      (m as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial) return -1;
+  const value = (m as THREE.MeshStandardMaterial).roughness ?? 1;
+  return THREE.DataUtils.fromHalfFloat(THREE.DataUtils.toHalfFloat(value));
+}
+
 // A material version covers a shader change. The color seen by the camera
 // can change without recompilation, or even without a texture upload (UV
 // animation). Check these inputs once per draw, including retained batches.
@@ -159,8 +169,7 @@ export class MotionTable {
       else this.objects.set(mesh, batch);
     }
     const m = (material ?? mesh.material) as THREE.MeshStandardMaterial;
-    const roughness = (m as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
-      (m as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial ? -1 : m.roughness ?? 1;
+    const roughness = guideRoughness(m);
     const byte = (x: number) => Math.round(Math.max(0, Math.min(1, x)) * 255);
     const rgb = m.color ? byte(m.color.r) + byte(m.color.g)*256 + byte(m.color.b)*65536 : 0xffffff;
     // A node can read a new uniform without changing material.version.

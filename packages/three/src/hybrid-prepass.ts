@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
-import type { MotionTable } from "./hybrid-temporal.ts";
+import { guideRoughness, type MotionTable } from "./hybrid-temporal.ts";
 
 type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
 
@@ -70,9 +70,7 @@ export class NormalMaterials {
       Object.assign(normal, { flatShading: flat });
       const group = grouped ? mat : undefined;
       const width = uniform(1).onObjectUpdate(({ object }) => {
-        const m = group ?? (object as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        return (m as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
-          (m as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial ? -1 : m.roughness ?? 1;
+        return guideRoughness(group ?? (object as THREE.Mesh).material as THREE.Material);
       });
       const n = flat ? normalWorldGeometry : negateOnBackSide(normalWorldGeometry);
       const data = motion ? motion.pack(n, group) : vec4(n, width);
