@@ -71,7 +71,7 @@ jobs:
           # the physics hello world's bundle (games/, packages/, the bundler's and the build's tools, the npm manifests).
           job web '^(gpu/|renderer/|presets/|games/|packages/|tools/(web-engine\.ts|bundle-game\.ts|lib/)|package(-lock)?\.json$|rust-toolchain\.toml$)'
           # The native WebGPU renderer (webgpu/), shared runtime (runtime/), build CLI, and size/isolation gate.
-          job webgpu '^(gpu/|renderer/third_party/wgpu|runtime/|webgpu/|packages/three/|tools/(build\.ts|check-webgpu-gate\.ts|hybrid-entry\.ts|check-hybrid\.ts|windows-jsc\.ts|gpu/)|package(-lock)?\.json$|rust-toolchain\.toml$)'
+          job webgpu '^(gpu/|renderer/third_party/wgpu|android/native/|raster/|runtime/|webgpu/|packages/three/|tools/(build\.ts|check-webgpu-gate\.ts|hybrid-entry\.ts|check-hybrid\.ts|windows-jsc\.ts|gpu/)|package(-lock)?\.json$|rust-toolchain\.toml$)'
           # The renderer's tests on a GPU: the renderer's inputs, the render tests, and what they make their scenes
           # with (packages/, the bundler, the npm manifests).
           job gpu '^(gpu/|renderer/|presets/|packages/|tests/render/|tools/(test-render\.ts|bundle-game\.ts|lib/)|package(-lock)?\.json$|rust-toolchain\.toml$)' '^renderer/web/'
@@ -128,7 +128,7 @@ jobs:
   lavapipe:
     name: "gpu: the software Vulkan device"
     needs: changes
-    if: needs.changes.outputs.gpu == 'true'
+    if: needs.changes.outputs.gpu == 'true' || needs.changes.outputs.webgpu == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -406,6 +406,7 @@ jobs:
             gpu
             runtime
             webgpu
+            android/native
       - run: cd runtime && cargo test --release --locked
       - run: cd gpu && cargo test --locked --workspace --features threert-reconstruction/hybrid
       - run: cd webgpu && cargo test --release --locked
@@ -413,15 +414,23 @@ jobs:
       - run: node tools/build.ts --renderer hybrid --js-only
       - run: node tools/build.ts --renderer webgpu
       - run: node tools/check-webgpu-gate.ts --render
+      # The iOS Metal surface and Android Vulkan surface share the native host crate.
+      - run: rustup target add aarch64-apple-ios
+      - run: IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo check --locked --manifest-path android/native/Cargo.toml --target aarch64-apple-ios
+      # The Android driver test resolves the locked dependency graph offline.
+      - run: cargo fetch --locked --manifest-path android/native/Cargo.toml --target aarch64-linux-android
+      - run: cd android && npm ci && npm test
 
   webgpu-linux:
     name: "webgpu (Linux): runtime, release build, size & isolation gate"
-    needs: changes
+    needs: [changes, lavapipe]
     if: needs.changes.outputs.webgpu == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # The Pocket renderer verifies actual GPU readbacks, including on hosts without a physical adapter.
+      - uses: ./.github/actions/lavapipe
       - uses: actions/setup-node@v7
         with:
           node-version: 24
