@@ -637,6 +637,22 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(sky[2] > 220 && sky[0] < 40, mode+" sky miss "+sky);
     assert.ok(rough[0] < 115 && rough[2] > 145, mode+" broad reflection "+rough);
   }
+  {
+    const blue = (samples: number) => {
+      const {data,width,height} = PNG.sync.read(readFileSync(file("glossy-uniform-"+samples)));
+      let sum = 0, count = 0;
+      for (let y = Math.floor(height/4); y < 3*height/4; y++) {
+        for (let x = Math.floor(5*width/8); x < 7*width/8; x++) {
+          sum += data[(y*width+x)*4+2];
+          count++;
+        }
+      }
+      return sum / count;
+    };
+    const one = blue(1), eight = blue(8);
+    assert.ok(eight > 85 && eight < 115 && Math.abs(one-eight) < 2,
+      "rough metal under uniform sky, 1 vs 8 reflection samples: "+one+" vs "+eight);
+  }
   await runFixture("path-budget",/path budget checks passed/);
   {
     const pick=(name:string,right:boolean)=>{

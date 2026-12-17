@@ -87,6 +87,23 @@ async function main() {
     await next();
     pass.dispose();
   }
+  // Under uniform, unsaturated illumination, the rough half of the white
+  // metal should have the same mean brightness at either sampling budget.
+  scene.remove(strip);
+  scene.environmentIntensity = 0.125;
+  map.offset.x = 0;
+  for (const reflectionSamples of [1,8]) {
+    const pass = createHybridPass(r, {diffuseSamples:1,diffuseBounces:1,reflectionSamples,
+      aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5});
+    for (let frame = 0; frame < 3; frame++) {
+      await next();
+      pass.render(scene,camera);
+      if (!pass.stats.active || !pass.stats.tracedSky) throw Error(JSON.stringify(pass.stats));
+    }
+    __native.sys.shot(__THREERT_SHOT_DIR__ + "/glossy-uniform-" + reflectionSamples + ".png");
+    await next();
+    pass.dispose();
+  }
   console.log("glossy sky checks passed");
   __native.sys.exit(0);
 }

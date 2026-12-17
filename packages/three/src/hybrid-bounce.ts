@@ -1470,6 +1470,10 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
   // move the virtual image whenever the sample budget changed.
   let divisor = ${diffuseBounces ? "max(specWeight, 1e-5)" : "max(f32(mirrors), 1.0)"};
   let resolved = specular / vec4f(vec3f(divisor), max(1.0, hits));
-  return mat2x4f(vec4f(diffuse * (PI / max(f32(samples), 1.0)), 1), resolved);
+  // Keep RGB normalized for passes that bypass spatial reconstruction.
+  // Diffuse alpha carries the mean glossy sample weight to the resolve.
+  // Dividing by the budget avoids favouring cells that fired more rays.
+  let support = ${diffuseBounces ? "specWeight / max(f32(mirrors), 1.0)" : "1.0"};
+  return mat2x4f(vec4f(diffuse * (PI / max(f32(samples), 1.0)), support), resolved);
 }
 `;

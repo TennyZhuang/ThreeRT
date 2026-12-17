@@ -209,9 +209,13 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       sum += textureLoad(raw, cell, 0) * w;
       ${colored ? "for (var j = 0u; j < u32(params.sampling.x); j++) { colors[j] += textureLoad(chromaIn,cell,j,0)*w; }" : ""}
       ${bounce ? `
-      diffuse += textureLoad(diffuseIn, cell, 0) * w;
+      let indirectLight = textureLoad(diffuseIn, cell, 0);
+      diffuse += indirectLight * w;
       let gap = rough - neighbour.w;
-      let ws = w * exp2(-sharp * r2 - 32.0 * gap * gap);
+      // Combine the weighted glossy estimates across the footprint. At
+      // one ray a rejected direction below the surface has zero support.
+      // A valid ray returning black must still darken its neighbours.
+      let ws = w * indirectLight.a * exp2(-sharp * r2 - 32.0 * gap * gap);
       let sample = textureLoad(specularIn, cell, 0);
       specular += sample * ws;
       specWeight += ws;
