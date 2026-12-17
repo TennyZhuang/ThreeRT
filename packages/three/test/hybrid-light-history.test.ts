@@ -91,3 +91,21 @@ test("secondary scene lamps, hemisphere ground and spot targets participate in c
   assert.equal(render(), 1);
   assert.equal(render(), 2);
 });
+
+test("a faint sun can hand over to a rising moon without a cut", () => {
+  const { frame } = view();
+  const key = new T.DirectionalLight(0xff9955,0.002);
+  key.position.set(1,0.01,0);
+  assert.equal(frame([key]),1);
+  key.position.set(-1,0.01,0);
+  key.color.set(0x6688ff);
+  key.intensity = 0.0001;
+  assert.equal(frame([key]),2);
+  key.intensity = 0.004;
+  assert.equal(frame([key]),3);
+  key.intensity = 0.8;
+  assert.equal(frame([key]),1);
+  key.position.set(1,0.01,0);
+  key.intensity = 0;
+  assert.equal(frame([key]),1);
+});

@@ -47,7 +47,12 @@ export class LightHistory {
       this.values[this.cursor++] = selected[i].id;
       const offset = 16 + i * 4;
       const local = params[offset + 3] > 0;
-      this.vector(params[offset], params[offset + 1], params[offset + 2], local ? 4 : 0.35);
+      // A sun can hand its slot to the moon at zero power. Remember its
+      // new direction without invalidating every pixel at the horizon.
+      // A sudden power change still triggers the RGB test below.
+      const at = 40 + i * 4;
+      const faint = !local && params[at]**2 + params[at+1]**2 + params[at+2]**2 < 0.05**2;
+      this.vector(params[offset], params[offset + 1], params[offset + 2], local ? 4 : faint ? Infinity : 0.35);
       if (selected[i] instanceof T.SpotLight) {
         const spot = 84 + i * 4;
         this.vector(params[spot], params[spot + 1], params[spot + 2], 0.35);
