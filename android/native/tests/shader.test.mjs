@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import {entry,policy} from '../../catalog/test/tuning.ts';
 import {materialStats, prepareMaterials} from '../../runtime/materials.ts';
 
 function host(tune, compactPolicy = false) {
@@ -10,7 +9,6 @@ function host(tune, compactPolicy = false) {
     tune,
     game: {trial: 'fixture', revision: {modules: {fixture: {sha256: 'a'.repeat(64)}}}, entry: 'fixture'},
   };
-  policy(boot);
   if (compactPolicy) {
     boot.renderPolicy = {
       compactChoices: (material, fragment) => !!material.isMeshPhysicalMaterial &&
