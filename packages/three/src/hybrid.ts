@@ -2,12 +2,14 @@
 // Three.js r187 still owns the render loop, lighting, TSL and presentation.
 // This pass supplies visibility to its lighting context from a GPU ray query.
 import * as THREE from "three/webgpu";
+import { attributeBuffer, nativeBackend, rendererTime, type NativeBackend, type RayScene,
+  flow, type Context, type Shadow, type Builder } from "./three-compat.ts";
 import { HybridViews, hasBeautyOutput, isRayTracingView } from "./hybrid-views.ts";
 export { HybridViews, isRayTracingView } from "./hybrid-views.ts";
 import { clearcoat, clearcoatNormalView, clearcoatRoughness, context, ivec2, normalView, output, positionViewDirection, roughness, screenCoordinate,
   specularColorBlended, textureLoad, int, vec3, vec4 } from "three/tsl";
 import { visibilityWGSL } from "./hybrid-visibility.ts";
-import { Reconstruction, type ReconstructionAPI, type Upscaler } from "./hybrid-reconstruction.ts";
+import { Reconstruction, type Upscaler } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines, type PipelineSource } from "./hybrid-pipelines.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
 import { ParticlePass, particleDraw, type ParticleBatch } from "./hybrid-particles.ts";
@@ -186,53 +188,7 @@ export interface HybridStats {
   rayHeight: number;
 }
 
-interface RayScene extends ReconstructionAPI {
-  readonly library: string;
-  readonly version: number;
-  begin(): void;
-  readonly changes: number;
-  readonly blasCount?: number;
-  readonly blasRefits?: number;
-  readonly tlasRefit?: boolean;
-  readonly supportsSections?: boolean;
-  profileHybrid?(pass: object): void;
-  retain?(slot: number): void;
-  add(key: number, position: GPUBuffer, vertices: number, positionVersion: number,
-    index: GPUBuffer | null, indices: number, indexSize: number, indexVersion: number,
-    mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming?: boolean): number;
-  build(): number;
-  destroy(): void;
-}
-
-type Context = THREE.WebGPURenderer["contextNode"];
-type Shadow = { light: Light; baseColorNode: THREE.Node<"vec3">; shadowColorNode: THREE.Node<"vec3"> };
-type Builder = { renderer: THREE.WebGPURenderer; material: THREE.Material; object: THREE.Object3D; scene: THREE.Scene; camera: THREE.Camera };
-type LightingHooks = {
-  getShadow?(light: Shadow, builder: Builder): THREE.Node<"vec3">;
-  getGI?(input: THREE.Node<"vec3"> | null, builder: Builder): THREE.Node<"vec3"> | null;
-  getAO?(input: THREE.Node<"float"> | null, builder: Builder): THREE.Node<"float"> | null;
-  getOutput?(input: THREE.Node<"vec4">, builder: Builder): THREE.Node<"vec4">;
-};
-// ContextNode.getFlowContextData is part of r187, missing in its declarations.
-function flow(node: Context) {
-  return (node as Context & { getFlowContextData(): LightingHooks }).getFlowContextData();
-}
 type Draw = NonNullable<ReturnType<THREE.WebGPURenderer["getRenderObjectFunction"]>>;
-
-// Keep r187 internals at the boundary. The attribute manager also uploads
-// off-camera casters: they can cast a visible shadow without a raster draw.
-interface NativeBackend {
-  device?: GPUDevice & { createRayScene?(): RayScene };
-  get(a: THREE.BufferAttribute): { buffer: GPUBuffer };
-  get(t: THREE.Texture): { texture: GPUTexture };
-}
-
-function attribute(renderer: THREE.WebGPURenderer, backend: NativeBackend, a: THREE.BufferAttribute, type: 1 | 2 | 3) {
-  // three/src/renderers/common/Constants.js AttributeType.VERTEX / INDEX / STORAGE
-  const r = renderer as unknown as { _attributes: { update(a: THREE.BufferAttribute, type: number): void } };
-  r._attributes.update(a, type);
-  return backend.get(a).buffer;
-}
 
 type Part = DrawSection & {
   side: THREE.Side;
@@ -420,6 +376,7 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
     get available() { return !!ensurePass()?.available; },
     get stats() { return pass?.stats ?? idle; },
     get diagnostics() { return pass?.diagnostics ?? null; },
+    get viewFailure() { return views.viewFailure; },
     setDiagnostics(mode: "off" | "report" | "coverage") {
       settings.diagnostics = mode !== "off";
       settings.debugView = mode === "coverage" ? "coverage" : undefined;
@@ -474,7 +431,7 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
   checkPathBudgets(options);
-  const backend = renderer.backend as unknown as NativeBackend;
+  const backend = nativeBackend(renderer);
   const device = backend.device;
   const rays = device?.createRayScene?.();
   // A --js-only update may be running in a host with the old shared BRDF
@@ -643,8 +600,8 @@ class VisibilityPass {
     this.device = device;
     this.rays = rays;
     this.worldEffects = options.effects === "world";
-    this.particles = new ParticlePass(renderer,device,a => attribute(renderer,backend,a,3));
-    this.deformations = new DeformationPass(device,renderer,a => attribute(renderer,backend,a,3),t => backend.get(t).texture);
+    this.particles = new ParticlePass(renderer,device,a => attributeBuffer(renderer, a,3));
+    this.deformations = new DeformationPass(device,renderer,a => attributeBuffer(renderer, a,3),t => backend.get(t).texture);
     rays.profileHybrid?.(this);
     this.backend = backend;
     this.shadows = options.shadows ?? true;
@@ -790,7 +747,7 @@ class VisibilityPass {
 
   private gather(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats,
       preview?: { hits: BounceMaterials; effects: RayEffects; particles: ParticlePass; groups: boolean; vertices: Map<string,()=>string> }) {
-    const { renderer, rays, backend, matrix, local, meshes, visible } = this;
+    const { renderer, rays, matrix, local, meshes, visible } = this;
     const hits = preview?.hits ?? this.hits;
     const effects = preview?.effects ?? this.effects;
     const particles = preview?.particles ?? this.particles;
@@ -808,8 +765,7 @@ class VisibilityPass {
       rays.begin();
       this.frame++;
     }
-    const clock = (renderer as unknown as { _nodes?: {nodeFrame?: {time: number}} })._nodes?.nodeFrame?.time ??
-      performance.now()/1000;
+    const clock = rendererTime(renderer);
     const target = renderer.getRenderTarget();
     const size = target ?? renderer.getDrawingBufferSize(new THREE.Vector2());
     effects.begin(camera, size.height);
@@ -1150,8 +1106,8 @@ class VisibilityPass {
         (!!deformed.pose || !!(o instanceof THREE.InstancedMesh && o.morphTexture)) &&
         !parts.some(({material}) => (material as Surface).positionNode || (material as Surface).displacementMap);
       const idx = particle ? null : placed?.index ?? geometry.index;
-      const positions = mask ? particle?.buffer ?? deformed?.buffer ?? attribute(renderer, backend, p, 1) : null;
-      const indices = mask && idx ? attribute(renderer, backend, idx, 2) : null;
+      const positions = mask ? particle?.buffer ?? deformed?.buffer ?? attributeBuffer(renderer, p, 1) : null;
+      const indices = mask && idx ? attributeBuffer(renderer, idx, 2) : null;
       const instances = o instanceof THREE.InstancedMesh ? o : null;
       const tint = instances?.instanceColor;
       const count = placed?.count ?? (instances ? drawInstances(instances) : 1);

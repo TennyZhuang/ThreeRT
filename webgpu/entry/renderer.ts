@@ -61,7 +61,13 @@ export class WebGPURenderer extends Base {
 
   override render(scene: Object3D, camera: Camera) {
     if (this.drawing || !this.initialized) return super.render(scene,camera);
-    if (scene instanceof QuadMesh) return this.views.present(this,scene,()=>super.render(scene,camera));
+    if (scene instanceof QuadMesh) {
+      this.views.present(this, scene, () => super.render(scene, camera));
+      if (sys.analyze && sys.frameIndex === sys.frames - 1 && this.views.viewFailure) {
+        console.warn("ThreeRT", this.views.viewFailure);
+      }
+      return;
+    }
     if (!(scene instanceof Scene)) return super.render(scene,camera);
     return this.views.draw(this, scene, camera, main => this.drawScene(scene,camera,!main));
   }

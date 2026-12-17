@@ -1,3 +1,4 @@
+import { mapShadowGraphs, type ShadowGraphs } from "./three-compat.ts";
 import type { Material, Node, WebGPURenderer } from "three/webgpu";
 import { context, materialReference } from "three/tsl";
 
@@ -42,27 +43,17 @@ export function sourceGraph(source: Material, node: Node | null): Node | null {
   return bound;
 }
 
-type ShadowGraphs = {
-  colorNode: Node | null;
-  depthNode: Node | null;
-  positionNode: Node | null;
-};
-type ShadowRenderer = WebGPURenderer & { _getShadowNodes?(source: Material): ShadowGraphs };
 type Owner = { count: number; restore(): void };
 const owners = new WeakMap<WebGPURenderer, Owner>();
 
 // r187's shadow override forwards maps and a few built-in fields, but
 // materialReference() also accepts arbitrary instance properties. Scope this
 // adapter to the lifetime of the renderer integration and its active passes.
-export function retainShadowSources(renderer: ShadowRenderer) {
-  const original = renderer._getShadowNodes;
-  if (!original) return () => {};
+export function retainShadowSources(renderer: WebGPURenderer) {
   let owner = owners.get(renderer);
   if (!owner) {
-    const own = Object.hasOwn(renderer, "_getShadowNodes");
     const cache = new WeakMap<ShadowGraphs, ShadowGraphs>();
-    function graphs(this: ShadowRenderer, source: Material) {
-      const base = original!.call(this, source);
+    const restore = mapShadowGraphs(renderer, (source, base) => {
       if (!base.colorNode && !base.depthNode && !base.positionNode) return base;
       let bound = cache.get(base);
       if (!bound) {
@@ -71,13 +62,8 @@ export function retainShadowSources(renderer: ShadowRenderer) {
         cache.set(base, bound);
       }
       return bound;
-    }
-    renderer._getShadowNodes = graphs;
-    owners.set(renderer, owner = { count: 0, restore() {
-      if (renderer._getShadowNodes !== graphs) return;
-      if (own) renderer._getShadowNodes = original;
-      else Reflect.deleteProperty(renderer, "_getShadowNodes");
-    } });
+    });
+    owners.set(renderer, owner = { count: 0, restore });
   }
   owner.count++;
   let held = true;

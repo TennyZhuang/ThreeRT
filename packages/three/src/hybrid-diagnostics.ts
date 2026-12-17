@@ -103,6 +103,13 @@ function action(reason: string) {
   return "当前绘制保留光栅结果。请检查对应的视图、几何或材质设置。";
 }
 
+// Keep one bounded, single-line cause in reports even if a third-party
+// shader builder throws the full source text or a non-Error value.
+export function failureMessage(stage: string, cause: unknown): string {
+  const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "unexpected error";
+  return stage + ": " + detail.replace(/\s+/g, " ").slice(0, 240);
+}
+
 export function problem(reason: string, slot?: string, needs?: string[]): HybridIssue {
   return { reason, slot, needs, action: action(reason) };
 }

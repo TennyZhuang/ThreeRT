@@ -84,13 +84,14 @@ export class LightWriter {
 
 type List = { offset: number; missing: string[]; area?: boolean };
 export type LightTerm = {program:number; properties:number; direct:boolean};
+export type LightResult = LightTerm[] | { missing: string } | undefined;
 
 // One header per distinct lights([...]) node. Index zero denotes scene
 // lights. Empty lists are meaningful and must not fall back to the scene.
 export class MaterialLights {
-  private readonly custom?: (light:T.Light)=>LightTerm[] | undefined;
+  private readonly custom?: (light: T.Light) => LightResult;
   private readonly layers?: ShadowLayers;
-  constructor(custom?: (light:T.Light)=>LightTerm[] | undefined, layers?: ShadowLayers) {
+  constructor(custom?: (light: T.Light) => LightResult, layers?: ShadowLayers) {
     this.custom = custom;
     this.layers = layers;
   }
@@ -195,7 +196,9 @@ export class MaterialLights {
         if (row[7]! > 0) row[15] = this.layers?.light(light) ?? 1;
       } else {
         const terms = light instanceof T.Light ? this.custom?.(light) : undefined;
-        if (terms) {
+        if (terms && "missing" in terms) {
+          missing.push(light.type + " (" + terms.missing + ")");
+        } else if (terms) {
           for (const term of terms) {
             row.set([term.program,term.properties,0,term.direct ? -3 : -2]);
             this.rows.set(this.next++,row);

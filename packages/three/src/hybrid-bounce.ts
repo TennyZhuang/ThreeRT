@@ -10,7 +10,7 @@ import { fieldsWGSL } from "./hybrid-fields.ts";
 import { customBlendCode } from "./hybrid-blend.ts";
 import { coverageWGSL, traceQuery, softParticleGap } from "./hybrid-alpha.ts";
 import { transmits, nodeCoverage, cutout as hasCutout, type BlendLayer } from "./hybrid-sections.ts";
-import { problem, type HybridDraw, type HybridInspector, type HybridIssue } from "./hybrid-diagnostics.ts";
+import { failureMessage, problem, type HybridDraw, type HybridInspector, type HybridIssue } from "./hybrid-diagnostics.ts";
 import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, spectral } from "./hybrid-physical.ts";
 import { HitAttributes, attributesWGSL, channelsWGSL, drawInstances, resolver, inputShape, type Dependency } from "./hybrid-attributes.ts";
 import { SurfacePrograms } from "./hybrid-programs.ts";
@@ -19,7 +19,8 @@ import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
 import { inputsWGSL, storageBinding, storageWGSL } from "./hybrid-inputs.ts";
 import type { ParticleBatch } from "./hybrid-particles.ts";
 import { HitNormals } from "./hybrid-normals.ts";
-import { MaterialLights, ShadowLayers, lightListsWGSL, type LightTerm } from "./hybrid-lights.ts";
+import { MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
+import { attributeBuffer } from "./three-compat.ts";
 import { LightingSelection, RegisteredLights } from "./hybrid-node-lights.ts";
 import { HitTextures, HitCorners, mapSamplerBinding, Rows } from "./hybrid-surface.ts";
 
@@ -30,7 +31,17 @@ type Program = {
   reduced?: { mask: number; fn: CompiledNodeMaterial };
 };
 
-type MaterialInfo = { model?: HitModel; unsupportedEnv?: boolean; values: Float32Array; uv: boolean; uvMask: number; entry: Program; fn?: CompiledNodeMaterial; lights?: ReturnType<MaterialLights["add"]> };
+type MaterialInfo = {
+  model?: HitModel;
+  unsupportedEnv?: boolean;
+  values: Float32Array;
+  uv: boolean;
+  uvMask: number;
+  entry: Program;
+  fn?: CompiledNodeMaterial;
+  bindingFailure?: string;
+  lights?: ReturnType<MaterialLights["add"]>;
+};
 const instanceFloats = 24;
 function mapChannels(m: Surface) {
   let mask = 0;
@@ -105,7 +116,7 @@ export class BounceMaterials {
   readonly shadowLayers = new ShadowLayers();
   private readonly registered = new RegisteredLights();
   private readonly selection = new LightingSelection();
-  private readonly lightTerms = new Map<THREE.Light,LightTerm[]|undefined>();
+  private readonly lightTerms = new Map<THREE.Light, LightResult>();
   private readonly lightSlots = new Set<number>();
   private readonly rows = new Rows(instanceFloats);
   private readonly materials = new Rows(propertyFloats, true);
@@ -139,6 +150,8 @@ export class BounceMaterials {
   partial = 0;
   private sceneLit = 0;
 
+  private readonly renderer: THREE.WebGPURenderer;
+
   constructor(renderer: THREE.WebGPURenderer, device: GPUDevice, get: (t: THREE.Texture) => GPUTexture,
       mode: ReflectionMode = "hardware", counters = false, visibilityOnly = false, previous?: BounceMaterials) {
     // Programs refer to the same Three materials, but the preview's texture
@@ -147,6 +160,7 @@ export class BounceMaterials {
       this.cache = previous.cache;
       this.volumePrograms = previous.volumePrograms;
     }
+    this.renderer = renderer;
     this.functions = new SurfacePrograms(previous?.functions);
     this.visibilityOnly = previous?.visibilityOnly ?? visibilityOnly;
     this.reflection = previous?.reflection ?? reflectionWGSL(mode, counters);
@@ -264,21 +278,29 @@ export class BounceMaterials {
     }
   }
 
-  private readonly evaluateLight = (light:THREE.Light) => {
-    if (this.lightTerms.has(light)) return this.lightTerms.get(light);
-    this.lightTerms.set(light,undefined);
+  private readonly evaluateLight = (light: THREE.Light): LightResult => {
+    if (!this.lightTerms.has(light)) this.lightTerms.set(light, this.bindLight(light));
+    return this.lightTerms.get(light);
+  };
+
+  private bindLight(light: THREE.Light): LightResult {
     const frame = {...this.frame,object:null,material:null};
     const terms = this.registered.get(light,frame);
-    if (!terms) return;
+    if (!terms) {
+      const missing = this.registered.failure(light);
+      return missing ? { missing } : undefined;
+    }
     const bindings: {program:CompiledNodeMaterial;direct:boolean;maps:number[];values:number[]}[] = [];
     try {
       for (const {program,direct} of terms) {
-        if (!supported(program)) return;
+        if (!supported(program)) return { missing: "unsupported light program" };
         const maps = program.textures.map(t=>this.textures.add(t));
-        if (maps.some(t=>!t)) return;
+        if (maps.some(t => !t)) return { missing: "light texture unavailable" };
         bindings.push({program,direct,maps,values:program.params(frame)});
       }
-    } catch { return; }
+    } catch (error) {
+      return { missing: failureMessage("light bindings", error) };
+    }
     const rows = bindings.map(({program,direct,maps,values})=>{
       const props = new Float32Array(propertyFloats);
       this.parameters(props,values);
@@ -289,9 +311,8 @@ export class BounceMaterials {
       this.lightSlots.add(slot);
       return {program:slot,properties,direct};
     });
-    this.lightTerms.set(light,rows);
     return rows;
-  };
+  }
 
   sceneLight(light: THREE.Light) {
     (this.lightLists ??= new MaterialLights(this.evaluateLight,this.shadowLayers)).scene.push(light);
@@ -431,6 +452,7 @@ export class BounceMaterials {
       return info;
     }
     let { fn } = entry;
+    let bindingFailure: string | undefined;
     if (fn) {
       this.frame.material = mat;
       this.frame.object = particles?.plan.object ?? object;
@@ -450,7 +472,10 @@ export class BounceMaterials {
           this.parameters(props,fn.params(this.frame));
           this.resources(props,mask ? fn.textures.map(t => this.textures.add(t)) : maps,fn.storage);
         }
-      } catch { fn = undefined; }
+      } catch (error) {
+        bindingFailure = failureMessage("material bindings", error);
+        fn = undefined;
+      }
     }
     let model = hitModel(mat,fn);
     const selected = model === "fallback" && !this.visibilityOnly && hitModel(mat,fn,true) !== "fallback"
@@ -523,7 +548,7 @@ export class BounceMaterials {
     if ((!fn && (entry.failure || entry.fn)) || (!this.visibilityOnly && model === "fallback")) this.dropped++;
     else if (lights?.missing.length || lights?.area || fn?.dropped.length || fn?.approximations.length || result?.dropped.length || missingMap || unsupportedEnv) this.partial++;
     else if (lit && !lights) this.sceneLit++;
-    const info = { model: this.visibilityOnly ? undefined : model, unsupportedEnv, values: row, uv, uvMask, entry, fn, lights };
+    const info = { model: this.visibilityOnly ? undefined : model, unsupportedEnv, values: row, uv, uvMask, entry, fn, lights, bindingFailure };
     this.seen.set(key, info);
     return info;
   }
@@ -587,7 +612,10 @@ export class BounceMaterials {
     const notes: HybridIssue[] = [];
     const model = info.model;
     if (model) row.hitModel = model;
-    if (model === "fallback") notes.push(problem("material-model",material.type));
+    if (model === "fallback") {
+      const failure = this.selection.failure(material);
+      notes.push(problem("material-model", material.type, failure ? [failure] : undefined));
+    }
     if (model === "toon" && !modelMap("toon",material)) {
       notes.push(problem("toon-step","gradientMap",["fwidth"]));
     }
@@ -601,7 +629,7 @@ export class BounceMaterials {
     if (info.lights?.offset) row.compiled.push("lightsNode");
     if (info.lights?.missing.length) notes.push(problem("node","lightsNode",info.lights.missing));
     if (cached?.failure || (cached?.fn && !applied)) {
-      notes.push(problem("node-fallback", undefined, [cached.failure ?? "uniform or texture unavailable"]));
+      notes.push(problem("node-fallback", undefined, [info.bindingFailure ?? cached.failure ?? "uniform or texture unavailable"]));
     }
     const check = (t: THREE.Texture | null | undefined, slot: string) => {
       if (!t) return;
@@ -716,16 +744,11 @@ export class BounceMaterials {
     this.uploadBytes = 0;
     // Borrow the buffer created by Three, never copy it through JS or own
     // its lifetime. Its contents can change while the binding stays valid.
-    const renderer = this.frame.renderer as unknown as {
-      _attributes:{update(a:THREE.BufferAttribute,type:number):void};
-      backend:{get(a:THREE.BufferAttribute):{buffer:GPUBuffer}};
-    };
     if (this.bindings.length!==this.storage.length) this.version++;
     this.bindings.length=this.storage.length;
     for (let k=0;k<this.storage.length;k++) {
       const source=this.storage[k]!;
-      renderer._attributes.update(source,3);
-      const gpu=renderer.backend.get(source).buffer;
+      const gpu = attributeBuffer(this.renderer, source, 3);
       if (this.bindings[k]!==gpu) { this.version++; this.bindings[k]=gpu; }
     }
     if (this.visibilityOnly && !this.candidates) {
