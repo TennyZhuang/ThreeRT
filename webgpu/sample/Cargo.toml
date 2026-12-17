@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 dlss = ["hybrid", "threert-webgpu/dlss"]
 oidn = ["hybrid", "threert-webgpu/oidn"]
-hybrid = ["threert-webgpu/ray-query", "dep:winit", "dep:serde_json"]
+hybrid = ["threert-webgpu/ray-query", "dep:winit", "dep:serde_json", "dep:wry", "dep:percent-encoding"]
 
 [dependencies]
 serde_json = { version = "1", optional = true }
@@ -22,3 +22,8 @@ canvas2d.workspace = true
 threert-webgpu = { path = ".." }
 wgpu.workspace = true
 winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06", "x11"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# System WebKit / WebView2 for the transparent DOM layer in interactive entries.
+wry = { version = "0.58.2", optional = true, default-features = false }
+percent-encoding = { version = "2", optional = true }

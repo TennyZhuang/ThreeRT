@@ -1,0 +1,9 @@
+#scene { position: absolute; inset: 0; }
+#controls output { display: block; color: rgb(20, 60, 80); }
+/* Probes at 10%, 50% and 90% across the window distinguish an opaque
+   control, alpha compositing and an unobstructed native scene. */
+#controls::before, #controls::after {
+  content: ""; position: fixed; left: 5%; top: 75%; width: 10%; height: 10%;
+  background: #fa7820; pointer-events: none;
+}
+#controls::after { left: 45%; opacity: 0.5; }

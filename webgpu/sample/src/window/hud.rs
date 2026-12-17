@@ -1,0 +1,268 @@
+//! One transparent child view per interactive window, created on the first
+//! visible DOM snapshot. WebKit / WebView2 never receives application JS or
+//! the WebGPU texture. Drain IPC on the event loop, outside WebView callbacks.
+use super::{Preview, asset_dir, read_asset};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use winit::dpi::PhysicalSize;
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::KeyCode;
+use wry::{NewWindowResponse, PermissionResponse, Rect, WebView, WebViewBuilder, http::Response};
+
+const DOCUMENT: &[u8] = br#"<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+</head><body></body></html>"#;
+
+type Files = HashMap<String, (String, String)>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn bounds(size: PhysicalSize<u32>) -> Rect {
+    Rect {
+        position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+        size: size.into(),
+    }
+}
+
+// The URL only selects an entry in the same asset index used by fetch().
+// Never join a URL to a filesystem path, including after percent decoding.
+fn asset(files: &Files, dir: &Path, path: &str) -> Option<Response<Cow<'static, [u8]>>> {
+    let path = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    let (id, mime) = files.get(path.as_ref())?;
+    if !(mime.starts_with("image/") || mime.starts_with("font/") || mime == "text/css") {
+        return None;
+    }
+    Response::builder()
+        .header("Content-Type", mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(Cow::Owned(read_asset(dir, id).ok()?))
+        .ok()
+}
+
+#[derive(Default)]
+pub(super) struct Hud {
+    view: Option<WebView>,
+    #[cfg(target_os = "windows")]
+    context: Option<wry::WebContext>,
+    loading: Option<Instant>,
+    inbox: Rc<RefCell<Vec<String>>>,
+    next_flush: f64,
+}
+
+impl Hud {
+    pub(super) fn active(&self) -> bool {
+        self.view.is_some() && self.loading.is_none()
+    }
+
+    pub(super) fn resize(&self, size: PhysicalSize<u32>) -> wry::Result<()> {
+        if let Some(view) = &self.view {
+            view.set_bounds(bounds(size))?;
+        }
+        Ok(())
+    }
+
+    // --size WxH@DPR specifies the scene's CSS pixels, independently of
+    // the monitor's scale. Use the same mapping for layout and input.
+    pub(super) fn scale(&self, dpr: f64, monitor: f64) -> wry::Result<()> {
+        if let Some(view) = &self.view {
+            view.zoom(dpr / monitor)?;
+        }
+        Ok(())
+    }
+}
+
+impl Preview<'_> {
+    fn open_hud(&mut self) -> Result<()> {
+        let window = self.window.as_ref().ok_or("missing parent window")?;
+        let script =
+            std::fs::read_to_string(Path::new(&self.opts.runtime).with_file_name("hud.js"))
+                .map_err(|e| {
+                    format!("read hud.js next to runtime.js (rebuild the JS bundle): {e}")
+                })?;
+        let dir = asset_dir(&self.opts.script);
+        let c = self.ctx;
+        let files: Files =
+            serde_json::from_str(&self.sys.get(c, "files").to_json(c).unwrap_or_default())?;
+        let url = self.sys.get(c, "documentURL").to_string(c);
+        let path = url
+            .strip_prefix("http://localhost")
+            .unwrap_or("/")
+            .to_owned();
+        let page = format!("threert://localhost{path}");
+        // Wry registers the same custom protocol as an HTTP virtual host on Windows.
+        let windows_page = format!("http://threert.localhost{path}");
+        let inbox = self.hud.inbox.clone();
+        // The executable may live under Program Files. WebView2 needs a
+        // writable profile directory even for an InPrivate controller.
+        #[cfg(target_os = "windows")]
+        let builder = {
+            let dir = std::env::var_os("LOCALAPPDATA")
+                .map(|root| Path::new(&root).join("ThreeRT").join("WebView2"));
+            let ctx = self.hud.context.insert(wry::WebContext::new(dir));
+            WebViewBuilder::new_with_web_context(ctx)
+        };
+        #[cfg(target_os = "macos")]
+        let builder = WebViewBuilder::new();
+        let builder = builder
+            .with_transparent(true)
+            .with_bounds(bounds(window.inner_size()))
+            .with_focused(false)
+            .with_incognito(true)
+            .with_devtools(false)
+            .with_hotkeys_zoom(false)
+            .with_permission_handler(|_| PermissionResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_custom_protocol("threert".into(), move |_, request| {
+                let uri = request.uri();
+                if request.method() == "GET" && uri.host() == Some("localhost") {
+                    if uri.path() == path {
+                        return Response::builder()
+                            .header("Content-Type", "text/html; charset=utf-8")
+                            .body(Cow::Borrowed(DOCUMENT))
+                            .unwrap();
+                    }
+                    if let Some(file) = asset(&files, &dir, uri.path()) {
+                        return file;
+                    }
+                }
+                Response::builder()
+                    .status(404)
+                    .body(Cow::Borrowed(&[][..]))
+                    .unwrap()
+            })
+            .with_url(&page)
+            .with_navigation_handler(move |url| url == page || url == windows_page)
+            .with_ipc_handler(move |request| {
+                let msg = request.into_body();
+                if msg.len() <= 1_048_576 {
+                    inbox.borrow_mut().push(msg);
+                }
+            })
+            .with_initialization_script(format!(
+                "document.addEventListener('DOMContentLoaded',()=>{{\n{script}\n}},{{once:true}})"
+            ));
+        #[cfg(target_os = "windows")]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            builder
+                .with_browser_accelerator_keys(false)
+                .with_default_context_menus(false)
+        };
+
+        let view = builder.build_as_child(window.as_ref());
+        #[cfg(target_os = "windows")]
+        let view = view.map_err(|err| {
+            format!("open WebView2 on the interactive Windows desktop (WebView2 Runtime required): {err}")
+        });
+        self.hud.view = Some(view?);
+        self.hud.loading = Some(Instant::now());
+        self.hud.scale(self.opts.dpr, window.scale_factor())?;
+        Ok(())
+    }
+
+    pub(super) fn pump_hud(&mut self, el: &ActiveEventLoop, now: f64) -> Result<()> {
+        if self.window.is_none() {
+            return Ok(());
+        }
+        let c = self.ctx;
+        let mut reset = false;
+        let incoming = self.hud.inbox.take();
+        for message in incoming {
+            let event = c.json(&message);
+            if !event.is_object(c) {
+                continue;
+            }
+            match event.get(c, "type").to_string(c).as_str() {
+                "hud-ready" => {
+                    self.hud.loading = None;
+                    reset = true;
+                    self.hud
+                        .scale(self.opts.dpr, self.window.as_ref().unwrap().scale_factor())?;
+                    eprintln!("[hybrid] DOM overlay ready");
+                }
+                "shortcut" => {
+                    let key = match event.get(c, "code").to_string(c).as_str() {
+                        "Escape" => KeyCode::Escape,
+                        "F6" => KeyCode::F6,
+                        "F7" => KeyCode::F7,
+                        "F8" => KeyCode::F8,
+                        "F9" => KeyCode::F9,
+                        _ => continue,
+                    };
+                    self.shortcut(el, key);
+                }
+                "fonts" | "layout" | "pointer" | "form" | "key" | "focus" | "blur"
+                | "composition" => {
+                    c.call(self.sys.get(c, "hudEvent"), Some(self.sys), &[event])?;
+                }
+                _ => {}
+            }
+        }
+        if let Some(start) = self.hud.loading {
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err("system WebView did not start".into());
+            }
+            return Ok(());
+        }
+        if !reset && now < self.hud.next_flush {
+            return Ok(());
+        }
+        self.hud.next_flush = now + 16.;
+        let flush = self.sys.get(c, "hudFlush");
+        if !flush.is_function(c) {
+            return Ok(());
+        }
+        let update = c.call(flush, Some(self.sys), &[c.num(now), c.bool(reset)])?;
+        if update.is_undefined(c) {
+            return Ok(());
+        }
+        let Some(view) = &self.hud.view else {
+            // A ready notification asks the page for fresh styles and body.
+            // Never replay partial updates produced before the view loaded.
+            return self.open_hud();
+        };
+        let data = update.to_json(c).ok_or("invalid DOM update")?;
+        // Quote the entire JSON message as data. No raw HTML or executable
+        // application text is ever interpolated into the presentation script.
+        let quoted = serde_json::to_string(&data)?;
+        view.evaluate_script(&format!("window.applyHUD(JSON.parse({quoted}))"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_view_can_only_read_indexed_presentation_assets() {
+        let dir = std::env::temp_dir().join(format!("threert-hud-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let key = "ab".repeat(32);
+        std::fs::write(dir.join(&key), b".test{}").unwrap();
+        let files = Files::from([
+            ("/ui/a b.css".into(), (key.clone(), "text/css".into())),
+            (
+                "/scene.glb".into(),
+                (key.clone(), "model/gltf-binary".into()),
+            ),
+            ("/bad.png".into(), ("../other".into(), "image/png".into())),
+        ]);
+        let css = asset(&files, &dir, "/ui/a%20b.css").unwrap();
+        assert_eq!(css.headers()["Content-Type"], "text/css");
+        assert_eq!(css.body().as_ref(), b".test{}");
+        for path in ["/scene.glb", "/bad.png", "/%2e%2e/other", "/%ff", &key] {
+            assert!(asset(&files, &dir, path).is_none());
+        }
+        assert!(read_asset(&dir, &format!("../{}", "a".repeat(61))).is_err());
+        std::fs::remove_file(dir.join(key)).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+}

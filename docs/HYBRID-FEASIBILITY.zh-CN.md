@@ -38,7 +38,7 @@
 
 | 项目碰到的情况 | 具体影响 | 如何判断与处理 |
 | --- | --- | --- |
-| 只有发布后的网页、使用 WebGL，或依赖浏览器服务 | [打包器](../tools/hybrid-entry.ts)要求从 `three/webgpu` 导入渲染器的 JS 或 TS 源码，能打成单个模块。当前绑定 r187。HTML UI、远程服务、音频、手柄、存档、Worker 和外部解码器不会自动迁移 | 先验证用光栅能否加载资源、进入关卡并操作。缺失的宿主能力要单独接入 |
+| 只有发布后的网页、使用 WebGL，或依赖浏览器服务 | [打包器](../tools/hybrid-entry.ts)要求从 `three/webgpu` 导入渲染器的 JS 或 TS 源码，能打成单个模块。当前绑定 r187。macOS 和 Windows 交互窗口支持 DOM 遮罩。远程服务、音频、手柄、存档、Worker 和外部解码器不会自动迁移 | 先验证用光栅能否加载资源、进入关卡并操作。缺失的宿主能力要单独接入 |
 | 分屏、镜面相机、自定义后处理 | [自动入口](../webgpu/entry/renderer.ts)识别主画布、唯一彩色 PassNode 和显式指定的二维主视图。[多目标输出](HYBRID-API.zh-CN.md)支持同时带 `output` 的附件和 MRT 节点。裁剪、局部视口、无主颜色输出的 MRT、数组相机、对数或反向深度等走普通绘制 | 后处理前可标记 `target.texture.userData.threeRTMainView = true`，或手动调用 `createHybridPass`。查看 [`rasterReason`](../packages/three/src/hybrid.ts)。混合绘制可能多次触发渲染回调 |
 | 玩家能看见树叶或角色，镜中却没有它 | [几何筛选](../packages/three/src/hybrid-sections.ts)支持常规 Alpha 裁剪、多材质分组和局部三角形范围。排序透明、依赖屏幕的裁剪、BatchedMesh、实例级 morph 和自定义顶点位移仍有限制 | [按对象和材质组诊断](HYBRID-MATERIALS.zh-CN.md)。用标准 `alphaTest` 表达镂空，贴地标线可显式标记为贴花。检查主视图、阴影和倒影 |
 | 画面里灯光和贴图很多 | 主视图直接阴影取前 3 盏符合条件的投影方向光、点光或聚光灯。二次命中的场景光照还计入额外光源、不投影光、环境光和半球光。次级命中最多直接绑定 12 张二维纹理和 8 张立方体纹理，共享设备采样上限。超出的合格二维纹理可以缩小后打包。TSL 按通道保留可执行部分 | 查看 `lights`、`sampledTextures`、`packedTextures`、`skippedTextures`、`partialMaterials` 和 `fallbackMaterials`。缩小的纹理可能丢失标线及法线细节 |
@@ -66,6 +66,19 @@ node cli/threert.ts build desktop --renderer hybrid --project ../my-game --entry
 ```
 
 [构建器](../tools/hybrid-entry.ts)将 `three/webgpu` 的渲染器导出替换成[原生适配类](../webgpu/entry/renderer.ts)，让应用和混合通道使用同一份 Three.js 模块。资源可内联或按 SHA-256 内容标识放入 `_assets`。测试覆盖本地相对路径、嵌套模块的 `import.meta.url`、GLB、纹理与离线加载。默认入口只拦截单画布的主绘制。自定义合成器可用 [enableRayTracing 和 createHybridPass](../webgpu/HYBRID.md#explicit-pass-api) 显式接入。
+
+### 桌面 DOM 遮罩
+
+macOS 和 Windows 的交互窗口沿用 Android 目录游戏的[共享 DOM 实现](../runtime/dom/document.ts)。应用和 Three.js 运行在 JavaScriptCore 中，原生 WebGPU 绘制场景。macOS 用 WKWebView，Windows 用 WebView2，在画面上方显示透明的 HTML 界面。系统视图处理 CSS 排版、命中测试和输入框编辑，把布局和输入传回应用。纯画布入口无需启动系统视图。
+
+```sh
+node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality balanced --out out/knot
+npm run check:hybrid:dom -- --out out/knot
+```
+
+打开 `out/knot/threert-hybrid`（Windows 加 `.exe`）即可试用下拉框、滑块、暂停按钮和画布拖拽。也可以直接在 JS 或 TS 入口创建 DOM、导入 CSS。`--html` 只提供初始标记和样式，页面里的脚本和内联事件不会执行。用 `--assets` 打包外链样式表、图片和字体。布局异步返回，需要准确尺寸时用 `ResizeObserver`。保留与 `runtime.js` 同目录的 `hud.js`。Windows 需要 WebView2 Runtime。`--shot` 和 `--sequence` 只采集 GPU 画面。详见[使用说明](../webgpu/HYBRID.md#desktop-dom-overlay)。
+
+在交互桌面运行 `check:hybrid:dom`。Windows 测试时请保持窗口可见，检查程序会在同一帧读取测试窗口内的三个点，分别验证不透明控件、半透明控件和底层场景。窗口不可见的 SSH 会话无法验证桌面合成效果。
 
 ### 换成自己的项目
 
@@ -106,6 +119,8 @@ npm run check:hybrid -- --app out/my-game --window
 | 接入与验证 | 可选 API、源码打包、原生窗口、能力降级、逐像素测试、时间戳、场景对比与影片 | 普通 WebGPU 构建只使用通用设备等基础功能。依赖检查覆盖 160 个 crate，没有带入路径追踪器、RT 场景层或图像重建模块 |
 
 ### PocketJS 与光追的关系
+
+- 桌面 hybrid 入口的 DOM 遮罩与光追开关相互独立。关闭光追或缺少硬件光线查询时，场景继续走 WebGPU 光栅路径，遮罩仍由系统视图绘制。Android 本地项目可单独启用 [PocketJS 扩展](../android/native/src/overlay.js)。
 
 - 桌面端本来就通过 [threert-jsc](../runtime/crates/jsc/src/lib.rs) 复用 `pocket-guest-jsc` 的 JavaScriptCore 绑定。Windows 的 Cargo 依赖树因此包含 `pocket-runtime` 和 `pocket-render`。游戏和原生 API 在同一个 JS 环境中工作。
 - Android 的 PocketJS 界面绘制与游戏复用 `wgpu::Device` 和 `wgpu::Queue`。wgpu 25 与 31 的这些 Rust 类型不兼容，因此把[绘制适配器](../runtime/third_party/pocket-wgpu-render/PATCH.md)移到本地并升级。仅同步这一小块绘制代码，其他 PocketJS 组件仍固定上游提交。

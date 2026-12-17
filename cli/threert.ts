@@ -26,6 +26,7 @@ const HELP = `threert: package a three.js game for mobile or desktop
 
 Options
   --entry <file>     desktop entry inside the project (default: threert.json or the built-in demos)
+  --html <file>      initial desktop markup and styles for the native window overlay
   --assets <dir>     package a folder of offline assets from this project
   --out <dir>        destination for the build
   --ray-sampling <name>     fixed, sobol, adaptive
@@ -63,7 +64,7 @@ export function parseArgs(argv: string[]): Args {
     if (!arg.startsWith("--")) { _.push(arg); continue; }
     const [key, inline] = arg.slice(2).split(/=(.*)/s, 2);
     if (inline !== undefined) flags.set(key, inline);
-    else if (["project", "device", "port", "name", "id", "out", "identity", "profile", "renderer", "entry", "assets",
+    else if (["project", "device", "port", "name", "id", "out", "identity", "profile", "renderer", "entry", "html", "assets",
       "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"].includes(key) && argv[i + 1] && !argv[i + 1].startsWith("--")) flags.set(key, argv[++i]);
     else flags.set(key, true);
   }

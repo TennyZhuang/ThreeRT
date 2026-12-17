@@ -28,7 +28,7 @@ export function desktopArgs({ flags, _ }: Args) {
       params.push("--" + key);
     } else if (values.includes(key)) {
       params.push("--" + key, value(key)!);
-    } else if (!["project", "renderer", "out", "entry", "assets", "release"].includes(key)) {
+    } else if (!["project", "renderer", "out", "entry", "html", "assets", "release"].includes(key)) {
       throw new Error("Unknown desktop build option --" + key);
     }
   }
@@ -39,6 +39,8 @@ export function desktopArgs({ flags, _ }: Args) {
   const manifest = !explicit && (flags.has("project") || existsSync(join(project, "threert.json")))
     ? loadManifest(project) : undefined;
   const entry = explicit ?? manifest?.entry;
+  const html = value("html");
+  if (html && !entry) throw new Error("--html requires a desktop entry");
   const assets = value("assets") ?? manifest?.assets;
   const out = value("out");
   if (entry) {
@@ -47,6 +49,7 @@ export function desktopArgs({ flags, _ }: Args) {
     params.push("--out", out ? resolve(out) : join(project, ".threert", vendor ? "desktop-vendor" : "desktop"));
   } else if (out) params.push("--out", resolve(out));
   if (assets) params.push("--assets", resolve(project, assets));
+  if (html) params.push("--html", resolve(project, html));
   return params;
 }
 

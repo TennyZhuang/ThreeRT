@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Knot studio</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { color: #f2f6f6; font: 15px/1.4 -apple-system, "Segoe UI", sans-serif; user-select: none; }
+    canvas { position: fixed; inset: 0; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    aside { position: fixed; top: 50%; left: 5%; transform: translateY(-50%); width: 256px;
+            padding: 26px; border-radius: 22px; background: #10283be8; border: 1px solid #c7ecff35;
+            box-shadow: 0 18px 46px #05131e44; }
+    small { color: #90e1d4; font: 600 11px ui-monospace, Consolas, monospace; letter-spacing: 2px; }
+    h1 { margin: 10px 0 24px; font-size: 30px; font-weight: 650; letter-spacing: -1px; }
+    label { display: block; margin-bottom: 9px; font-weight: 500; }
+    input { margin: 0 0 22px; width: 100%; accent-color: #8cdfd0; }
+    output { float: right; font-variant-numeric: tabular-nums; color: #add1e5; }
+    select, button { font: inherit; width: 100%; height: 40px; border-radius: 9px; cursor: pointer; }
+    select { margin-bottom: 22px; padding: 0 10px; color: inherit; border: 1px solid #ddecff4d;
+             color-scheme: dark; background-color: #1e394d; }
+    button { background: #97e5d5; border: none; color: #10283b; font-weight: 650; }
+    button:hover { background: #b6f7e9; }
+    button:active { transform: translateY(1px); }
+    footer { position: fixed; right: 5%; bottom: 6%; color: #c2d8e5; pointer-events: none; }
+    @media (max-width: 760px), (max-height: 410px) {
+      aside { padding: 14px; width: 190px; left: 3%; }
+      h1 { font-size: 21px; margin: 4px 0 10px; }
+      select, input { margin-bottom: 12px; }
+      footer { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <aside>
+    <small>THREERT / 01</small>
+    <h1>Knot studio</h1>
+    <label for="finish">Finish</label>
+    <select id="finish">
+      <option value="#ef7436">Tangerine</option>
+      <option value="#25b8a8">Sea glass</option>
+      <option value="#8781ff">Iris</option>
+    </select>
+    <label for="speed">Rotation <output for="speed">1.0×</output></label>
+    <input type="range" id="speed" min="0.1" max="3" step="0.1" value="1">
+    <button type="button">Pause rotation</button>
+  </aside>
+  <footer>Drag the knot to turn it</footer>
+</body>
+</html>

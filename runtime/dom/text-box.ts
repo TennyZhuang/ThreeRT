@@ -1,6 +1,6 @@
 // The size of an element the HUD WebView has not measured, from its text and
 // inline styles. The WebView reports boxes only for nodes it has drawn
-// (dom.ts). A page that builds a node, measures it and removes it in one tick
+// (document.ts). A page that builds a node, measures it and removes it in one tick
 // (Unity-style layout groups size a label from an off-screen clone) gets this
 // estimate. CSS letter-spacing, word-spacing and text-transform change the
 // width a lot, so they are applied exactly. Glyph advances come from the native

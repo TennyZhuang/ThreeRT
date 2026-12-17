@@ -1,6 +1,6 @@
 // Unified ThreeRT build CLI.
 //   node tools/build.ts --renderer webgpu [--debug] [--js-only]
-//   node tools/build.ts --renderer hybrid [--entry app.ts] [--debug] [--js-only]
+//   node tools/build.ts --renderer hybrid [--entry app.ts] [--html index.html] [--debug] [--js-only]
 //   node tools/build.ts --renderer path   [--debug] [--js-only]
 //
 // `--renderer webgpu` builds the clean native runtime + WebGPU renderer (linking zero path-tracer code).
@@ -18,6 +18,7 @@ const root = join(import.meta.dirname, "..");
 type Settings = { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
 type BuildOptions = {
   entry?: string;
+  html?: string;
   out?: string;
   assets?: string;
   base?: string;
@@ -54,11 +55,11 @@ function parseArgs(argv: string[]) {
     } else if (a === "--entry" || a.startsWith("--entry=")) {
       opts.entry = a === "--entry" ? argv[++i] : a.slice(8);
       if (!opts.entry || opts.entry.startsWith("-")) throw new Error("--entry requires an application source file");
-    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|base)(=|$)/.test(a)) {
+    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|html|base)(=|$)/.test(a)) {
       const name = a.slice(2).split("=")[0];
       const v = a.includes("=") ? a.slice(a.indexOf("=")+1) : argv[++i];
       if (!v || v.startsWith("--")) throw new Error("--" + name + " needs a value");
-      if (name === "out" || name === "assets" || name === "base") opts[name] = resolve(v);
+      if (name === "out" || name === "html" || name === "assets" || name === "base") opts[name] = resolve(v);
       else if (name === "reflection-samples") {
         if (!/^\d+$/.test(v) || Number(v) > 64) throw new Error("--reflection-samples must be an integer from 0 to 64");
         opts.defaults.reflectionSamples = Number(v);
@@ -97,16 +98,17 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
   }
-  if (renderer !== "hybrid" && (opts.entry || opts.assets || opts.out || opts.base || opts.dlss || opts.oidn || Object.keys(opts.defaults).length)) {
+  if (renderer !== "hybrid" && (opts.entry || opts.html || opts.assets || opts.out || opts.base || opts.dlss || opts.oidn || Object.keys(opts.defaults).length)) {
     throw new Error("Application and ray tracing options require --renderer hybrid");
   }
   if (opts.analyze && !opts.entry) throw new Error("--analyze requires --entry or a project manifest");
+  if (opts.html && !opts.entry) throw new Error("--html requires --entry");
   if (opts.assets && !opts.entry) throw new Error("--assets requires --entry");
   return { renderer, debug, jsOnly, ...opts };
 }
@@ -123,7 +125,7 @@ function formatMiB(bytes: number): string {
 }
 
 async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions) {
-  const { entry, defaults, assets, base } = opts;
+  const { entry, defaults, assets, html, base } = opts;
   const name = entry ? "hybrid-app" : renderer;
   const outDir = opts.out ?? join(root, "out", name + (opts.dlss || opts.oidn ? "-vendor" : ""));
   mkdirSync(outDir, { recursive: true });
@@ -142,8 +144,17 @@ async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions)
   const rtPath = join(outDir, "runtime.js");
   writeFileSync(rtPath, rtRes.outputFiles[0].text);
 
+  if (renderer === "hybrid") {
+    // Trusted, application-independent presentation code. Also package it
+    // with the demo host, which accepts separately bundled --script entries.
+    await build({
+      entryPoints: [join(root, "webgpu/entry/hud.ts")],
+      bundle: true, format: "iife", platform: "browser", target: "es2020",
+      minify: true, legalComments: "none", outfile: join(outDir, "hud.js"),
+    });
+  }
   if (entry) {
-    const source = await bundleHybridEntry(entry, { defaults, assets, base, out: outDir });
+    const source = await bundleHybridEntry(entry, { defaults, assets, html, base, out: outDir });
     writeFileSync(join(outDir, "sample.js"), source);
     console.log("[build] Native WebGPURenderer entry " + entry + " -> " + outDir);
     return outDir;

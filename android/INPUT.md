@@ -92,12 +92,12 @@ On a D-pad-only device, Snowball needs a right stick or a touchscreen. Everythin
 
 ## The touchpad and the page
 
-The second screen's touchpad, and a touch that starts where the HUD has no tracked node, find their element in `runtime/hit.ts`:
+The second screen's touchpad, and a touch that starts where the HUD has no tracked node, find their element in `../runtime/dom/hit.ts`:
 
 - Any element that listens for a press (`click`, `pointerdown`, `touchstart` and the rest) is a target, as well as buttons, inputs, labels, links, `[role=button]`, `[data-action]` and `[tabindex]`. A `div` with a click listener is a button.
 - The topmost target wins: a descendant over its ancestor, a later element over an earlier one.
 - The HUD WebView reports targets whose centre is covered by something else or has pointer events turned off, and the touchpad skips them.
-- Boxes say where the page draws a node. Chromium before 128 reports boxes inside a CSS `zoom` in unzoomed pixels. Snowball zooms its home card to fit, so its character cards were measured a third larger and further right than they were drawn, and touchpad clicks landed on a neighbour or on the canvas. `runtime/hud.ts` now scales each box by the zoom above it.
+- Boxes say where the page draws a node. Chromium before 128 reports boxes inside a CSS `zoom` in unzoomed pixels. Snowball zooms its home card to fit, so its character cards were measured a third larger and further right than they were drawn, and touchpad clicks landed on a neighbour or on the canvas. `../runtime/dom/hud.ts` now scales each box by the zoom above it.
 
 ## Checks
 

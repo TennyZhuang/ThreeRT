@@ -71,7 +71,7 @@ Each way of running a three.js project keeps part of three.js and replaces the r
 | **Replaces** | three.js's raster renderer, with a hardware path tracer | The browser, with the native runtime | three.js's renderer, with a native one |
 | **Renderer** | `@threert/three/path` (`PathTracedRenderer`) on JavaScriptCore (`path/`) + Rust/wgpu compute path tracer (hardware ray queries, OIDN, DLSS / MetalFX) | three.js r187 `WebGPURenderer` over native `navigator.gpu` (wgpu) | Shared TypeScript scene-graph bridge (`ConsoleRenderer`) over native PS3 RSX (`__rsx3d` + 6×SPU), PS Vita GXM (`__gxm3d`), and Nintendo 3DS PICA200 (`__pica3d`, 6-stage TEV + LUT lighting); three.js r187 on QuickJS (no JIT) |
 | **GPU** | Ray-tracing hardware (Apple M-series, RTX, RDNA2+) | Any GPU wgpu supports (Metal, Vulkan, D3D12) | PS3 RSX (1920 × 1080), PS Vita GXM (960 × 544), Old 3DS PICA200 (400 × 240 stereo + 320 × 240 touch) |
-| **UI** | The game HUD | PocketJS over the 3D frame | PocketJS in the same frame |
+| **UI** | The game HUD | [System DOM overlay](webgpu/HYBRID.md#desktop-dom-overlay) in macOS and Windows hybrid entries, PocketJS where installed by the host | PocketJS in the same frame |
 | **Footprint** | Full ThreeRT clients | Proven at **9.9 MB installed / 4.5 MB download** (vs 445 / 170 MB Electron); also a Wayland wallpaper host (`webgpu/wallpaper`) | 16–30 fps (PS3), 14–42 fps (Vita), 15–29 fps (2011 Old 3DS) across shared showcase demos in [`console/`](console/README.md); built with console SDK toolchains, not `tools/build.ts` |
 
 ### Android handhelds
@@ -137,6 +137,8 @@ npm run build:hybrid
 Press **1–5** to switch scenes, **Space** to toggle tracing, **Q** to change ray resolution, **F8** to compare [reflection paths](webgpu/HYBRID.md#reflection-paths), **F9** to compare [ray sampling](webgpu/HYBRID.md#ray-sampling), **P** to pause, and **Esc** to exit. Run `npm run bench:hybrid` then `npm run capture:hybrid` on a ray-query GPU for an offline comparison in `out/hybrid/compare.html`.
 
 To package a single-canvas app, run `node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --out out/hybrid-app`. The [build adapter](webgpu/HYBRID.md#package-an-existing-source-entry) also accepts `--project` and `--assets`. See the [measured results and limits in Chinese](docs/HYBRID-FEASIBILITY.zh-CN.md). Try [Astral Tide](webgpu/sample/astral-tide.ts) to inspect animated wireframe, multi-material instancing, custom blending and their reflections. The [r187 verification notes](docs/HYBRID-PATHS.zh-CN.md) include controls, reproducible benchmarks and known material limits.
+
+[Knot studio](webgpu/sample/dom-controls.ts) combines a native WebGPU scene with HTML controls. Build it with `node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --out out/knot`. The [DOM overlay](webgpu/HYBRID.md#desktop-dom-overlay) uses WKWebView on macOS and WebView2 on Windows.
 
 ### Run the handheld app (`raster`, Android)
 
