@@ -228,3 +228,30 @@ test("package refuses an entry that exports", async () => {
   await assert.rejects(packageProject(root, loadManifest(root)), /entry must be the game itself/);
   rmSync(root, { recursive: true, force: true });
 });
+
+test("package connects imported CSS to a custom, partial or default desktop page", async () => {
+  for (const page of [
+    '<!doctype html><html lang="en"><head><style>body{margin:0}</style></head><body><output></output></body></html>',
+    '<output></output>',
+    '<html><head><link rel="stylesheet" href="game.css"></head><body><output></output></body></html>',
+    undefined,
+  ]) {
+    const root = project({
+      "src/main.ts": "import './clock.css'; console.log('clock')",
+      "src/clock.css": "output { color: orange }",
+      ...(page ? { "page.html": page } : {}),
+    }, page ? { html: "page.html" } : {});
+    try {
+      const { out } = await packageProject(root, loadManifest(root));
+      const html = readFileSync(join(out, "index.html"), "utf8");
+      const plan = JSON.parse(readFileSync(join(out, "files.json"), "utf8"));
+      assert.ok(plan.files["game.css"].bytes > 0);
+      assert.equal(html.match(/game\.css/g)?.length, 1);
+      assert.match(html, /<head>.*<link[^>]*rel="stylesheet"[^>]*>.*<\/head>/s);
+      if (page) assert.match(html, /<output>/);
+      if (page?.includes("<style>")) assert.ok(html.indexOf("</style>") < html.indexOf("<link"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});

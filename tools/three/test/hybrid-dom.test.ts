@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
+import { DOMParser } from "linkedom";
 import { PerspectiveCamera } from "three";
 import { PointerLockControls } from "three/addons/controls/PointerLockControls.js";
 import { bundleHybridEntry } from "../../hybrid-entry.ts";
@@ -355,4 +356,30 @@ test("the entry packages HTML as data, CSS imports, and project-local image asse
   assert.equal(mime, "image/svg+xml");
   assert.equal(readFileSync(join(out, "_assets", id), "utf8"), "<svg></svg>");
   await assert.rejects(bundleHybridEntry(path, { base, html: join(root, "README.md") }), /inside the project/);
+});
+
+test("a hidden desktop view reports layout once even when animation frames are suspended", () => {
+  const doc = new DOMParser().parseFromString("<html><head></head><body></body></html>", "text/html");
+  const w = doc.defaultView;
+  let hidden = true;
+  Object.defineProperty(doc, "hidden", { get: () => hidden });
+  const timers: (() => void)[] = [], frames: (() => void)[] = [], reports: any[] = [];
+  const ctx: any = {
+    document: doc, Node: w.Node, Element: w.Element, HTMLInputElement: w.HTMLInputElement,
+    HTMLSelectElement: w.HTMLSelectElement, HTMLTextAreaElement: w.HTMLTextAreaElement, addEventListener() {},
+    setTimeout: (cb: () => void) => timers.push(cb), requestAnimationFrame: (cb: () => void) => frames.push(cb),
+  };
+  runInNewContext(bundle("runtime/dom/hud.ts"), ctx);
+  ctx.api.installHUD((event: unknown) => reports.push(event));
+  ctx.applyHUD({ body: "<output>12:00</output>" });
+  ctx.applyHUD({ body: "<output>17:30</output>" });
+  assert.equal(timers.length, 1);
+  assert.equal(frames.length, 0);
+  timers[0]();
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].type, "layout");
+  assert.equal(reports[0].settled, true);
+  hidden = false;
+  ctx.applyHUD({ body: "<output>00:00</output>" });
+  assert.equal(frames.length, 1);
 });

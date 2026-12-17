@@ -14,7 +14,8 @@
 // game reads <package>/scene/a.bin, as on a web server whose root is threert.json
 // "root" (default: the project).
 import { build } from "esbuild";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { DOMParser } from "linkedom";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { threeGlobals } from "./bundle.ts";
@@ -84,7 +85,23 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
   // The page evaluates the module as a function body: an entry that exports is a library, not a game.
   if (exports.length) throw new Error(`${m.entry} exports ${exports.slice(0, 3).join(", ")}: the entry must be the game itself`);
   if (Buffer.byteLength(code) > MAX_SCRIPT) throw new Error(`game.js is ${(Buffer.byteLength(code) / 1048576).toFixed(1)} MiB; keep it under ${MAX_SCRIPT >> 20} MiB and fetch data from the assets folder`);
-  writeFileSync(join(out, "index.html"), m.html ? readFileSync(resolve(project, m.html), "utf8") : blank(m.name));
+  let html = m.html ? readFileSync(resolve(project, m.html), "utf8") : blank(m.name);
+  // esbuild emits imports such as the Edinburgh time slider as a sibling
+  // CSS bundle. The native page only receives styles in the document head.
+  if (existsSync(join(out, "game.css"))) {
+    if (!/<html[\s>]/i.test(html)) {
+      html = /<(head|body)[\s>]/i.test(html) ? `<html>${html}</html>` : `<html><head></head><body>${html}</body></html>`;
+    }
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    if (!doc.head.querySelector('link[rel="stylesheet"]:is([href="game.css"],[href="./game.css"])')) {
+      const link = doc.createElement("link", {});
+      link.rel = "stylesheet";
+      link.setAttribute("href", "./game.css");
+      doc.head.appendChild(link);
+    }
+    html = doc.toString();
+  }
+  writeFileSync(join(out, "index.html"), html);
   if (m.assets) {
     const from = resolve(project, m.assets);
     const at = relative(root, from);

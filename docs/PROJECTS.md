@@ -64,7 +64,8 @@ node <ThreeRT>/cli/threert.ts package --project .        # writes .threert/packa
 
 | File | |
 | --- | --- |
-| `index.html` | The `html` file, or an empty page |
+| `index.html` | The `html` file, or an empty page. The packager links the stylesheet generated from CSS imports. |
+| `game.css` | Bundled styles when the entry imports CSS |
 | `game.js` | The entry and everything it imports, as one ES module. `three`, `three/webgpu`, `three/tsl` and the addons the runtime ships come from the app, not the bundle. Top-level `await` works; the entry must not `export`. Up to 32 MiB. |
 | `<assets>/…` | The asset folder, at the same path below `root` as in the repository |
 | `files.json` | Every file with its size and SHA-256, the renderer and its settings, and the page's module plan |

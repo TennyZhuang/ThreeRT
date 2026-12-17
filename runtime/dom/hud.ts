@@ -101,7 +101,7 @@ export function installHUD(send:(msg:object)=>void,stage?:{width:number;height:n
     reflow ||= stylesChanged;
     if(layout)return;
     layout=true;
-    requestAnimationFrame(()=>{
+    const report=()=>{
       layout=false;
       const boxes:number[][]=[],covered:number[]=[];
       const zooms=new Map<Element,number>(),native=zoomsBoxes();
@@ -139,7 +139,12 @@ export function installHUD(send:(msg:object)=>void,stage?:{width:number;height:n
       const key=JSON.stringify(boxes)+covered+settled;
       if(last!==key){last=key;send({type:'layout',boxes,covered,reflow,settled});}
       reflow=false;
-    });
+    };
+    // An occluded WKWebView can be fully laid out without ever delivering
+    // an animation frame. Keep the first measurement and stylesheet loads
+    // moving while the native window is hidden, including during launch.
+    if(document.hidden)setTimeout(report,16);
+    else requestAnimationFrame(report);
   }
   // Widths of a sample text in the page's own web fonts, for the realm's text
   // estimates (text-box.ts FontCalibration). Measured once the face has loaded and
