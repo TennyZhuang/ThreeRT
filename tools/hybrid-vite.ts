@@ -1,7 +1,16 @@
 // Run the application's own Vite in production mode. Leave Three.js imports
 // for the native linker so the game, its addons and the pass share classes.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -14,6 +23,27 @@ export interface ViteEntry {
   publicDir?: string;
   html?: string;
   css?: string;
+}
+
+// The project's Vite provides these hooks at run time. Keep the contract
+// local so an esbuild-only install does not need Vite or a particular major.
+type OutputOptions = { assetFileNames?: unknown; format?: string; entryFileNames?: string };
+interface BundleOptions {
+  input?: unknown;
+  output?: OutputOptions | OutputOptions[];
+}
+interface ProjectConfig {
+  root: string;
+  publicDir: string | false;
+  build: { outDir: string; rolldownOptions?: BundleOptions; rollupOptions?: BundleOptions };
+}
+interface BuildResult {
+  output: Array<{ type: "asset"; fileName: string } | { type: "chunk"; fileName: string; isEntry: boolean }>;
+}
+interface ProjectVite {
+  version: string;
+  normalizePath(path: string): string;
+  build(options: Record<string, unknown>): Promise<BuildResult | BuildResult[]>;
 }
 
 const configs = ["js", "mjs", "ts", "cjs", "mts", "cts"].map(ext => "vite.config." + ext);
@@ -63,13 +93,20 @@ export function checkScriptOutput(id: string, out: string) {
   }
 }
 
-export async function withViteEntry<T>(project: string, entry: string, out: string | undefined,
-  link: (app: ViteEntry) => Promise<T>) {
+export async function withViteEntry<T>(
+  project: string,
+  entry: string,
+  out: string | undefined,
+  link: (app: ViteEntry) => Promise<T>
+) {
   // Config files and build hooks expect cwd to be the project. A separate
   // process also keeps Vite's NODE_ENV, env files and plugin state local.
   let vitePath: string;
-  try { vitePath = createRequire(join(project, "package.json")).resolve("vite"); }
-  catch { throw new Error("Vite is missing in " + project + ". Install the project dependencies before building."); }
+  try {
+    vitePath = createRequire(join(project, "package.json")).resolve("vite");
+  } catch {
+    throw new Error("Vite is missing in " + project + ". Install the project dependencies before building.");
+  }
   const config = projectConfig(project);
   if (config) console.log("[build] Running Vite config and plugins from " + config);
   else console.log("[build] No vite.config.* found in " + project + ". Using Vite production defaults.");
@@ -78,23 +115,30 @@ export async function withViteEntry<T>(project: string, entry: string, out: stri
   const stage = mkdtempSync(join(parent, ".threert-vite-"));
   try {
     const run = spawnSync(process.execPath, [import.meta.filename, entry, stage, vitePath, config ?? ""], {
-      cwd: project, stdio: "inherit", windowsHide: true, env: { ...process.env, NODE_ENV: "production" },
+      cwd: project,
+      stdio: "inherit",
+      windowsHide: true,
+      env: { ...process.env, NODE_ENV: "production" },
     });
     if (run.error) throw run.error;
     if (run.status !== 0) throw new Error("Project Vite build failed in " + project);
     const { publicDir, file, root, styles } = JSON.parse(readFileSync(join(stage, "result.json"), "utf8"));
     const dist = join(stage, "dist");
     const bundle = resolve(dist, file);
-    if (!lstatSync(dist).isDirectory() || !lstatSync(bundle).isFile()) throw new Error("Expected a regular Vite output directory and entry");
+    if (!lstatSync(dist).isDirectory() || !lstatSync(bundle).isFile())
+      throw new Error("Expected a regular Vite output directory and entry");
     requireInside(dist, bundle);
     requireInside(project, root);
     const index = join(root, "index.html");
     const html = lstatSync(index, { throwIfNoEntry: false })?.isFile() ? readFileSync(index, "utf8") : undefined;
-    const css = styles.map((name: string) => {
-      const sheet = resolve(dist, name);
-      requireInside(dist, sheet);
-      return readFileSync(sheet, "utf8");
-    }).join("\n") || undefined;
+    const css =
+      styles
+        .map((name: string) => {
+          const sheet = resolve(dist, name);
+          requireInside(dist, sheet);
+          return readFileSync(sheet, "utf8");
+        })
+        .join("\n") || undefined;
     return await link({ dist, entry: bundle, publicDir, html, css });
   } finally {
     if (dirname(stage) === parent) rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
@@ -103,22 +147,27 @@ export async function withViteEntry<T>(project: string, entry: string, out: stri
 
 async function buildProject(entry: string, stage: string, vitePath: string, configFile: string) {
   const mod = await import(pathToFileURL(vitePath).href);
-  const vite = mod.build ? mod : mod.default;
+  const vite: ProjectVite = mod.build ? mod : mod.default;
   const rolldown = parseInt(vite.version, 10) >= 8;
   const input = vite.normalizePath(entry);
   const outDir = join(stage, "dist");
   const output = {
-    format: "es", entryFileNames: "assets/entry.js",
+    format: "es",
+    entryFileNames: "assets/entry.js",
     ...(rolldown ? { codeSplitting: false } : { inlineDynamicImports: true }),
   };
-  let root = process.cwd(), publicDir: string | undefined;
+  let root = process.cwd(),
+    publicDir: string | undefined;
   const native = {
-    name: "threert:native-entry", enforce: "pre",
+    name: "threert:native-entry",
+    enforce: "pre",
     resolveId(id: string) {
       // Vite's alias plugin runs first, including a project's alias from
       // "three" to "three/webgpu". Other aliases and addons stay with Vite.
       if (/^three(?:\/(?:webgpu|tsl))?$/.test(id)) return { id, external: true };
-      const dist = /\/node_modules\/three\/build\/three\.(module|webgpu|tsl)(?:\.min)?\.js$/.exec(vite.normalizePath(id));
+      const dist = /\/node_modules\/three\/build\/three\.(module|webgpu|tsl)(?:\.min)?\.js$/.exec(
+        vite.normalizePath(id)
+      );
       if (dist) return { id: dist[1] === "module" ? "three" : "three/" + dist[1], external: true };
     },
     transform: {
@@ -126,13 +175,19 @@ async function buildProject(entry: string, stage: string, vitePath: string, conf
       handler(code: string, id: string) {
         checkScriptOutput(id, dirname(stage));
         // Keep source transforms independent of git's Windows checkout mode.
-        if (process.platform === "win32" && /\.[cm]?[jt]sx?$/.test(id) && !id.includes("/node_modules/") && code.includes("\r\n")) {
+        if (
+          process.platform === "win32" &&
+          /\.[cm]?[jt]sx?$/.test(id) &&
+          !id.includes("/node_modules/") &&
+          code.includes("\r\n")
+        ) {
           return { code: code.replaceAll("\r\n", "\n"), map: null };
         }
       },
     },
-    configResolved(config) {
-      if (resolve(config.root, config.build.outDir) !== outDir) throw new Error("Vite must use the isolated native output directory");
+    configResolved(config: ProjectConfig) {
+      if (resolve(config.root, config.build.outDir) !== outDir)
+        throw new Error("Vite must use the isolated native output directory");
       root = config.root;
       requireInside(process.cwd(), root);
       publicDir = config.publicDir || undefined;
@@ -140,6 +195,7 @@ async function buildProject(entry: string, stage: string, vitePath: string, conf
       // Replace browser multi-page inputs and chunk layout after config
       // merging. Retain the project's plugins, resolver and other options.
       const options = config.build.rolldownOptions ?? config.build.rollupOptions;
+      if (!options) throw new Error("Vite did not provide build options for the native entry");
       const current = Array.isArray(options.output) ? options.output[0] : options.output;
       options.input = input;
       options.output = { assetFileNames: current?.assetFileNames, ...output };
@@ -150,29 +206,54 @@ async function buildProject(entry: string, stage: string, vitePath: string, conf
   // them with paths calculated by fileURLToPath in its bundled ESM config.
   // Scope the adapter to that config, never to Vite itself or to game code.
   const adapter = import.meta.resolve("./hybrid-vite-url.ts");
-  const paths = process.platform === "win32" ? registerHooks({
-    resolve(specifier, context, next) {
-      if ((specifier === "node:url" || specifier === "url") &&
-          /\/vite\.config\.[cm]?[jt]s(?:\.timestamp-[^/]+\.mjs)?$/.test(context.parentURL ?? "")) {
-        return { shortCircuit: true, url: adapter };
-      }
-      return next(specifier, context);
-    },
-  }) : undefined;
+  const paths =
+    process.platform === "win32"
+      ? registerHooks({
+          resolve(specifier, context, next) {
+            if (
+              (specifier === "node:url" || specifier === "url") &&
+              /\/vite\.config\.[cm]?[jt]s(?:\.timestamp-[^/]+\.mjs)?$/.test(context.parentURL ?? "")
+            ) {
+              return { shortCircuit: true, url: adapter };
+            }
+            return next(specifier, context);
+          },
+        })
+      : undefined;
   try {
     const result = await vite.build({
-      configFile: configFile || false, mode: "production", base: "/", logLevel: "warn", clearScreen: false, plugins: [native],
+      configFile: configFile || false,
+      mode: "production",
+      base: "/",
+      logLevel: "warn",
+      clearScreen: false,
+      plugins: [native],
       build: {
-        outDir, emptyOutDir: false, copyPublicDir: false, write: true, watch: null,
-        manifest: false, ssrManifest: false, ssr: false, lib: false,
-        cssCodeSplit: false, minify: false, modulePreload: false, reportCompressedSize: false, sourcemap: false, target: "esnext",
+        outDir,
+        emptyOutDir: false,
+        copyPublicDir: false,
+        write: true,
+        watch: null,
+        manifest: false,
+        ssrManifest: false,
+        ssr: false,
+        lib: false,
+        cssCodeSplit: false,
+        minify: false,
+        modulePreload: false,
+        reportCompressedSize: false,
+        sourcemap: false,
+        target: "esnext",
         [rolldown ? "rolldownOptions" : "rollupOptions"]: { input, output },
       },
     });
     const files = [result].flat().flatMap(build => build.output);
     const chunks = files.filter(item => item.type === "chunk");
-    const styles = files.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => item.fileName);
-    if (chunks.length !== 1 || !chunks[0].isEntry) throw new Error("The native Vite entry must produce a single JavaScript chunk");
+    const styles = files
+      .filter(item => item.type === "asset" && item.fileName.endsWith(".css"))
+      .map(item => item.fileName);
+    if (chunks.length !== 1 || !chunks[0].isEntry)
+      throw new Error("The native Vite entry must produce a single JavaScript chunk");
     writeFileSync(join(stage, "result.json"), JSON.stringify({ root, publicDir, styles, file: chunks[0].fileName }));
   } finally {
     paths?.deregister();
