@@ -2,7 +2,7 @@
 // bundle. The normal Three.js build, the app's files and the renderer
 // prototype are untouched. Only presentation sources and explicit opt-ins enter the RT pass.
 import { WebGPURenderer as Base, QuadMesh, Scene, type Camera, type Object3D } from "three/webgpu";
-import { type HybridCompileOptions, compileHybridView, createHybridPass, MaterialWarmup, HybridViews, renderRasterView, retainShadowSources } from "@threert/three/hybrid";
+import { type HybridCompileOptions, type HybridStats, compileHybridView, createHybridPass, MaterialWarmup, HybridViews, renderRasterView, retainShadowSources } from "@threert/three/hybrid";
 import { lightingOptions, prewarm } from "./lighting.ts";
 import { bindWindow, unbindWindow, sys } from "./platform.ts";
 import { CoverageTimeline } from "./timeline.ts";
@@ -28,6 +28,16 @@ export class WebGPURenderer extends Base {
     if (parameters.forceWebGL) throw new Error("The native entry requires WebGPURenderer with WebGPU");
     super({ ...parameters, canvas: bindWindow(parameters.canvas) });
     sys.profileRenderer?.(this);
+  }
+
+  /** Live counters for the most recent hybrid view. Observing them never creates a pass. */
+  get hybridStats(): Readonly<HybridStats> | undefined {
+    return this.pass?.stats;
+  }
+
+  /** Notify the desktop entry of an application-defined cut before rendering. */
+  resetHybridHistory() {
+    this.pass?.resetHistory();
   }
 
   private changed() {

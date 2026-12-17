@@ -418,6 +418,10 @@ if (!log.includes("hardware ray queries: true")) {
     active:true, upscaler:"off", reconstructionFallback:"multiple-render-targets", renderWidth:641, renderHeight:401,
   });
   equivalent("entry-auto","entry-mrt-upscale");
+  const cutEntry = join(out,"test/history-cut.js");
+  writeFileSync(cutEntry,await bundleHybridEntry(join(root,"webgpu/tests/entries/history-cut.ts"),
+    {defaults:{quality:"balanced",raySampling:"adaptive",denoiser:"temporal"}}));
+  assert.match(run(["--script",cutEntry,"--frames","6","--mode","hybrid"],true),/entry history cut passed/);
   // Both shortcuts can read resolved HDR from PassNode without redirecting
   // its depth or its second output. This emitter is outside the main view.
   for (const mode of ["hit-reuse", "screen-first"]) {

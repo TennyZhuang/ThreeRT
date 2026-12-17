@@ -251,6 +251,8 @@ When both lobes trace visibility, the high-level preset skips its additional amb
 
 Inspect `stats.diffuseBounces` and `stats.tracedSky` on a live pass. A large change in sky or light energy, or a jump in a shadow light's direction, restarts history even if the same light objects stay in the scene. Gradual animation keeps the previous frame. For a transition driven solely by a custom shader, call `pass.resetHistory()` at the cut.
 
+In a bundled desktop entry, call `renderer.resetHybridHistory?.()` before the first draw after an explicit change such as a time slider jump. The call leaves the scene and acceleration structures intact. Read `renderer.hybridStats?.historyFrames` after rendering to check the age. These members belong to the native entry. A shared TypeScript viewer can type its renderer as `THREE.WebGPURenderer & { resetHybridHistory?(): void }` to keep running on stock Three.js.
+
 ## Ray sampling
 
 Sampling and the [reflection path](#reflection-paths) are independent. Use `--ray-sampling` and `--reflection-samples 0..64` at build time or launch. The latter sets the number of first-segment samples per ray cell. Zero disables reflections. A launch flag wins over the bundled default. F9 recreates the pass and resets its history.
