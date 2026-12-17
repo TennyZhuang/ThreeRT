@@ -23,6 +23,7 @@ export function instanceMorphIssue(o:T.InstancedMesh) {
 // therefore change the shape of every copy independently. Keep one vertex
 // dispatch and one BLAS, with sections identifying the copy at a ray hit.
 // Static instancing without a vertex graph still shares its prototype BLAS.
+const identity = new T.Matrix4().elements;
 export class InstanceVertices {
   readonly count: number;
   readonly width: number;
@@ -47,11 +48,13 @@ export class InstanceVertices {
     this.buffer = device.createBuffer({size: count*this.stride*4, usage: GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   }
 
-  update(device: GPUDevice, o: T.InstancedMesh, g: T.BufferGeometry, extra: Attribute[]) {
-    const m=o.instanceMatrix;
-    const morph=o.morphTexture;
-    const stamp: unknown[]=[m,m.version,morph,morph?.source,morph?.image.data];
-    let changed=m.usage===T.DynamicDrawUsage;
+  update(device: GPUDevice, o: T.Mesh, g: T.BufferGeometry, extra: Attribute[]) {
+    // A Mesh with InstancedBufferGeometry has per-instance attributes and
+    // instanceIndex, but positionLocal has no implicit instance transform.
+    const m=o instanceof T.InstancedMesh ? o.instanceMatrix : undefined;
+    const morph=o instanceof T.InstancedMesh ? o.morphTexture : undefined;
+    const stamp: unknown[]=[m,m?.version,morph,morph?.source,morph?.image.data];
+    let changed=m?.usage===T.DynamicDrawUsage;
     for (const a of extra) {
       const column=raw(a);
       stamp.push(a,column.version,divisor(a,true));
@@ -59,12 +62,13 @@ export class InstanceVertices {
     }
     let bytes=0;
     if (changed || stamp.length!==this.stamp.length || stamp.some((v,i)=>v!==this.stamp[i])) {
-      if (!extra.length && !morph) {
+      if (m && !extra.length && !morph) {
         device.queue.writeBuffer(this.buffer,0,m.array as Float32Array<ArrayBuffer>,0,this.count*16);
       } else {
+        const columns = this.width ? this.columns : new Float32Array(this.count*this.stride);
         for (let i=0;i<this.count;i++) {
           const base=i*this.stride;
-          this.columns.set(m.array.subarray(i*16,i*16+16),base);
+          columns.set(m ? m.array.subarray(i*16,i*16+16) : identity,base);
           if (morph) {
             const {data,width}=morph.image;
             this.columns.set((data as Float32Array).subarray(i*width+1,(i+1)*width),base+16+4*extra.length);
@@ -74,7 +78,7 @@ export class InstanceVertices {
             writeAttribute(this.columns,base+16+4*j,a,Math.floor(i/divisor(a,true)));
           }
         }
-        device.queue.writeBuffer(this.buffer,0,this.columns);
+        device.queue.writeBuffer(this.buffer,0,columns);
       }
       this.stamp.splice(0,this.stamp.length,...stamp);
       bytes=this.count*this.stride*4;

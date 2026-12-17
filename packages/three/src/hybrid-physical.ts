@@ -5,7 +5,7 @@ import type { Surface } from "./hybrid-sections.ts";
 import { modelLighting, modelSurface } from "./hybrid-models.ts";
 import type { HitTextures } from "./hybrid-surface.ts";
 
-export const propertyFloats = 100;
+export const propertyFloats = 104; // last vec4 addresses optional parameter blocks
 export const physicalMaps = [
   "specularIntensityMap", "specularColorMap", "diffuseRoughnessMap", "sheenColorMap", "sheenRoughnessMap",
   "iridescenceMap", "iridescenceThicknessMap", "anisotropyMap", "clearcoatNormalMap", "bumpMap",

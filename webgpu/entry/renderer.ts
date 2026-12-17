@@ -41,7 +41,7 @@ export class WebGPURenderer extends Base {
       this.quality = sys.balanced;
       this.raySampling = sys.raySampling;
       this.reflectionMode = sys.reflectionMode;
-      this.pass = createHybridPass(this, lightingOptions());
+      this.pass = createHybridPass(this, { ...lightingOptions(), backgroundCompile: !!sys.backgroundCompile });
       this.analyzing = "off";
     }
     return this.pass;
@@ -57,7 +57,10 @@ export class WebGPURenderer extends Base {
     if (this.drawing || !this.initialized) return super.render(scene,camera);
     if (scene instanceof QuadMesh) return this.views.present(this,scene,()=>super.render(scene,camera));
     if (!(scene instanceof Scene)) return super.render(scene,camera);
-    const auxiliary = !this.views.scene(this.getRenderTarget(),scene,camera);
+    return this.views.draw(this, scene, camera, main => this.drawScene(scene,camera,!main));
+  }
+
+  private drawScene(scene: Scene, camera: Camera, auxiliary: boolean) {
     if (auxiliary && !this.warmup) return super.render(scene,camera);
     this.drawing = true;
     const maps = this.shadowMap.enabled;

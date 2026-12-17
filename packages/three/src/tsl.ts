@@ -41,6 +41,7 @@ import { PathTracedRenderer as PathRenderer } from "./renderer.ts";
 import { pointLens, pointSize, pointsDrawn } from "./points.ts";
 import { spriteQuad } from "./sprites.ts";
 import { customLighting } from "./hybrid-models.ts";
+import { surfaceDifferential } from "./hybrid-footprint.ts";
 import type { HybridAttribute, CompiledNodeMaterial, CompiledParticleFunction, NodeMaterialContext, NodeMaterialFrame, PathTracedRendererParameters } from "./types.ts";
 
 // three.js types neither the builder's internals nor every node: they are used as it uses them itself.
@@ -162,6 +163,8 @@ function hitInputs(builder: any, afterLighting = false): [Node, () => Node][] {
     ["positionWorld", e(builder.vertices === true ? "hit.op" : "hit.wp", "vec3")],
     ["normalWorld", e("hit.n", "vec3")],
     ...(builder.hybrid ? [
+      ["screenSize",e("vec2f(textureDimensions(depth))","vec2")],
+      ["viewportSize",e("vec2f(textureDimensions(depth))","vec2")],
       ["reflectVector", e("reflect(-hit.view, hit.n)", "vec3")],
       ["TBNViewMatrix", e("mat3x3f(hit.t, hit.b, hit.n)", "mat3")],
       ["tangentViewFrame", e("hit.t", "vec3")],
@@ -215,7 +218,34 @@ function hitInputs(builder: any, afterLighting = false): [Node, () => Node][] {
   return list.filter(([name]) => T[name] !== undefined && T[name] !== null).map(([name, f]) => [T[name], f]);
 }
 
-interface Param { uniform: any; slot: number; at: number; width: number; columns?: number }
+interface Param {
+  uniform: any; slot: number; at: number; width: number; columns?: number;
+  /** A dynamically indexed uniformArray occupies consecutive aligned rows. */
+  array?: { source: Node; length: number };
+}
+
+// Build the index with Three so loops, instanceIndex and computed indices all
+// use the same type conversions and scopes as ordinary TSL array accesses.
+class UniformRead extends THREE.Node {
+  readonly indexNode: Node;
+  private readonly slot: number;
+  private readonly length: number;
+  private readonly vertex: boolean;
+  private readonly scalar?: string;
+  constructor(index: Node, slot: number, length: number, vertex: boolean, scalar?:string) {
+    super(scalar ?? "vec4");
+    this.indexNode = index;
+    this.scalar = scalar;
+    this.slot = slot;
+    this.length = length;
+    this.vertex = vertex;
+  }
+  override generate(builder: THREE.NodeBuilder) {
+    const i = `${this.slot}u + min(${this.indexNode.build(builder,"uint")}, ${this.length-1}u)`;
+    const row=this.vertex ? `motion.params[${i}]` : `rtArrayElement(m, ${i})`;
+    return this.scalar ? fromFloats(this.scalar,row+".xy") : row;
+  }
+}
 
 /** The vertex attributes a vertex function is given (`vert` is the function's `i`: skin.wgsl `VertIn`). */
 const VERTEX_ATTRIBUTES: Record<string, [code: string, type: string]> = {
@@ -399,8 +429,35 @@ function sceneDepthGap(node: Node) {
   return near === T.cameraNear && far === T.cameraFar && sample?.uvNode === T.screenUV &&
     sample.constructor === (depthClass ??= T.viewportDepthTexture().constructor);
 }
+class StorageRead extends THREE.Node {
+  readonly indexNode: Node;
+  private readonly binding: () => number;
+  private readonly width: number;
+  private readonly element: string;
+  constructor(index:Node,binding:()=>number,width:number,element:string) {
+    super(element);
+    this.indexNode=index;
+    this.binding=binding;
+    this.width=width;
+    this.element=element;
+  }
+  override generate(builder:THREE.NodeBuilder) {
+    // Setup and analysis also visit inputs an optimized graph never
+    // emits. Allocate only when generating an actual read.
+    const binding = this.binding();
+    const index=this.indexNode.build(builder,"uint");
+    const words=`rtStorage(m,${binding}u,${index},${this.width}u).${"xyzw".slice(0,this.width)}`;
+    const type = this.element.startsWith("u") ? "u32" : this.element.startsWith("i") ? "i32" : "f32";
+    if (type==="u32") return words;
+    return `bitcast<${this.width===1 ? type : "vec"+this.width+"<"+type+">"}>(${words})`;
+  }
+}
+
 class Overrides extends Map<Node, (builder: any) => Node> {
   depth?: (builder:any)=>Node;
+  footprint?: () => void;
+  delta?: (name:string)=>[Node,Node] | undefined;
+  readonly differentialLocals=new Set<Node>();
   private readonly made = new Map<Node, (builder: any) => Node>();
   private readonly attribute: (node: Node) => Node;
   constructor(list: [Node, () => Node][], attribute: (node: Node) => Node) {
@@ -412,7 +469,17 @@ class Overrides extends Map<Node, (builder: any) => Node> {
   override get(node: Node): ((builder: any) => Node) | undefined {
     const known = super.get(node);
     if (this.depth && sceneDepthGap(node)) return this.depth;
-    if (known !== undefined || (!isAttributeBuffer(node) && !node.isStorageArrayElementNode)) return known;
+    if (this.footprint && node.isMathNode && /^(fwidth|dFdx|dFdy)$/.test(node.method)) {
+      if (known) return known;
+      const value = surfaceDifferential(node,this.delta,this.differentialLocals);
+      if (value) {
+        this.footprint();
+        const callback = () => value;
+        this.set(node,callback);
+        return callback;
+      }
+    }
+    if (known !== undefined || (!isAttributeBuffer(node) && !node.isStorageArrayElementNode && !node.isArrayBufferElementNode)) return known;
     let f = this.made.get(node);
     if (!f) {
       f = () => this.attribute(node);
@@ -422,7 +489,30 @@ class Overrides extends Map<Node, (builder: any) => Node> {
   }
 }
 
+// Three merges nested override contexts into a plain Map. Preserve the
+// lazy lookups for nodes created inside Fn(), including a storage lookup
+// used as another lookup's index. Explicit inner entries (even null, which
+// cancels the current override) always win.
+class NestedOverrides extends Map<Node, (builder:any)=>Node> {
+  readonly root: Overrides;
+  constructor(source:Map<Node,(builder:any)=>Node>,root:Overrides) {
+    super(source);
+    this.root=root;
+  }
+  override get(node:Node) {
+    return this.has(node) ? super.get(node) : this.root.get(node);
+  }
+}
+
 class HitBuilder extends Builder {
+  setContext(context:any) {
+    const outer=this.context?.overrideNodes;
+    if (context.overrideNodes?.constructor===Map && (outer instanceof Overrides || outer instanceof NestedOverrides)) {
+      const root=outer instanceof Overrides ? outer : outer.root;
+      context={...context,overrideNodes:new NestedOverrides(context.overrideNodes,root)};
+    }
+    super.setContext(context);
+  }
   /**
    * What is built is evaluated at the hits of rays, not by a rasterizer: what a node reads to say which of two
    * things it is here (`rayTraced` of `@threert/three/nodes`, or a function of an application's own).
@@ -431,6 +521,7 @@ class HitBuilder extends Builder {
   get isRayTraced() { return !(this.hybrid && this.kind === "vertex"); }
   perObject = false;
   readonly attributes: HybridAttribute[] = [];
+  readonly storage: THREE.BufferAttribute[] = [];
   /** The parameters' array as the function names it: a material function's material's, a vertex or particle function's own. */
   mp = "m.mp";
   /** What is built: a material function (at a hit), a vertex function, or a particle function. Hybrid vertex functions can sample 2D textures. */
@@ -482,6 +573,7 @@ class HitBuilder extends Builder {
   addNode(node: Node): void {
     super.addNode(node);
     this.colorCheck?.visit(node);
+    if (this.hybrid?.surfaceFootprint && node.isAssignNode) this.assigned.add(node.targetNode.getScope());
     if (this.directInputs) {
       // A TSL assignment target is resolved before overrideNodes replaces
       // the corresponding read with an immutable function parameter.
@@ -498,14 +590,16 @@ class HitBuilder extends Builder {
     if (typeof node.updateType === "string" && node.updateType !== "none") this.hit.updates.add(node);
   }
   colorCheck?: ColorCheck;
+  private readonly assigned = new Set<Node>();
   directInputs?: Set<Node>;
   /** What the builder has taken for the slots built so far: given back when a slot is dropped. */
   keep(): () => void {
     const h = this.hit;
-    const kept = { attributes: this.attributes.length, perObject: this.perObject, samples: h.samples, colors: h.colors, places: h.places, approx: h.approximations.length,
+    const kept = { attributes: this.attributes.length, storage:this.storage.length, perObject: this.perObject, samples: h.samples, colors: h.colors, places: h.places, approx: h.approximations.length,
       params: h.params.length, slots: [...h.slots], textures: h.textures.length, carried: h.carried.length, rows: h.rows.length, rowsUsed: [...h.rowsUsed], updates: new Set(h.updates) };
     return () => {
       this.attributes.length = kept.attributes;
+      this.storage.length = kept.storage;
       this.perObject = kept.perObject;
       h.samples = kept.samples;
       h.colors = kept.colors;
@@ -584,7 +678,7 @@ class HitBuilder extends Builder {
       const op = /\b((?:dpdx|dpdy|fwidth)(?:Fine|Coarse)?|textureSample(?:Bias|Compare)?)\s*\(/.exec(src);
       if (op) return "fragment derivatives for "+op[1];
       if ((helper || this.kind !== "hit") && /\bdiscard\b/.test(src)) return "a fragment-stage discard in a helper or placement function";
-      if (helper && /\b(?:(?:hit|vert)\.|m\.(?:mp|mt)\b|litOutput\b|rt(?:Surface|Response|LightDirection|LightColor)\b)/.test(src)) return "function-local shader inputs";
+      if (helper && /\b(?:(?:hit|vert)\.|m\.(?:mp|mt|spill)\b|litOutput\b|rt(?:Surface|Response|LightDirection|LightColor|ArrayElement|Storage)\b)/.test(src)) return "function-local shader inputs";
       if (this.blocked.size) for (const call of src.matchAll(/\b(\w+)\s*\(/g)) {
         const issue = this.blocked.get(call[1]!);
         if (issue) return issue;
@@ -619,6 +713,30 @@ class HitBuilder extends Builder {
       this.globalCache = new THREE.NodeCache();
       this.unboundVarying = false;
       const overrides = new Overrides(inputs,n=>this.attributeBuffer(n));
+      const mode = this.hybrid?.surfaceFootprint;
+      const checked = mode === "rgb" && value instanceof ColorCheck ? value : undefined;
+      if ((mode === true || checked) && !this.carries && this.kind === "hit" && !this.directInputs) {
+        overrides.footprint = () => {
+          if (checked) checked.footprint = true;
+          this.approx("surface derivatives use a projected surface footprint");
+        };
+        overrides.delta = name => {
+          const attr = this.column(name);
+          if (!attr) return;
+          const width = attr.a.size;
+          const type = ["float","vec2","vec3","vec4"][width-1]!;
+          if (attr.a.instanced) {
+            const zero = T.expression(this.generateConst(type),type);
+            return [zero,zero];
+          }
+          const p = this.column("position");
+          if (!p || p.a.size !== 3 || p.a.instanced) return;
+          const at = (axis:number) => T.expression(
+            `rtAttributeDelta(hit,${p.index}u,${attr.index}u,${axis}u)`+
+            (width<4 ? "."+"xyzw".slice(0,width) : ""),type);
+          return [at(0),at(1)];
+        };
+      }
       if (this.hybrid && this.carries && this.kind === "hit") overrides.depth = () => {
         this.approx("soft particle gap uses the next opaque hit along the secondary ray");
         return T.expression("hit.power","float");
@@ -629,7 +747,11 @@ class HitBuilder extends Builder {
       const context = this.hybrid && this.kind === "hit"
         ? { getAttribute, modelNormalViewMatrix:T.expression("transpose(object_matrix_inverse(hit))","mat4") }
         : { getAttribute };
-      return this.flowStagesNode(new OverrideContext(overrides, T.context(value, context), "fragment"), type);
+      const result=this.flowStagesNode(new OverrideContext(overrides, T.context(value, context), "fragment"), type);
+      for (const local of overrides.differentialLocals) {
+        if (this.assigned.has(local) || local.isAssign(this)) this.missing("a screen derivative of a modified local");
+      }
+      return result;
     };
     const position = this.hybrid && this.kind === "hit" && this.material.positionNode;
     const back = position && this.keep();
@@ -653,11 +775,18 @@ class HitBuilder extends Builder {
   // Resolve by the actual geometry rather than guessing a vec4 layout.
   // Only the read order and type are shader inputs. Names, data, instance
   // divisors and indices live in the bound attribute table.
-  extra(name: string, source?: HybridAttribute["source"], instanced?: boolean): Node | undefined {
+  private column(name:string,source?:HybridAttribute["source"],instanced?:boolean) {
     const a = this.hybrid?.attribute?.(name,source,instanced);
     if (!a || a.size < 1 || a.size > 4) return;
     let index = this.attributes.findIndex(k => k.name === name && k.source === a.source && k.instanced === a.instanced);
     if (index < 0) index = this.attributes.push(a)-1;
+    return {a,index};
+  }
+  extra(name: string, source?: HybridAttribute["source"], instanced?: boolean): Node | undefined {
+    const resolved = this.column(name,source,instanced);
+    if (!resolved) return;
+    const a = resolved.a;
+    let index = resolved.index;
     // Vertex and instance attributes have different divisors. Keep each
     // densely packed in its own buffer, including interleaved declarations.
     if (this.kind === "vertex") index = this.attributes.slice(0,index).filter(k=>!!k.instanced===!!a.instanced).length;
@@ -671,10 +800,65 @@ class HitBuilder extends Builder {
   attributeBuffer(node: Node): Node {
     const type: string = node.getNodeType(this);
     const zero = () => T.expression(this.generateConst(type), type);
+    if (node.isArrayBufferElementNode && node.node?.isArrayBufferNode) {
+      const source = node.node, length = source.array.length;
+      const element: string = source.elementType;
+      if (!this.hybrid || this.kind === "particle" || !/^(float|int|uint|vec[234]|color)$/.test(element) || !length) {
+        this.missing(`a uniformArray of type ${element} in a ${this.kind} function`);
+        return zero();
+      }
+      // A literal lookup in a large palette needs just one live value.
+      const index = node.indexNode;
+      if (index.isConstNode) {
+        const k = index.value;
+        if (!Number.isInteger(k) || k < 0 || k >= length) {
+          this.missing("a constant uniformArray index outside its bounds");
+          return zero();
+        }
+        const existing = this.hit.params.find(p=>p.uniform.source === source && p.uniform.index === k);
+        const uniform = existing?.uniform ?? { type:element, source, index:k, node:{ get value(){ return source.array[k]; } } };
+        return T.expression(this.param(uniform),type);
+      }
+      const width = FLOATS[element]!;
+      let p = this.hit.params.find(q=>q.array?.source === source);
+      if (!p) {
+        const slot = this.hit.slots.length;
+        if (slot + length > this.parameterLimit) {
+          this.missing(`more than ${this.parameterLimit*4} parameter floats including uniformArray`);
+          return zero();
+        }
+        for (let j=0; j<length; j++) this.hit.slots.push(4);
+        p = { uniform:source, slot, at:0, width, array:{source,length} };
+        this.hit.params.push(p);
+      }
+      const integer = element==="int" || element==="uint";
+      const read = T.nodeObject(new UniformRead(index,p.slot,length,this.kind === "vertex",integer?element:undefined));
+      return integer || width === 4 ? read : read["xyzw".slice(0,width)];
+    }
     if (node.isStorageArrayElementNode) {
       // Only a direct element is constant over the quad. An arbitrary
       // gather can address a different particle and needs its own binding.
       const input = node.node.value;
+      if (this.hybrid?.extraResources && this.kind === "hit" && !this.carries) {
+        const width = Number(type.at(-1)) || 1;
+        const component = type.startsWith("u") ? Uint32Array : type.startsWith("i") ? Int32Array : Float32Array;
+        if (node.node.access!=="readOnly" || node.node.isAtomic || !/^(float|int|uint|[iu]?vec[234])$/.test(type) ||
+            !(input instanceof THREE.StorageBufferAttribute || input instanceof THREE.StorageInstancedBufferAttribute) ||
+            !(input.array instanceof component) || input.normalized || !input.count ||
+            (input.itemSize !== width && !(width===3 && input.itemSize===4))) {
+          this.missing("a read-only 32-bit scalar or vector storage buffer");
+          return zero();
+        }
+        return T.nodeObject(new StorageRead(node.indexNode,()=>{
+          const binding = this.storage.indexOf(input);
+          if (binding >= 0) return binding;
+          if (this.storage.length >= 4) {
+            this.missing("more than four storage buffers per surface");
+            return 0;
+          }
+          return this.storage.push(input) - 1;
+        },width,type));
+      }
       if (this.hybrid && this.carries && node.indexNode === (this.vertices ? T.vertexIndex : T.instanceIndex) &&
           input?.isBufferAttribute && /^(float|vec[234])$/.test(type)) {
         const v = this.extra("",input,!this.vertices);
@@ -723,6 +907,14 @@ class HitBuilder extends Builder {
     if (node.isNodeUniform === true && !/texture/i.test(node.type)) return node.name;
     return super.getDeclarationName(node);
   }
+  private get parameterLimit() {
+    // The portable 16 KiB WebGPU uniform binding minus the motion header.
+    if (this.hybrid && this.kind === "vertex") return 1023;
+    // The full secondary material table stores long palettes in consecutive
+    // property rows. Small standalone compilers retain their original ABI.
+    if (this.kind === "hit" && this.hybrid?.extraParameters && this.hybrid.extraResources) return 1024;
+    return this.kind === "hit" && this.hybrid?.extraParameters ? 32 : 8;
+  }
   param(uniform: any): string {
     let p = this.hit.params.find((q) => q.uniform === uniform);
     if (!p) {
@@ -745,15 +937,23 @@ class HitBuilder extends Builder {
       if (width === undefined) { this.missing(`a uniform of type ${uniform.type}`); return this.generateConst(uniform.type); }
       let slot = columns ? -1 : this.hit.slots.findIndex((used) => used + width <= 4);
       if (slot < 0) { slot = this.hit.slots.length; for (let c = 0; c < (columns ?? 1); c++) this.hit.slots.push(0); }
-      if (this.hit.slots.length > 8) { this.hit.slots.length = slot; this.missing("more than 32 parameter floats"); return this.generateConst(uniform.type); }
+      const limit = this.parameterLimit;
+      if (this.hit.slots.length > limit) {
+        this.hit.slots.length = slot;
+        this.missing(`more than ${limit * 4} parameter floats`);
+        return this.generateConst(uniform.type);
+      }
       p = { uniform, slot, at: this.hit.slots[slot]!, width, columns };
       for (let c = 0; c < (columns ?? 1); c++) this.hit.slots[slot + c]! += width;
       this.hit.params.push(p);
     }
-    const mp = this.mp;
-    if (p.columns === 3) return `mat3x3<f32>(${mp}[${p.slot}].xyz, ${mp}[${p.slot + 1}].xyz, ${mp}[${p.slot + 2}].xyz)`;
-    if (p.columns === 4) return `mat4x4<f32>(${mp}[${p.slot}], ${mp}[${p.slot + 1}], ${mp}[${p.slot + 2}], ${mp}[${p.slot + 3}])`;
-    const read = `${mp}[${p.slot}]${p.width === 4 ? "" : "." + "xyzw".slice(p.at, p.at + p.width)}`;
+    // A matrix may straddle a block boundary. Resolve each column separately.
+    const at = (s:number) => s < 8 || this.kind === "vertex" ? `${this.mp}[${s}]` :
+      s < 32 ? `properties[u32(m.spill[${(s >> 3)-1}])].mp[${s & 7}]` :
+      `properties[u32(m.spill.x)+${(s>>3)-1}u].mp[${s&7}]`;
+    if (p.columns === 3) return `mat3x3<f32>(${at(p.slot)}.xyz, ${at(p.slot+1)}.xyz, ${at(p.slot+2)}.xyz)`;
+    if (p.columns === 4) return `mat4x4<f32>(${at(p.slot)}, ${at(p.slot+1)}, ${at(p.slot+2)}, ${at(p.slot+3)})`;
+    const read = at(p.slot) + (p.width === 4 ? "" : "." + "xyzw".slice(p.at, p.at + p.width));
     return uniform.type === "int" || uniform.type === "uint" || uniform.type === "bool" ? fromFloats(uniform.type, read) : read;
   }
 
@@ -775,19 +975,22 @@ class HitBuilder extends Builder {
       return `textureSampleLevel(vertexMap${k}, vertexSampler${k}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
     }
     if (this.kind !== "hit") { this.missing(`a texture (a ${this.kind} function has none)`); return "vec4<f32>(0.0)"; }
-    if (this.hybrid && (this.hybrid.unavailable?.has(texture) ||
-        (!texture.isCubeTexture && (texture.isRenderTargetTexture || texture.isVideoTexture)))) {
+    if (this.hybrid && (this.hybrid.unavailable?.has(texture) || texture.isFramebufferTexture ||
+        (!texture.isCubeTexture && (texture.isVideoTexture ||
+        (texture.isRenderTargetTexture && (!this.hybrid.extraResources || !texture.renderTarget)))))) {
       this.missing("an unavailable texture or screen render target");
       return "vec4<f32>(0.0)";
     }
     const field = texture.is3DTexture || texture.isData3DTexture;
     if ((!this.hybrid && (texture.isCubeTexture || field)) || texture.isDepthTexture || texture.isArrayTexture) { this.missing("a cube, 3D, array or depth texture"); return "vec4<f32>(0.0)"; }
-    const fieldNode = field && this.hybrid ? this.textureUniforms.get(property) : undefined;
+    // Keep a live reference for ping-pong render targets as well as 3D
+    // fields. The texture can change without a material version change.
+    const fieldNode = (field || texture.isRenderTargetTexture) && this.hybrid ? this.textureUniforms.get(property) : undefined;
     let k = fieldNode ? this.fields.indexOf(fieldNode) : this.hit.textures.indexOf(texture);
     if (k < 0) k = this.hit.textures.push(texture) - 1;
-    if (k >= 8) { this.hit.textures.length = 8; this.missing("more than 8 textures"); return "vec4<f32>(0.0)"; }
+    if (k >= this.mapLimit) { this.hit.textures.length = this.mapLimit; this.missing(`more than ${this.mapLimit} textures`); return "vec4<f32>(0.0)"; }
     if (fieldNode) this.fields[k] = fieldNode;
-    if (this.hybrid && field) return `sampleField(m.mt[${Math.floor(k/4)}].${"xyzw"[k%4]}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    if (this.hybrid && field) return `sampleField(${this.mapAt(k)}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
     if (this.hybrid && texture.isCubeTexture) return `msample_cube(m, ${k}u, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
     if (this.hybrid && lod) {
       this.hit.samples = true;
@@ -796,6 +999,11 @@ class HitBuilder extends Builder {
     const f = texture.colorSpace === THREE.SRGBColorSpace ? "msample_color" : "msample";
     this.hit.samples = true;
     return `${f}(m, hit, ${k}u, engine_uv(${uv}), exp2(hit.uvd${lod === "" ? "" : ` + (${lod})`}))`;
+  }
+  private get mapLimit() { return this.hybrid?.extraResources && this.kind==="hit" ? 16 : 8; }
+  private mapAt(k:number) {
+    const table = k<8 ? "m.mt" : "properties[u32(m.spill.w)].mp";
+    return table+"["+Math.floor((k%8)/4)+"]."+"xyzw"[k%4];
   }
   needsToWorkingColorSpace(): boolean { return false; }
   generateTexture(texture: any, _property: string, uv: string): string { return this.sample(texture, uv, "", _property); }
@@ -809,7 +1017,7 @@ class HitBuilder extends Builder {
         t.isRenderTargetTexture || t.isVideoTexture || t.isStorageTexture ||
         [THREE.RedIntegerFormat,THREE.RGIntegerFormat,THREE.RGBAIntegerFormat].includes(t.format)) return -1;
     let k = this.hit.textures.indexOf(t);
-    if (k < 0 && this.hit.textures.length < 8) k = this.hit.textures.push(t)-1;
+    if (k < 0 && this.hit.textures.length < this.mapLimit) k = this.hit.textures.push(t)-1;
     return k;
   }
   generateTextureSize(t: any, _name: string, level: string) {
@@ -817,14 +1025,14 @@ class HitBuilder extends Builder {
     if (k < 0) { this.missing("the dimensions of an unavailable texture"); return "vec2u(1)"; }
     const mip = "u32(" + (level || "0") + ")";
     return this.kind === "vertex" ? "textureDimensions(vertexMap"+k+", "+mip+")"
-      : "mapSize(m.mt["+Math.floor(k/4)+"]."+"xyzw"[k%4]+", "+mip+")";
+      : "mapSize("+this.mapAt(k)+", "+mip+")";
   }
   generateTextureLoad(t: any, _name: string, p: string, level?: string, depth?: string, offset?: string): string {
     const k = this.texelSource(t);
     if (k < 0 || depth) { this.missing("a texel read by its index"); return "vec4<f32>(0.0)"; }
     const texel = "vec2i("+p+")"+(offset ? " + vec2i("+offset+")" : "")+", u32("+(level||"0")+")";
     return this.kind === "vertex" ? "textureLoad(vertexMap"+k+", "+texel+")"
-      : "loadAt(m.mt["+Math.floor(k/4)+"]."+"xyzw"[k%4]+", "+texel+")";
+      : "loadAt("+this.mapAt(k)+", "+texel+")";
   }
   isFlipY(): boolean { return false; }
 
@@ -850,12 +1058,20 @@ class HitBuilder extends Builder {
 }
 
 /** What the builder asks of a renderer while it builds a slot (nothing is drawn). */
+class RasterInput extends Error {}
+function buildFailure(err:unknown) {
+  if (err instanceof RasterInput) return err.message;
+  const message = String((err as Error)?.message ?? err).split("\n")[0]!.slice(0,100);
+  return `something three.js could not build outside a rasterizer (${message})`;
+}
 const builderRenderer = () => ({
   backend: { utils: { getTextureSampleData: () => ({ primarySamples: 1 }) }, capabilities: { getUniformBufferLimit: () => 65536 }, compatibilityMode: false },
   debug: { diagnostics: { keywords: false } },
   hasFeature: () => false,
   hasCompatibility: () => false,
   getRenderTarget: () => null,
+  getCanvasTarget() { throw new RasterInput("the current viewport texture (screen space)"); },
+  getDrawingBufferSize() { throw new RasterInput("an active camera pass or drawing buffer (screen space)"); },
   getMRT: () => null,
   contextNode: null,
   library: null,
@@ -877,7 +1093,7 @@ function block(inner: string): string {
 }
 
 /**
- * The 32 parameter floats of a function as its uniforms are now (`hit`: its builder's parameters and textures), for
+ * The parameter floats of a function as its uniforms are now (`hit`: its builder's parameters and textures), for
  * the object in `frame.object` where the function is an object's (a particle function).
  */
 function paramsOf(builder: HitBuilder): (frame: NodeMaterialFrame) => number[] {
@@ -885,7 +1101,7 @@ function paramsOf(builder: HitBuilder): (frame: NodeMaterialFrame) => number[] {
   // (A particle function's parameters are its object's: every node is updated, for the frame's object.)
   const updates = [...hit.updates].map((n) => ({ n, own: builder.kind !== "particle" && !builder.hybrid && ofEachObject(n, builder) }));
   return (frame) => {
-    const out = new Array<number>(32).fill(0);
+    const out = new Array<number>(Math.max(32,hit.slots.length*4)).fill(0);
     for (const t of hit.textures) if (t.matrixAutoUpdate === true) t.updateMatrix();
     // What three.js updates itself (the camera's position, a reference to the material or the object) is updated
     // the way its renderer would: the node told what it follows, then updated. (A value of each object has no
@@ -896,6 +1112,20 @@ function paramsOf(builder: HitBuilder): (frame: NodeMaterialFrame) => number[] {
       n.update(frame);
     }
     for (const p of hit.params) {
+      if (p.array) {
+        const values = p.array.source.array;
+        if (values.length !== p.array.length) throw new Error("uniformArray size changed, set material.needsUpdate");
+        for (let j=0; j<values.length; j++) {
+          const at = (p.slot+j)*4, value = values[j];
+          if (p.array.source.elementType === "int" || p.array.source.elementType === "uint") {
+            out[at] = value & 0xffff;
+            out[at+1] = value >>> 16;
+          }
+          else if (p.width === 1) out[at] = value;
+          else value.toArray(out,at);
+        }
+        continue;
+      }
       const n = p.uniform.node;
       const v = n.value;
       const whole = p.uniform.type === "int" || p.uniform.type === "uint";
@@ -920,7 +1150,7 @@ function compileVertex(material: THREE.Material, node: Node, needs: string[], hy
   builder.camera = new THREE.PerspectiveCamera();
   builder.scene = new THREE.Scene();
   builder.setShaderStage("fragment");
-  builder.mp = "mp";
+  builder.mp = hybrid ? "motion.params" : "mp";
   builder.kind = "vertex";
   builder.hybrid = hybrid;
   const getAttribute = (name: string): Node => {
@@ -937,7 +1167,7 @@ function compileVertex(material: THREE.Material, node: Node, needs: string[], hy
   try {
     flow = builder.flowAs(node, "vec3", vertexInputs(builder,material), getAttribute);
   } catch (err) {
-    builder.missing(`something three.js could not build outside a rasterizer (${String((err as Error)?.message ?? err).split("\n")[0]!.slice(0, 100)})`);
+    builder.missing(buildFailure(err));
   }
   if (builder.hit.missing.length > 0 || flow === null) {
     needs.push(...builder.hit.missing);
@@ -953,7 +1183,8 @@ function compileVertex(material: THREE.Material, node: Node, needs: string[], hy
   body = rename(body);
   return { name, code: body, helpers, params: paramsOf(builder),
     ...(hybrid && builder.writesVaryings && { writesVaryings: true }),
-    ...(hybrid && { textures: builder.hit.textures, perObject: builder.perObject, attributes: builder.attributes }) };
+    ...(hybrid && { parameterSlots: Math.max(8,builder.hit.slots.length),
+      textures: builder.hit.textures, perObject: builder.perObject, attributes: builder.attributes }) };
 }
 
 // Run the authored position graph for its writes while retaining the
@@ -1049,7 +1280,7 @@ function compileParticle(material: THREE.Material, on: NonNullable<NodeMaterialC
     try {
       flow = builder.flowAs(node, type, particleInputs(builder), getAttribute);
     } catch (err) {
-      builder.missing(`something three.js could not build outside a rasterizer (${String((err as Error)?.message ?? err).split("\n")[0]!.slice(0, 100)})`);
+      builder.missing(buildFailure(err));
     }
     if (builder.hit.missing.length > 0 || flow === null) {
       needs.push(...builder.hit.missing);
@@ -1197,6 +1428,8 @@ class ColorCheck extends THREE.Node {
   rgb = false;
   safe = true;
   writing = true;
+  footprint = false;
+  line = -1;
   private writes = new Set<Node>();
   constructor(value: Node) { super("vec4"); this.value = value; }
   generate(builder: Node) {
@@ -1318,7 +1551,8 @@ export function compileNodeMaterial(material: THREE.Material, on: NodeMaterialCo
   return compileSurface(material, on, !!on.hybrid);
 }
 
-function compileSurface(material: THREE.Material, on: NodeMaterialContext, combine: boolean, inline = false): CompiledNodeMaterial {
+function compileSurface(material: THREE.Material, on: NodeMaterialContext, combine: boolean, inline = false,
+    partial?:CompiledNodeMaterial): CompiledNodeMaterial {
   const source = material as unknown as Record<string, Node>;
   // (The object, camera and scene are only what three.js's nodes ask the types of their inputs from.)
   const builder = new HitBuilder(new THREE.Mesh(new THREE.BoxGeometry(), material), builderRenderer());
@@ -1410,14 +1644,15 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
         if (/\bdiscard\b/.test(flow.code)) builder.missing("discard outside a candidate coverage graph");
       }
     } catch (err) {
-      builder.missing(`something three.js could not build outside a rasterizer (${String((err as Error)?.message ?? err).split("\n")[0]!.slice(0, 100)})`);
+      builder.missing(buildFailure(err));
     }
     if (check) {
       check.writing = false;
+      if (check.footprint && (!check.rgb || !check.safe)) builder.missing("a screen derivative affecting coverage");
       // Allow only completed flows with a known, value-only limitation.
       // Failed helpers, missing inputs and build exceptions remain unsafe.
-      if (!flow || !check.rgb || !check.safe || !builder.hit.missing.length ||
-          !builder.hit.missing.every(n => n === "more than 32 parameter floats" || /^(dFdx|dFdy|fwidth) \(screen-space derivatives\)$/.test(n))) {
+      if (!flow || !check.rgb || !check.safe ||
+          !builder.hit.missing.every(n => /^more than (32|128) parameter floats$/.test(n) || /^(dFdx|dFdy|fwidth) \(screen-space derivatives\)$/.test(n))) {
         builder.colorCheck = undefined;
       }
     }
@@ -1427,6 +1662,7 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
       return null;
     }
     if (on.hybrid && flow.code.includes("fx.drop = true;")) discards = true;
+    if (check) check.line = lines.length;
     used.push(slot);
     lines.push(`    // ${slot}\n${(flow.vars ?? "").replace(/^\t*/gm, "    ")}\n${flow.code.replace(/^\t+/gm, "    ")}`);
     return flow.result;
@@ -1453,7 +1689,9 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
   // including the per-instance color when vertexColors is false.
   const litColor = (v: string) => "o.base = ("+v+").rgb * " +
     (on.hybrid ? "base.base" : "vertex_color(hit)") + ";\n    o.opacity = ("+v+").a;";
-  const combined = combine && !unlitType && !final ? slots.filter(([name]) => has(name)) : [];
+  const combined = combine && !unlitType && !final
+    ? slots.filter(([name])=>has(name) && (!partial || partial.used.includes(name))) : [];
+  if (partial) dropped.push(...partial.dropped.filter(d=>slots.some(([name])=>d.slot===name)));
   if (combined.length > 1) {
     const outputs = new SurfaceOutputs(source, combined);
     try {
@@ -1469,9 +1707,19 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
         lines.push(`${(flow.vars ?? "").replace(/^\t*/gm, "    ")}\n${flow.code.replace(/^\t+/gm, "    ")}${body.join("\n")}`);
       }
     } catch { /* Retry the slots separately, including their diagnostics. */ }
-    // A dropped slot must not reserve parameters or leave an invalid
-    // expression in the generated code. Retry with a fresh builder.
-    if (!lines.length || builder.retryInline) return compileSurface(material, on, false, inline || builder.retryInline);
+    if (!lines.length || builder.retryInline) {
+      if (partial) return partial;
+      if (builder.retryInline && !inline) return compileSurface(material,on,true,true);
+      // First isolate failures with a clean builder. If e.g. the normal
+      // needs screen derivatives, the other outputs may still share an
+      // entire texture/atlas graph. Preserve their common subexpressions
+      // instead of inlining that graph separately for every PBR channel.
+      const separate = compileSurface(material,on,false,inline);
+      const valid = combined.filter(([name])=>separate.used.includes(name));
+      if (valid.length<2 || valid.length===combined.length || separate.discards ||
+          separate.rgbFallback || on.particles) return separate;
+      return compileSurface(material,on,true,inline,separate);
+    }
   }
   let afterLighting = "";
   const replacesAlpha = on.hybrid && final === "outputNode" && !source.alphaTestNode &&
@@ -1571,7 +1819,7 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
       ? vertex : compileVertex(material, source.castShadowPositionNode, needs, on.hybrid)) ?? undefined;
     if (!shadowVertex) dropped.push({ slot: "castShadowPositionNode", needs, alternative: true });
   }
-  if (builder.retryInline) return compileSurface(material, on, false, true);
+  if (builder.retryInline) return partial ?? compileSurface(material,on,false,true);
   const surface = used.length > 0 || tints;
   if (vertex !== null) used.push("positionNode");
   // The placement of quads that face the view, with what the surface reads of each instance and of the object.
@@ -1603,9 +1851,16 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
   // (`hit`, not `i`: three.js names a loop's counter `i`.)
   let helpers: string = surface ? (builder.hit.samples ? TO_ENGINE_UV : "") + (builder.hit.places ? POINT_PLACE : "") + builder.helpers() : "";
   let body = lines.map(block).join("\n");
+  const rgb = builder.colorCheck;
+  // Each slot has its own lexical block. Only a proven vec3 result has
+  // unit alpha and can be omitted from an alpha-only intersection test.
+  // Keep all other blocks, parameter offsets and mask overrides intact.
+  const mask = rgb?.safe && rgb.line >= 0 && used.includes("opacityNode") && !discards
+    ? lines.map((line,i)=>block(i===rgb.line ? "    o.opacity = 1.0;" : line)).join("\n") : "";
   const animated = /\bhit\.time\b/.test(body + helpers + afterLighting + directLighting);
   // The helpers of every material share one module in the kernel: their names are made this function's own.
-  const name = `tsl_${fnv1a(body + helpers + afterLighting + (directLighting && "\n// direct\n"+directLighting))}`;
+  const name = `tsl_${fnv1a(body + helpers + afterLighting + (directLighting && "\n// direct\n"+directLighting) +
+    (mask && "\n// mask\n"+mask))}`;
   const own = [...helpers.matchAll(/\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((x) => x[1]!);
   const rename = (text: string) => own.reduce((t, n) => t.replace(new RegExp(`\\b${n}\\b(?=\\s*\\()`, "g"), `${name}_${n}`), text);
   helpers = rename(helpers);
@@ -1615,13 +1870,20 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
   const hit = builder.hit;
   const params = paramsOf(builder);
   const fields = builder.fields;
-  const rgbFallback = builder.colorCheck?.safe && used.includes("opacityNode") &&
+  // A later opacity or shadow graph can read a variable assigned in RGB.
+  // Reject the entire approximation if that dependency was discovered.
+  if (builder.colorCheck?.footprint && !builder.colorCheck.safe) {
+    return compileSurface(material,{...on,hybrid:{...on.hybrid,surfaceFootprint:false}},false,inline);
+  }
+  const rgbFallback = builder.colorCheck?.safe && !used.includes("colorNode") && used.includes("opacityNode") &&
     ["alphaTestNode","maskNode","maskShadowNode","castShadowNode"].every(slot => !has(slot) || used.includes(slot));
   if (rgbFallback) builder.approx("standard material RGB with independent opacityNode coverage");
   return { name, code, helpers, params, ...(discards ? {discards:true} : {}), ...(afterLighting && {afterLighting:rename(afterLighting)}),
+    ...(mask && {coverageCode:"    let hit = i;\n"+rename(mask)}),
     ...(rgbFallback && {rgbFallback:true}),
     ...(directLighting && {directLighting:rename(directLighting)}),
     ...(on.hybrid && { attributes: builder.attributes, perObject: builder.perObject }),
+    ...(builder.storage.length && { storage:builder.storage }),
     get textures() {
       for (let i=0;i<fields.length;i++) if (fields[i]) hit.textures[i] = fields[i].value;
       return hit.textures;

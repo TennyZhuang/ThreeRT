@@ -135,3 +135,72 @@ test("intermediates require a unique full-size color producer and a successful d
   quad(post,vec4(1));
   assert.deepEqual(present(),[false,false]);
 });
+
+test("premultiplied foreground requires its own alpha, in either operand order",()=>{
+  const {a,b,background,present} = composite();
+  for (const node of [b.add(a.mul(b.a.oneMinus())), a.mul(b.a.oneMinus()).add(b),
+      vec4(b.rgb.add(b.a.oneMinus().mul(a.rgb)),1)]) {
+    background();
+    assert.deepEqual(present(node),[true,false]);
+  }
+  for (const node of [b.add(a.mul(b.r.oneMinus())),b.add(a.mul(a.a)),a.add(b)]) {
+    background();
+    assert.deepEqual(present(node),[false,false]);
+  }
+});
+
+test("fullscreen colorNode, outputNode and a live map can select a nonzero MRT beauty attachment",()=>{
+  const {views,world,camera} = composite();
+  const a = new T.RenderTarget(320,200,{count:2}), b = new T.RenderTarget(320,200);
+  a.texture.name = "normal";
+  a.textures[1]!.name = "output";
+  const renderer = {
+    getDrawingBufferSize:(size:T.Vector2)=>size.set(320,200), getRenderTarget:()=>null,
+  } as unknown as T.WebGPURenderer;
+  const present = (m:T.Material) => {
+    views.scene(a,world,camera);
+    views.scene(b,world,camera);
+    views.present(renderer,new T.QuadMesh(m as T.NodeMaterial),()=>{});
+    return [views.matches(a,world,camera),views.matches(b,world,camera)];
+  };
+  const material = new T.MeshBasicNodeMaterial();
+  material.colorNode = texture(a.textures[1]!);
+  assert.deepEqual(present(material),[true,false]);
+  material.colorNode = null;
+  material.outputNode = texture(b.texture);
+  assert.deepEqual(present(material),[false,true]);
+  const quad = new T.MeshBasicMaterial({map:a.texture});
+  assert.deepEqual(present(quad),[false,false]);
+  quad.map = a.textures[1]!;
+  assert.deepEqual(present(quad),[true,false]);
+  quad.map = b.texture;
+  assert.deepEqual(present(quad),[false,true]);
+});
+
+test("failed writes, partial viewports and nonzero subresources never seed a presentation",()=>{
+  const {views,world,camera,source,quad} = composite();
+  let face = 0, mip = 0;
+  const renderer = { getRenderTarget:()=>source,getActiveCubeFace:()=>face,
+    getDrawingBufferSize:(size:T.Vector2)=>size.set(320,200),
+    getActiveMipmapLevel:()=>mip } as unknown as T.WebGPURenderer;
+  const show = () => {
+    quad(null,texture(source.texture));
+    return views.matches(source,world,camera);
+  };
+  const render = () => views.draw(renderer,world,camera,main=>assert.equal(main,false));
+  render(); assert.ok(show());
+  assert.throws(()=>views.draw(renderer,world,camera,()=>{throw Error("game failed");}),/game failed/);
+  assert.ok(!show());
+  source.viewport.set(1,0,319,200);
+  render(); assert.ok(!show());
+  source.viewport.set(0,0,320,200);
+  mip = 1; render(); assert.ok(!show());
+  mip = 0; face = 3; render(); assert.ok(!show());
+  face = 0; render(); assert.ok(show());
+  source.setSize(160,100);
+  render(); assert.ok(!show());
+  source.setSize(320,200);
+  render(); assert.ok(show());
+  assert.throws(()=>quad(new T.RenderTarget(320,200),texture(source.texture),()=>{throw Error("post");}),/post/);
+  assert.ok(!views.matches(source,world,camera));
+});

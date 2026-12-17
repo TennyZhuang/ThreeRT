@@ -392,10 +392,12 @@ export interface CompiledNodeMaterial {
   code: string;
   /** Module-scope WGSL the body calls (`wgslFn` functions, the functions three.js generates). */
   helpers: string;
-  /** The 32 parameter floats as the material's uniforms are now. */
+  /** Frame values. The path ABI has 32 floats. Hybrid surfaces can reference extra property rows. */
   params(frame: NodeMaterialFrame): number[];
-  /** The textures of the function's slots (at most 8). */
+  /** The function's textures, up to eight on the path ABI or sixteen with extended hybrid bindings. */
   textures: import("three").Texture[];
+  /** Read-only storage nodes used by the hybrid surface, in shader order. */
+  storage?: import("three").BufferAttribute[];
   /** The slots compiled. */
   used: string[];
   /**
@@ -420,6 +422,9 @@ export interface CompiledNodeMaterial {
   discards?: boolean;
   /** A dropped RGB-only colorNode leaves the independent opacity graph intact. */
   rgbFallback?: boolean;
+  /** Same coverage and shadow masks without the independent RGB shading.
+   * Only for queries that consume alpha alone. */
+  coverageCode?: string;
   /** A surface slot was compiled: `code` is a material function's body (false: the material has only a `vertex`). */
   surface: boolean;
   /**
@@ -431,6 +436,8 @@ export interface CompiledNodeMaterial {
     name: string; code: string; helpers: string; params(frame: NodeMaterialFrame): number[];
     /** Hybrid compute bindings. Path vertex programs receive no sampled images. */
     textures?: import("three").Texture[];
+    /** Width of the hybrid vertex uniform block, in vec4 rows. */
+    parameterSlots?: number;
     /** The camera still needs the authored position graph's varyingProperty writes. */
     writesVaryings?: boolean;
     attributes?: HybridAttribute[];
@@ -490,6 +497,14 @@ export interface NodeMaterialContext {
   /** Hit program for the native WebGPU secondary pass, using its texture
    * bindings and layered material outputs. Omit for the path tracer. */
   hybrid?: {
+    /** A hit-property table with three direct parameter blocks after the inline
+     * block. extraResources also allows indexed access to longer contiguous arrays. */
+    extraParameters?: boolean;
+    /** Extended texture table and read-only WebGPU storage bindings for secondary surfaces. */
+    extraResources?: boolean;
+    /** Estimate derivatives of pure position and attribute expressions.
+     * "rgb" confines this to RGB independent of an explicit opacity graph. */
+    surfaceFootprint?: boolean | "rgb";
     unavailable?: ReadonlySet<import("three").Texture>;
     attribute?: (name: string, source?: HybridAttribute["source"], instanced?: boolean) => HybridAttribute | undefined;
   };

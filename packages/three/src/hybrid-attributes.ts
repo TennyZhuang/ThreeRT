@@ -13,6 +13,25 @@ export function divisor(a: Attribute, instanced = false) {
   return Number(instanced || !!(a as T.InstancedBufferAttribute).isInstancedBufferAttribute);
 }
 
+// RenderObject.getDrawParameters gives the geometry precedence over
+// Mesh.count. The default Infinity has no finite buffer layout, so infer
+// the available capacity from divisors when the application left it unset.
+export function drawInstances(o: T.Mesh | T.Sprite | T.Line | T.Points) {
+  const g=o.geometry;
+  let count = (o as T.Mesh).count ?? 1;
+  if (g instanceof T.InstancedBufferGeometry) {
+    count = g.instanceCount;
+    if (count === Infinity) {
+      for (const a of Object.values(g.attributes)) {
+        const stride = divisor(a);
+        if (stride > 0) count = Math.min(count,a.count*stride);
+      }
+      if (count === Infinity) count = 1;
+    }
+  }
+  return Number.isFinite(count) ? Math.max(0,Math.floor(count)) : 0;
+}
+
 export type Dependency = { name: string; source?: Attribute; instanced?: boolean; signature: number };
 export function inputShape(g: T.BufferGeometry, instances: number, name: string, source?: Attribute, instanced?: boolean) {
   const a = source ?? g.getAttribute(name);

@@ -3,13 +3,32 @@ import test from "node:test";
 import * as T from "three/webgpu";
 import { context, Discard, float, Fn, lights, mrt, normalView, output, pass, positionGeometry, positionWorld,
   screenUV, texture, uniform, uv, vec2, vec3, vec4, wgsl, wgslFn } from "three/tsl";
-import { enableHybridRayTracing, HybridViews } from "@threert/three/hybrid";
+import { compileHybridView, enableHybridRayTracing, HybridViews } from "@threert/three/hybrid";
 import { hasBeautyOutput, isRayTracingView } from "../src/hybrid-views.ts";
 import { VisibilityPipelines } from "../src/hybrid-pipelines.ts";
 import { MaterialLights } from "../src/hybrid-lights.ts";
 import { materialIssue, rayCutout, cutout } from "../src/hybrid-sections.ts";
 import { HitTextures } from "../src/hybrid-surface.ts";
 import { compileNodeMaterial } from "../src/tsl.ts";
+
+test("preparing a named MRT beauty uses the same attachment rule as rendering",async()=>{
+  const target=new T.RenderTarget(16,16,{count:2});
+  const scene=new T.Scene(), camera=new T.PerspectiveCamera();
+  target.texture.name="normal";
+  const renderer={initialized:true,getRenderTarget:()=>target} as unknown as T.WebGPURenderer;
+  let regular=0, prepared=0;
+  const run=()=>compileHybridView(renderer,[scene,camera],async()=>{regular++;},
+    ()=>({async prepareAsync(){prepared++;}}));
+  await run();
+  assert.equal(prepared,0);
+  target.textures[1]!.name="output";
+  await run();
+  assert.equal(prepared,1);
+  target.texture.userData.threeRTMainView=false;
+  await run();
+  assert.equal(prepared,1);
+  assert.equal(regular,3);
+});
 
 // Inventory and behavior are separate gates. When upgrading Three, review
 // new public names and run the native pixel tests before updating these lists.

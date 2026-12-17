@@ -3,7 +3,7 @@ import { vec4 } from "three/tsl";
 import type { HitModel } from "./hybrid-models.ts";
 import type { HybridStats, RasterReason } from "./hybrid.ts";
 import { drawSections, transmits, type Surface } from "./hybrid-sections.ts";
-import { divisor } from "./hybrid-attributes.ts";
+import { drawInstances } from "./hybrid-attributes.ts";
 import type { CompiledNodeMaterial } from "./types.ts";
 
 export const coverageColors = {
@@ -33,7 +33,7 @@ export interface HybridDraw {
   count: number;
   instances: number;
   coverage: Coverage;
-  role: "surface" | "blend" | "effect" | "volume" | "transmission" | "decal" | "raster" | "overlay";
+  role: "surface" | "shadow" | "blend" | "effect" | "volume" | "transmission" | "decal" | "raster" | "overlay";
   alphaTest: number;
   compiled: string[];
   /** Quality information, independent of which slots were compiled. */
@@ -117,25 +117,6 @@ function objectPath(object: THREE.Object3D) {
 
 type Drawable = THREE.Mesh | THREE.Sprite | THREE.Line | THREE.Points;
 
-// Match Three's draw precedence. A regular Mesh can draw many copies of
-// an InstancedBufferGeometry. Its default Infinity has no JSON encoding,
-// so report the available attribute capacity, or one base draw if unknown.
-function instanceCount(o: Drawable) {
-  const g = o.geometry;
-  let count = (o as THREE.InstancedMesh).count ?? 1;
-  if (g instanceof THREE.InstancedBufferGeometry) {
-    count = g.instanceCount;
-    if (count === Infinity) {
-      for (const a of Object.values(g.attributes)) {
-        const stride = divisor(a);
-        if (stride > 0) count = Math.min(count, a.count * stride);
-      }
-      if (count === Infinity) count = 1;
-    }
-  }
-  return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-}
-
 export function compositeOnly(object: THREE.Object3D, material: THREE.Material) {
   return object.userData.threeRTComposite === true || material.userData.threeRTComposite === true;
 }
@@ -166,7 +147,7 @@ export class HybridInspector {
       object: o.name || o.type, objectId: o.id, path: objectPath(o),
       material: m.name || m.type, materialId: m.id, materialType: m.type,
       group: group < 0 ? null : group, materialIndex: group < 0 ? null : o.geometry.groups[group]?.materialIndex ?? null,
-      start, count, instances: instanceCount(o),
+      start, count, instances: drawInstances(o),
       coverage, role: overlay ? "overlay" : reason ? "raster" :
         transmits(m) ? "transmission" : "surface",
       alphaTest: m.alphaTest, compiled: [], packedTextures: [], issues: reason ? [problem(reason)] : [],

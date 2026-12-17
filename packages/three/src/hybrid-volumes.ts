@@ -97,17 +97,20 @@ fn incidentMedium(p: vec3f, local: u32) -> vec3f {
     var energy: vec4f;
     var falloff: vec4f;
     var spot: vec3f;
+    var casterMask: u32;
     ${listed ? `if (list != 0u) {
       let light = materialLights[list+1u+i];
       source = light.source;
       energy = light.energy;
       falloff = light.falloff;
       spot = light.spot.xyz;
+      casterMask = u32(light.spot.w);
     } else` : ""} {
       source = params.lights[i];
       energy = params.intensities[i];
       falloff = params.falloff[i];
       spot = params.spotDirections[i].xyz;
+      casterMask = shadowMask(i);
     }
     if (source.w < 0.5) { continue; }
     let delta = source.xyz-p;
@@ -122,7 +125,7 @@ fn incidentMedium(p: vec3f, local: u32) -> vec3f {
     if (amount <= 0.0) { continue; }
     var light = energy.rgb*amount;
     if (energy.w > 0.0) {
-      light *= mix(vec3f(1),lightVisibility(p,l,dist),saturate(energy.w));
+      light *= mix(vec3f(1),lightVisibility(p,l,dist,casterMask),saturate(energy.w));
     }
     radiance += light;
   }

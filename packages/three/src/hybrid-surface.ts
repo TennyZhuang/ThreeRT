@@ -356,6 +356,17 @@ export class HitTextures {
     const known = this.seen.get(t);
     if (known !== undefined) return known;
     const skip = () => { this.skipped++; this.seen.set(t, 0); return 0; };
+    // A previously rendered atlas is a regular queue-ordered input. Borrow
+    // its resolved view, never initialize a target or sample our own output.
+    if ((t as THREE.FramebufferTexture).isFramebufferTexture) return skip();
+    if (t.isRenderTargetTexture) {
+      // CubeRenderTarget in r187 replaces its default texture without
+      // populating texture.renderTarget. Check the actual output attachments
+      // for feedback even when the reverse link is missing.
+      const current = this.renderer.getRenderTarget?.();
+      if (current?.textures.includes(t) || (current && t.renderTarget === current)) return skip();
+      if (!(t as THREE.CubeTexture).isCubeTexture && !t.renderTarget?.textures.includes(t)) return skip();
+    }
     if (isField(t)) {
       const remaining = Math.min(12, this.budget - this.cubes - 1);
       const image = t.image as {width?:number;height?:number;depth?:number} | null;
@@ -386,10 +397,10 @@ export class HitTextures {
       return slot;
     }
     const image = t.image as { width?: number; height?: number } | null;
-    if (!this.max || this.count >= this.max + Math.max(0, this.bank.limit - 1) || (!Number.isInteger(t.channel) || t.channel < 0 || t.channel > 3) || t.isRenderTargetTexture ||
+    if (!this.max || this.count >= this.max + Math.max(0, this.bank.limit - 1) || (!Number.isInteger(t.channel) || t.channel < 0 || t.channel > 3) ||
         (t as THREE.VideoTexture).isVideoTexture ||
         (t as THREE.DepthTexture).isDepthTexture || !image?.width || !image?.height) return skip();
-    this.renderer.initTexture(t);
+    if (!t.isRenderTargetTexture) this.renderer.initTexture(t);
     const gpu = this.view(t);
     if (!this.filterable(gpu, 1)) return skip();
     const slot = this.count++;

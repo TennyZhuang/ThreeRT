@@ -35,6 +35,33 @@ test("continuous rendering coalesces changed and pending variants and keeps the 
   cache.dispose();
 });
 
+test("continuous draws combine a burst of streamed materials and bound the wait",async()=>{
+  const modules:string[]=[];
+  const device={
+    createShaderModule:({code}:{code:string})=>{modules.push(code);return {};},
+    createComputePipelineAsync:async()=>({}),
+    createComputePipeline:()=>assert.fail("unexpected synchronous driver call"),
+  } as unknown as GPUDevice;
+  const cache=new VisibilityPipelines(device,false);
+  const draw=(key:string,n:number)=>cache.defer(key,()=>key+"-"+n,n);
+  await cache.compileAsync("prepared",()=>"prepared");
+  for (const [i,key] of ["a","a","b","c","c"].entries()) {
+    assert.equal(draw(key,i),"pipeline-compiling");
+    assert.equal(draw("prepared",i),null);
+  }
+  assert.deepEqual(modules,["prepared","c-4"]);
+  await cache.compileAsync("c",()=>assert.fail("compiled twice"));
+  assert.equal(draw("c",5),null);
+  cache.use("c",()=>assert.fail("lost background result"));
+  for (let i=6;i<=8;i++) assert.equal(draw("d",i),"pipeline-compiling");
+  await cache.compileAsync("d",()=>assert.fail("stable variant did not start"));
+  assert.equal(draw("e",9),"pipeline-compiling");
+  await cache.compileAsync("e",()=>"explicit");
+  assert.equal(draw("e",10),null);
+  assert.deepEqual(modules,["prepared","c-4","d-8","explicit"]);
+  cache.dispose();
+});
+
 test("a failed background job is reported once and an explicit retry can recover",async t=>{
   const logged=t.mock.method(console,"error",()=>{});
   let failed=true, attempts=0;
@@ -131,6 +158,24 @@ test("secondary filters change bindings without duplicating the material graph o
     assert.equal(capped.bindings,3);
     assert.equal(capped.packed,4);
     capped.dispose();
+    const dst=new THREE.RenderTarget(32,32,{count:2});
+    const cube=new THREE.CubeRenderTarget(32);
+    let current:typeof dst|typeof cube|null = dst;
+    const reader=new HitTextures({
+      getRenderTarget:()=>current, initTexture(){ throw Error("must not upload a target"); }
+    } as unknown as THREE.WebGPURenderer,device,t=>t===cube.texture
+      ? {...image,width:32,height:32,depthOrArrayLayers:6} as GPUTexture : image);
+    reader.begin();
+    for (const t of dst.textures) assert.equal(reader.add(t),0);
+    current=null;
+    reader.begin();
+    assert.equal(reader.add(dst.textures[1]),1);
+    assert.equal(reader.add(new THREE.FramebufferTexture(16,16)),0);
+    assert.equal(reader.add(cube.texture),-1);
+    current=cube;
+    reader.begin();
+    assert.equal(reader.add(cube.texture),0);
+    reader.dispose();dst.dispose();cube.dispose();
   } finally {
     for (const key of added) Reflect.deleteProperty(globalThis,key);
   }

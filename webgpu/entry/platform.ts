@@ -6,6 +6,7 @@ import { installPointerLock, type PointerLockHost } from "./pointer-lock.ts";
 
 declare const __native: { sys: PointerLockHost & {
   userEntry: number; mode: string; balanced: number; raySampling: string; reflectionMode: string; interactive: number; live: number;
+  backgroundCompile?: number;
   frames: number; frameIndex?: number; analyze?: number; analyzeAll?: number; bounces?: 1 | 2 | 3 | 4;
   profileRenderer?(renderer: object): void;
   surfaces: typeof import("../../runtime/js/shared/surfaces.ts").surfaces;

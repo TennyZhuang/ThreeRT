@@ -250,7 +250,10 @@ test("missing model inputs and unsupported lighting cannot silently claim full s
   assert.equal(inspect(new T.NodeMaterialInstance(new Custom())).issues[0]?.reason,"material-model");
   assert.equal(inspect(new T.MeshStandardMaterial(),new T.RectAreaLight()).issues[0]?.reason,"area-light");
   assert.equal(hits.partial,1);
-  assert.equal(inspect(new T.MeshPhongMaterial(),new T.LightProbe()).issues[0]?.reason,"scene-light");
+  assert.equal(inspect(new T.MeshPhongMaterial(),new T.LightProbe()).coverage,"full");
+  assert.equal(hits.partial,0);
+  class Unknown extends T.Light {}
+  assert.equal(inspect(new T.MeshPhongMaterial(),new Unknown()).issues[0]?.reason,"scene-light");
   assert.equal(hits.partial,1);
   assert.equal(inspect(new T.MeshMatcapMaterial(),new T.RectAreaLight()).coverage,"full");
   assert.equal(hits.partial,0);

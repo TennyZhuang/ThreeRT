@@ -35,11 +35,11 @@ export function customLighting(material: T.Material) {
     !lightingModels.has(base.setupLightingModel) ? base : undefined;
 }
 
-export function hitModel(material: T.Material, fn?: CompiledNodeMaterial): HitModel {
+export function hitModel(material: T.Material, fn?: CompiledNodeMaterial, delegated = false): HitModel {
   if (fn?.shown) return "unlit";
   if (fn?.directLighting) return "direct";
   const base = material instanceof T.NodeMaterialInstance ? material.nodeMaterial : material;
-  if (base instanceof T.NodeMaterial && (base.setupLighting !== T.NodeMaterial.prototype.setupLighting ||
+  if (base instanceof T.NodeMaterial && ((!delegated && base.setupLighting !== T.NodeMaterial.prototype.setupLighting) ||
       !lightingModels.has(base.setupLightingModel))) return "fallback";
   const m = material as ModelFields;
   if (m.isMeshBasicMaterial || m.isSpriteMaterial || m.isPointsMaterial) return "unlit";

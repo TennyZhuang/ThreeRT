@@ -15,7 +15,8 @@ import { effectSettings, RayEffects } from "./hybrid-effects.ts";
 export type { HybridEffect } from "./hybrid-effects.ts";
 import { compileMorphViews, needsMorphView } from "./hybrid-morph-view.ts";
 import { meshPose } from "./hybrid-pose.ts";
-import { DeformationPass, deformationIssue } from "./hybrid-deform.ts";
+import { DeformationPass, deformationIssue, placedVertex } from "./hybrid-deform.ts";
+import { drawInstances } from "./hybrid-attributes.ts";
 import { mediaFloats } from "./hybrid-media.ts";
 export type { HybridVolume } from "./hybrid-media.ts";
 import { MaterialWarmup } from "./hybrid-warmup.ts";
@@ -29,7 +30,7 @@ export type { HitModel } from "./hybrid-models.ts";
 export { coverageColors, type Coverage, type HybridReport, type HybridDraw, type HybridIssue } from "./hybrid-diagnostics.ts";
 import { retainShadowSources } from "./hybrid-source.ts";
 export { retainShadowSources } from "./hybrid-source.ts";
-import { NormalMaterials, normalTarget, normalMRT } from "./hybrid-prepass.ts";
+import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT } from "./hybrid-prepass.ts";
 import { RayGeometry } from "./hybrid-geometry.ts";
 import { CHANGED, InstanceTracker } from "./hybrid-instances.ts";
 import { checkReflectionMode, ReflectionPass, type ReflectionMode } from "./hybrid-reflections.ts";
@@ -38,8 +39,8 @@ import { counterBinding, RayProbe, type ReflectionCounters, type SamplingCounter
 export type { ReflectionCounters, SamplingCounters } from "./hybrid-counters.ts";
 import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
 export type { RaySampling } from "./hybrid-sampling.ts";
-import { LightWriter, type DirectLight as Light } from "./hybrid-lights.ts";
-import { BounceMaterials } from "./hybrid-bounce.ts";
+import { isDirectLight, LightWriter, type DirectLight as Light } from "./hybrid-lights.ts";
+import { BounceMaterials, missingCoverage } from "./hybrid-bounce.ts";
 
 export interface HybridOptions {
   /** Opt in to preparing hidden and offscreen node materials on first use of a view. */
@@ -105,7 +106,7 @@ export interface HybridOptions {
 export type RasterReason =
   | "disabled" | "ray-query-unavailable" | "native-library" | "multiple-render-targets" | "depth-mode"
   | "override-material" | "drawing-pipeline" | "scissor" | "render-hook" | "target" | "viewport"
-  | "camera" | "no-geometry" | "no-effects" | "storage-limit" | "pipeline-compiling" | "pipeline-error";
+  | "camera" | "no-geometry" | "no-effects" | "storage-limit" | "shadow-layers" | "pipeline-compiling" | "pipeline-error";
 
 export interface HybridStats {
   /** How the visibility compute pipelines for this draw were obtained. */
@@ -319,7 +320,7 @@ export async function compileHybridView(renderer: THREE.WebGPURenderer, args: Co
       renderer.getRenderTarget?.() !== target || renderer.initialized === false) return;
   // An explicit pass already selected its target, just like pass.render().
   if (target && !explicit && (target.texture.userData.threeRTMainView === false ||
-      (!isRayTracingView(target) && target.texture.name !== "output"))) return;
+      (!isRayTracingView(target) && !target.textures.some(t=>t.name === "output")))) return;
   if (standardDraws(renderer)) await active()?.prepareAsync(scene,camera);
 }
 
@@ -385,7 +386,10 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
     if (disposed || drawing) return original.call(renderer,scene,camera);
     if (scene instanceof THREE.QuadMesh) return views.present(renderer,scene,()=>original.call(renderer,scene,camera));
     if (!(scene instanceof THREE.Scene)) return original.call(renderer,scene,camera);
-    if (!views.scene(renderer.getRenderTarget(),scene,camera)) {
+    return views.draw(renderer,scene,camera,main=>drawScene(scene,camera,main));
+  }
+  function drawScene(scene: THREE.Scene, camera: THREE.Camera, main: boolean) {
+    if (!main) {
       if (warmup) {
         drawing = true;
         try { return renderRasterView(renderer, () => original.call(renderer,scene,camera),warmup,scene,camera); }
@@ -772,7 +776,7 @@ class VisibilityPass {
     const stats = emptyStats();
     try {
       const attachments = this.gather(scene,camera,stats,preview)!;
-      if (!stats.instances || (!stats.lights && !this.sampling[2] && !this.bounce)) return;
+      if (hits.shadowLayers.overflow || !stats.instances || (!stats.lights && !this.sampling[2] && !this.bounce)) return;
       if (!this.prepareVisibility(hits,preview.groups)) return;
       const variant = this.variant(hits,attachments.origins,stats,attachments.vertexMotion);
       await Promise.all([this.pipelines.compileAsync(variant.key,variant.code),this.particles.compileAsync(preview.particles),
@@ -812,11 +816,19 @@ class VisibilityPass {
     particles.begin(scene,camera,clock,size.width,size.height);
     if (!preview) this.deformations.begin(scene,camera,clock);
     hits.begin(scene,camera,params,clock);
+    // A shadow proxy is often on a layer the main camera never draws.
+    // Defer only those meshes until we know the lights, in either scene order.
+    let proxies: THREE.Mesh[] | undefined;
+    params[95] = 0;
     params.fill(0, 52, 64);
     if (!preview && scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
     const addGroup = (o: THREE.Mesh, effect?: THREE.Sprite | THREE.Points | THREE.Mesh | THREE.Line,
-        batch?: ParticleBatch, split?: PositionGroup) => {
+        batch?: ParticleBatch, split?: PositionGroup, shadowOnly = false) => {
       const owner = split?.owner ?? o;
+      const copies = drawInstances(o);
+      // Three emits no draw for an empty instance range. Skip it before
+      // compiling a material or retaining the previous frame's geometry.
+      if (!copies) return;
       const issue = geometryIssue(o);
       const instanceMorph = o instanceof THREE.InstancedMesh && !!o.morphTexture;
       const pose = !issue && !batch && meshPose(o,this.device.limits);
@@ -829,7 +841,6 @@ class VisibilityPass {
         const decal = batch ? undefined : decalSettings(o, material);
         const m = material as Surface;
         const layer = decal ? undefined : blendLayer(o, m, !!effect, this.worldEffects);
-        const copies = o instanceof THREE.InstancedMesh ? o.count : 1;
         // A TSL Fn can discard inside an otherwise opaque color. Compile
         // once per layout before choosing opaque versus candidate sections.
         const surface = !batch && !issue && (m.positionNode || m.colorNode || m.opacityNode || m.fragmentNode || m.alphaTestNode)
@@ -839,7 +850,7 @@ class VisibilityPass {
         const vertex = program ? program.result?.vertex : !issue && (m.displacementMap || animated)
           ? this.deformations.displacement(m,animated) : undefined;
         const reason = compositeOnly(o, material) ? "overlay" : issue ??
-          (vertex && o instanceof THREE.InstancedMesh && !rays.supportsSections ? "native-sections" : undefined) ??
+          (vertex && placedVertex(o,vertex) && !rays.supportsSections ? "native-sections" : undefined) ??
           (program || m.displacementMap || animated ? deformationIssue(o,material,vertex) : undefined) ??
           materialIssue(material, !!this.bounce, decal, !!vertex || !!batch, layer, !!batch) ??
           (layer && !this.bounce && !(layer !== "additive" && o.castShadow && this.shadows) ? "transparent" : undefined) ??
@@ -848,7 +859,7 @@ class VisibilityPass {
           (!rays.supportsSections && (discards || group >= 0 || needsSections(o.geometry, start, count, material))
             ? "native-sections" : undefined) ?? hits.alphaIssue(material, o.geometry, layer,copies,batch,discards,colorMorph);
         const diagnostic = inspector?.record(effect ?? o, material, group, start, count, reason);
-        if (!reason && o.receiveShadow && this.shadows && !layer && !decal && !transmits(m)) {
+        if (!shadowOnly && !reason && o.receiveShadow && this.shadows && !layer && !decal && !transmits(m)) {
           if (typeof m.receivedShadowNode === "function") diagnostic?.compiled.push("receivedShadowNode");
           if (m.receivedShadowPositionNode) {
             if (origins || !this.reflections?.reuse || hits.textures.reserveOrigin()) {
@@ -868,6 +879,12 @@ class VisibilityPass {
           diagnostic.instances = batch?.count ?? (o as THREE.InstancedMesh).count;
           if (batch && !reason) diagnostic.compiled.push(...batch.plan.program.used.filter(s =>
             ["positionNode","scaleNode","rotationNode","sizeNode","vertexNode"].includes(s)));
+        }
+        if (diagnostic && reason === "custom-alpha" && !batch) {
+          const entry = surface ?? hits.compileMaterial(m,o.geometry,copies);
+          const failed = missingCoverage(entry.result);
+          diagnostic.issues[0].slot = failed?.slot;
+          diagnostic.issues[0].needs = failed?.needs ?? [entry.failure ?? "camera-only coverage"];
         }
         if (diagnostic && program && reason === "positionNode") {
           diagnostic.issues[0].slot = "positionNode";
@@ -910,6 +927,7 @@ class VisibilityPass {
         // opposite side of the camera still sees the front of a billboard.
         // Preserve the side of real meshes and explicit back-face draws.
         const side = effect && material.side === THREE.FrontSide ? THREE.DoubleSide : material.side;
+        if (diagnostic && shadowOnly) diagnostic.role = "shadow";
         parts.push({ material, group, start, count, diagnostic, decal, layer, side, discards, vertex:vertex ?? undefined });
       };
       if (split) for (const d of split.draws) visit(d.material,d.group,d.start,d.count);
@@ -918,7 +936,7 @@ class VisibilityPass {
         stats.skippedMeshes++;
         return;
       }
-      if (!preview && opaque) {
+      if (!preview && opaque && !shadowOnly) {
         if (!split && parts.length === 1) meshes.set(o, parts[0].material);
         else {
           const previous = meshes.get(o);
@@ -936,9 +954,13 @@ class VisibilityPass {
       // still need to reject individual candidate sections.
       if (this.bounce && (opaque || layers)) mask |= 16;
       if (this.bounce && (opaque || glass)) mask |= 32;
+      if (shadowOnly) {
+        mask &= 1;
+        if (!mask) return;
+      }
       // A receiver-only mesh still needs its deformed positions in the prepass.
       if (!mask && !motion && !parts[0].vertex) return;
-      const track = !!motion && opaque && !!parts[0].vertex;
+      const track = !shadowOnly && !!motion && opaque && !!parts[0].vertex;
       const source = preview || batch ? o.geometry : this.geometry.align(owner, animated ? o.geometry : this.geometry.get(o), parts);
       let geometry = source;
       let deformed: ReturnType<DeformationPass["add"]>;
@@ -970,10 +992,10 @@ class VisibilityPass {
       // neither move the camera mesh nor be intersected by AO and mirrors.
       if (!preview && (mask & 1) && parts.some(part => (part.material as Surface).castShadowPositionNode)) {
         const same = first.castShadowPositionNode && first.castShadowPositionNode === first.positionNode;
-        const compiled = hits.compileMaterial(first,o.geometry,o instanceof THREE.InstancedMesh ? o.count : 1).result;
+        const compiled = hits.compileMaterial(first,o.geometry,copies).result;
         const projection = compiled?.shadowVertex;
         const issue = deformationIssue(o,first,projection);
-        const caster = !same && !issue && projection && (!(o instanceof THREE.InstancedMesh) || rays.supportsSections)
+        const caster = !same && !issue && projection && (!placedVertex(o,projection) || rays.supportsSections)
           ? this.deformations.add(o,source,first,projection,true,parts.length,owner,pose) : undefined;
         for (const part of parts) {
           const row = part.diagnostic;
@@ -1016,19 +1038,33 @@ class VisibilityPass {
       if (preview) {
         if (participates) stats.instances++;
         const projected = first.castShadowPositionNode && (mask & 1)
-          ? hits.compileMaterial(first,o.geometry,o instanceof THREE.InstancedMesh ? o.count : 1).result?.shadowVertex : undefined;
+          ? hits.compileMaterial(first,o.geometry,copies).result?.shadowVertex : undefined;
         for (const vertex of [parts[0].vertex,projected]) {
           if (vertex) this.deformations.preview(preview.vertices,o,vertex,parts.map(part=>part.hit),pose,track && vertex===parts[0].vertex);
         }
-        preview.groups ||= (parts.length > 1 || (!!parts[0].vertex && o instanceof THREE.InstancedMesh)) && !!parts[0].hit;
+        preview.groups ||= (parts.length > 1 || (!!parts[0].vertex && placedVertex(o,parts[0].vertex))) && !!parts[0].hit;
         return;
       }
       if (effect) stats.effectInstances += batch?.count ?? (o as THREE.InstancedMesh).count;
       if (batch) stats.particleBatches++;
-      visible.push({ o, owner, geometry, mask, parts, sections, triangles, deformed, batch });
+      visible.push({ o, owner, geometry, mask, parts, sections, triangles, deformed, batch, shadowOnly });
+    };
+    const addMesh = (o: THREE.Mesh, shadowOnly = false) => {
+      const groups = this.positionGroups.split(o);
+      if (!groups) addGroup(o,undefined,undefined,undefined,shadowOnly);
+      else {
+        const skipped = stats.skippedMeshes;
+        for (const group of groups.values()) addGroup(o,undefined,undefined,group,shadowOnly);
+        stats.skippedMeshes = skipped + Number(stats.skippedMeshes-skipped === groups.size);
+      }
     };
     scene.traverseVisible((o) => {
       if (!o.layers.test(camera.layers)) {
+        if ((this.shadows || this.bounce) && o.castShadow && o instanceof THREE.Mesh &&
+            !(o.material instanceof THREE.VolumeNodeMaterial) && (Array.isArray(o.material) || !particleDraw(o,o.material))) {
+          (proxies ??= []).push(o);
+          return;
+        }
         if (inspector && (o.userData.threeRTComposite === true || o instanceof THREE.Points ||
             o instanceof THREE.Sprite || o instanceof THREE.Line)) inspector.other(o, "camera-layers");
         return;
@@ -1036,8 +1072,8 @@ class VisibilityPass {
       if (this.bounce && o.userData.threeRTVolume) hits.media.add(o,o.userData.threeRTVolume,params);
       if (this.bounce && o instanceof THREE.Light) hits.sceneLight(o);
       if ((this.shadows || this.bounce) && lights.length < 3 && o.castShadow &&
-          (o instanceof THREE.DirectionalLight || o instanceof THREE.PointLight || o instanceof THREE.SpotLight) &&
-          !o.shadow.shadowNode) {
+          isDirectLight(o) && !o.shadow.shadowNode) {
+        params[95] |= hits.shadowLayers.light(o) << (lights.length * 8);
         lights.push(o);
       }
       if (o instanceof THREE.Mesh && o.material instanceof THREE.VolumeNodeMaterial) {
@@ -1052,13 +1088,7 @@ class VisibilityPass {
         return;
       }
       if (o instanceof THREE.Mesh && (Array.isArray(o.material) || !particleDraw(o,o.material))) {
-        const groups = this.positionGroups.split(o);
-        if (!groups) addGroup(o);
-        else {
-          const skipped = stats.skippedMeshes;
-          for (const group of groups.values()) addGroup(o,undefined,undefined,group);
-          stats.skippedMeshes = skipped + Number(stats.skippedMeshes-skipped === groups.size);
-        }
+        addMesh(o);
       } else if (o instanceof THREE.Points || o instanceof THREE.Sprite || o instanceof THREE.Mesh || o instanceof THREE.Line) {
         const m = o.material;
         if (Array.isArray(m) || !m.visible || compositeOnly(o,m)) {
@@ -1086,6 +1116,7 @@ class VisibilityPass {
     });
 
     if (this.bounce) hits.finishLights(lights,params);
+    if (proxies) for (const proxy of proxies) if (hits.shadowLayers.caster(proxy)) addMesh(proxy,true);
     stats.lights = this.shadows ? lights.length : 0;
     if (preview) {
       hits.layout(this.device.limits.maxStorageBufferBindingSize);
@@ -1104,7 +1135,10 @@ class VisibilityPass {
       this.group = undefined;
     }
     this.hits.layout(this.device.limits.maxStorageBufferBindingSize);
-    for (const { o, owner, geometry, mask, parts, sections, triangles, deformed, shadowOnly, batch:particle } of visible) {
+    for (const { o, owner, geometry, mask: categories, parts, sections, triangles, deformed, shadowOnly, batch:particle } of visible) {
+      // Filter just the shadow bit. A camera-visible mesh can still be hit
+      // by AO and reflection rays when a light excludes its layer.
+      const mask = categories & 1 ? (categories & ~1) | hits.shadowLayers.caster(o) : categories;
       if (this.inspector) for (const part of parts) {
         if (part.diagnostic && part.hit) this.hits.describe(this.inspector, part.diagnostic, part.material, geometry,part.hit.info);
       }
@@ -1120,7 +1154,7 @@ class VisibilityPass {
       const indices = mask && idx ? attribute(renderer, backend, idx, 2) : null;
       const instances = o instanceof THREE.InstancedMesh ? o : null;
       const tint = instances?.instanceColor;
-      const count = instances ? instances.count : 1;
+      const count = placed?.count ?? (instances ? drawInstances(instances) : 1);
       const array = Array.isArray(o.material);
       const first = parts[0];
       // A material used by several groups shares a single motion identity.
@@ -1134,7 +1168,7 @@ class VisibilityPass {
       // DynamicDrawUsage re-uploads even if the attribute version did not change.
       const pv = particle?.revision ?? deformed?.revision ?? (p.usage === THREE.DynamicDrawUsage ? this.frame : p.version);
       const iv = idx?.usage === THREE.DynamicDrawUsage ? this.frame : idx?.version ?? 0;
-      const batch = !placed && !array && !sections && instances && positions && rays.retain
+      const batch = !placed && !array && !sections && instances && instances.count === count && positions && rays.retain
         ? this.instances.begin(instances, this.frame, geometry, positions, indices, mask, history)
         : undefined;
       let surface: Float32Array | undefined;
@@ -1143,7 +1177,7 @@ class VisibilityPass {
       // Object3D.id is independent of traversal order. Reserve 20 bits for the instance.
       // A separate projection gets the last key in this object's range,
       // leaving the low keys available for ordinary instanced placement.
-      const base = owner.id * 0x100000 + (shadowOnly ? 0xfffff : 0);
+      const base = owner.id * 0x100000 + (shadowOnly && o.layers.test(camera.layers) ? 0xfffff : 0);
       if (placed) {
         // The compute pass already applied the instance matrices. A shared
         // BLAS has one section per (copy, draw), all in object space.
@@ -1237,9 +1271,12 @@ class VisibilityPass {
     const normal = this.normals.get(material, geometry, Array.isArray((object as THREE.Mesh).material),
       this.temporal?.motion,this.hits.discards.has(material),
       this.vertexMotion ? this.deformations.delta(object,material) : undefined);
-    if (this.deformations.has(object)) {
-      this.deformations.draw(this.renderer,[object,scene,camera,geometry,material,group,lights,clipping,id],normal,id ?? "threeRT:normal");
-    } else this.renderer.renderObject(object, scene, camera, geometry, normal, group, lights, clipping, id);
+    const restore = mutePrepassCallbacks(object);
+    try {
+      if (this.deformations.has(object)) {
+        this.deformations.draw(this.renderer,[object,scene,camera,geometry,material,group,lights,clipping,id],normal,id ?? "threeRT:normal");
+      } else this.renderer.renderObject(object, scene, camera, geometry, normal, group, lights, clipping, id);
+    } finally { restore?.(); }
   };
 
   private prepass(scene: THREE.Scene, camera: THREE.Camera) {
@@ -1258,33 +1295,38 @@ class VisibilityPass {
       this.chromaRaw = undefined;
       this.temporal?.resize();
     }
-    const background = scene.background;
-    const { autoClear, autoClearDepth, contextNode } = renderer;
+    const { background, backgroundNode } = scene;
+    const { autoClear, autoClearColor, autoClearDepth, contextNode } = renderer;
     if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version) {
       const { getOutput, getShadow, getAO, getGI, ...coordinates } = flow(contextNode);
       this.dataContext = context(coordinates);
       this.dataSource = contextNode;
       this.dataVersion = contextNode.version;
     }
+    const restore = mutePrepassCallbacks(scene);
     try {
       // Do not run application lighting or color grading on packed data.
       renderer.contextNode = this.dataContext!;
       scene.background = null;
-      renderer.autoClear = renderer.autoClearDepth = true;
+      scene.backgroundNode = null;
+      renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = true;
       renderer.setMRT(normalMRT(this.origins,this.vertexMotion));
       renderer.setRenderTarget(gbuffer);
       this.normals.begin(this.origins,this.vertexMotion);
       renderer.setRenderObjectFunction(this.drawNormals);
       renderer.render(scene, camera);
     } finally {
+      restore?.();
       renderer.setRenderObjectFunction(null);
       this.normals.end();
       renderer.setRenderTarget(previous);
       renderer.setMRT(mrt);
       renderer.autoClear = autoClear;
+      renderer.autoClearColor = autoClearColor;
       renderer.autoClearDepth = autoClearDepth;
       renderer.contextNode = contextNode;
       scene.background = background;
+      scene.backgroundNode = backgroundNode;
     }
   }
 
@@ -1511,6 +1553,7 @@ class VisibilityPass {
     if (v.x || v.y || v.z !== size.x || v.w !== size.y || !size.x || !size.y) return "viewport";
     if (camera instanceof THREE.ArrayCamera) return "camera";
     this.gather(scene, camera, stats);
+    if (this.hits.shadowLayers.overflow) return "shadow-layers";
     if (!stats.instances) {
       this.rays.build(); // release slots when the last eligible object disappears
       stats.instanceUpdates = this.rays.changes;
@@ -1524,7 +1567,7 @@ class VisibilityPass {
     // Only defer when a subsequent frame can actually consume the result.
     if (this.backgroundCompile && renderer.getAnimationLoop?.()) {
       const variant = this.variant(this.hits,this.origins,stats);
-      const reason = this.pipelines.defer(variant.key,variant.code);
+      const reason = this.pipelines.defer(variant.key,variant.code,this.frame);
       if (reason) return reason;
     }
     stats.bounce = !!this.bounce;

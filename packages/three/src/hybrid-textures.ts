@@ -70,7 +70,10 @@ export class HitTextureArray {
   add(gpu: GPUTexture, image: THREE.Texture, sampler: GPUSampler) {
     const known = this.pages.get(gpu);
     const version = image.version, source = image.source.version;
-    if (known && known.sampler === sampler && known.version === version && known.source === source) return known.layer;
+    // Render and compute writes do not increment Texture.version. Refresh
+    // these overflow layers on the GPU, including ping-pong and MRT inputs.
+    const live = image.isRenderTargetTexture || ("isStorageTexture" in image && image.isStorageTexture);
+    if (!live && known && known.sampler === sampler && known.version === version && known.source === source) return known.layer;
     const layer = known?.layer ?? this.free.pop()!;
     const pipeline = this.pipeline!;
     const group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [

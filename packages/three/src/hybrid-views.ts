@@ -7,15 +7,42 @@ type Link = {
   isPassTextureNode?: boolean; passNode?: T.PassNode; textureName?: string; previousTexture?: boolean;
   isTextureNode?: boolean; value?: T.Texture;
 };
-type Sources = { version: number; passes: T.PassNode[]; producers: T.PassNode[]; textures: Link[]; overlays: Link[] };
+type Sources = { version: number; revision: number; passes: T.PassNode[]; producers: T.PassNode[]; textures: Link[]; overlays: Link[] };
 
 export function isRayTracingView(target: Target | null) {
   return !target || target.texture?.userData?.threeRTMainView === true;
 }
 
+function foreground(color: T.Node | null, alpha: T.Node | null) {
+  if (!(alpha instanceof T.SplitNode) || alpha.components !== "w") return;
+  if (color instanceof T.SplitNode && color.components === "xyz") color = color.node;
+  if (color instanceof T.RenderOutputNode) color = color.colorNode;
+  if (color instanceof T.TextureNode && color === alpha.node) return color;
+}
+
+// The second full-size pass may be a weapon, HUD or another view. Only
+// discard it as a candidate when the exact same sample supplies its alpha.
+function over(node: T.Node) {
+  if (node instanceof T.MathNode && node.method === T.MathNode.MIX) {
+    const layer = foreground(node.bNode,node.cNode);
+    if (layer) return { layer, background:node.aNode };
+  }
+  // Premultiplied over: fg + bg * (1 - fg.a). Keep independent masks,
+  // additive passes and cross-fades ambiguous.
+  if (!(node instanceof T.OperatorNode) || node.op !== "+") return;
+  for (const [color,product] of [[node.aNode,node.bNode],[node.bNode,node.aNode]] as const) {
+    if (!(product instanceof T.OperatorNode) || product.op !== "*") continue;
+    for (const [weight,background] of [[product.aNode,product.bNode],[product.bNode,product.aNode]] as const) {
+      if (!(weight instanceof T.MathNode) || weight.method !== T.MathNode.ONE_MINUS) continue;
+      const layer = foreground(color,weight.aNode);
+      if (layer) return { layer, background };
+    }
+  }
+}
+
 // Walk the public output graph once per revision. Never run TSL closures to
 // discover their inputs. Keep nodes, not textures: passes can swap targets.
-function sources(root: T.Node): Sources {
+function sources(root: T.Node, revision: number): Sources {
   const passes = new Set<T.PassNode>(), textures: Link[] = [], overlays: Link[] = [];
   const producers = new Set<T.PassNode>();
   const seen = new Set<T.Node>(), todo = [root];
@@ -23,19 +50,11 @@ function sources(root: T.Node): Sources {
     const node = todo.pop()!;
     if (seen.has(node)) continue;
     seen.add(node);
-    // Straight-alpha composition identifies its foreground by the same
-    // sample supplying both the color and the blend weight. An independent
-    // mask, cross-fade or additive blend still needs a unique source.
-    if (node instanceof T.MathNode && node.method === T.MathNode.MIX &&
-        node.cNode instanceof T.SplitNode && node.cNode.components === "w") {
-      let color = node.bNode;
-      if (color instanceof T.SplitNode && color.components === "xyz") color = color.node;
-      if (color instanceof T.RenderOutputNode) color = color.colorNode;
-      if (color instanceof T.TextureNode && color === node.cNode.node) {
-        overlays.push(color);
-        todo.push(node.aNode);
-        continue;
-      }
+    const blend = over(node);
+    if (blend) {
+      overlays.push(blend.layer);
+      todo.push(blend.background);
+      continue;
     }
     const link = node as Link;
     if (node instanceof T.PassNode) {
@@ -52,7 +71,7 @@ function sources(root: T.Node): Sources {
       for (const child of node.getChildren()) todo.push(child);
     }
   }
-  return {version:root.version,passes:[...passes],producers:[...producers],textures,overlays};
+  return {version:root.version,revision,passes:[...passes],producers:[...producers],textures,overlays};
 }
 
 // A single owner per renderer. A PassNode draws *inside* the final QuadMesh
@@ -95,8 +114,30 @@ export class HybridViews {
     return this.matches(target,scene,camera);
   }
 
+  // A draw to a cube face, array layer or mip is not a new base-color
+  // source. Invalidate failed writes too, even when the app catches the
+  // error and still presents the old texture.
+  draw(renderer: T.WebGPURenderer, scene: T.Scene, camera: T.Camera, submit: (main:boolean)=>void) {
+    const target = renderer.getRenderTarget();
+    if (target && (renderer.getActiveCubeFace?.() || renderer.getActiveMipmapLevel?.())) {
+      this.writes.delete(target);
+      if (this.next?.target === target) this.next = undefined;
+      return submit(false);
+    }
+    if (target && this.next?.target === target && !this.fullSize(target,renderer)) this.next = undefined;
+    try {
+      submit(this.scene(target,scene,camera));
+    } catch (error) {
+      if (target) this.writes.delete(target);
+      this.next = undefined;
+      throw error;
+    }
+  }
+
   private fullSize(target: Target, renderer: T.WebGPURenderer) {
-    if (target.depth !== 1 || target.scissorTest || (target.texture as T.CubeTexture).isCubeTexture) return false;
+    const v = target.viewport;
+    if (target.depth !== 1 || target.scissorTest || (target.texture as T.CubeTexture).isCubeTexture ||
+        v.x || v.y || v.z !== target.width || v.w !== target.height) return false;
     renderer.getDrawingBufferSize(this.size);
     return target.width === this.size.x && target.height === this.size.y;
   }
@@ -137,7 +178,10 @@ export class HybridViews {
     for (const node of graph.textures) {
       const target = node.value?.renderTarget;
       if (!target || view?.target === target || target.texture.userData.threeRTMainView === false) continue;
-      if (node.value !== target.texture || (target.texture as T.DepthTexture).isDepthTexture) continue;
+      if (!node.value || (node.value as T.DepthTexture).isDepthTexture) continue;
+      // A named MRT beauty attachment need not be attachment zero.
+      const output = target.textures.find(t=>t.name === "output") ?? target.texture;
+      if (node.value !== output) continue;
       const write = this.writes.get(target);
       if (!write || write.ambiguous || write.epoch !== this.epoch || !write.target.depthBuffer ||
           this.writes.get(write.target) !== write || write.target.texture.userData.threeRTMainView === false ||
@@ -149,20 +193,28 @@ export class HybridViews {
   }
 
   private graph(renderer: T.WebGPURenderer, quad: T.QuadMesh) {
-    const root = (quad.material as T.NodeMaterial).fragmentNode;
+    const material = quad.material;
+    if (Array.isArray(material)) return;
+    const nodeMaterial = material as T.NodeMaterial;
+    const root = nodeMaterial.fragmentNode ?? nodeMaterial.outputNode ?? nodeMaterial.colorNode;
     if (root?.isNode) {
       // Custom third-party nodes sometimes need a live builder even to
       // enumerate children. Preserve their normal render in that case.
       try {
         let graph = this.graphs.get(root);
-        if (!graph || graph.version !== root.version) {
-          graph = sources(root);
+        if (!graph || graph.version !== root.version || graph.revision !== material.version) {
+          graph = sources(root,material.version);
           this.graphs.set(root,graph);
         }
         this.refreshSamples(renderer,graph);
         return graph;
       }
-      catch { this.graphs.delete(root); }
+      catch { this.graphs.delete(root); return; }
+    }
+    // MeshBasicMaterial is also a legal QuadMesh blit. Read the live
+    // map every time because ping-pong render targets can switch it.
+    if ((material instanceof T.MeshBasicMaterial || material instanceof T.MeshBasicNodeMaterial) && material.map) {
+      return {version:0,revision:material.version,passes:[],producers:[],textures:[{value:material.map}],overlays:[]};
     }
   }
 
@@ -175,8 +227,13 @@ export class HybridViews {
       // its color back to a real scene draw in this presentation, and only
       // promote that draw if a later canvas quad actually samples the result.
       this.writes.delete(target);
-      draw();
-      if (!this.fullSize(target,renderer)) return;
+      if (this.next?.target === target) this.next = undefined;
+      try { draw(); }
+      catch (error) {
+        this.next = undefined;
+        throw error;
+      }
+      if (renderer.getActiveCubeFace?.() || renderer.getActiveMipmapLevel?.() || !this.fullSize(target,renderer)) return;
       const view = graph && this.select(graph,renderer);
       if (!view || view.target === target) return;
       const write = this.writes.get(view.target);

@@ -10,7 +10,7 @@ import { resolver } from "../src/hybrid-attributes.ts";
 
 const frame = {camera:new T.PerspectiveCamera(),scene:null,renderer:null,material:null,object:null,time:0};
 
-test("dropping a derivative slot preserves the next slot's own variables and resources", () => {
+test("dropping a derivative slot preserves live resources and shares the remaining hybrid outputs", () => {
   const m = new T.MeshStandardNodeMaterial();
   const amount = uniform(.35);
   const weight = normalLocal.y.mul(amount).toVar("weight");
@@ -23,8 +23,10 @@ test("dropping a derivative slot preserves the next slot's own variables and res
     assert.deepEqual(fn.used,["roughnessNode","metalnessNode"]);
     assert.deepEqual(fn.dropped.map(d=>d.slot),["colorNode"]);
     assert.match(fn.dropped[0]!.needs.join(" "),/fwidth/);
-    assert.equal(fn.code.match(/var normalLocal\s*:/g)?.length,2);
-    assert.equal(fn.code.match(/weight = .*m\.mp\[0\]\.x/g)?.length,2);
+    const copies = context.hybrid ? 1 : 2;
+    assert.equal(fn.code.match(/var normalLocal\s*:/g)?.length,copies);
+    assert.equal(fn.code.match(/weight = .*m\.mp\[0\]\.x/g)?.length,copies);
+    assert.match(fn.code,/o\.metal\w* = weight/);
     assert.match(fn.code,/var nodeVar\d+\s*:\s*f32/);
     const helpers = Array.from(fn.helpers.matchAll(/\bfn (\w+)/g),x=>x[1]);
     assert.ok(helpers.length > 1);

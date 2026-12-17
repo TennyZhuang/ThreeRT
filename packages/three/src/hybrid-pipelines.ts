@@ -15,6 +15,7 @@ export class VisibilityPipelines {
   private active?: { key: string; batch: Batch };
   private next?: Job;
   private deferred?: {key:string; failed:boolean};
+  private pendingView?: {key:string; first:number; since:number};
   private readonly recent = new Map<string,Batch>();
 
   constructor(device: GPUDevice, resolve: boolean, temporal?: {accumulateLighting: boolean}) {
@@ -36,6 +37,7 @@ export class VisibilityPipelines {
   }
 
   async compileAsync(key: string, code: () => string) {
+    this.pendingView = undefined;
     if (this.active?.key === key || this.recent.has(key)) return;
     if (this.next?.key === key) return this.next.promise;
     if (this.deferred?.failed && this.deferred.key === key) this.deferred = undefined;
@@ -60,7 +62,7 @@ export class VisibilityPipelines {
 
   // Only continuous draws can present a raster frame and try again. Keep
   // at most one driver job in flight even if effects change every frame.
-  defer(key:string, code:()=>string): "pipeline-compiling" | "pipeline-error" | null {
+  defer(key:string, code:()=>string, draw?:number): "pipeline-compiling" | "pipeline-error" | null {
     if (!this.device.createComputePipelineAsync || this.active?.key === key ||
         this.recent.has(key) || (this.next?.key === key && this.next.result)) return null;
     if (this.deferred?.key === key && this.deferred.failed) return "pipeline-error";
@@ -68,6 +70,15 @@ export class VisibilityPipelines {
       if (!this.next.result) return "pipeline-compiling";
       this.remember(this.next.key,this.next.result);
       this.next = undefined;
+    }
+    // A loader may reveal successive materials on adjacent draws. Once
+    // we have a usable pipeline, wait for two unchanged intervals, bounded
+    // to four draws even if the graph keeps changing. Keep only a key:
+    // code() closes over the live material tables for the current draw.
+    if (draw !== undefined && (this.active || this.recent.size)) {
+      const pending = this.pendingView ??= {key,first:draw,since:draw};
+      if (pending.key !== key) { pending.key = key; pending.since = draw; }
+      if (draw - pending.since < 2 && draw - pending.first < 4) return "pipeline-compiling";
     }
     const request = this.deferred = {key,failed:false};
     this.compileAsync(key,code).catch(error=>{
@@ -92,6 +103,7 @@ export class VisibilityPipelines {
 
   dispose() {
     this.recent.clear();
+    this.pendingView = undefined;
     this.deferred = undefined;
     this.active = undefined;
     this.next = undefined;

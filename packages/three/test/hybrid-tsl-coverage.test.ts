@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
-import { Discard, Fn, diffuseColor, float, positionWorld, uniform, uv, vec3, vec4, wgslFn } from "three/tsl";
-import { BounceMaterials } from "../src/hybrid-bounce.ts";
+import { Discard, Fn, diffuseColor, float, positionWorld, uniform, uv, vec3, vec4, viewportTexture, wgslFn } from "three/tsl";
+import { BounceMaterials, missingCoverage } from "../src/hybrid-bounce.ts";
 import { HybridInspector } from "../src/hybrid-diagnostics.ts";
 import { compileNodeMaterial } from "../src/tsl.ts";
 
@@ -27,8 +27,19 @@ test("an RGB-only derivative leaves an independent opacity mask in both ray path
     const mesh = new T.Mesh(new T.PlaneGeometry(),m);
     assert.equal(hits.alphaIssue(m,mesh.geometry),undefined);
     const {info,values} = hits.reserve(m,mesh.geometry,mesh);
-    assert.equal(info.fn?.rgbFallback,true);
-    assert.deepEqual(info.fn?.used,["opacityNode"]);
+    assert.equal(info.fn?.rgbFallback,visibilityOnly ? true : undefined);
+    if (!visibilityOnly) {
+      assert.match(info.fn!.code,/rtPixelDelta/);
+      assert.doesNotMatch(info.fn!.coverageCode!,/rtPixelDelta/);
+      assert.match(info.fn!.coverageCode!,/o\.opacity = o\.opacity \*/);
+      hits.candidates=true;
+      hits.assemble();
+      assert.doesNotMatch(hits.coverage,/rtPixelDelta/);
+      hits.tintedShadows=true;
+      hits.assemble();
+      assert.match(hits.coverage,/rtPixelDelta/);
+    }
+    assert.deepEqual(info.fn?.used,visibilityOnly ? ["opacityNode"] : ["colorNode","opacityNode"]);
     assert.deepEqual([...values.slice(0,3)],[.25,.5,.75]);
     // The base map must not replace colorNode's implicit unit alpha.
     // Its alpha still participates in Three's shadow override.
@@ -39,14 +50,25 @@ test("an RGB-only derivative leaves an independent opacity mask in both ray path
     const row = inspector.record(mesh,m,-1,0,6);
     hits.describe(inspector,row,m,mesh.geometry,info);
     assert.equal(row.coverage,"partial");
-    assert.ok(row.issues.some(i => i.slot === "colorNode" && i.needs?.some(s=>s.includes("dFdx"))));
-    assert.ok(row.issues.some(i => i.reason === "approximation" && i.needs?.some(s=>s.includes("independent opacityNode"))));
+    assert.equal(row.issues.some(i => i.slot === "colorNode" && i.needs?.some(s=>s.includes("dFdx"))),visibilityOnly);
+    const explanation = visibilityOnly ? "independent opacityNode" : "projected surface footprint";
+    assert.ok(row.issues.some(i => i.reason === "approximation" && i.needs?.some(s=>s.includes(explanation))));
     assert.equal(hits.dropped,0);
     assert.equal(hits.partial,1);
     hits.dispose();
     mesh.geometry.dispose();
     m.map.dispose();
   }
+});
+
+test("unavailable viewport feedback reports the responsible coverage slot",()=>{
+  const m=new T.MeshStandardNodeMaterial();
+  m.alphaTest=.5;
+  m.opacityNode=viewportTexture().a;
+  const failed=missingCoverage(compileNodeMaterial(m,{hybrid:{extraResources:true}}));
+  assert.equal(failed?.slot,"opacityNode");
+  assert.match(failed!.needs.join(" "),/screen space|framebuffer/);
+  assert.doesNotMatch(failed!.needs.join(" "),/is not a function/);
 });
 
 test("an over-budget RGB slot rolls its parameters back before opacity", () => {
