@@ -127,7 +127,7 @@ public final class MainActivity extends Activity implements Menu.Host {
     }
     @Override public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);
-        if(focus)immersive();
+        if(focus){immersive();menu.windowMoved();}
         else pad.release();
     }
     private int resolution(int n) {return n==540||n==720||n==900||n==1080?n:(deviceProfile!=null?deviceProfile.resolutionCeiling():DEFAULT_HEIGHT);}
@@ -468,11 +468,15 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(runtime!=null&&!userPaused)runtime.pause(false);
         if(web!=null)web.onResume();
     }
-    // A launcher on a dual-screen handheld's lower panel can pull a running
-    // task onto that panel: send it back to the main screen (Menu.claimMainScreen).
+    // On a dual-screen handheld the window can change screens without the Activity
+    // restarting (Menu.windowMoved).
     @Override public void onConfigurationChanged(android.content.res.Configuration config){
         super.onConfigurationChanged(config);
-        if(menu!=null)menu.claimMainScreen();
+        if(menu!=null)menu.windowMoved();
+    }
+    @Override public void onAttachedToWindow(){
+        super.onAttachedToWindow();
+        if(menu!=null)menu.windowMoved();
     }
     @Override protected void onDestroy(){
         stopped=true;

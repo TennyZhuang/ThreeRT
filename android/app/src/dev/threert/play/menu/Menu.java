@@ -117,11 +117,16 @@ public final class Menu implements DisplayManager.DisplayListener {
         if (displays == null) return null;
         // A presentation display that is not the Activity's own. Retroid and
         // AYN expose the lower panel as a built-in display with FLAG_PRESENTATION.
-        Display own = activity.getWindowManager().getDefaultDisplay();
+        Display own = own();
         for (Display d : displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
-            if (d.getDisplayId() != own.getDisplayId() && d.isValid() && d.getState() != Display.STATE_OFF) return d;
+            if ((own == null || d.getDisplayId() != own.getDisplayId()) && d.isValid() && d.getState() != Display.STATE_OFF) return d;
         }
         return null;
+    }
+
+    /** The display the Activity is on now. It follows the Activity when its task moves. */
+    private Display own() {
+        return android.os.Build.VERSION.SDK_INT >= 30 ? activity.getDisplay() : activity.getWindowManager().getDefaultDisplay();
     }
 
     private void sync() {
@@ -167,10 +172,9 @@ public final class Menu implements DisplayManager.DisplayListener {
     // device that refuses the move is left alone.
     private boolean moving;
 
-    /** Moves the app to the main screen when it opened on a panel the menu would use.
-     * Call on resume and on configuration changes (a task moved to another display). */
-    public void claimMainScreen() {
-        Display own = activity.getWindowManager().getDefaultDisplay();
+    /** Moves the app to the main screen when it opened on a panel the menu would use. */
+    private void claimMainScreen() {
+        Display own = own();
         if (own == null || own.getDisplayId() == Display.DEFAULT_DISPLAY) { moving = false; return; }
         if (moving || !enabled || (own.getFlags() & Display.FLAG_PRESENTATION) == 0 || displays == null) return;
         Display main = displays.getDisplay(Display.DEFAULT_DISPLAY);
@@ -184,6 +188,18 @@ public final class Menu implements DisplayManager.DisplayListener {
             Log.w(TAG, "Could not move to the main screen", e);
         }
     }
+
+    /**
+     * The Activity's window may be on another screen than when it resumed. Call when the
+     * window attaches, gains focus or its configuration changes.
+     *
+     * A launcher on the lower panel can pull a running task onto it: send it back. And
+     * opened from the AYN Thor's lower panel (Android 13), the move to the main screen
+     * lands after onResume with no configuration or display change: the Activity resumes
+     * still on the panel and is on the main screen once its window attaches. Nothing
+     * else would bring the second screen up there.
+     */
+    public void windowMoved() { claimMainScreen(); sync(); }
 
     public void resume() { resumed = true; claimMainScreen(); sync(); }
     public void pause() { resumed = false; engage(false); sync(); cursor.hide(true); }
