@@ -57,7 +57,9 @@ export function loadCatalogManifests(dir: string): ThreeRTManifest[] {
 
 export function readSources(root = import.meta.dirname) {
   const read = (file: string) => JSON.parse(readFileSync(join(root, file), "utf8"));
-  const config: Config[] = read("sources.json").sources;
+  const file: { sources: Config[]; featured?: string[] } = read("sources.json");
+  const config = file.sources;
+  const featured = file.featured ?? [];
   const sources: Source[] = [];
   const games: (Listing & { source: string } & Record<string, any>)[] = [];
   const hosted: (Hosted & { source: string })[] = [];
@@ -97,5 +99,12 @@ export function readSources(root = import.meta.dirname) {
   const defaults = sources.filter(s => s.default);
   if (defaults.length !== 1) throw Error("catalog/sources.json needs exactly one default source");
   if (new Set(games.map(g => g.slug)).size !== games.length) throw Error("Duplicate game slug in configured sources");
-  return { catalog: { provider: defaults[0].name, sources, games }, hosted, manifests };
+  if (new Set(featured).size !== featured.length) throw Error("Duplicate slug in catalog/sources.json featured");
+  for (const slug of featured) {
+    if (!games.some(g => g.slug === slug)) throw Error(`catalog/sources.json features ${slug}, which no source lists`);
+  }
+  // Featured titles lead, in their order; the rest follow by source.
+  const rank = (slug: string) => featured.includes(slug) ? featured.indexOf(slug) : featured.length;
+  games.sort((a, b) => rank(a.slug) - rank(b.slug));
+  return { catalog: { provider: defaults[0].name, sources, featured, games }, hosted, manifests };
 }

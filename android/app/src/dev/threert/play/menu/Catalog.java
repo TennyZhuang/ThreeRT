@@ -26,9 +26,12 @@ import org.json.JSONObject;
  * guest gets the same list ({@link #shown()}), so an index means the same
  * title on both screens. {@link #all} keeps every title for the Sources page.
  *
+ * Featured titles, from any source, lead the list in their own order; the
+ * rest follow grouped by source.
+ *
  * catalog.json: {sources: [{id, name, kind, default, url, description,
- * collection, updated}], games: [{slug, title, source, …}]}. A catalog
- * without sources reads as one source named by its old "provider" field.
+ * collection, updated}], featured: [slug, …], games: [{slug, title, source, …}]}.
+ * A catalog without sources reads as one source named by its old "provider" field.
  */
 final class Catalog {
     record Source(String id, String name, String kind, boolean isDefault, String url, String description,
@@ -56,6 +59,8 @@ final class Catalog {
     JSONArray games = new JSONArray();
     /** Sources whose titles the user hid. */
     final Set<String> hidden = new java.util.HashSet<>();
+    /** Slugs of the titles listed first, in order (android/catalog/sources.json featured). */
+    private final List<String> featured = new ArrayList<>();
     private final JSONObject json;
     /** Cover prints by slug. The library guest paints them (see android/ui/art.ts cover). */
     private final Map<String, Bitmap> covers = new HashMap<>();
@@ -83,6 +88,8 @@ final class Catalog {
         if (sources.isEmpty())
             sources.add(new Source("default", json == null ? "Library" : json.optString("provider", "Library"), "included",
                 true, "", "", "", ""));
+        JSONArray f = json == null ? null : json.optJSONArray("featured");
+        for (int i = 0; f != null && i < f.length(); i++) if (!f.optString(i).isEmpty()) featured.add(f.optString(i));
         hide(hidden);
     }
 
@@ -91,16 +98,26 @@ final class Catalog {
         Set<String> want = new java.util.HashSet<>(ids);
         hidden.clear();
         for (Source s : sources) if (want.contains(s.id())) hidden.add(s.id());
-        // Shown titles grouped by source in source order: the order the second screen's feed lists them.
+        // The order the second screen's feed lists them: shown featured titles, then the
+        // rest grouped by source in source order.
         games = new JSONArray();
+        for (String slug : featured) {
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject g = all.optJSONObject(i);
+                if (g != null && g.optString("slug").equals(slug) && shows(sourceId(g))) { games.put(g); break; }
+            }
+        }
         for (Source src : sources) {
             if (hidden.contains(src.id())) continue;
             for (int i = 0; i < all.length(); i++) {
                 JSONObject g = all.optJSONObject(i);
-                if (g != null && sourceId(g).equals(src.id())) games.put(g);
+                if (g != null && sourceId(g).equals(src.id()) && !featured(g)) games.put(g);
             }
         }
     }
+
+    /** Whether a title leads the list instead of sitting under its source. */
+    boolean featured(JSONObject game) { return game != null && featured.contains(game.optString("slug")); }
 
     /** The catalog for the library guest: every source, and the titles of shown sources. */
     JSONObject shown() {

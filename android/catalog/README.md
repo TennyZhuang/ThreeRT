@@ -1,6 +1,6 @@
 # Meshy Land catalog for ThreeRT
 
-Meshy Land is the default source of hosted projects in the Android library: it ships with the app and needs no setup. [`sources.json`](./sources.json) declares it as the build's `default` source next to ThreeRT's own WebGPU games (`Lockdown`, `Brick Siege`, and the offline `Orbit Foundry` sample) and local files. The packaged `catalog.json` lists the sources, and each title names its source (see [Sources](../MENU.md#sources)). All seven hosted titles run in ThreeRT with the native WebGPU renderer, starting with Neon Coast at the front of the library. Local projects and the built-in scene work independently of this catalog.
+Meshy Land is the default source of hosted projects in the Android library: it ships with the app and needs no setup. [`sources.json`](./sources.json) declares it as the build's `default` source next to ThreeRT's own WebGPU games (`Lockdown` and `Brick Siege`) and local files. The packaged `catalog.json` lists the sources, and each title names its source (see [Sources](../MENU.md#sources)). All four hosted titles run in ThreeRT with the native WebGPU renderer. `featured` in `sources.json` puts Lockdown, Neon Coast and Brick Siege at the front of the library, in that order. Local projects work independently of this catalog.
 
 ## Selection and controls
 
@@ -8,15 +8,14 @@ Meshy Land is the default source of hosted projects in the Android library: it s
 
 | Order | Published title | Version | Players | Source | First steps on the handheld |
 | ---: | --- | --- | ---: | --- | --- |
-| 1 | [Neon Coast](https://meshy.land/games/neon-coast-z2eikiyl4tnx) | v2 | — | Meshy Land | A starts a three-lap time attack. Steer with the left stick, accelerate with RT, brake with LT, drift with X and boost with Y. |
-| 2 | [Demolition Derby Smash](https://meshy.land/games/demolition-derby-smash-sxn37j2dlhku) | v1 | 506 | Meshy Land | A enters the garage and starts an unlocked car. Steer with the left stick, accelerate with RT, brake with LT and boost with A. |
-| 3 | [Snowball Showdown](https://meshy.land/games/snowball-showdown-aziya2emdfxl) | v9 | 486 | Meshy Land | A starts a solo round. Move with the left stick and aim with the right. Hold RT to pack, release to throw. |
-| 4 | [ENT Neck Dissection – Surgical Anatomy](https://meshy.land/games/ent-neck-dissection-surgical-anatomy-xk34wvlnvxid) | v1 | 478 | Meshy Land | A starts playback. Use the D-pad to step, X for labels, RT + right stick to orbit and LT + right stick to pan. |
-| 5 | [8 Seconds](https://meshy.land/games/8-seconds-s3ynx3jy3qcg) | v5 | 445 | Meshy Land | A opens the gate. Balance with the left stick or D-pad. Press A to close results and A again to retry. |
-| 6 | Lockdown | v1 | — | ThreeRT | Deploy into a solo sector wave. Move with the left stick, aim with the right stick, fire with RT and reload with X. |
-| 7 | Brick Siege | v1 | — | ThreeRT | Aim with the right stick or touch, launch projectiles with RT or A, orbit with the left stick and swap ammo with Y. |
+| 1 | Lockdown | v1 | — | ThreeRT | Deploy into a solo sector wave. Move with the left stick, aim with the right stick, fire with RT and reload with X. |
+| 2 | [Neon Coast](https://meshy.land/games/neon-coast-z2eikiyl4tnx) | v2 | — | Meshy Land | A starts a three-lap time attack. Steer with the left stick, accelerate with RT, brake with LT, drift with X and boost with Y. |
+| 3 | Brick Siege | v1 | — | ThreeRT | Aim with the right stick or touch, launch projectiles with RT or A, orbit with the left stick and swap ammo with Y. |
+| 4 | [Snowball Showdown](https://meshy.land/games/snowball-showdown-aziya2emdfxl) | v9 | 486 | Meshy Land | A starts a solo round. Move with the left stick and aim with the right. Hold RT to pack, release to throw. |
 
-Each `threert.json` manifest declares the title's `input` capabilities, declarative `controls` / `guide`, dual-axis `quality` ladder (`gpu` × `cpu`) and `trial` specification. All seven hosted solo titles play with a controller or by touch. Snowball Showdown and Lockdown need analog sticks in controller mode, so a D-pad-only device plays them by touch when a touchscreen is present. `node android/catalog/admit.ts` prints the matrix ([Input capabilities](../INPUT.md)). A manifest may set its own `splash` ([cli/README.md](../../cli/README.md#splash)); its `image` is a PNG beside the manifest, and the build packs it as `assets/splash/<slug>.png`. Without one, the title starts with the ThreeRT mark ([Starting a title](../MENU.md#starting-a-title)).
+Demolition Derby Smash, ENT Neck Dissection and 8 Seconds left the library on 2026-12-18, and the offline Orbit Foundry sample with them. The sample's code stays for the native tests.
+
+Each `threert.json` manifest declares the title's `input` capabilities, declarative `controls` / `guide`, dual-axis `quality` ladder (`gpu` × `cpu`) and `trial` specification. All four hosted solo titles play with a controller or by touch. Snowball Showdown and Lockdown need analog sticks in controller mode, so a D-pad-only device plays them by touch when a touchscreen is present. `node android/catalog/admit.ts` prints the matrix ([Input capabilities](../INPUT.md)). A manifest may set its own `splash` ([cli/README.md](../../cli/README.md#splash)); its `image` is a PNG beside the manifest, and the build packs it as `assets/splash/<slug>.png`. Without one, the title starts with the ThreeRT mark ([Starting a title](../MENU.md#starting-a-title)).
 
 ## How a hosted project starts
 
@@ -33,9 +32,7 @@ The PocketJS library handles selection. A transparent WebView presents inert HUD
 
 **Auto**, **Quality** and **Performance** can all vary the backing resolution. Auto takes the recommended preset from the matching profile. Quality favors detail and Performance favors motion. All three can run without a profile. See [adaptive rendering](../HANDHELD.md) for workload detection, limits and fallback behavior. Reduced geometry, simpler shadows, fewer multisamples and display-space transparency can all change the image. Match the actual backing size and effects before treating two runs as equal quality.
 
-- **Derby** culls individual instances and groups compatible adjacent draws. The faster lighting path reuses the sky capture and interpolates diffuse arena lighting. Approximating the ACES and sRGB transfer can shift saturated colors and highlights.
-- **Snowball and 8 Seconds** use selective geometry reduction. Eligible materials use cheaper lighting. The fast riding profile simplifies coat and arena texture detail.
-- **ENT** decodes normalized, interleaved animation attributes into packed floating-point values before the published deformation code takes its working copies. This fixes large triangles during later steps. Exclude a visibly malformed source view from equal-image comparisons. The fast profile batches compatible static surfaces, protects boundaries when reducing static geometry and simplifies fine grain, bump and roughness detail. The animated channels retain their full vertex layout.
+- **Snowball** uses selective geometry reduction. Eligible materials use cheaper lighting.
 
 ## Reproduce the checks
 
@@ -53,9 +50,9 @@ The following checks use public GETs. Each browser trial uses a fresh context, b
 node android/tools/prepare.ts
 node android/catalog/test/browser.ts --live --both
 node android/catalog/test/browser.ts --live --rapid --check-lod-pixels
-node android/catalog/test/browser.ts --live --rapid --check-batch-pixels
-node android/catalog/test/browser.ts --live --rapid --check-anatomy --height=540
 ```
+
+`--check-batch-pixels` and `--check-anatomy` checked the ENT scene, which is no longer in the catalog; they stop with "No matching single-player workload".
 
 The library's Y action tests the native renderer. The publisher baseline is a separate developer tool. A debuggable build can run the published entry in an instrumented Android WebView. Browser `--both` checks the published entry and the migrated plan in turn. Browser `--webgl-reference` hides WebGPU only in the reference context to exercise the publisher's GL path. The release build omits the reference launcher and its instrumentation.
 

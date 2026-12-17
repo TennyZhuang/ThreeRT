@@ -1,14 +1,12 @@
 # Three.js and PocketJS on Android
 
-Open **Orbit Foundry** from the ThreeRT library to try both layers offline. Drag or use the left stick to orbit, press **A** to flip the light and **X** to pause the rings. The on-screen buttons also respond to touch. **Back** or **L3** returns to the library. Starting the sample with **Y** measures the scene alone on both benchmark targets.
-
 ## Run a local project
 
 Save [knot-studio.js](knot-studio.js) to your handheld. Select **Open project** in ThreeRT and choose the file in Android Files. Press **A** or tap **Next knot** to change the geometry. **X** pauses automatic rotation. The project generates its own geometry and uses the installed renderer, so it needs no assets or network access.
 
 Use a trusted, self-contained UTF-8 JavaScript bundle up to 16 MiB. Each project runs in its own JavaScriptCore realm with `THREE`, `TSL`, `ThreeRT` and PocketJS `ui` already available. The entry script runs in function scope. Use `requestAnimationFrame` for drawing. Assign `globalThis.frame` explicitly only if you need the PocketJS guest callback after the animation turn.
 
-Knot Studio uses a TSL `MeshStandardNodeMaterial` with procedural stripes. Pressing A changes the geometry and the tint uniform while retaining the same shader graph. The built-in Orbit Foundry combines a TSL planet and two instanced asteroid belts with a PocketJS overlay.
+Knot Studio uses a TSL `MeshStandardNodeMaterial` with procedural stripes. Pressing A changes the geometry and the tint uniform while retaining the same shader graph.
 
 ## Draw controls
 

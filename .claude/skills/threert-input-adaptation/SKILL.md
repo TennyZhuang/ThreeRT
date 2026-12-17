@@ -25,7 +25,7 @@ Two rules decide most declarations:
 
    ```sh
    node android/tools/prepare.ts --ensure
-   slug=demolition-derby-smash-sxn37j2dlhku
+   slug=snowball-showdown-aziya2emdfxl
    dir=$(mktemp -d)
    node --input-type=module -e '
      import {readSources} from "./android/catalog/sources.ts";

@@ -42,7 +42,8 @@ export interface Source {
 export const qualities = ["auto", "quality", "performance"] as const;
 export type Quality = typeof qualities[number];
 
-export interface Catalog { provider?: string; sources?: Source[]; games: Game[] }
+/** featured: slugs, from any source, that lead the library in this order (android/catalog/sources.json). */
+export interface Catalog { provider?: string; sources?: Source[]; featured?: string[]; games: Game[] }
 
 export function restoreQuality(value: unknown): Quality {
   if (value === "quality" || value === "pace30" || value === "original") return "quality";

@@ -80,9 +80,9 @@ def timeline(case, durations, sizes=None, goals=None):
 
 
 class ScheduleTests(unittest.TestCase):
-    def test_five_solo_titles_counterbalanced_with_one_seed_per_round(self):
+    def test_solo_titles_counterbalanced_with_one_seed_per_round(self):
         schedule = cases("--rounds", "4", "--heights", "540", "720", "900", "1080")
-        self.assertEqual(len(schedule), 5 * 4 * 4 * 4)
+        self.assertEqual(len(schedule), len(bench.GAMES) * 4 * 4 * 4)
         for height in bench.HEIGHTS:
             for game in bench.GAMES:
                 orders = []
@@ -97,7 +97,7 @@ class ScheduleTests(unittest.TestCase):
                 self.assertNotEqual(orders[0][0], orders[2][0])
 
     def test_profiles_are_extra_native_trials_with_identical_seeds(self):
-        runs = cases("--passes", "--seed", "2147483647", "--games", "bull", "--variants", "web", "lod")
+        runs = cases("--passes", "--seed", "2147483647", "--games", "snowball", "--variants", "web", "lod")
         self.assertEqual([s["passProfile"] for s in runs], [False] * 4 + [True] * 2)
         self.assertEqual([s["seed"] for s in runs[-2:]], [2147483647, 1])
         for s in runs[-2:]:
@@ -108,7 +108,7 @@ class ScheduleTests(unittest.TestCase):
     def test_handheld_matches_launcher_auto_without_dynamic_scaling(self):
         runs = cases("--variants", "handheld", "--rounds", "1")
         self.assertEqual({s["game"]:s["preset"] for s in runs}, {
-            "derby": "rapid", "snowball": "rapid", "anatomy": "rapid", "bull": "rapid", "coast": "mobile"})
+            "snowball": "rapid", "coast": "mobile"})
         self.assertTrue(all(s["tune"] == "handheld" for s in runs))
 
     def test_profile_selection_uses_the_pinned_entry_and_keeps_generic_opt_in(self):
@@ -122,7 +122,7 @@ class ScheduleTests(unittest.TestCase):
         catalog, _ = bench.load_catalog(bench.CATALOG)
         for game in catalog["games"]:
             game["quality"] = None
-        runs = bench.plan(options("--variants", "auto", "--games", "derby"), catalog)
+        runs = bench.plan(options("--variants", "auto", "--games", "snowball"), catalog)
         self.assertTrue(runs and all(run["preset"] == "mobile" for run in runs))
 
     def test_auto_and_stock_control_are_paired_opt_ins(self):
@@ -196,7 +196,7 @@ class ScheduleTests(unittest.TestCase):
         with patch.object(subprocess, "run") as adb:
             for _ in range(2):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(bench.main(["--games", "derby", "--dry-run"]), 0)
+                    self.assertEqual(bench.main(["--games", "snowball", "--dry-run"]), 0)
                 outputs.append(output.getvalue())
             adb.assert_not_called()
         self.assertEqual(outputs[0], outputs[1])
@@ -261,7 +261,7 @@ class ValidationTests(unittest.TestCase):
 
     def test_bridge_reports_must_match_the_selected_host_and_preset(self):
         for variant in bench.BRIDGE:
-            case = sample(variant, "anatomy")
+            case = sample(variant, "snowball")
             ref = report(case)
             bench.validate(ref, case)
             other = "rapid" if case["preset"] == "original" else "original"
@@ -271,7 +271,7 @@ class ValidationTests(unittest.TestCase):
                     bench.validate(dict(ref, **{name: bad}), case)
 
     def test_actual_webgpu_or_webgl2_not_a_native_fallback(self):
-        case = sample("web", "derby")
+        case = sample("web", "snowball")
         for backend in ("WebGPU", "WebGL2"):
             self.assertIsNone(bench.validate(dict(report(case), backend=backend), case))
         for name, bad in (("backend", "WebGL"), ("fallback", True), ("active", False)):
