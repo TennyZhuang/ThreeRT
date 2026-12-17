@@ -320,6 +320,22 @@ test("hybrid forwards to an ordinary WebGPURenderer without native ray queries",
   assert.equal(draws, 2);
 });
 
+test("failed pass initialization releases the native scene and preserves the original error", () => {
+  let destroyed = 0;
+  const error = new Error("failed to register the profiler");
+  const device = {
+    createRayScene() {
+      return {
+        profileHybrid() { throw error; },
+        destroy() { destroyed++; },
+      };
+    },
+  };
+  const renderer = { backend: { device } } as unknown as THREE.WebGPURenderer;
+  assert.throws(() => createHybridPass(renderer), cause => cause === error);
+  assert.equal(destroyed, 1);
+});
+
 test("hit normals share geometry, retain pending updates and upload only the edited range", () => {
   const table = new HitNormals();
   // Preallocate a fake buffer to test the table without a native device.
