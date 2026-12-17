@@ -39,15 +39,28 @@ export function click(selector: string | readonly string[]) {
   return false;
 }
 
-function key(code: string, down: boolean) {
+function key(code: string, down: boolean, repeat = false) {
   const k = code === "Space" ? " " : code.startsWith("Key") ? code.slice(3).toLowerCase() : code;
   document.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", {
-    bubbles: true, cancelable: true, key: k, code,
+    bubbles: true, cancelable: true, key: k, code, repeat,
   }));
 }
 
+// A ramped key starts at this share of frames held down and reaches all of
+// them after its ramp. Games that steer by holding a key smooth the pulses
+// into a partial turn, so a tap nudges instead of swinging to full lock.
+const RAMP_FLOOR = .25;
+type Ramp = { start: number; seconds: number; due: number; on: boolean };
+
 const normalized = (v: number) => Number.isFinite(v) ? Math.max(-1, Math.min(v, 1)) : 0;
-const curve = (v: number) => Math.sign(v) * (Math.max(Math.abs(normalized(v)) - .17, 0) / .83) ** 1.6;
+// Pad.java has already cut its dead zone and rescaled what is left to 0..1;
+// a second dead zone here made a half-tilted stick barely turn.
+const curve = (v: number) => Math.sign(v) * Math.abs(normalized(v)) ** 1.5;
+// Pointer-lock look in CSS px/s at full tilt. Web FPS cameras turn about
+// 0.1° per px, so this is roughly 120°/s, and holding the stick at its rim
+// ramps a further 70% for about-turns. Touch-zone aim keeps its drag speed.
+const LOCKED_LOOK = [1200, 700] as const, TOUCH_LOOK = [540, 420] as const;
+const RIM = .85, RIM_DELAY = .15, RIM_RAMP = .35, RIM_BOOST = .7;
 
 type Contact = { target: HTMLElement; id: number; x: number; y: number };
 
@@ -83,6 +96,7 @@ function normalizeControlSpec(game: Game): ControlsSpec {
 
 function targetKey(target: ControlTarget): string {
   if (typeof target === "string") return target;
+  if ("key" in target) return target.key;
   if ("touch" in target) return "touch:" + target.touch;
   return "click:" + (Array.isArray(target.click) ? target.click.join("|") : target.click);
 }
@@ -103,6 +117,9 @@ export class Controller {
   private cursor?: HTMLElement;
   private raf = 0;
   private t = 0;
+  private rim = 0;
+  private ramps = new Map<string, Ramp>();
+  private pulse = 0;
   private aim?: Contact;
 
   constructor(game: Game) {
@@ -136,6 +153,11 @@ export class Controller {
 
   private send(id: string, target: ControlTarget, down: boolean) {
     if (typeof target === "object") {
+      if ("key" in target) {
+        if (down) this.ramp(target.key, target.ramp);
+        else this.release(target.key);
+        return;
+      }
       if ("click" in target) {
         if (down) click(target.click);
         return;
@@ -175,8 +197,54 @@ export class Controller {
         }));
         return;
       default:
-        key(target, down);
+        if (down) key(target, true);
+        else this.release(target);
     }
+  }
+
+  // The first pulse is a real press; the rest are marked as repeats, so a
+  // menu that acts on a fresh press moves once while driving sees the pulses.
+  private ramp(code: string, seconds: number) {
+    if (this.ramps.has(code)) return;
+    this.ramps.set(code, { start: performance.now(), seconds, due: 0, on: true });
+    key(code, true);
+    this.pulse ||= requestAnimationFrame(this.pulses);
+  }
+
+  private release(code: string) {
+    const ramp = this.ramps.get(code);
+    this.ramps.delete(code);
+    if (!ramp || ramp.on) key(code, false);
+  }
+
+  private pulses = () => {
+    this.pulse = 0;
+    if (!this.ramps.size) return;
+    const now = performance.now();
+    for (const [code, ramp] of this.ramps) {
+      const share = Math.min(1, RAMP_FLOOR + (1 - RAMP_FLOOR) * (now - ramp.start) / 1000 / ramp.seconds);
+      ramp.due += share;
+      const on = ramp.due >= 1;
+      if (on) ramp.due -= 1;
+      if (on !== ramp.on) {
+        ramp.on = on;
+        key(code, on, on);
+      }
+    }
+    this.pulse = requestAnimationFrame(this.pulses);
+  };
+
+  // A pointer-lock game is in its menus whenever nothing holds the lock. A
+  // held button or stick direction keeps the target it pressed, so the press
+  // that starts or leaves play still releases the key it sent.
+  private menu() {
+    const menu = this.spec.menuBindings;
+    return menu && this.spec.aim === "relative" && !document.pointerLockElement ? menu : undefined;
+  }
+
+  private bindings() {
+    const menu = this.menu();
+    return menu ? { ...this.spec.bindings, ...menu } : this.spec.bindings ?? {};
   }
 
   private menuConfirm() {
@@ -185,10 +253,13 @@ export class Controller {
 
   input(e: PadEvent) {
     if (e.type === "cancel") { this.reset(); return; }
-    const bindings = this.spec.bindings ?? {};
     if (e.type === "button") {
       const button = e.code;
-      if (!Object.hasOwn(bindings, button)) return;
+      const bindings = this.bindings();
+      if (!Object.hasOwn(bindings, button)) {
+        if (!e.down) this.hold(button, undefined, false);
+        return;
+      }
       if (e.down && (button === "a" || button === "start") && !this.held.has(button) && this.menuConfirm()) {
         this.held.set(button, "");
         return;
@@ -199,10 +270,16 @@ export class Controller {
 
     if (this.spec.stick && this.spec.stick !== "pointer") {
       const arrow = this.spec.stick === "arrows";
-      this.direction("ls-up", arrow ? "ArrowUp" : "KeyW", -e.ly);
-      this.direction("ls-down", arrow ? "ArrowDown" : "KeyS", e.ly);
-      this.direction("ls-left", arrow ? "ArrowLeft" : "KeyA", -e.lx);
-      this.direction("ls-right", arrow ? "ArrowRight" : "KeyD", e.lx);
+      // In menus the stick steps like the D-pad's menu keys.
+      const menu = this.menu();
+      const code = (dpad: "up" | "down" | "left" | "right", play: string) => {
+        const target = menu?.[dpad];
+        return typeof target === "string" ? target : play;
+      };
+      this.direction("ls-up", code("up", arrow ? "ArrowUp" : "KeyW"), -e.ly);
+      this.direction("ls-down", code("down", arrow ? "ArrowDown" : "KeyS"), e.ly);
+      this.direction("ls-left", code("left", arrow ? "ArrowLeft" : "KeyA"), -e.lx);
+      this.direction("ls-right", code("right", arrow ? "ArrowRight" : "KeyD"), e.lx);
     }
     if (this.spec.aim === "arrows") {
       this.direction("rs-up", "ArrowUp", -e.ry);
@@ -213,6 +290,7 @@ export class Controller {
     }
     this.vx = curve(e.rx) || (this.spec.stick === "pointer" ? curve(e.lx) : 0);
     this.vy = curve(e.ry) || (this.spec.stick === "pointer" ? curve(e.ly) : 0);
+    if (Math.abs(this.vx) <= RIM) this.rim = 0;
     if (!this.vx && !this.vy && this.aim) this.stopAim();
     if ((this.vx || this.vy) && !this.raf) {
       this.t = performance.now();
@@ -233,14 +311,19 @@ export class Controller {
     this.raf = 0;
     if (!this.vx && !this.vy) return;
     const t = performance.now();
-    const dt = Math.max(0, Math.min(50, t - this.t)) * .001;
+    // A slow device still turns at the same rate; only a real stall is cut.
+    const dt = Math.max(0, Math.min(100, t - this.t)) * .001;
     this.t = t;
     if (this.isRelativeAim()) {
       if (this.cursor) {
         this.cursor.remove();
         this.cursor = undefined;
       }
-      this.look(this.vx * dt * 540, this.vy * dt * 420);
+      const locked = this.spec.aim === "relative";
+      this.rim = Math.abs(this.vx) > RIM ? this.rim + dt : 0;
+      const boost = locked ? 1 + RIM_BOOST * Math.min(Math.max((this.rim - RIM_DELAY) / RIM_RAMP, 0), 1) : 1;
+      const [sx, sy] = locked ? LOCKED_LOOK : TOUCH_LOOK;
+      this.look(this.vx * dt * sx * boost, this.vy * dt * sy);
     } else {
       this.move(this.x + this.vx * dt * .75, this.y + this.vy * dt * .75 * innerWidth / innerHeight);
       this.showCursor();
@@ -324,7 +407,10 @@ export class Controller {
 
   reset() {
     cancelAnimationFrame(this.raf);
-    this.raf = this.vx = this.vy = 0;
+    cancelAnimationFrame(this.pulse);
+    this.raf = this.vx = this.vy = this.rim = this.pulse = 0;
+    const ramped = new Set(this.ramps.keys());
+    for (const code of ramped) this.release(code);
     this.cursor?.remove();
     this.cursor = undefined;
     if (this.capture) this.pointer("cancel", -1);
@@ -332,7 +418,7 @@ export class Controller {
     for (const contact of this.touchContacts.values()) touch(contact, "cancel");
     this.touchContacts.clear();
     for (const id of new Set(this.held.values())) {
-      if (!id) continue;
+      if (!id || ramped.has(id)) continue;
       const target = this.targets.get(id) ?? id;
       if (typeof target === "string" && !target.startsWith("Mouse")) this.send(id, target, false);
     }

@@ -94,3 +94,20 @@ test("a title's splash passes to the catalog record; the ThreeRT mark needs noth
   assert.deepEqual(validateSplash(own), []);
   assert.match(validateSplash({ background: "#12345" }).join(), /splash.background/);
 });
+
+test("menuBindings are checked like bindings and need pointer-lock aim", () => {
+  const base = { id: "com.example.g", name: "G", version: "1", entry: "index.js", input: { gamepad: { needs: ["input.buttons"] } } };
+  const controls = (c: object) => validateManifestSchema({ ...base, controls: c }).join("\n");
+  assert.doesNotMatch(controls({ aim: "relative", menuBindings: { a: "Enter", up: "ArrowUp" } }), /menuBindings/);
+  assert.match(controls({ aim: "pointer", menuBindings: { a: "Enter" } }), /menuBindings needs aim: "relative"/);
+  assert.match(controls({ aim: "relative", menuBindings: { z: "Enter" } }), /menuBindings has unknown button z/);
+});
+
+test("a ramped key binding names its key and a ramp of up to two seconds", () => {
+  const base = { id: "com.example.g", name: "G", version: "1", entry: "index.js", input: { gamepad: { needs: ["input.buttons"] } } };
+  const bind = (left: unknown) => validateManifestSchema({ ...base, controls: { bindings: { left } } }).join("\n");
+  assert.doesNotMatch(bind({ key: "KeyA", ramp: .4 }), /bindings/);
+  assert.match(bind({ key: "KeyA", ramp: 0 }), /left\.ramp must be seconds/);
+  assert.match(bind({ key: "", ramp: .4 }), /left\.key must be a non-empty key code/);
+  assert.match(bind({ key: "KeyA", ramp: .4, click: "#go" }), /one of click, touch or key/);
+});

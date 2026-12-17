@@ -181,3 +181,120 @@ test("Declarative Trial boots through DOM gates, drives loop tracks and fires re
   trial.stop();
   assert.equal(status.phase, "stopped");
 });
+
+test("menuBindings drive a pointer-lock game's menus and hand over cleanly to play", () => {
+  const { dispatched } = installMockDom();
+  const doc = (globalThis as any).document;
+  doc.pointerLockElement = null;
+  const keys = () => dispatched.filter(d => d.kind === "keydown" || d.kind === "keyup").map(d => `${d.kind === "keydown" ? "+" : "-"}${d.ev.code}`);
+  const pad = new Controller({
+    controlSpec: {
+      stick: "wasd",
+      aim: "relative",
+      bindings: { up: "KeyW", a: "Space", b: "Escape" },
+      menuBindings: { up: "ArrowUp", a: "Enter" },
+    },
+  });
+  const press = (code: "a" | "b" | "up", down: boolean) => pad.input({ type: "button", code, down });
+
+  // Menus: A confirms with Enter, D-pad and stick step with arrows, B keeps its binding.
+  press("a", true); press("a", false);
+  press("up", true); press("up", false);
+  press("b", true); press("b", false);
+  pad.input({ type: "axis", lx: 0, ly: -1, rx: 0, ry: 0 });
+  pad.input({ type: "axis", lx: 0, ly: 0, rx: 0, ry: 0 });
+  assert.deepEqual(keys(), ["+Enter", "-Enter", "+ArrowUp", "-ArrowUp", "+Escape", "-Escape", "+ArrowUp", "-ArrowUp"]);
+
+  // The confirm that starts play takes the lock while A is down; its release still ends Enter.
+  dispatched.length = 0;
+  press("a", true);
+  doc.pointerLockElement = doc.querySelector("canvas");
+  press("a", false);
+  press("a", true); press("a", false);
+  pad.input({ type: "axis", lx: 0, ly: -1, rx: 0, ry: 0 });
+  pad.input({ type: "axis", lx: 0, ly: 0, rx: 0, ry: 0 });
+  assert.deepEqual(keys(), ["+Enter", "-Enter", "+Space", "-Space", "+KeyW", "-KeyW"]);
+  pad.reset();
+  doc.pointerLockElement = null;
+});
+
+test("Right stick turns a pointer-lock camera at a usable rate and ramps at the rim", () => {
+  const { dispatched, stepFrame } = installMockDom();
+  const doc = (globalThis as any).document;
+  doc.pointerLockElement = doc.querySelector("canvas");
+  const pad = new Controller({ controlSpec: { aim: "relative" } });
+  const turn = (rx: number, ms: number, frames: number) => {
+    pad.input({ type: "axis", lx: 0, ly: 0, rx, ry: 0 });
+    dispatched.length = 0;
+    for (let i = 0; i < frames; i++) stepFrame(ms);
+    const moved = dispatched.filter(d => d.kind === "mousemove").reduce((sum, d) => sum + d.ev.movementX, 0);
+    pad.input({ type: "axis", lx: 0, ly: 0, rx: 0, ry: 0 });
+    stepFrame(ms);
+    return moved / (ms * frames / 1000);
+  };
+
+  // Full tilt: 1200 px/s before the rim ramp starts.
+  assert.ok(Math.abs(turn(1, 16, 8) - 1200) < 1);
+  // Pad.java already removed its dead zone, so half tilt still turns.
+  assert.ok(Math.abs(turn(.5, 16, 8) - 1200 * .5 ** 1.5) < 1);
+  // A 15 fps device turns as fast per second as a 60 fps one.
+  assert.ok(Math.abs(turn(.5, 66, 2) - 1200 * .5 ** 1.5) < 1);
+  // Held at the rim, the turn ramps up to 1.7x after half a second.
+  pad.input({ type: "axis", lx: 0, ly: 0, rx: 1, ry: 0 });
+  for (let i = 0; i < 30; i++) stepFrame(20);
+  dispatched.length = 0;
+  stepFrame(20);
+  const last = dispatched.find(d => d.kind === "mousemove").ev.movementX;
+  assert.ok(Math.abs(last - 1200 * 1.7 * .02) < .01, String(last));
+  pad.reset();
+  doc.pointerLockElement = null;
+});
+
+test("A ramped key nudges on a tap and holds steady after its ramp", () => {
+  const { dispatched, stepFrame } = installMockDom();
+  const pad = new Controller({
+    controlSpec: { stick: "wasd", bindings: { left: { key: "KeyA", ramp: .4 } } },
+  });
+  const events = () => dispatched.filter(d => d.ev?.code === "KeyA");
+  const heldFrames = (frames: number, ms: number) => {
+    let held = 0;
+    for (let i = 0; i < frames; i++) {
+      stepFrame(ms);
+      if (events().at(-1)?.kind === "keydown") held++;
+    }
+    return held;
+  };
+
+  // A tap of three 30 fps frames holds the key for one of them; the first
+  // press is fresh and later pulses are repeats, so a menu moves only once.
+  pad.input({ type: "button", code: "left", down: true });
+  const tap = heldFrames(3, 33);
+  pad.input({ type: "button", code: "left", down: false });
+  assert.equal(tap, 1);
+  assert.equal(events().at(-1)?.kind, "keyup");
+
+  dispatched.length = 0;
+  pad.input({ type: "button", code: "left", down: true });
+  const ramp = heldFrames(12, 33);
+  const steady = heldFrames(10, 33);
+  assert.ok(ramp > 3 && ramp < 12, String(ramp));
+  assert.equal(steady, 10);
+  const downs = events().filter(d => d.kind === "keydown");
+  assert.equal(downs[0].ev.repeat, false);
+  assert.ok(downs.length > 1 && downs.slice(1).every(d => d.ev.repeat === true));
+  pad.input({ type: "button", code: "left", down: false });
+  assert.equal(events().at(-1)?.kind, "keyup");
+
+  // The stick sends the same key plainly; whichever is let go last ends it.
+  dispatched.length = 0;
+  pad.input({ type: "button", code: "left", down: true });
+  pad.input({ type: "axis", lx: -1, ly: 0, rx: 0, ry: 0 });
+  pad.input({ type: "button", code: "left", down: false });
+  stepFrame(33);
+  pad.input({ type: "axis", lx: 0, ly: 0, rx: 0, ry: 0 });
+  const before = events().length;
+  heldFrames(5, 33);
+  assert.equal(events().at(-1)?.kind, "keyup");
+  assert.equal(events().length, before, "no pulses after both are released");
+  pad.reset();
+});
