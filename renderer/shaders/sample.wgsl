@@ -27,6 +27,7 @@ const D_PHASE: u32 = 13u;    // a medium's scattered direction (`sample_hg`)
 const D_VOL_LIGHT: u32 = 14u; // lights at a point in a medium (`phase_direct`, `point_direct`)
 const D_VOXEL: u32 = 15u;    // the radiance cache's volume points (`point_sphere`)
 const D_CACHE: u32 = 16u;    // the cache's fixed-point dither
+const D_COVERAGE: u32 = 17u; // independent coverage of overlapping transparent mesh layers
 
 // Live: Sobol only for the camera path's first vertex (not a loop's parts: `rng_sub` sets the top bit), a hash
 // elsewhere (as NVIDIA's RTXPT; variance only: all-Sobol is 0.14 ms more of Bistro's trace, 0.9 of Kabukichō's, for

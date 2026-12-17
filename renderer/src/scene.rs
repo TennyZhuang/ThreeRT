@@ -16,6 +16,8 @@ pub const MAT_DOUBLE_SIDED: i32 = 1;
 pub const MAT_EMITTER_CARD: i32 = 2;
 /// three.js MeshBasicMaterial (`desc::Material::unlit`; the kernel's F_UNLIT).
 pub const MAT_UNLIT: i32 = 4;
+/// A mesh covers a ray with the probability given by its opacity.
+pub const MAT_ALPHA_BLEND: i32 = 128;
 /// Thin-walled architectural glass (`desc::Material::thin_walled`).
 pub const MAT_THIN_WALLED: i32 = 8;
 /// Exposure-compensated display-referred emission / unlit (`!desc::Material::tone_mapped`).
@@ -1508,6 +1510,11 @@ pub fn build_material(id: u32, m: &desc::Material, textures: &HashMap<u32, world
         mp: [[0.0; 4]; 8],
         mt: [-1; 8],
     };
+    // Refractive materials have their own traversal class. Blended particles
+    // are kept out of the path TLAS and retain their compositing pass.
+    if m.transparent && gm.layer[0] == 0.0 {
+        gm.tex1[2] |= MAT_ALPHA_BLEND;
+    }
     if let Some(sh) = &m.shader {
         apply_shader(&mut gm, sh, shaders, tex).with_context(|| format!("material {id}"))?;
     }
@@ -2808,7 +2815,7 @@ pub fn mesh_class(g: &GpuMaterial) -> u32 {
     if g.layer[0] > 0.0 {
         2
     } else {
-        u32::from(g.uv2[3] > 0.0)
+        u32::from(g.uv2[3] > 0.0 || g.tex1[2] & MAT_ALPHA_BLEND != 0)
     }
 }
 

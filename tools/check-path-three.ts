@@ -677,6 +677,64 @@ expectColour("vertex colours read on a geometry that has none (white)", at(2, 2)
 tslShot = join(outDir, "tsl.png");
 console.log(`[check:path] 4/10 node materials (TSL) as material functions OK: ${tslShot} (constant, wgslFn, texture rows, live uniform, dropped slot, the direction of v, shown colours, the object's own space, positionNode, rayTraced; and in tsl-inputs.png the copy's index, per-instance attributes, vertex colours)`);
 
+// Camera rays through red meshes in front of an unlit blue wall. A blended
+// hit can occur at most once per path. Sample enough paths for a colour check.
+const panesJs = join(outDir, "verify-mesh-opacity.js");
+tslShot = join(outDir, "mesh-opacity.png");
+await bundleScript(
+  `
+import * as THREE from "three";
+import { PathTracedRenderer } from "@threert/three/path";
+const renderer = new PathTracedRenderer();
+renderer.setSize(window.innerWidth, window.innerHeight);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0);
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.z = 6;
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(10, 5), new THREE.MeshBasicMaterial({ color: 0x0000ff }));
+wall.position.z = -0.5;
+scene.add(wall);
+const plane = new THREE.PlaneGeometry(0.7, 0.7);
+const red = (opacity, opts) => new THREE.MeshBasicMaterial({ color: 0xff0000, transparent: true, opacity, ...opts });
+const put = (col, row, material) => {
+  const pane = new THREE.Mesh(plane, material);
+  pane.position.set((col-2)*1.1, 1.2-row*0.8, 0);
+  scene.add(pane);
+};
+for (let col = 0; col < 5; col++) {
+  const opacity = col / 4;
+  const map = new THREE.DataTexture(new Uint8Array([255, 255, 255, Math.round(opacity*255)]), 1, 1);
+  map.needsUpdate = true;
+  put(col, 0, red(opacity));
+  put(col, 1, new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff0000, opacity, transparent: true }));
+  put(col, 2, red(0.5, { map }));
+}
+put(0, 3, red(0.25, { alphaTest: 0.5 }));
+put(1, 3, red(0.75, { alphaTest: 0.5 }));
+put(2, 3, red(0.25, { transparent: false }));
+put(3, 3, red(0.75, { alphaTest: 0.5, transparent: false }));
+const layers = new THREE.InstancedMesh(plane, red(0.5), 2);
+for (let i = 0; i < 2; i++) layers.setMatrixAt(i, new THREE.Matrix4().makeTranslation(2.2, -1.2, -0.1*i));
+scene.add(layers);
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+`,
+  panesJs
+);
+runShot(bin, rt, panesJs, tslShot, ["--size", "640x360@1", "--spp", "8", "--frames", "16"], outDir);
+tslPng = PNG.sync.read(readFileSync(tslShot));
+for (let col = 0; col < 5; col++) {
+  // Linear RGB over blue. Two independently covered half panes leave 25% blue.
+  const red = [col/4, col/4, col/8, [0, 0.75, 1, 1, 0.75][col]!];
+  for (const [row, amount] of red.entries()) {
+    const actual = meanAt(...at(col, row));
+    const expected = [amount, 0, 1-amount].map(v => v === 0 ? 0 : 255 * (1.055*v**(1/2.4) - 0.055));
+    if (actual.some((v, i) => Math.abs(v - expected[i]!) > 10)) {
+      throw new Error(`${tslShot}: mesh opacity at (${col},${row}), expected ${expected}, got ${actual}`);
+    }
+  }
+}
+console.log(`[check:path] mesh opacity OK: ${tslShot} (transparent, map alpha, cutout, emission and overlapping instances)`);
+
 // 5. THREE.Sprite: the sprites of a material as one particle system of the engine. Nothing lights the scene: what is
 // seen of a sprite is its material's colour. The panels' grid is the one above (five columns, rows of 0.8).
 const spritesJs = join(outDir, "verify-sprites.js");
