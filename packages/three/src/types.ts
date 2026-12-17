@@ -414,8 +414,12 @@ export interface CompiledNodeMaterial {
   shown: boolean;
   /** Hybrid only. A final color transform that reads the lit output at a hit. */
   afterLighting?: string;
+  /** Hybrid only. A custom LightingModel.direct body for one light at a hit. */
+  directLighting?: string;
   /** A surface graph can reject a candidate even without alphaTest or maskNode. */
   discards?: boolean;
+  /** A dropped RGB-only colorNode leaves the independent opacity graph intact. */
+  rgbFallback?: boolean;
   /** A surface slot was compiled: `code` is a material function's body (false: the material has only a `vertex`). */
   surface: boolean;
   /**
@@ -427,6 +431,8 @@ export interface CompiledNodeMaterial {
     name: string; code: string; helpers: string; params(frame: NodeMaterialFrame): number[];
     /** Hybrid compute bindings. Path vertex programs receive no sampled images. */
     textures?: import("three").Texture[];
+    /** The camera still needs the authored position graph's varyingProperty writes. */
+    writesVaryings?: boolean;
     attributes?: HybridAttribute[];
     /** Parameters must be evaluated for individual meshes, even with a shared geometry and material. */
     perObject?: boolean;

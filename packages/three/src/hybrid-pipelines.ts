@@ -14,6 +14,7 @@ export class VisibilityPipelines {
   private readonly entries: Entry[] = ["main"];
   private active?: { key: string; batch: Batch };
   private next?: Job;
+  private deferred?: {key:string; failed:boolean};
   private readonly recent = new Map<string,Batch>();
 
   constructor(device: GPUDevice, resolve: boolean, temporal?: {accumulateLighting: boolean}) {
@@ -37,6 +38,7 @@ export class VisibilityPipelines {
   async compileAsync(key: string, code: () => string) {
     if (this.active?.key === key || this.recent.has(key)) return;
     if (this.next?.key === key) return this.next.promise;
+    if (this.deferred?.failed && this.deferred.key === key) this.deferred = undefined;
     const descriptors = this.descriptors(code());
     const promise = Promise.all(descriptors.map(async descriptor => this.device.createComputePipelineAsync
       ? this.device.createComputePipelineAsync(descriptor) : this.device.createComputePipeline(descriptor)));
@@ -51,6 +53,31 @@ export class VisibilityPipelines {
     return job.promise;
   }
 
+  private remember(key:string, batch:Batch) {
+    this.recent.set(key,batch);
+    if (this.recent.size>3) this.recent.delete(this.recent.keys().next().value!);
+  }
+
+  // Only continuous draws can present a raster frame and try again. Keep
+  // at most one driver job in flight even if effects change every frame.
+  defer(key:string, code:()=>string): "pipeline-compiling" | "pipeline-error" | null {
+    if (!this.device.createComputePipelineAsync || this.active?.key === key ||
+        this.recent.has(key) || (this.next?.key === key && this.next.result)) return null;
+    if (this.deferred?.key === key && this.deferred.failed) return "pipeline-error";
+    if (this.next) {
+      if (!this.next.result) return "pipeline-compiling";
+      this.remember(this.next.key,this.next.result);
+      this.next = undefined;
+    }
+    const request = this.deferred = {key,failed:false};
+    this.compileAsync(key,code).catch(error=>{
+      if (this.deferred !== request) return;
+      this.deferred.failed = true;
+      console.error("ThreeRT background pipeline failed. Using raster for this variant.",error);
+    });
+    return "pipeline-compiling";
+  }
+
   use(key: string, code: () => string): {source: PipelineSource; batch: Batch; switched: boolean} {
     if (this.active?.key === key) return {source:"cache",batch:this.active.batch,switched:false};
     const cached = this.recent.get(key);
@@ -58,16 +85,14 @@ export class VisibilityPipelines {
     const batch = cached ?? ready ?? this.batch(this.descriptors(code()).map(d=>this.device.createComputePipeline(d)));
     if (this.next?.key === key) this.next = undefined;
     if (cached) this.recent.delete(key);
-    if (this.active) {
-      this.recent.set(this.active.key,this.active.batch);
-      if (this.recent.size>3) this.recent.delete(this.recent.keys().next().value!);
-    }
+    if (this.active) this.remember(this.active.key,this.active.batch);
     this.active = {key,batch};
     return {source:cached ? "cache" : ready ? "compileAsync" : "render",batch,switched:true};
   }
 
   dispose() {
     this.recent.clear();
+    this.deferred = undefined;
     this.active = undefined;
     this.next = undefined;
   }

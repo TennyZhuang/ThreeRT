@@ -3,6 +3,7 @@ import { vec4 } from "three/tsl";
 import type { HitModel } from "./hybrid-models.ts";
 import type { HybridStats, RasterReason } from "./hybrid.ts";
 import { drawSections, transmits, type Surface } from "./hybrid-sections.ts";
+import { divisor } from "./hybrid-attributes.ts";
 import type { CompiledNodeMaterial } from "./types.ts";
 
 export const coverageColors = {
@@ -78,7 +79,7 @@ function action(reason: string) {
   if (reason === "native-sections") return "更新原生宿主及 runtime.js，使两端都支持几何分段。";
   if (reason === "native-library") return "宿主着色器库较旧。去掉 --js-only，重新构建原生程序和脚本。";
   if (reason === "ray-query-unavailable") return "本次设备未提供 ray query，使用支持硬件光追的宿主复测。";
-  if (reason === "storage-limit") return "检查最大存储绑定和可见场景数据量，减少重复几何、贴花或实例。";
+  if (reason === "storage-limit") return "检查设备每阶段的存储缓冲数量和单个缓冲的绑定大小。前者可尝试关闭诊断计数或减少独立材质灯光，后者可减少几何或实例。";
   if (reason === "position-stack") return "检查骨架绑定、蒙皮权重和变形目标。需要可读取的几何属性。";
   if (reason === "instanced-morph") return "实例 morph 需要至少两个实例、相对位置目标和 setMorphAt 写入的浮点权重。支持配套法线，颜色 morph、绝对目标和 GPU 专用权重保留主视图。";
   if (reason === "position-instance") return "实例变形要求有效的实例矩阵和数量。每个实例需有可读取的属性。";
@@ -116,6 +117,25 @@ function objectPath(object: THREE.Object3D) {
 
 type Drawable = THREE.Mesh | THREE.Sprite | THREE.Line | THREE.Points;
 
+// Match Three's draw precedence. A regular Mesh can draw many copies of
+// an InstancedBufferGeometry. Its default Infinity has no JSON encoding,
+// so report the available attribute capacity, or one base draw if unknown.
+function instanceCount(o: Drawable) {
+  const g = o.geometry;
+  let count = (o as THREE.InstancedMesh).count ?? 1;
+  if (g instanceof THREE.InstancedBufferGeometry) {
+    count = g.instanceCount;
+    if (count === Infinity) {
+      for (const a of Object.values(g.attributes)) {
+        const stride = divisor(a);
+        if (stride > 0) count = Math.min(count, a.count * stride);
+      }
+      if (count === Infinity) count = 1;
+    }
+  }
+  return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+}
+
 export function compositeOnly(object: THREE.Object3D, material: THREE.Material) {
   return object.userData.threeRTComposite === true || material.userData.threeRTComposite === true;
 }
@@ -146,7 +166,7 @@ export class HybridInspector {
       object: o.name || o.type, objectId: o.id, path: objectPath(o),
       material: m.name || m.type, materialId: m.id, materialType: m.type,
       group: group < 0 ? null : group, materialIndex: group < 0 ? null : o.geometry.groups[group]?.materialIndex ?? null,
-      start, count, instances: (o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1,
+      start, count, instances: instanceCount(o),
       coverage, role: overlay ? "overlay" : reason ? "raster" :
         transmits(m) ? "transmission" : "surface",
       alphaTest: m.alphaTest, compiled: [], packedTextures: [], issues: reason ? [problem(reason)] : [],

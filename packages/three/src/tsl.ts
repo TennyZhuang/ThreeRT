@@ -40,6 +40,7 @@ import * as TSL from "three/tsl";
 import { PathTracedRenderer as PathRenderer } from "./renderer.ts";
 import { pointLens, pointSize, pointsDrawn } from "./points.ts";
 import { spriteQuad } from "./sprites.ts";
+import { customLighting } from "./hybrid-models.ts";
 import type { HybridAttribute, CompiledNodeMaterial, CompiledParticleFunction, NodeMaterialContext, NodeMaterialFrame, PathTracedRendererParameters } from "./types.ts";
 
 // three.js types neither the builder's internals nor every node: they are used as it uses them itself.
@@ -446,18 +447,58 @@ class HitBuilder extends Builder {
    */
   vertices = false;
   translated = false;
+  writesVaryings = false;
+  replaying = false;
+  private unboundVarying = false;
   // Bind the same texture uniform as WebGPU, including the base of a
   // texture3D(...).sample(...).level(...) chain. A fluid simulation can
   // swap read/write views every tick without invalidating the shader.
   private readonly textureUniforms = new Map<string,Node>();
   readonly fields: Node[] = [];
+  // Three resets declarations in flowStagesNode(), but keeps global nodes
+  // (notably toVar()) across flows. Each of our slots owns a WGSL block,
+  // even when the preceding block was discarded. Only module code and the
+  // builder's explicit global lookups for resource bindings can be shared.
+  private readonly resources = this.globalCache;
+  getDataFromNode(node: Node, stage = this.shaderStage, cache = null) {
+    return super.getDataFromNode(node, stage, node.isCodeNode || cache === this.globalCache ? this.resources : cache);
+  }
+  // A compute entry has no vertex/fragment interface. Plain varying()
+  // is normally inlined by Three. Explicit varyingProperty() requires a
+  // genuine writer in the same flow before we can make it a local variable.
+  getVaryingFromNode(node: Node) {
+    if (node.isPropertyNode && node.varying && !this.currentFunctionNode && this.hasWriteUsage(node)) {
+      if (this.kind !== "hit") this.writesVaryings = true;
+    } else {
+      if (node.isPropertyNode && node.varying) this.unboundVarying = true;
+      if (this.currentFunctionNode && this.kind === "hit" && !this.inlineLayouts) this.retryInline = true;
+      this.missing(`a vertex writer for ${node.isPropertyNode ? "varyingProperty" : "varying"} ${node.name ?? "(unnamed)"}`);
+    }
+    return this.getVarFromNode(node);
+  }
   hit: { params: Param[]; slots: number[]; textures: THREE.Texture[]; missing: string[]; approximations: string[]; samples: boolean; places: boolean; colors: boolean; carried: Carried[]; rows: Row[]; rowsUsed: number[]; updates: Set<Node> } = { params: [], slots: [], textures: [], missing: [], approximations: [], samples: false, places: false, colors: false, carried: [], rows: [], rowsUsed: [], updates: new Set() };
 
   /** The nodes three.js updates as a frame, a render or an object begins, as the slots built have them. */
   addNode(node: Node): void {
     super.addNode(node);
+    this.colorCheck?.visit(node);
+    if (this.directInputs) {
+      // A TSL assignment target is resolved before overrideNodes replaces
+      // the corresponding read with an immutable function parameter.
+      if (node.isAssignNode) {
+        const target = node.targetNode.getScope();
+        if (this.directInputs.has(target) || (!target.isVarNode && !target.isPropertyNode &&
+            target.snippet !== "rtResponse.diffuse" && target.snippet !== "rtResponse.specular")) {
+          this.missing("a write to a read-only lighting input in direct()");
+        }
+      } else if (node.isPropertyNode && !node.varying && node.name) {
+        this.missing("an unbound lighting property in direct(): " + node.name);
+      }
+    }
     if (typeof node.updateType === "string" && node.updateType !== "none") this.hit.updates.add(node);
   }
+  colorCheck?: ColorCheck;
+  directInputs?: Set<Node>;
   /** What the builder has taken for the slots built so far: given back when a slot is dropped. */
   keep(): () => void {
     const h = this.hit;
@@ -543,7 +584,7 @@ class HitBuilder extends Builder {
       const op = /\b((?:dpdx|dpdy|fwidth)(?:Fine|Coarse)?|textureSample(?:Bias|Compare)?)\s*\(/.exec(src);
       if (op) return "fragment derivatives for "+op[1];
       if ((helper || this.kind !== "hit") && /\bdiscard\b/.test(src)) return "a fragment-stage discard in a helper or placement function";
-      if (helper && /\b(?:(?:hit|vert)\.|m\.(?:mp|mt)\b|litOutput\b)/.test(src)) return "function-local shader inputs";
+      if (helper && /\b(?:(?:hit|vert)\.|m\.(?:mp|mt)\b|litOutput\b|rt(?:Surface|Response|LightDirection|LightColor)\b)/.test(src)) return "function-local shader inputs";
       if (this.blocked.size) for (const call of src.matchAll(/\b(\w+)\s*\(/g)) {
         const issue = this.blocked.get(call[1]!);
         if (issue) return issue;
@@ -574,12 +615,38 @@ class HitBuilder extends Builder {
    * for the geometry's attributes by name, the nodes of buffer attributes as `attributeBuffer` has them.
    */
   flowAs(node: Node, type: string, inputs: [Node, () => Node][], getAttribute: (name: string) => Node): { code: string; result: string; vars?: string } {
-    const overrides = new Overrides(inputs,n=>this.attributeBuffer(n));
-    if (this.hybrid && this.carries && this.kind === "hit") overrides.depth = () => {
-      this.approx("soft particle gap uses the next opaque hit along the secondary ray");
-      return T.expression("hit.power","float");
+    const build = (value: Node) => {
+      this.globalCache = new THREE.NodeCache();
+      this.unboundVarying = false;
+      const overrides = new Overrides(inputs,n=>this.attributeBuffer(n));
+      if (this.hybrid && this.carries && this.kind === "hit") overrides.depth = () => {
+        this.approx("soft particle gap uses the next opaque hit along the secondary ray");
+        return T.expression("hit.power","float");
+      };
+      // Three's transformNormalToView consults this context hook. Ray
+      // lighting uses world axes, so the camera rotation must not enter
+      // a normal and then be dotted with world-space light directions.
+      const context = this.hybrid && this.kind === "hit"
+        ? { getAttribute, modelNormalViewMatrix:T.expression("transpose(object_matrix_inverse(hit))","mat4") }
+        : { getAttribute };
+      return this.flowStagesNode(new OverrideContext(overrides, T.context(value, context), "fragment"), type);
     };
-    const flow = this.flowStagesNode(new OverrideContext(overrides, T.context(node, { getAttribute }), "fragment"), type);
+    const position = this.hybrid && this.kind === "hit" && this.material.positionNode;
+    const back = position && this.keep();
+    let flow = build(node);
+    if (back && this.unboundVarying) {
+      // Retry only consumers of a vertex property. Expressions nonlinear
+      // in a vertex attribute need not commute with interpolation.
+      back();
+      this.hit.missing = [];
+      this.replaying = true;
+      try {
+        flow = build(withPositionVaryings(position, node));
+        this.approx("varyingProperty is evaluated at the hit using interpolated vertex inputs");
+      } finally {
+        this.replaying = false;
+      }
+    }
     if (this.hybrid) this.computeFlow(flow.code+"\n"+(node instanceof SurfaceOutputs ? node.values.join("\n") : flow.result));
     return flow;
   }
@@ -885,7 +952,18 @@ function compileVertex(material: THREE.Material, node: Node, needs: string[], hy
   helpers = rename(helpers);
   body = rename(body);
   return { name, code: body, helpers, params: paramsOf(builder),
+    ...(hybrid && builder.writesVaryings && { writesVaryings: true }),
     ...(hybrid && { textures: builder.hit.textures, perObject: builder.perObject, attributes: builder.attributes }) };
+}
+
+// Run the authored position graph for its writes while retaining the
+// supplied output. Consuming the result prevents Three from pruning a
+// position expression or emitting a bare, invalid WGSL expression.
+export function withPositionVaryings(position: THREE.Node, output: THREE.Node) {
+  return T.Fn(() => {
+    T.property("vec3").assign(position);
+    return output;
+  })();
 }
 
 /** The slots of a sprite node material that say where its quads are: a particle function's (`sizeNode`: a points material's). */
@@ -1110,6 +1188,34 @@ function compileParticle(material: THREE.Material, on: NonNullable<NodeMaterialC
   };
 }
 
+// Three converts colorNode to vec4 *before* multiplying opacity. A failed
+// RGB expression therefore contributes alpha=1, but only if no later slot
+// consumes a value written by it. Inspect the actual built graph, including
+// nodes created inside Fn(), while the context and overrides are active.
+class ColorCheck extends THREE.Node {
+  value: Node;
+  rgb = false;
+  safe = true;
+  writing = true;
+  private writes = new Set<Node>();
+  constructor(value: Node) { super("vec4"); this.value = value; }
+  generate(builder: Node) {
+    const result = this.value.build(builder, "vec4");
+    const type = this.value.getNodeType(builder);
+    this.rgb = type === "vec3" || type === "color";
+    return result;
+  }
+  visit(node: Node) {
+    if (!this.writing) {
+      if (this.writes.has(node) || node === T.diffuseColor) this.safe = false;
+    } else if (node.isAssignNode) {
+      const target = node.targetNode.getScope();
+      if (!target.isVarNode) this.safe = false;
+      else this.writes.add(target);
+    }
+  }
+}
+
 // Build all outputs of a lit surface in the same Three node flow. Shared
 // expressions (including texture reads) then become a single local value.
 // Let Three discover the node array as children for setup and analysis.
@@ -1126,6 +1232,72 @@ class SurfaceOutputs extends THREE.Node {
     this.values = this.nodes.map((n, i) => n.build(builder, this.types[i]));
     return "0.0";
   }
+}
+
+// Direct-only lighting models consume the shaded surface and one light
+// at a time. Keep their uniforms, texture slots and helper functions on
+// the same material as the surface. A model with other hooks needs the
+// full Three lighting context and cannot use this path.
+function compileDirect(model: Node, builder: HitBuilder, getAttribute: (name: string) => Node) {
+  const base = THREE.LightingModel.prototype;
+  if (!(model instanceof THREE.LightingModel) || model.direct === base.direct ||
+      model.start !== base.start || model.finish !== base.finish || model.indirect !== base.indirect ||
+      model.directRectArea !== base.directRectArea || model.ambientOcclusion !== base.ambientOcclusion) {
+    builder.missing("a LightingModel overriding only direct()");
+    return "";
+  }
+  const graph = T.Fn((context: Node) => {
+    const data = {
+      lightDirection:T.expression("rtLightDirection","vec3"),
+      lightColor:T.expression("rtLightColor","vec3"),
+      get lightNode() {
+        builder.missing("a raster light node");
+        return null;
+      },
+      reflectedLight:{
+        directDiffuse:T.expression("rtResponse.diffuse","vec3"),
+        directSpecular:T.expression("rtResponse.specular","vec3"),
+        get indirectDiffuse() {
+          builder.missing("indirect diffuse in direct()");
+          return T.vec3(0);
+        },
+        get indirectSpecular() {
+          builder.missing("indirect specular in direct()");
+          return T.vec3(0);
+        },
+      },
+    };
+    model.direct(data as Node,context);
+    return T.float(0);
+  })();
+  const inputs = hitInputs(builder);
+  inputs.push(
+    [T.diffuseColor,()=>T.expression("vec4f(rtSurface.base,rtSurface.opacity)","vec4")],
+    [T.normalView,()=>T.expression("rtSurface.normal","vec3")],
+    [T.normalWorld,()=>T.expression("rtSurface.normal","vec3")],
+    [T.roughness,()=>T.expression("rtSurface.roughness","float")],
+    [T.metalness,()=>T.expression("rtSurface.metallic","float")],
+    [T.screenUV,()=>{
+      // A reflected point can lie outside the camera frustum. Preserve
+      // screen-space lighting gradients using a bounded camera projection.
+      builder.approx("lighting screenUV uses the camera projection clamped to the screen");
+      const clip = T.expression("params.clipFromWorld","mat4").mul(T.vec4(T.positionWorld,1)).toVar();
+      const uv = clip.xy.div(clip.w.max(1e-6)).mul(T.vec2(.5,-.5)).add(.5).saturate();
+      return clip.w.greaterThan(1e-6).select(uv,T.vec2(.5));
+    }],
+  );
+  builder.directInputs = new Set(inputs.map(([node]) => node));
+  let flow;
+  try {
+    flow = builder.flowAs(graph,"float",inputs,getAttribute);
+  } finally {
+    builder.directInputs = undefined;
+  }
+  if (/\bdiscard\b/.test(flow.code)) builder.missing("discard in direct()");
+  if (!/\brtResponse\.(diffuse|specular)\b\s*(?:\.\w+\s*)?=/.test(flow.code)) {
+    builder.missing("a write to directDiffuse or directSpecular");
+  }
+  return (flow.vars ?? "") + flow.code;
 }
 
 /** Whether a material is a three.js node material with a surface slot set. */
@@ -1165,6 +1337,12 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
   const instanced: CompiledNodeMaterial["instanced"] = [];
   const named = new Map<string, Node>();
   const getAttribute = (name: string): Node => {
+    // Placement reads the original mesh, e.g. a billboard corner before
+    // the instance's rotation and translation. Use its barycentric value.
+    if (builder.replaying && !builder.carries && (name === "position" || name === "normal")) {
+      const original = builder.extra(name);
+      if (original) return original;
+    }
     // (Where a point of a `THREE.Points` is in its object's space: the particle's centre taken back, not carried.)
     if (on.hybrid && builder.carries) {
       if (builder.vertices) {
@@ -1212,8 +1390,11 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
     const back = builder.keep();
     builder.hit.missing = [];
     let flow: { code: string; result: string; vars?: string } | null = null;
+    const check = slot === "colorNode" && on.hybrid && !on.particles && !final && has("opacityNode")
+      ? builder.colorCheck = new ColorCheck(source[slot]) : undefined;
     try {
-      flow = builder.flowAs(source[slot], type, hitInputs(builder,!!on.hybrid && slot==="outputNode"), getAttribute);
+      flow = builder.flowAs(check ?? source[slot], type, hitInputs(builder,!!on.hybrid && slot==="outputNode"), getAttribute);
+      if (check && /\b(?:discard|return|textureStore|atomic\w+)\b/.test(flow.code + "\n" + flow.result)) check.safe = false;
       // Ray queries can reject a candidate, never discard an invocation.
       // The shadow override evaluates colorNode and its selected mask,
       // but never a custom camera fragment or opacity graph.
@@ -1230,6 +1411,15 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
       }
     } catch (err) {
       builder.missing(`something three.js could not build outside a rasterizer (${String((err as Error)?.message ?? err).split("\n")[0]!.slice(0, 100)})`);
+    }
+    if (check) {
+      check.writing = false;
+      // Allow only completed flows with a known, value-only limitation.
+      // Failed helpers, missing inputs and build exceptions remain unsafe.
+      if (!flow || !check.rgb || !check.safe || !builder.hit.missing.length ||
+          !builder.hit.missing.every(n => n === "more than 32 parameter floats" || /^(dFdx|dFdy|fwidth) \(screen-space derivatives\)$/.test(n))) {
+        builder.colorCheck = undefined;
+      }
     }
     if (builder.hit.missing.length > 0 || flow === null) {
       dropped.push({ slot, needs: builder.hit.missing, alternative: true });
@@ -1309,6 +1499,27 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
       else if (colour && unlitType) { shown = true; write(`${shows(v)}\n    o.opacity = (${v}).a;`); }
       else if (colour && (tinted || on.hybrid)) { if (tinted) builder.hit.colors = true; write(litColor(v)); }
       else write(lit(v));
+    }
+  }
+  let directLighting = "";
+  const custom = on.hybrid && !shown && !unlitType && customLighting(material);
+  if (custom) {
+    const back = builder.keep();
+    const stack = T.getCurrentStack();
+    builder.hit.missing = [];
+    try {
+      directLighting = compileDirect((custom as Node).setupLightingModel(builder),builder,getAttribute);
+    } catch (err) {
+      builder.missing(`custom direct lighting (${String((err as Error)?.message ?? err).split("\n")[0]!.slice(0,100)})`);
+    } finally {
+      T.setCurrentStack(stack);
+    }
+    if (builder.hit.missing.length) {
+      dropped.push({slot:"setupLightingModel",needs:builder.hit.missing});
+      directLighting = "";
+      back();
+    } else {
+      used.push("setupLightingModel");
     }
   }
   for (const slot of NO_SLOT) {
@@ -1392,9 +1603,9 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
   // (`hit`, not `i`: three.js names a loop's counter `i`.)
   let helpers: string = surface ? (builder.hit.samples ? TO_ENGINE_UV : "") + (builder.hit.places ? POINT_PLACE : "") + builder.helpers() : "";
   let body = lines.map(block).join("\n");
-  const animated = /\bhit\.time\b/.test(body + helpers + afterLighting);
+  const animated = /\bhit\.time\b/.test(body + helpers + afterLighting + directLighting);
   // The helpers of every material share one module in the kernel: their names are made this function's own.
-  const name = `tsl_${fnv1a(body + helpers + afterLighting)}`;
+  const name = `tsl_${fnv1a(body + helpers + afterLighting + (directLighting && "\n// direct\n"+directLighting))}`;
   const own = [...helpers.matchAll(/\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((x) => x[1]!);
   const rename = (text: string) => own.reduce((t, n) => t.replace(new RegExp(`\\b${n}\\b(?=\\s*\\()`, "g"), `${name}_${n}`), text);
   helpers = rename(helpers);
@@ -1404,7 +1615,12 @@ function compileSurface(material: THREE.Material, on: NodeMaterialContext, combi
   const hit = builder.hit;
   const params = paramsOf(builder);
   const fields = builder.fields;
+  const rgbFallback = builder.colorCheck?.safe && used.includes("opacityNode") &&
+    ["alphaTestNode","maskNode","maskShadowNode","castShadowNode"].every(slot => !has(slot) || used.includes(slot));
+  if (rgbFallback) builder.approx("standard material RGB with independent opacityNode coverage");
   return { name, code, helpers, params, ...(discards ? {discards:true} : {}), ...(afterLighting && {afterLighting:rename(afterLighting)}),
+    ...(rgbFallback && {rgbFallback:true}),
+    ...(directLighting && {directLighting:rename(directLighting)}),
     ...(on.hybrid && { attributes: builder.attributes, perObject: builder.perObject }),
     get textures() {
       for (let i=0;i<fields.length;i++) if (fields[i]) hit.textures[i] = fields[i].value;

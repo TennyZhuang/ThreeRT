@@ -7,7 +7,8 @@ import { morphView } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
 import { DeformationInputs } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
-import { compileNodeMaterial } from "./tsl.ts";
+import { compileNodeMaterial, withPositionVaryings } from "./tsl.ts";
+import { sourceGraph } from "./hybrid-source.ts";
 import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
 import type { BounceMaterials } from "./hybrid-bounce.ts";
 
@@ -266,6 +267,7 @@ class Deformed {
   readonly layout = new Uint32Array(16);
   images: ImageBinding[] = [];
   readonly views = new Map<T.Material,T.Material>();
+  varyingSource?: T.Node;
   frame = 0;
   revision = 0;
   changed = false;
@@ -355,9 +357,13 @@ class Deformed {
     if (a?.textured || a?.wire || a?.morphed) this.corners[Number(a.textured)+2*Number(a.colored)+4*Number(a.wire)] = a;
   }
 
-  dispose() {
+  clearViews() {
     for (const view of this.views.values()) view.dispatchEvent({ type: "dispose" });
     this.views.clear();
+  }
+
+  dispose() {
+    this.clearViews();
     this.pose?.buffer.destroy();
     this.instances?.dispose();
     this.output.dispose();
@@ -591,6 +597,11 @@ export class DeformationPass {
       this.live.push(d);
     }
     if (!shadow) {
+      const varyingSource = vertex.writesVaryings ? (m as Surface).positionNode ?? undefined : undefined;
+      if (d.varyingSource !== varyingSource) {
+        d.clearViews();
+        d.varyingSource = varyingSource;
+      }
       if (Array.isArray(o.material)) {
         let views = this.draws.get(o);
         if (!(views instanceof Map)) this.draws.set(o,views=new Map());
@@ -705,7 +716,10 @@ export class DeformationPass {
         (o instanceof T.InstancedMesh && o.morphTexture))) {
       let view = d.views.get(output);
       if (!view) {
-        const node = d.node;
+        // Preserve authored varying writes for both the camera and cutout
+        // prepass while keeping their positions identical to the BLAS.
+        const writer = d.varyingSource && sourceGraph(source,d.varyingSource);
+        const node = writer ? withPositionVaryings(writer,d.node) : d.node;
         // EventDispatcher lazily stores an enumerable _listeners object.
         // Isolate dispose handlers from the original and other buffers.
         const listeners = {};

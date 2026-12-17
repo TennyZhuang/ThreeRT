@@ -144,6 +144,8 @@ node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --out 
 
 计数包含可能投影或出现在反射里的屏幕外表面。色调映射、后处理和其他合成层可能改变预览颜色。每份结果只代表采样帧与实际设备。贴图被缩小会在 `packedTextures` 中单列。应同时检查 `active`、`rasterReason`、`partialMaterials`、`fallbackMaterials`、`skippedMeshes`。组数、唯一材质数、实例数和像素数分别计量。
 
+当 `rasterReason` 为 `storage-limit` 时，当前视图保留光栅绘制。设备同时限制单个存储缓冲的绑定字节数和每个着色阶段的存储缓冲数量。混合渲染在预编译和实际绘制前检查主光追阶段的绑定数量。分组材质、纹理变换、自定义属性、独立灯光列表和时域运动数据都可能各占一个绑定。两类诊断计数共用一个缓冲。关闭计数、简化灯光列表或减少场景数据后，下一帧会重新判断。
+
 在使用显式 [混合渲染接口](../packages/three/src/hybrid.ts) 的游戏内，可以临时检查一帧。自动打包的游戏直接使用命令行诊断即可，无需再次安装渲染接口。
 
 ```ts

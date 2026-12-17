@@ -44,6 +44,9 @@ import { BounceMaterials } from "./hybrid-bounce.ts";
 export interface HybridOptions {
   /** Opt in to preparing hidden and offscreen node materials on first use of a view. */
   prewarm?: boolean;
+  /** Keep presenting raster frames in a running animation loop while a new
+   * visibility pipeline compiles. Explicit compileAsync still waits. */
+  backgroundCompile?: boolean;
   /** Include depth-tested world effects or only those marked with threeRTEffect. */
   effects?: "marked" | "world";
   /** Collect a JSON-compatible report for the last main view. Off by default. */
@@ -102,7 +105,7 @@ export interface HybridOptions {
 export type RasterReason =
   | "disabled" | "ray-query-unavailable" | "native-library" | "multiple-render-targets" | "depth-mode"
   | "override-material" | "drawing-pipeline" | "scissor" | "render-hook" | "target" | "viewport"
-  | "camera" | "no-geometry" | "no-effects" | "storage-limit";
+  | "camera" | "no-geometry" | "no-effects" | "storage-limit" | "pipeline-compiling" | "pipeline-error";
 
 export interface HybridStats {
   /** How the visibility compute pipelines for this draw were obtained. */
@@ -563,7 +566,10 @@ class VisibilityPass {
   private readonly particles: ParticlePass;
   private readonly outputs = [new THREE.StorageTexture()];
   // Float offsets of the aligned vec4s in hybrid-visibility.ts::Params.
-  private readonly params: Float32Array<ArrayBuffer>;
+  // The optional projection is last, leaving media offsets identical for
+  // all variants and the ordinary visibility upload the same size.
+  private readonly projectedParams = new Float32Array(152+mediaFloats+16);
+  private readonly params = this.projectedParams.subarray(0,152+mediaFloats);
   private readonly sampling: Float32Array;
   private readonly settings: Float32Array;
   private readonly bounceSamples: Float32Array;
@@ -578,6 +584,7 @@ class VisibilityPass {
   private readonly position = new THREE.Vector3();
   private readonly lightWriter = new LightWriter();
   readonly warmup?: MaterialWarmup;
+  private readonly backgroundCompile: boolean;
   private readonly meshes = new Map<THREE.Object3D, THREE.Material | Set<THREE.Material>>();
   private readonly positionGroups = new PositionGroups();
   private readonly visible: {
@@ -627,6 +634,7 @@ class VisibilityPass {
   constructor(renderer: THREE.WebGPURenderer, options: HybridOptions, backend: NativeBackend, device: GPUDevice, rays: RayScene, inspector?: HybridInspector) {
     this.inspector = inspector;
     this.warmup = options.prewarm ? new MaterialWarmup() : undefined;
+    this.backgroundCompile = !!options.backgroundCompile;
     this.renderer = renderer;
     this.device = device;
     this.rays = rays;
@@ -645,7 +653,6 @@ class VisibilityPass {
       this.reflections = new ReflectionPass(device, mode);
     }
     const reuse = this.reflections?.reuse;
-    this.params = new Float32Array((reuse ? 168 : 152)+mediaFloats);
     this.sampling = this.params.subarray(32, 36);
     this.settings = this.params.subarray(36, 40);
     this.bounceSamples = this.params.subarray(68, 72);
@@ -688,7 +695,7 @@ class VisibilityPass {
     this.settings[2] = clamp(options.shadowDistance ?? 1000, 0.001, 1e8);
     const limit = options.secondaryDistance ?? options.shadowDistance;
     if (limit !== undefined) this.secondaryDistance = clamp(limit, 0.001, 1e8);
-    this.uniform = device.createBuffer({ size: this.params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.uniform = device.createBuffer({ size: this.projectedParams.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
   private prepare(stats: HybridStats) {
@@ -744,6 +751,18 @@ class VisibilityPass {
     return {key,code};
   }
 
+  // The main entry reads motion (28), screen-space depth ranges (37) and
+  // optional counters (38) alongside the hit tables. Check both the number
+  // of bindings and the size of each table before requesting a pipeline.
+  private prepareVisibility(hits: BounceMaterials, groups?: boolean) {
+    const limits = this.device.limits;
+    const buffers = hits.storageBuffers(groups) + Number(!!this.temporal) +
+      Number(this.reflections?.mode === "screen-first") + Number(!!this.probe);
+    if (buffers > limits.maxStorageBuffersPerShaderStage || hits.maxBytes > limits.maxStorageBufferBindingSize) return false;
+    hits.assemble(groups);
+    return true;
+  }
+
   // Share the material decisions with render(), without advancing motion,
   // touching live geometry or recording a hidden render into the app target.
   async compileAsync(scene: THREE.Scene, camera: THREE.Camera) {
@@ -754,7 +773,7 @@ class VisibilityPass {
     try {
       const attachments = this.gather(scene,camera,stats,preview)!;
       if (!stats.instances || (!stats.lights && !this.sampling[2] && !this.bounce)) return;
-      hits.assemble(preview.groups);
+      if (!this.prepareVisibility(hits,preview.groups)) return;
       const variant = this.variant(hits,attachments.origins,stats,attachments.vertexMotion);
       await Promise.all([this.pipelines.compileAsync(variant.key,variant.code),this.particles.compileAsync(preview.particles),
         this.deformations.compileAsync(preview.vertices)]);
@@ -1304,9 +1323,10 @@ class VisibilityPass {
       stats.reflectionHistoryReason = reflections.historyBlocker(color,stats.historyFrames,medium);
       stats.reflectionHistory = stats.reflectionHistoryReason === null;
       this.bounceSamples[3] = stats.reflectionHistory ? 1 : 0;
-      this.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).toArray(params, 152);
     }
-    device.queue.writeBuffer(uniform, 0, params);
+    const projected = reflections?.reuse || this.hits.projectedLighting;
+    if (projected) this.matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).toArray(this.projectedParams,params.length);
+    device.queue.writeBuffer(uniform, 0, projected ? this.projectedParams : params);
     // A joint provider receives noisy lighting and handles its own history.
     // Half-rate tracing still needs the edge-aware expansion to render size.
     const joint = !!this.temporal?.joint;
@@ -1497,9 +1517,16 @@ class VisibilityPass {
       return "no-geometry";
     }
     if (!stats.lights && !this.sampling[2] && !this.bounce) return "no-effects";
-    if (this.hits.maxBytes > this.device.limits.maxStorageBufferBindingSize) return "storage-limit";
     if (this.temporal && (!this.temporal.motion.fits ||
       this.temporal.motion.rows.bytes > this.device.limits.maxStorageBufferBindingSize)) return "storage-limit";
+    if (!this.prepareVisibility(this.hits)) return "storage-limit";
+    // A loader can add materials between compileAsync and the first draw.
+    // Only defer when a subsequent frame can actually consume the result.
+    if (this.backgroundCompile && renderer.getAnimationLoop?.()) {
+      const variant = this.variant(this.hits,this.origins,stats);
+      const reason = this.pipelines.defer(variant.key,variant.code);
+      if (reason) return reason;
+    }
     stats.bounce = !!this.bounce;
     if (this.particles.active) {
       const version = this.hits.version;

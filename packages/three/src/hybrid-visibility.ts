@@ -33,8 +33,9 @@ struct Params {
   spotDirections: array<vec4f, 3>,
   env: vec4f, envRotation: mat3x3f,
   prevClipFromWorld: mat4x4f, prevWorldFromClip: mat4x4f,
-  history: vec4f, jitter: vec4f,${reuse ? "\n  clipFromWorld: mat4x4f," : ""}
+  history: vec4f, jitter: vec4f,
   ${mediaFields}
+  clipFromWorld: mat4x4f,
 };
 @group(0) @binding(0) var scene: acceleration_structure;
 @group(0) @binding(1) var depth: texture_depth_2d;

@@ -1,6 +1,6 @@
 // Test native compileAsync through the real Three renderer and ray device.
 import * as T from "three/webgpu";
-import { lights, positionWorld, uniform, vec3 } from "three/tsl";
+import { lights, pass, positionWorld, uniform, vec3, vec4 } from "three/tsl";
 import { createHybridPass, enableHybridRayTracing } from "@threert/three/hybrid";
 declare const __threertGpuCanvas: HTMLCanvasElement;
 declare const __THREERT_SHOT_DIR__: string;
@@ -97,7 +97,8 @@ async function main(){
   check(rt.stats.pipelineSource==="cache" && rt.stats.instances===1,"variant switch rebuilt the pipeline");
   rt.dispose();
   check(r.compileAsync===original,"compile hook not restored");
-  const cold=createHybridPass(r,opts);
+  // A single-shot draw has no later frame to complete a deferred pass.
+  const cold=createHybridPass(r,{...opts,backgroundCompile:true});
   await next();
   cold.render(scene,camera);
   check(cold.stats.pipelineSource==="render" && cold.stats.active,"cold source");
@@ -113,6 +114,28 @@ async function main(){
   __native.sys.shot(__THREERT_SHOT_DIR__+"/compile-manual.png");
   await next();
   prepared.dispose();
+
+  // A loader added programs between preview and presentation. The original
+  // Three draw must be possible while the changed variant is pending.
+  const live=createHybridPass(r,{...opts,backgroundCompile:true});
+  try {
+    await live.compileAsync(other,camera);
+    await r.setAnimationLoop(()=>{});
+    await next();
+    live.render(scene,camera);
+    check(!live.stats.active && live.stats.rasterReason==="pipeline-compiling","defer late variant");
+    await live.compileAsync(scene,camera);
+    await next();
+    live.render(scene,camera);
+    check(live.stats.active && live.stats.pipelineSource==="compileAsync" &&
+      live.stats.instances===2,"activate deferred variant");
+    await next();
+    live.render(scene,camera);
+    check(live.stats.active && live.stats.pipelineSource==="cache","reuse deferred variant");
+  } finally {
+    await r.setAnimationLoop(null);
+    live.dispose();
+  }
 
   // Low-level pass.render() is an explicit view choice, including an
   // unmarked offscreen render target that never gets presented.
@@ -130,6 +153,28 @@ async function main(){
     r.setRenderTarget(null);
     offscreen.dispose();
     target.dispose();
+  }
+  // A quality controller can rebuild the post stack and repaint immediately
+  // after a draw. Sampling that frame's stale MSAA depth is invalid on WebGPU.
+  const tracked = enableHybridRayTracing(r,opts);
+  const depthPass = pass(other,camera,{samples:4});
+  let writes = 0;
+  other.onBeforeRender = ()=>{ writes++; };
+  try {
+    await next();
+    for (const samples of [4,4,0,4]) {
+      depthPass.options.samples = samples;
+      depthPass.renderTarget.samples = samples;
+      const post = new T.RenderPipeline(r);
+      post.outputNode = vec4(vec3(depthPass.getTextureNode("depth")),1);
+      post.render();
+      post.dispose();
+    }
+    check(writes===3,"same-frame depth pass draws "+writes);
+    await next();
+  } finally {
+    tracked.dispose();
+    depthPass.dispose();
   }
   console.log("compile API checks passed",compileMS,reported);
   __native.sys.exit(0);

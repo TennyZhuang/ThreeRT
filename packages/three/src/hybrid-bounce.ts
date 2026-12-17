@@ -2,7 +2,7 @@
 // types, tangent normals and BSDF math come from the native GPU library.
 import * as THREE from "three/webgpu";
 import { compileNodeMaterial, inactiveScatterSlot } from "./tsl.ts";
-import { hitModel, modelFunctions, modelLighting, modelMap, modelMapNames, modelProperties, type HitModel } from "./hybrid-models.ts";
+import { customLighting, directLighting, hitModel, modelFunctions, modelLighting, modelMap, modelMapNames, modelProperties, type HitModel } from "./hybrid-models.ts";
 import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
 import { reflectionWGSL, type ReflectionMode } from "./hybrid-reflections.ts";
 import { decalsWGSL, type Decal } from "./hybrid-decals.ts";
@@ -20,7 +20,7 @@ import { inputsWGSL } from "./hybrid-inputs.ts";
 import type { ParticleBatch } from "./hybrid-particles.ts";
 import { HitNormals } from "./hybrid-normals.ts";
 import { MaterialLights, lightListsWGSL } from "./hybrid-lights.ts";
-import { HitTextures, HitCorners, Rows } from "./hybrid-surface.ts";
+import { HitTextures, HitCorners, mapSamplerBinding, Rows } from "./hybrid-surface.ts";
 
 type Surface = THREE.MeshPhysicalNodeMaterial;
 type Program = {
@@ -45,6 +45,7 @@ function mapChannels(m: Surface) {
 
 function hasNodes(mat: Surface) {
   if (!mat.isNodeMaterial) return false;
+  if (customLighting(mat)) return true;
   // Check once per material version. Unknown slots belong in the report too.
   const fields = mat as unknown as Record<string, { isNode?: boolean } | null>;
   for (const name in fields) {
@@ -61,7 +62,7 @@ function hasNodes(mat: Surface) {
 function supported(f: CompiledNodeMaterial) {
   // Keep the validated slots, such as paint colour under a camera-only coat.
   return f.surface && !f.instanced.length &&
-    !/\bobject_(?!(local_position|local_normal|local_point|matrix|matrix_inverse|normal_matrix)\()\w+\(|\bm\.(?!(mp|mt)\b)|\bhit\.(?!(wp|op|n|ng|view|uv|t|b|uvd|time|bary|depth|power|inst)\b)/.test(f.code + f.helpers + (f.afterLighting ?? ""));
+    !/\bobject_(?!(local_position|local_normal|local_point|matrix|matrix_inverse|normal_matrix)\()\w+\(|\bm\.(?!(mp|mt)\b)|\bhit\.(?!(wp|op|n|ng|view|uv|t|b|uvd|time|bary|depth|power|inst)\b)/.test(f.code + f.helpers + (f.afterLighting ?? "") + (f.directLighting ?? ""));
 }
 
 export class BounceMaterials {
@@ -89,6 +90,7 @@ export class BounceMaterials {
   private readonly rows = new Rows(instanceFloats);
   private readonly materials = new Rows(propertyFloats, true);
   private physicalFlags = 0;
+  get projectedLighting() { return !!(this.physicalFlags & directLighting); }
   private readonly groups = new Rows(instanceFloats);
   private readonly pointer = new Float32Array(instanceFloats);
   private readonly visibilityOnly: boolean;
@@ -249,7 +251,8 @@ export class BounceMaterials {
       if (fn.textures.some(t => !this.textures.add(t))) return "alpha-map";
     } else if (nodeCoverage(m) || discards) {
       const fn = this.compileMaterial(m,geometry,count).fn;
-      if (!fn || fn.dropped.some(d => ["colorNode","opacityNode","fragmentNode","outputNode","alphaTestNode","maskNode"].includes(d.slot))) return "custom-alpha";
+      if (!fn || fn.dropped.some(d => d.slot === "colorNode" ? !fn.rgbFallback :
+          ["opacityNode","fragmentNode","outputNode","alphaTestNode","maskNode"].includes(d.slot))) return "custom-alpha";
       if (fn.textures.some(t => !this.textures.add(t))) return "alpha-map";
     }
     const color = geometry.getAttribute("color");
@@ -371,7 +374,7 @@ export class BounceMaterials {
       emissionNode ? 1 : (e?.g ?? 0) * power,
       emissionNode ? 1 : (e?.b ?? 0) * power,
       fn ? this.functions.use(fn) : 0, 0, mat.flatShading ? 1 : 0, mat.roughness ?? 1, mode,
-      this.textures.add(fn?.shown || fn?.used.includes("colorNode") ? null : mat.map),
+      this.textures.add(fn?.shown || fn?.rgbFallback || fn?.used.includes("colorNode") ? null : mat.map),
       this.textures.add(emissionNode ? null : mat.emissiveMap),
       this.textures.add(fn?.used.includes("roughnessNode") ? null : mat.roughnessMap),
       this.textures.add(fn?.used.includes("metalnessNode") ? null : mat.metalnessMap),
@@ -379,8 +382,8 @@ export class BounceMaterials {
     // colorNode replaces the base map on visible surfaces. Three's shadow
     // override still multiplies map.a and colorNode.a. A negative base slot
     // is ignored by mapAt except for the explicit shadow lookup.
-    if (fn?.used.includes("colorNode")) {
-      if (!unlit) row.fill(1,0,3);
+    if (fn?.rgbFallback || fn?.used.includes("colorNode")) {
+      if (!unlit && !fn.rgbFallback) row.fill(1,0,3);
       if (mat.map && (coverage || mat.maskShadowNode || mat.castShadowNode)) {
         row[12] = -Math.max(0,this.textures.add(mat.map));
       }
@@ -402,7 +405,7 @@ export class BounceMaterials {
       mat.specularIntensity ?? 1,
       mat.attenuationColor?.r ?? 1, mat.attenuationColor?.g ?? 1, mat.attenuationColor?.b ?? 1,
       Number.isFinite(mat.attenuationDistance) ? mat.attenuationDistance : 0], 40);
-    const unsupportedEnv = !this.visibilityOnly && (model === "phong" || model === "lambert") &&
+    const unsupportedEnv = !this.visibilityOnly && (model === "phong" || model === "lambert" || model === "direct") &&
       !!(mat.envMap || fn?.used.includes("envNode"));
     if (!unsupportedEnv && (mat.envMap as THREE.CubeTexture)?.isCubeTexture && !fn?.used.includes("envNode")) {
       props[51] = this.textures.add(mat.envMap);
@@ -414,14 +417,14 @@ export class BounceMaterials {
     this.physicalFlags |= extended.flags | modelProperties(model,mat,props,this.textures);
     this.materials.set(index, props);
     const uv = !!(extended.uv || (model==="phong" && props[97]) || alpha || row[12] || row[13] || row[14] || row[15] || props[42] || props[54] || props[55] ||
-      (fn && /\bhit\.(uv|t|b)\b/.test(fn.code+(fn.afterLighting ?? ""))));
+      (fn && /\bhit\.(uv|t|b)\b/.test(fn.code+(fn.afterLighting ?? "")+(fn.directLighting ?? ""))));
     const lit = !this.visibilityOnly && !unlit && model !== "matcap" && model !== "normal";
     const lights = lit && mat.lightsNode
       ? (this.lightLists ??= new MaterialLights()).add(mat.lightsNode) : undefined;
     if (lights) row[23] |= lights.offset << 10;
     const missingMap = !this.visibilityOnly && !props[97] && (model === "toon" || modelMap(model,mat));
     if ((!fn && (entry.failure || entry.fn)) || (!this.visibilityOnly && model === "fallback")) this.dropped++;
-    else if (lights?.missing.length || lights?.area || fn?.dropped.length || result?.dropped.length || missingMap || unsupportedEnv) this.partial++;
+    else if (lights?.missing.length || lights?.area || fn?.dropped.length || fn?.approximations.length || result?.dropped.length || missingMap || unsupportedEnv) this.partial++;
     else if (lit && !lights) this.sceneLit++;
     const info = { model: this.visibilityOnly ? undefined : model, unsupportedEnv, values: row, uv, uvMask, entry, fn, lights };
     this.seen.set(key, info);
@@ -443,7 +446,8 @@ export class BounceMaterials {
       // quad. Its UV and particle index come from the hardware primitive ID.
       values[20] = -particles.stride;
       values[21] = particles.plan.line ? 2 : Number(particles.plan.object instanceof THREE.Points);
-      if (fn && (fn.code.includes("hit.power") || fn.helpers.includes("hit.power") || fn.afterLighting?.includes("hit.power"))) {
+      if (fn && (fn.code.includes("hit.power") || fn.helpers.includes("hit.power") || fn.afterLighting?.includes("hit.power") ||
+          fn.directLighting?.includes("hit.power"))) {
         this.soft = true;
         values[21] += 4;
       }
@@ -610,7 +614,6 @@ export class BounceMaterials {
       this.program = this.coverage = this.code = "";
       return 0;
     }
-    this.assemble();
     const { rows, groups, materials, normals, corners, textures, attributes } = this;
     const lists = this.lightLists?.rows;
     const listed = !!lists?.bytes;
@@ -638,11 +641,11 @@ export class BounceMaterials {
     }
     const listed = !!this.lightLists?.rows.bytes;
     const mediumLayout = Math.min(2,this.media.count);
-    const key = [listed, textures.direct, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
+    const key = [listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
       this.physicalFlags, !!attributes.bytes, this.channels, this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, this.functions.finish(), "vol", ...this.volumeSlots, "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, ...Array.from(this.coverageSlots).sort((a,b)=>a-b)].join(",");
     if (this.program === key) return;
     this.program = key;
-    const tables = tablesWGSL(textures.direct, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, !!attributes.bytes, this.channels);
+    const tables = tablesWGSL(textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, !!attributes.bytes, this.channels);
     const { functions } = this;
     const custom = this.coverageSlots.size > 0;
     const helpers = Array.from(functions.programs, fn => fn.helpers).join("\n");
@@ -654,21 +657,37 @@ export class BounceMaterials {
         solidCoverage:this.solidCoverage, spatial:this.spatialCoverage, customBlending:this.customBlending}) : "";
     if (!this.visibilityOnly) {
       this.code = tables + inputs + bounceWGSL(functions.cases(false),functions.cases(true),this.reflection,
-        this.candidates,this.decals,this.layers,this.physicalFlags,this.media.fog,mediumLayout,listed,functions.cases(false,this.volumeSlots),this.soft,this.solidCandidates,functions.outputCases());
+        this.candidates,this.decals,this.layers,this.physicalFlags,this.media.fog,mediumLayout,listed,functions.cases(false,this.volumeSlots),this.soft,this.solidCandidates,functions.outputCases(),
+        this.physicalFlags & directLighting ? functions.directCases() : "");
     }
   }
 
-  bind(entries: GPUBindGroupEntry[]) {
-    if (this.visibilityOnly && !this.candidates) return;
-    const bind = (binding: number, buffer: GPUBuffer) => entries.push({ binding, resource: { buffer } });
+  // Use the same decisions for preflight and bind group creation. Preview
+  // knows whether sections are needed before there are any TLAS rows.
+  private bindTables(groups: boolean, entries?: GPUBindGroupEntry[]) {
+    if (this.visibilityOnly && !this.candidates) return 0;
+    let count = 0;
+    const bind = (binding: number, buffer: GPUBuffer) => {
+      count++;
+      entries?.push({ binding, resource: { buffer } });
+    };
     bind(6, this.rows.buffer!);
     if (!this.visibilityOnly || this.coverageSlots.size) bind(11, this.normals.buffer!);
-    if (this.parts) bind(39, this.groups.buffer!);
+    if (groups) bind(39, this.groups.buffer!);
     if (this.corners.bytes) bind(12, this.corners.buffer!);
     bind(13, this.materials.buffer!);
     if (this.attributes.bytes) bind(50,this.attributes.buffer!);
     if (this.lightLists?.rows.bytes) bind(52,this.lightLists.rows.buffer!);
-    this.textures.bind(entries);
+    // HitTextures binds a single UV transform table (14) for all 2D maps.
+    return count + Number(this.textures.count > 0);
+  }
+
+  storageBuffers(groups = this.parts > 0) {
+    return this.bindTables(groups);
+  }
+
+  bind(entries: GPUBindGroupEntry[]) {
+    if (this.bindTables(this.parts > 0,entries)) this.textures.bind(entries);
   }
 
   dispose() {
@@ -712,7 +731,8 @@ fn loadAt(slot: f32, pos: vec2i, level: u32) -> vec4f { return vec4f(0); }
   return /* wgsl */ `
 struct UvTransform { x: vec4f, y: vec4f }
 @group(0) @binding(14) var<storage,read> transforms: array<UvTransform>;
-${names.map(i => `@group(0) @binding(${16 + i}) var image${i}: texture_2d<f32>;`).join("\n")}
+${names.map(i => `@group(0) @binding(${16 + i}) var image${i}: texture_2d<f32>;
+@group(0) @binding(${mapSamplerBinding+i}) var filter${i}: sampler;`).join("\n")}
 
 ${packed ? `@group(0) @binding(${16+count}) var compactMaps: texture_2d_array<f32>;` : ""}
 
@@ -748,10 +768,8 @@ fn modelTexture(model: vec4f, uv: vec2f, meshUV: bool) -> vec4f {
   let dims = mapSize(slot,0u);
   return loadAt(slot,vec2i(min(vec2u(st*vec2f(dims)),dims-1u)),0u);
 }
-fn nearestTexel(slot: f32, st: vec2f, level: u32) -> vec4f {
-  let size = mapSize(slot,level);
-  return loadAt(slot,vec2i(min(vec2u(st*vec2f(size)),size-1u)),level);
-}
+// Select the map only once. Repeated dynamic mapSize/loadAt switches for
+// nearest and mip interpolation blow up when inlined into every TSL sample.
 fn mapOffset(slot: f32, uv: vec2f, transform: bool, level: f32, offset: vec2f) -> vec4f {
   if (slot <= 0.0) { return vec4f(1.0); }
   let t = transforms[u32(slot)-1u];
@@ -760,15 +778,15 @@ fn mapOffset(slot: f32, uv: vec2f, transform: bool, level: f32, offset: vec2f) -
   let flags = u32(t.x.w);
   let st = vec2f(wrapUV(xy.x, flags & 3u), wrapUV(xy.y, (flags >> 2u) & 3u));
   let lod = clamp(level,0.0,f32(flags >> 9u));
-  let sampleLevel = select(round(lod),lod,(flags & 256u) != 0u);
-  if ((flags & select(64u,128u,lod > 0.0)) != 0u) {
-    let nearest = nearestTexel(slot,st,u32(sampleLevel));
-    if (fract(sampleLevel) == 0.0) { return nearest; }
-    return mix(nearest,nearestTexel(slot,st,u32(sampleLevel)+1u),fract(sampleLevel));
-  }
   switch u32(slot) {
-    ${names.map(i => `case ${i + 1}u: { return textureSampleLevel(image${i}, linearSampler, st, sampleLevel); }`).join("\n")}
-    default: { return ${packed ? "textureSampleLevel(compactMaps, linearSampler, st, i32(t.y.w), 0.0)" : "vec4f(1)"}; }
+    ${names.map(i => `case ${i + 1}u: { return textureSampleLevel(image${i}, filter${i}, st, lod); }`).join("\n")}
+    default: {
+      ${packed ? `if ((flags & 64u) != 0u) {
+        let size = textureDimensions(compactMaps,0);
+        return textureLoad(compactMaps,vec2i(min(vec2u(st*vec2f(size)),size-1u)),i32(t.y.w),0);
+      }
+      return textureSampleLevel(compactMaps, linearSampler, st, i32(t.y.w), 0.0);` : "return vec4f(1);"}
+    }
   }
 }
 `;
@@ -780,7 +798,7 @@ struct Material { mp: array<vec4f,8>, mt: array<vec4f,2>, detail: vec4f, attenua
 @group(0) @binding(6) var<storage, read> materials: array<MaterialRow>;
 ${uv ? "@group(0) @binding(12) var<storage, read> corners: array<vec4u>;" : ""}
 @group(0) @binding(13) var<storage, read> properties: array<Material>;
-${textures || cubes ? "@group(0) @binding(15) var linearSampler: sampler;" : ""}
+${packed || cubes ? "@group(0) @binding(15) var linearSampler: sampler;" : ""}
 ${extra ? attributesWGSL : ""}
 ${channels ? channelsWGSL : "fn setChannels(row: MaterialRow, tri: u32, b: vec2f) {}"}
 ${mapsWGSL(textures, packed, channels)}
@@ -821,7 +839,8 @@ fn ${name}(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
 
 const bounceWGSL = (cases: string, decalCases: string,
     reflection: ReturnType<typeof reflectionWGSL>, candidates: boolean, decals: boolean, layers: boolean, physicalFlags: number,
-    sceneFog: boolean, localMedia: number, listed: boolean, volumes: string, soft: boolean, solidCandidates: boolean, outputCases: string) => /* wgsl */ `
+    sceneFog: boolean, localMedia: number, listed: boolean, volumes: string, soft: boolean, solidCandidates: boolean,
+    outputCases: string, directCases: string) => /* wgsl */ `
 @group(0) @binding(7) var diffuseOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var specularOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var diffuseIn: texture_2d<f32>;
@@ -841,12 +860,24 @@ ${physicalLighting}
 ${localFalloff}
 ${physicalFlags & modelLighting ? modelFunctions : ""}
 ${listed ? lightListsWGSL : ""}
+${directCases ? `
+struct DirectResponse { diffuse: vec3f, specular: vec3f }
+fn directModel(hit: MatIn, m: Material, program: u32, rtSurface: MatOut, rtLightDirection: vec3f,
+    rtLightColor: vec3f, previous: DirectResponse) -> DirectResponse {
+  var rtResponse = previous;
+  switch program {
+    ${directCases}
+    default: {}
+  }
+  return rtResponse;
+}` : ""}
 
 // Evaluate the same GGX distribution, Smith visibility and Fresnel functions
 // used by the path tracer. Bound the width at a finite light's angular radius.
 fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f, baseWeight: f32,
-    fx: PhysicalHit, tangent: vec3f, transmit: f32, flags: u32) -> vec4f {
+    fx: PhysicalHit, tangent: vec3f, transmit: f32, flags: u32${directCases ? ", point: MatIn, props: Material, program: u32" : ""}) -> vec4f {
   let n = m.normal;
+  ${directCases ? "var custom: DirectResponse;" : ""}
   ${physicalFlags & modelLighting ? `let model = u32(fx.model.x);
   if (model == MATCAP) { return vec4f(m.base * captureColor(fx.model,n,view),1); }
   if (model == NORMAL_VIEW) { return vec4f(normalColor(n,view),1); }
@@ -911,7 +942,7 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
     let nol = max(0.0, dot(n,l));
     let col = saturate(dot(fx.coatNormal,l));
     let frontLit = max(nol,coat.x*col) > 0.0 && dot(ng,l) > 0.0;
-    if (attenuation > 0.0 && (frontLit${physicalFlags & modelLighting ? " || model == TOON || model == SSS || model == SHADOW_MASK" : ""})) {
+    if (attenuation > 0.0 && (frontLit${physicalFlags & modelLighting ? " || model == TOON || model == SSS || model == SHADOW_MASK" : ""}${directCases ? " || model == DIRECT_MODEL" : ""})) {
       let limit = select(params.settings.z, dist, source.w > 0.5);
       var visibility = vec3f(1);
       if (energy.w > 0.0) {
@@ -922,6 +953,11 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
         // ShadowMaskModel keeps the receiver color and multiplies the
         // per-light shadow masks. No BRDF, irradiance or ambient fill.
         unshadowed *= mix(1.0,visibility.r,saturate(energy.w));
+        continue;
+      }` : ""}
+      ${directCases ? `if (model == DIRECT_MODEL) {
+        let color = energy.rgb * attenuation * mix(vec3f(1), visibility, energy.w);
+        custom = directModel(point,props,program,m,l,color,custom);
         continue;
       }` : ""}
       let h = unitOr(view + l,n);
@@ -956,6 +992,9 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
     }
   }
   ${physicalFlags & modelLighting ? "if (model == SHADOW_MASK) { return vec4f(m.base,1.0-unshadowed); }" : ""}
+  ${directCases ? `if (model == DIRECT_MODEL) {
+    return vec4f(mix(custom.diffuse,fx.backdrop.rgb,fx.backdrop.a)+custom.specular,1);
+  }` : ""}
   return vec4f(light,1);
 }
 
@@ -1057,7 +1096,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       var radiance = baseWeight * m.emissive;
       if (row.geometry.w <= 0.5) {
         let f0 = specularBase(m,fx);
-        let lit = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,0.0,u32(row.inputs.w));
+        let lit = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,0.0,u32(row.inputs.w)${directCases ? ",h.input,props,u32(h.row.emission.w)" : ""});
         radiance += lit.rgb;
         alpha *= lit.a;
       }
@@ -1094,7 +1133,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     if (row.geometry.w > 0.5) { break; }`}
     let f0 = specularBase(m,fx);
     let transmission = saturate(fx.transmission * (1.0-m.metallic));
-    let shaded = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,transmission,u32(row.inputs.w)).rgb;
+    let shaded = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,transmission,u32(row.inputs.w)${directCases ? ",h.input,props,u32(h.row.emission.w)" : ""}).rgb;
     ${outputCases ? `let adjusted = finalColor(h.input,h.row,props,vec4f(radiance+shaded,coverage));
     if ((u32(row.inputs.w) & 2u) != 0u) { coverage = saturate(adjusted.a); }
     result += throughput * coverage * adjusted.rgb;` : "result += throughput * coverage * shaded;"}
@@ -1182,24 +1221,30 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
   var diffuse = vec3f(0);
   var specular = vec4f(0);
   var hits = 0.0;
-  for (var i = 0u; i < samples; i++) {
-    let xy = disk(i, samples, phase, cell, 4u);
-    let d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
-    diffuse += limitRadiance(incoming(origin, d, 1u, false).rgb, 6.0);
-  }
+  // Keep a single call site for the full path and material switch. Drivers
+  // may inline the entire scene into each caller. Preserve both sequences
+  // and their independent sample counts (including zero).
   let a = max(rough * rough, 0.001);
-  for (var i = 0u; i < mirrors; i++) {
-    // A single tap with no temporal integration has no way to resolve
-    // a stochastic subpixel lobe. Trace the ideal mirror direction here
-    // to keep thin geometry continuous. Preserve multi-tap GGX sampling.
-    var h = n;
-    if (rough > 0.03 || mirrors > 1u || params.history.z != 0.0) {
-      let point = specularPoint(i, mirrors, phase, cell);
-      h = sample_vndf(view, frame, a, point.x, point.y);
+  for (var ray = 0u; ray < samples + mirrors; ray++) {
+    let mirror = ray >= samples;
+    var d: vec3f;
+    if (mirror) {
+      // A single tap without history can't resolve a subpixel lobe.
+      var h = n;
+      if (rough > 0.03 || mirrors > 1u || params.history.z != 0.0) {
+        let point = specularPoint(ray - samples, mirrors, phase, cell);
+        h = sample_vndf(view, frame, a, point.x, point.y);
+      }
+      d = reflect(-view, h);
+      if (dot(n,d) <= 0.0) { continue; }
+    } else {
+      let xy = disk(ray, samples, phase, cell, 4u);
+      d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     }
-    let d = reflect(-view, h);
-    if (dot(n,d) > 0.0) {
-      let hit = incoming(origin, d, u32(params.bounce.z), true);
+    let hit = incoming(origin, d, select(1u,u32(params.bounce.z),mirror), mirror);
+    if (!mirror) {
+      diffuse += limitRadiance(hit.rgb, 6.0);
+    } else {
       var light = limitRadiance(hit.rgb, mix(48.0, 5.0, smoothstep(0.0,0.34,rough)));
       // Three already shades the environment. For a ray blocked by a
       // nearby object, replace its distant radiance with that object's.
