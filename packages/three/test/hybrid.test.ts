@@ -127,6 +127,17 @@ test("shrinking an instance pool retains the prefix and never resurrects release
   assert.deepEqual([...gather(3)], [8, 3, CHANGED, CHANGED]);
 });
 
+test("motion and plain reflection guides share exactly representable half-float roughness", () => {
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.045 });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(), m);
+  const motion = new MotionTable();
+  motion.begin();
+  const row = motion.register(mesh, 1);
+  assert.equal(row.roughness, THREE.DataUtils.fromHalfFloat(THREE.DataUtils.toHalfFloat(m.roughness)));
+  assert.equal(m.roughness, 0.045);
+  assert.equal(motion.register(new THREE.Mesh(mesh.geometry, new THREE.MeshBasicMaterial()), 1).roughness, -1);
+});
+
 test("motion IDs reject replacement buffers, material edits, missing frames and float32 exhaustion", () => {
   const g = new THREE.BoxGeometry();
   const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial());
