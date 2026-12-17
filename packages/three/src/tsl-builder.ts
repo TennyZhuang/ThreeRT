@@ -1,0 +1,865 @@
+// Compile a graph against the resources of one material, vertex or particle
+// function. Keep resource allocation and rollback in the same builder.
+import * as THREE from "three/webgpu";
+import type { HybridAttribute, NodeMaterialContext } from "./types.ts";
+import {
+  Builder,
+  OverrideContext,
+  builderRenderer,
+  T,
+  type BuildContext,
+  type Flow,
+  type Node,
+  type SampledTexture,
+  type Uniform,
+} from "./tsl-compat.ts";
+import { Overrides, NestedOverrides, ColorCheck, SurfaceOutputs, UniformRead, StorageRead } from "./tsl-overrides.ts";
+import { ATTRIBUTES, VERTEX_ATTRIBUTES, FLOATS, PART, fromFloats, type Carried, type Row } from "./tsl-inputs.ts";
+import { ofEachObject, type Param } from "./tsl-bindings.ts";
+
+const integerFormats = new Set<number>([THREE.RedIntegerFormat, THREE.RGIntegerFormat, THREE.RGBAIntegerFormat]);
+
+export class HitBuilder extends Builder {
+  constructor(material: THREE.Material, kind: HitBuilder["kind"], hybrid?: NodeMaterialContext["hybrid"]) {
+    // These objects supply input types for Three. The result can be shared across meshes.
+    super(new THREE.Mesh(new THREE.BoxGeometry(), material), builderRenderer(!!hybrid));
+    this.camera = new THREE.PerspectiveCamera();
+    this.scene = new THREE.Scene();
+    this.setShaderStage("fragment");
+    this.kind = kind;
+    this.hybrid = hybrid;
+  }
+
+  override setContext(context: BuildContext) {
+    const outer = this.context?.overrideNodes;
+    if (
+      context.overrideNodes?.constructor === Map &&
+      (outer instanceof Overrides || outer instanceof NestedOverrides)
+    ) {
+      const root = outer instanceof Overrides ? outer : outer.root;
+      context = { ...context, overrideNodes: new NestedOverrides(context.overrideNodes, root) };
+    }
+    super.setContext(context);
+  }
+  /**
+   * What is built is evaluated at the hits of rays, not by a rasterizer: what a node reads to say which of two
+   * things it is here (`rayTraced` of `@threert/three/nodes`, or a function of an application's own).
+   */
+  // The hybrid vertex program drives both the camera and ray geometry.
+  get isRayTraced() {
+    return !(this.hybrid && this.kind === "vertex");
+  }
+  perObject = false;
+  readonly attributes: HybridAttribute[] = [];
+  readonly storage: THREE.BufferAttribute[] = [];
+  /** The parameters' array as the function names it: a material function's material's, a vertex or particle function's own. */
+  mp = "m.mp";
+  /** What is built: a material function (at a hit), a vertex function, or a particle function. Hybrid vertex functions can sample 2D textures. */
+  readonly kind: "hit" | "vertex" | "particle";
+  readonly hybrid?: NodeMaterialContext["hybrid"];
+  /**
+   * A material function of quads that a particle function places: what it reads of an instance or of the object is
+   * carried to the hit by that function, in the particle's four custom floats.
+   */
+  carries = false;
+  /**
+   * The functions of a `THREE.Points`, a quad each vertex: a particle function's `positionLocal` is the vertex's
+   * row of the data, and a material function's the particle's centre.
+   */
+  vertices = false;
+  translated = false;
+  writesVaryings = false;
+  replaying = false;
+  private unboundVarying = false;
+  // Bind the same texture uniform as WebGPU, including the base of a
+  // texture3D(...).sample(...).level(...) chain. A fluid simulation can
+  // swap read/write views every tick without invalidating the shader.
+  private readonly textureUniforms = new Map<string, Node>();
+  readonly fields: Node[] = [];
+  // Three resets declarations in flowStagesNode(), but keeps global nodes
+  // (notably toVar()) across flows. Each of our slots owns a WGSL block,
+  // even when the preceding block was discarded. Only module code and the
+  // builder's explicit global lookups for resource bindings can be shared.
+  private readonly resources = this.globalCache;
+  override getDataFromNode(node: Node, stage = this.shaderStage, cache: THREE.NodeCache | null = null) {
+    return super.getDataFromNode(node, stage, node.isCodeNode || cache === this.globalCache ? this.resources : cache);
+  }
+  // A compute entry has no vertex/fragment interface. Plain varying()
+  // is normally inlined by Three. Explicit varyingProperty() requires a
+  // genuine writer in the same flow before we can make it a local variable.
+  getVaryingFromNode(node: Node) {
+    if (node.isPropertyNode && node.varying && !this.currentFunctionNode && this.hasWriteUsage(node)) {
+      if (this.kind !== "hit") this.writesVaryings = true;
+    } else {
+      if (node.isPropertyNode && node.varying) this.unboundVarying = true;
+      if (this.currentFunctionNode && this.kind === "hit" && !this.inlineLayouts) this.retryInline = true;
+      this.missing(
+        `a vertex writer for ${node.isPropertyNode ? "varyingProperty" : "varying"} ${node.name ?? "(unnamed)"}`
+      );
+    }
+    return this.getVarFromNode(node);
+  }
+  hit: {
+    params: Param[];
+    slots: number[];
+    textures: THREE.Texture[];
+    missing: string[];
+    approximations: string[];
+    samples: boolean;
+    places: boolean;
+    colors: boolean;
+    carried: Carried[];
+    rows: Row[];
+    rowsUsed: number[];
+    updates: Set<Node>;
+  } = {
+    params: [],
+    slots: [],
+    textures: [],
+    missing: [],
+    approximations: [],
+    samples: false,
+    places: false,
+    colors: false,
+    carried: [],
+    rows: [],
+    rowsUsed: [],
+    updates: new Set(),
+  };
+
+  /** The nodes three.js updates as a frame, a render or an object begins, as the slots built have them. */
+  override addNode(node: Node): void {
+    super.addNode(node);
+    this.colorCheck?.visit(node);
+    if (this.hybrid?.surfaceFootprint && node.isAssignNode) this.assigned.add(node.targetNode.getScope());
+    if (this.directInputs) {
+      // A TSL assignment target is resolved before overrideNodes replaces
+      // the corresponding read with an immutable function parameter.
+      if (node.isAssignNode) {
+        const target = node.targetNode.getScope();
+        if (
+          this.directInputs.has(target) ||
+          (!target.isVarNode &&
+            !target.isPropertyNode &&
+            target.snippet !== "rtResponse.diffuse" &&
+            target.snippet !== "rtResponse.specular")
+        ) {
+          this.missing("a write to a read-only lighting input in direct()");
+        }
+      } else if (node.isPropertyNode && !node.varying && node.name) {
+        this.missing("an unbound lighting property in direct(): " + node.name);
+      }
+    }
+    if (typeof node.updateType === "string" && node.updateType !== "none") this.hit.updates.add(node);
+  }
+  colorCheck?: ColorCheck;
+  private readonly assigned = new Set<Node>();
+  directInputs?: Set<Node>;
+  /** What the builder has taken for the slots built so far: given back when a slot is dropped. */
+  keep(): () => void {
+    const h = this.hit;
+    const kept = {
+      attributes: this.attributes.length,
+      storage: this.storage.length,
+      perObject: this.perObject,
+      samples: h.samples,
+      colors: h.colors,
+      places: h.places,
+      approx: h.approximations.length,
+      params: h.params.length,
+      slots: [...h.slots],
+      textures: h.textures.length,
+      carried: h.carried.length,
+      rows: h.rows.length,
+      rowsUsed: [...h.rowsUsed],
+      updates: new Set(h.updates),
+    };
+    return () => {
+      this.attributes.length = kept.attributes;
+      this.storage.length = kept.storage;
+      this.perObject = kept.perObject;
+      h.samples = kept.samples;
+      h.colors = kept.colors;
+      h.places = kept.places;
+      h.approximations.length = kept.approx;
+      h.params.length = kept.params;
+      h.slots = kept.slots;
+      h.textures.length = kept.textures;
+      if (this.fields.length > kept.textures) this.fields.length = kept.textures;
+      h.carried.length = kept.carried;
+      h.rows.length = kept.rows;
+      h.rowsUsed = kept.rowsUsed;
+      h.updates = kept.updates;
+    };
+  }
+
+  /**
+   * A value the surface reads of an instance or of the object (`source`: the node that is it), read at the hit from
+   * the particle's custom floats; the particle function builds the same node and writes it there.
+   */
+  carry(source: Node, type: string): string {
+    let c = this.hit.carried.find(k => k.source === source);
+    if (!c) {
+      const size = FLOATS[type];
+      const at = this.hit.carried.reduce((n, k) => n + k.size, 0);
+      if (size === undefined) {
+        this.missing(`a value of type ${type} of each instance or object`);
+        return this.generateConst(type);
+      }
+      if (at + size > 4) {
+        this.missing("more than four floats of each instance's and the object's values at a hit");
+        return this.generateConst(type);
+      }
+      c = { source, type, at, size };
+      this.hit.carried.push(c);
+    }
+    return fromFloats(c.type, `hit.custom${c.size === 4 ? "" : "." + "xyzw".slice(c.at, c.at + c.size)}`);
+  }
+  /** An attribute that is a value of each instance (`source`: its node, or its name in the geometry), read from the particle's rows of data. */
+  row(source: Node | string, type: string): string {
+    // (Two nodes of one buffer attribute are one place in the rows.)
+    const same = (a: Node | string, b: Node | string) =>
+      a === b ||
+      (typeof a !== "string" &&
+        typeof b !== "string" &&
+        a.value === b.value &&
+        a.bufferStride === b.bufferStride &&
+        a.bufferOffset === b.bufferOffset);
+    let r = this.hit.rows.find(k => same(k.source, source));
+    if (!r) {
+      const size = {
+        float: 1,
+        int: 1,
+        uint: 1,
+        vec2: 2,
+        vec3: 3,
+        vec4: 4,
+        ivec2: 2,
+        ivec3: 3,
+        ivec4: 4,
+        uvec2: 2,
+        uvec3: 3,
+        uvec4: 4,
+      }[type];
+      if (size === undefined) {
+        this.missing(`an attribute of type ${type} of each instance`);
+        return this.generateConst(type);
+      }
+      let row = this.hit.rowsUsed.findIndex(used => used + size <= 4);
+      if (row < 0) row = this.hit.rowsUsed.push(0) - 1;
+      if (row >= 8) {
+        this.hit.rowsUsed.length = 8;
+        this.missing("more than 8 vec4 of attributes of each instance");
+        return this.generateConst(type);
+      }
+      r = { source, row, at: this.hit.rowsUsed[row]!, size };
+      this.hit.rowsUsed[row]! += size;
+      this.hit.rows.push(r);
+    }
+    const read = `pdata(${PART}, ${r.row}u)${r.size === 4 ? "" : "." + "xyzw".slice(r.at, r.at + r.size)}`;
+    // (The rows are floats: an attribute of integers is read back as them.)
+    const cast =
+      type === "int" ? "i32" : type === "uint" ? "u32" : /^[iu]vec/.test(type) ? `vec${type[4]}<${type[0]}32>` : "";
+    return cast === "" ? read : `${cast}(${read})`;
+  }
+  retryInline = false;
+  private readonly blocked = new Map<string, string>();
+  private readonly excluded = new Set<{ code: string }>();
+
+  helpers(): string {
+    if (!this.excluded.size) return this.getCodes("fragment");
+    return this.codes.fragment
+      .filter(n => !this.excluded.has(n))
+      .map(n => n.code + "\n")
+      .join("");
+  }
+
+  // A dropped slot can leave several includes in the builder. Exclude the
+  // offending WGSL helper and its callers, while retaining other slots.
+  private computeFlow(code: string) {
+    const reason = (text: string, helper: boolean) => {
+      const src = text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+      const op = /\b((?:dpdx|dpdy|fwidth)(?:Fine|Coarse)?|textureSample(?:Bias|Compare)?)\s*\(/.exec(src);
+      if (op) return "fragment derivatives for " + op[1];
+      if ((helper || this.kind !== "hit") && /\bdiscard\b/.test(src))
+        return "a fragment-stage discard in a helper or placement function";
+      if (
+        helper &&
+        /\b(?:(?:hit|vert)\.|m\.(?:mp|mt|spill)\b|litOutput\b|rt(?:Surface|Response|LightDirection|LightColor|ArrayElement|Storage)\b)/.test(
+          src
+        )
+      )
+        return "function-local shader inputs";
+      if (this.blocked.size)
+        for (const call of src.matchAll(/\b(\w+)\s*\(/g)) {
+          const issue = this.blocked.get(call[1]!);
+          if (issue) return issue;
+        }
+    };
+    const functions: { code: string }[] = this.codes.fragment ?? [];
+    // Includes normally precede their callers. Iterate to cover forward
+    // references in user-supplied WGSL too.
+    let changed: boolean;
+    do {
+      changed = false;
+      for (const f of functions) {
+        if (this.excluded.has(f)) continue;
+        const issue = reason(f.code, true);
+        if (!issue) continue;
+        if (this.layouts && !this.inlineLayouts && this.kind === "hit") this.retryInline = true;
+        for (const name of f.code.matchAll(/\bfn\s+(\w+)\s*\(/g)) this.blocked.set(name[1]!, issue);
+        this.excluded.add(f);
+        changed = true;
+      }
+    } while (changed);
+    const issue = reason(code, false);
+    if (issue) this.missing(issue);
+  }
+
+  /**
+   * Builds `node` as a value of `type` in the function: `inputs` in place of three.js's own inputs, `getAttribute`
+   * for the geometry's attributes by name, the nodes of buffer attributes as `attributeBuffer` has them.
+   */
+  flowAs(node: Node, type: string, inputs: [Node, () => Node][], getAttribute: (name: string) => Node): Flow {
+    const build = (value: Node) => {
+      this.globalCache = new THREE.NodeCache();
+      this.unboundVarying = false;
+      const overrides = new Overrides(inputs, n => this.attributeBuffer(n));
+      const mode = this.hybrid?.surfaceFootprint;
+      const checked = mode === "rgb" && value instanceof ColorCheck ? value : undefined;
+      if ((mode === true || checked) && !this.carries && this.kind === "hit" && !this.directInputs) {
+        overrides.footprint = () => {
+          if (checked) checked.footprint = true;
+          this.approx("surface derivatives use a projected surface footprint");
+        };
+        overrides.delta = name => {
+          const attr = this.column(name);
+          if (!attr) return;
+          const width = attr.a.size;
+          const type = ["float", "vec2", "vec3", "vec4"][width - 1]!;
+          if (attr.a.instanced) {
+            const zero = T.expression(this.generateConst(type), type);
+            return [zero, zero];
+          }
+          const p = this.column("position");
+          if (!p || p.a.size !== 3 || p.a.instanced) return;
+          const at = (axis: number) =>
+            T.expression(
+              `rtAttributeDelta(hit,${p.index}u,${attr.index}u,${axis}u)` +
+                (width < 4 ? "." + "xyzw".slice(0, width) : ""),
+              type
+            );
+          return [at(0), at(1)];
+        };
+      }
+      if (this.hybrid && this.carries && this.kind === "hit")
+        overrides.depth = () => {
+          this.approx("soft particle gap uses the next opaque hit along the secondary ray");
+          return T.expression("hit.power", "float");
+        };
+      // Three's transformNormalToView consults this context hook. Ray
+      // lighting uses world axes, so the camera rotation must not enter
+      // a normal and then be dotted with world-space light directions.
+      const context =
+        this.hybrid && this.kind === "hit"
+          ? { getAttribute, modelNormalViewMatrix: T.expression("transpose(object_matrix_inverse(hit))", "mat4") }
+          : { getAttribute };
+      const result = this.flowStagesNode(new OverrideContext(overrides, T.context(value, context), "fragment"), type);
+      for (const local of overrides.differentialLocals) {
+        if (this.assigned.has(local) || local.isAssign(this)) this.missing("a screen derivative of a modified local");
+      }
+      return result;
+    };
+    const position = this.hybrid && this.kind === "hit" && this.material.positionNode;
+    const back = position && this.keep();
+    let flow = build(node);
+    if (back && this.unboundVarying) {
+      // Retry only consumers of a vertex property. Expressions nonlinear
+      // in a vertex attribute need not commute with interpolation.
+      back();
+      this.hit.missing = [];
+      this.replaying = true;
+      try {
+        flow = build(withPositionVaryings(position, node));
+        this.approx("varyingProperty is evaluated at the hit using interpolated vertex inputs");
+      } finally {
+        this.replaying = false;
+      }
+    }
+    if (this.hybrid)
+      this.computeFlow(flow.code + "\n" + (node instanceof SurfaceOutputs ? node.values.join("\n") : flow.result));
+    return flow;
+  }
+  // Resolve by the actual geometry rather than guessing a vec4 layout.
+  // Only the read order and type are shader inputs. Names, data, instance
+  // divisors and indices live in the bound attribute table.
+  private column(name: string, source?: HybridAttribute["source"], instanced?: boolean) {
+    const a = this.hybrid?.attribute?.(name, source, instanced);
+    if (!a || a.size < 1 || a.size > 4) return;
+    let index = this.attributes.findIndex(k => k.name === name && k.source === a.source && k.instanced === a.instanced);
+    if (index < 0) index = this.attributes.push(a) - 1;
+    return { a, index };
+  }
+  extra(name: string, source?: HybridAttribute["source"], instanced?: boolean): Node | undefined {
+    const resolved = this.column(name, source, instanced);
+    if (!resolved) return;
+    const a = resolved.a;
+    let index = resolved.index;
+    // Vertex and instance attributes have different divisors. Keep each
+    // densely packed in its own buffer, including interleaved declarations.
+    if (this.kind === "vertex")
+      index = this.attributes.slice(0, index).filter(k => !!k.instanced === !!a.instanced).length;
+    const load =
+      this.kind === "particle"
+        ? `partInput(${PART}, ${index}u)`
+        : this.carries
+          ? `particleAttribute(hit, ${index}u)`
+          : this.kind === "vertex"
+            ? (a.instanced ? "placement[vert.copy]" : "source[vert.id]") + ".extra[" + index + "u]"
+            : "hitAttribute(hit, " + index + "u)";
+    return T.expression(
+      load + (a.size < 4 ? "." + "xyzw".slice(0, a.size) : ""),
+      ["float", "vec2", "vec3", "vec4"][a.size - 1]
+    );
+  }
+
+  /** What stands for the node of a buffer attribute (`Overrides`). */
+  attributeBuffer(node: Node): Node {
+    const type: string = node.getNodeType(this);
+    const zero = () => T.expression(this.generateConst(type), type);
+    if (node.isArrayBufferElementNode && node.node?.isArrayBufferNode) {
+      const source = node.node,
+        length = source.array.length;
+      const element: string = source.elementType;
+      if (!this.hybrid || this.kind === "particle" || !/^(float|int|uint|vec[234]|color)$/.test(element) || !length) {
+        this.missing(`a uniformArray of type ${element} in a ${this.kind} function`);
+        return zero();
+      }
+      // A literal lookup in a large palette needs just one live value.
+      const index = node.indexNode;
+      if (index.isConstNode) {
+        const k = index.value;
+        if (!Number.isInteger(k) || k < 0 || k >= length) {
+          this.missing("a constant uniformArray index outside its bounds");
+          return zero();
+        }
+        const existing = this.hit.params.find(p => p.uniform.source === source && p.uniform.index === k);
+        const uniform = existing?.uniform ?? {
+          type: element,
+          source,
+          index: k,
+          node: {
+            get value() {
+              return source.array[k];
+            },
+          },
+        };
+        return T.expression(this.param(uniform), type);
+      }
+      const width = FLOATS[element]!;
+      let p = this.hit.params.find(q => q.array?.source === source);
+      if (!p) {
+        const slot = this.hit.slots.length;
+        if (slot + length > this.parameterLimit) {
+          this.missing(`more than ${this.parameterLimit * 4} parameter floats including uniformArray`);
+          return zero();
+        }
+        for (let j = 0; j < length; j++) this.hit.slots.push(4);
+        p = { uniform: source, slot, at: 0, width, array: { source, length } };
+        this.hit.params.push(p);
+      }
+      const integer = element === "int" || element === "uint";
+      const read = T.nodeObject(
+        new UniformRead(index, p.slot, length, this.kind === "vertex", integer ? element : undefined)
+      );
+      return integer || width === 4 ? read : read["xyzw".slice(0, width)];
+    }
+    if (node.isStorageArrayElementNode) {
+      // Only a direct element is constant over the quad. An arbitrary
+      // gather can address a different particle and needs its own binding.
+      const input = node.node.value;
+      if (this.hybrid?.extraResources && this.kind === "hit" && !this.carries) {
+        const width = Number(type.at(-1)) || 1;
+        const component = type.startsWith("u") ? Uint32Array : type.startsWith("i") ? Int32Array : Float32Array;
+        if (
+          node.node.access !== "readOnly" ||
+          node.node.isAtomic ||
+          !/^(float|int|uint|[iu]?vec[234])$/.test(type) ||
+          !(input instanceof THREE.StorageBufferAttribute || input instanceof THREE.StorageInstancedBufferAttribute) ||
+          !(input.array instanceof component) ||
+          input.normalized ||
+          !input.count ||
+          (input.itemSize !== width && !(width === 3 && input.itemSize === 4))
+        ) {
+          this.missing("a read-only 32-bit scalar or vector storage buffer");
+          return zero();
+        }
+        return T.nodeObject(
+          new StorageRead(
+            node.indexNode,
+            () => {
+              const binding = this.storage.indexOf(input);
+              if (binding >= 0) return binding;
+              if (this.storage.length >= 4) {
+                this.missing("more than four storage buffers per surface");
+                return 0;
+              }
+              return this.storage.push(input) - 1;
+            },
+            width,
+            type
+          )
+        );
+      }
+      if (
+        this.hybrid &&
+        this.carries &&
+        node.indexNode === (this.vertices ? T.vertexIndex : T.instanceIndex) &&
+        input?.isBufferAttribute &&
+        /^(float|vec[234])$/.test(type)
+      ) {
+        const v = this.extra("", input, !this.vertices);
+        if (v) return type === "vec3" && input.itemSize === 4 ? v.xyz : v;
+      }
+      this.missing("storage indexed directly by this particle");
+      return zero();
+    }
+    if (this.hybrid?.attribute) {
+      if (!node.attribute) node.setup(this);
+      const a = node.attribute;
+      if (a && (FLOATS[type] === a.itemSize || (this.carries && type === "vec3" && a.itemSize === 4))) {
+        const v = this.extra("", a, node.instanced === true);
+        if (v) return v;
+      }
+      this.missing("a CPU-readable attribute buffer covering this draw");
+      return zero();
+    }
+    if (node.instanced !== true) {
+      this.missing("a vertex attribute given as a buffer (bufferAttribute)");
+      return zero();
+    }
+    if (this.kind === "particle") return T.expression(this.row(node, type), type);
+    if (this.kind === "hit" && this.carries) return T.expression(this.carry(node, type), type);
+    this.missing(
+      "an attribute of each instance given as a buffer (instancedBufferAttribute): quads that face the view have them, a mesh's copies their geometry's attributes by name"
+    );
+    return zero();
+  }
+
+  /** What the slot being compiled needs and a hit does not have: the slot is dropped. */
+  missing(text: string): void {
+    if (!this.hit.missing.includes(text)) this.hit.missing.push(text);
+  }
+  /** What is carried over as something close. */
+  approx(text: string): void {
+    if (!this.hit.approximations.includes(text)) this.hit.approximations.push(text);
+  }
+
+  // -- uniforms: the function's parameter floats (8 vec4; a matrix takes a vec4 a column)
+  override getPropertyName(node: Node, shaderStage: string = this.shaderStage): string {
+    if (node.isNodeUniform === true && !/texture/i.test(node.type)) return this.param(node);
+    const property = super.getPropertyName(node, shaderStage);
+    if (this.hybrid && node.isNodeUniform && node.node?.isTextureNode) {
+      this.textureUniforms.set(property, node.node.getBase());
+    }
+    return property;
+  }
+  /**
+   * What a uniform is declared as is its own name, not where the function reads it: two that have no place among
+   * the parameters read the same constant, and three.js renames a declaration until no other has its name.
+   */
+  override getDeclarationName(node: Node): string {
+    if (node.isNodeUniform === true && !/texture/i.test(node.type)) return node.name;
+    return super.getDeclarationName(node);
+  }
+  private get parameterLimit() {
+    // The portable 16 KiB WebGPU uniform binding minus the motion header.
+    if (this.hybrid && this.kind === "vertex") return 1023;
+    // The full secondary material table stores long palettes in consecutive
+    // property rows. Small standalone compilers retain their original ABI.
+    if (this.kind === "hit" && this.hybrid?.extraParameters && this.hybrid.extraResources) return 1024;
+    return this.kind === "hit" && this.hybrid?.extraParameters ? 32 : 8;
+  }
+  param(uniform: Uniform): string {
+    let p = this.hit.params.find(q => q.uniform === uniform);
+    if (!p) {
+      // A value of each object (three.js updates it as it draws each): a particle function's parameters are its
+      // object's; a material's are not, and what its function reads of the object is carried or not there.
+      let owner: Node = null;
+      for (const n of this.hit.updates)
+        if (n === uniform.node || n.node === uniform.node) {
+          owner = n;
+          break;
+        }
+      if (owner && this.hybrid && this.kind !== "particle") {
+        // Do not probe a gameplay callback with synthetic objects. The
+        // compute path can allocate a distinct output per mesh when needed.
+        if (owner.updateType === "object" && !owner.isTextureNode) this.perObject = true;
+      } else if (owner !== null && this.kind !== "particle" && ofEachObject(owner, this)) {
+        if (this.kind === "hit" && this.carries) return this.carry(owner, uniform.type);
+        this.missing(
+          "a value of each object (userData, a uniform updated for each object): a material's parameters are the material's"
+        );
+        return this.generateConst(uniform.type);
+      }
+      const columns = ({ mat3: 3, mat4: 4 } as Record<string, number>)[uniform.type];
+      // (An integer is two floats, its halves of 16 bits: a float keeps 24 of its 32.)
+      const width = columns
+        ? 4
+        : ({ float: 1, int: 2, uint: 2, bool: 1, vec2: 2, vec3: 3, color: 3, vec4: 4 } as Record<string, number>)[
+            uniform.type
+          ];
+      if (width === undefined) {
+        this.missing(`a uniform of type ${uniform.type}`);
+        return this.generateConst(uniform.type);
+      }
+      let slot = columns ? -1 : this.hit.slots.findIndex(used => used + width <= 4);
+      if (slot < 0) {
+        slot = this.hit.slots.length;
+        for (let c = 0; c < (columns ?? 1); c++) this.hit.slots.push(0);
+      }
+      const limit = this.parameterLimit;
+      if (this.hit.slots.length > limit) {
+        this.hit.slots.length = slot;
+        this.missing(`more than ${limit * 4} parameter floats`);
+        return this.generateConst(uniform.type);
+      }
+      p = { uniform, slot, at: this.hit.slots[slot]!, width, columns };
+      for (let c = 0; c < (columns ?? 1); c++) this.hit.slots[slot + c]! += width;
+      this.hit.params.push(p);
+    }
+    // A matrix may straddle a block boundary. Resolve each column separately.
+    const at = (s: number) =>
+      s < 8 || this.kind === "vertex"
+        ? `${this.mp}[${s}]`
+        : s < 32
+          ? `properties[u32(m.spill[${(s >> 3) - 1}])].mp[${s & 7}]`
+          : `properties[u32(m.spill.x)+${(s >> 3) - 1}u].mp[${s & 7}]`;
+    if (p.columns === 3) return `mat3x3<f32>(${at(p.slot)}.xyz, ${at(p.slot + 1)}.xyz, ${at(p.slot + 2)}.xyz)`;
+    if (p.columns === 4) return `mat4x4<f32>(${at(p.slot)}, ${at(p.slot + 1)}, ${at(p.slot + 2)}, ${at(p.slot + 3)})`;
+    const read = at(p.slot) + (p.width === 4 ? "" : "." + "xyzw".slice(p.at, p.at + p.width));
+    return uniform.type === "int" || uniform.type === "uint" || uniform.type === "bool"
+      ? fromFloats(uniform.type, read)
+      : read;
+  }
+
+  // -- textures: the function's slots, the mip from the ray's footprint
+  sample(texture: SampledTexture, uv: string, lod = "", property = ""): string {
+    if (this.kind === "vertex" && this.hybrid) {
+      if (
+        this.hybrid.unavailable?.has(texture) ||
+        texture.isCubeTexture ||
+        texture.is3DTexture ||
+        texture.isData3DTexture ||
+        texture.isDepthTexture ||
+        texture.isArrayTexture ||
+        texture.isRenderTargetTexture ||
+        texture.isVideoTexture ||
+        texture.isStorageTexture
+      ) {
+        this.missing("a vertex texture other than a sampled 2D image");
+        return "vec4<f32>(0.0)";
+      }
+      let k = this.hit.textures.indexOf(texture);
+      if (k < 0) k = this.hit.textures.push(texture) - 1;
+      if (k >= 8) {
+        this.missing("more than 8 vertex textures");
+        return "vec4<f32>(0.0)";
+      }
+      return `textureSampleLevel(vertexMap${k}, vertexSampler${k}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    }
+    if (this.kind !== "hit") {
+      this.missing(`a texture (a ${this.kind} function has none)`);
+      return "vec4<f32>(0.0)";
+    }
+    if (
+      this.hybrid &&
+      (this.hybrid.unavailable?.has(texture) ||
+        texture.isFramebufferTexture ||
+        (!texture.isCubeTexture &&
+          (texture.isVideoTexture ||
+            (texture.isRenderTargetTexture && (!this.hybrid.extraResources || !texture.renderTarget)))))
+    ) {
+      this.missing("an unavailable texture or screen render target");
+      return "vec4<f32>(0.0)";
+    }
+    const field = texture.is3DTexture || texture.isData3DTexture;
+    if ((!this.hybrid && (texture.isCubeTexture || field)) || texture.isDepthTexture || texture.isArrayTexture) {
+      this.missing("a cube, 3D, array or depth texture");
+      return "vec4<f32>(0.0)";
+    }
+    // Keep a live reference for ping-pong render targets as well as 3D
+    // fields. The texture can change without a material version change.
+    const fieldNode =
+      (field || texture.isRenderTargetTexture) && this.hybrid ? this.textureUniforms.get(property) : undefined;
+    let k = fieldNode ? this.fields.indexOf(fieldNode) : this.hit.textures.indexOf(texture);
+    if (k < 0) k = this.hit.textures.push(texture) - 1;
+    if (k >= this.mapLimit) {
+      this.hit.textures.length = this.mapLimit;
+      this.missing(`more than ${this.mapLimit} textures`);
+      return "vec4<f32>(0.0)";
+    }
+    if (fieldNode) this.fields[k] = fieldNode;
+    if (this.hybrid && field) return `sampleField(${this.mapAt(k)}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    if (this.hybrid && texture.isCubeTexture)
+      return `msample_cube(m, ${k}u, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    if (this.hybrid && lod) {
+      this.hit.samples = true;
+      return `msample_level(m, hit, ${k}u, engine_uv(${uv}), f32(${lod}))`;
+    }
+    const f = texture.colorSpace === THREE.SRGBColorSpace ? "msample_color" : "msample";
+    this.hit.samples = true;
+    return `${f}(m, hit, ${k}u, engine_uv(${uv}), exp2(hit.uvd${lod === "" ? "" : ` + (${lod})`}))`;
+  }
+  private get mapLimit() {
+    return this.hybrid?.extraResources && this.kind === "hit" ? 16 : 8;
+  }
+  private mapAt(k: number) {
+    const table = k < 8 ? "m.mt" : "properties[u32(m.spill.w)].mp";
+    return table + "[" + Math.floor((k % 8) / 4) + "]." + "xyzw"[k % 4];
+  }
+  needsToWorkingColorSpace(): boolean {
+    return false;
+  }
+  generateTexture(texture: SampledTexture, _property: string, uv: string): string {
+    return this.sample(texture, uv, "", _property);
+  }
+  generateTextureBias(texture: SampledTexture, _property: string, uv: string, bias: string): string {
+    return this.sample(texture, uv, bias, _property);
+  }
+  generateTextureLevel(texture: SampledTexture, _property: string, uv: string, level: string): string {
+    if (!this.hybrid) this.approx("an explicit mip level is read as a bias on the ray's mip");
+    return this.sample(texture, uv, level, _property);
+  }
+  generateTextureGrad(texture: SampledTexture, _property: string, uv: string): string {
+    this.approx("explicit texture derivatives: the ray's footprint is used");
+    return this.sample(texture, uv, "", _property);
+  }
+  generateTextureLod(texture: SampledTexture, _property: string, uv: string): string {
+    return this.sample(texture, uv, "", _property);
+  }
+  private texelSource(t: SampledTexture) {
+    if (
+      !this.hybrid ||
+      this.kind === "particle" ||
+      this.hybrid.unavailable?.has(t) ||
+      !t?.isTexture ||
+      t.isCubeTexture ||
+      t.is3DTexture ||
+      t.isData3DTexture ||
+      t.isDepthTexture ||
+      t.isArrayTexture ||
+      t.isRenderTargetTexture ||
+      t.isVideoTexture ||
+      t.isStorageTexture ||
+      integerFormats.has(t.format)
+    )
+      return -1;
+    let k = this.hit.textures.indexOf(t);
+    if (k < 0 && this.hit.textures.length < this.mapLimit) k = this.hit.textures.push(t) - 1;
+    return k;
+  }
+  generateTextureSize(t: SampledTexture, _name: string, level: string) {
+    const k = this.texelSource(t);
+    if (k < 0) {
+      this.missing("the dimensions of an unavailable texture");
+      return "vec2u(1)";
+    }
+    const mip = "u32(" + (level || "0") + ")";
+    return this.kind === "vertex"
+      ? "textureDimensions(vertexMap" + k + ", " + mip + ")"
+      : "mapSize(" + this.mapAt(k) + ", " + mip + ")";
+  }
+  generateTextureLoad(
+    t: SampledTexture,
+    _name: string,
+    p: string,
+    level?: string,
+    depth?: string,
+    offset?: string
+  ): string {
+    const k = this.texelSource(t);
+    if (k < 0 || depth) {
+      this.missing("a texel read by its index");
+      return "vec4<f32>(0.0)";
+    }
+    const texel = "vec2i(" + p + ")" + (offset ? " + vec2i(" + offset + ")" : "") + ", u32(" + (level || "0") + ")";
+    return this.kind === "vertex"
+      ? "textureLoad(vertexMap" + k + ", " + texel + ")"
+      : "loadAt(" + this.mapAt(k) + ", " + texel + ")";
+  }
+  isFlipY(): boolean {
+    return false;
+  }
+
+  // -- what only a rasterizer has
+  override getMethod(method: string, output: string): string {
+    if (/^(dFdx|dFdy|fwidth)$/.test(method)) {
+      this.missing(`${method} (screen-space derivatives)`);
+      return "0.0 * abs";
+    }
+    return super.getMethod(method, output);
+  }
+  getFragCoord(): string {
+    this.missing("the pixel's coordinate (screen space)");
+    return "vec4<f32>(0.0)";
+  }
+  getFrontFacing(): string {
+    if (this.hybrid && this.kind === "hit") return "rayFront";
+    this.approx("front facing is always true (a hit's normal already faces the ray)");
+    return "true";
+  }
+  getInstanceIndex(): string {
+    // Which copy of an instanced mesh a hit is on is the engine's to say (`object_copy_index`), and which of its
+    // node's particles. A hybrid vertex dispatch has a copy axis as well.
+    if (this.kind === "vertex" && this.hybrid) return "vert.copy";
+    if (this.kind === "hit" && this.hybrid) return "hit.inst";
+    if (this.kind === "particle" && this.hybrid) return this.vertices ? "0u" : `${PART}.index`;
+    if (this.kind === "vertex" || this.hybrid) {
+      this.missing("the instance's index");
+      return "0u";
+    }
+    return this.kind === "particle" ? `${PART}.index` : "object_copy_index(hit)";
+  }
+  getVertexIndex(): string {
+    if (this.hybrid && this.vertices) return this.kind === "particle" ? `${PART}.index` : "hit.tri";
+    if (this.kind === "vertex" && this.hybrid) return "vert.id";
+    this.missing("the vertex's index");
+    return "0u";
+  }
+  getDrawIndex(): string {
+    this.missing("the draw's index");
+    return "0u";
+  }
+  hasGeometryAttribute(name: string): boolean {
+    return this.kind === "particle" ? false : name in (this.kind === "vertex" ? VERTEX_ATTRIBUTES : ATTRIBUTES);
+  }
+}
+
+export function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let k = 0; k < text.length; k++) {
+    h ^= text.charCodeAt(k);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * A slot's code as a block of the function (`inner`: its lines, indented as the function's own). three.js names what
+ * a slot declares by a count that starts again with each slot (`nodeVar0`): in a block each slot's names are its own.
+ */
+export function block(inner: string): string {
+  const lines = inner.split("\n").filter(l => l.trim() !== "");
+  return `    {\n${lines.map(l => `    ${l}`).join("\n")}\n    }`;
+}
+
+// Run the authored position graph for its writes while retaining the
+// supplied output. Consuming the result prevents Three from pruning a
+// position expression or emitting a bare, invalid WGSL expression.
+export function withPositionVaryings(position: THREE.Node, output: THREE.Node) {
+  return T.Fn(() => {
+    T.property("vec3").assign(position);
+    return output;
+  })();
+}

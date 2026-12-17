@@ -5,6 +5,12 @@ import * as T from "three/webgpu";
 import type { DirectLight as Light } from "./hybrid-lights.ts";
 import type { ReconstructionAPI } from "./hybrid-reconstruction.ts";
 
+// A shader builder can throw a full source dump or a non-Error value.
+export function failureDetail(cause: unknown, limit = 240) {
+  const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "unexpected error";
+  return detail.replace(/\s+/g, " ").slice(0, limit);
+}
+
 export type Analytic = T.AnalyticLightNode<T.Light>;
 export type Registered = new (light: T.Light) => Analytic;
 
@@ -18,11 +24,20 @@ export function registeredLightNode(light: T.Light): Registered | undefined {
     return ctor;
 }
 
+interface RendererFrame {
+  time?: number;
+  frameId: number;
+  updateBeforeMap?: WeakMap<object, { frameId: number }>;
+}
+
+function rendererFrame(renderer: T.WebGPURenderer) {
+  return (renderer as T.WebGPURenderer & { _nodes?: { nodeFrame?: RendererFrame } })._nodes?.nodeFrame;
+}
+
 // r187 schedules PassNode once per frame. Changing MSAA and repainting in
 // that frame would bind the old depth view. Expire only this producer.
 export function invalidatePassSamples(renderer: T.WebGPURenderer, pass: T.PassNode) {
-  type Frame = { frameId: number; updateBeforeMap?: WeakMap<object, { frameId: number }> };
-  const frame = (renderer as T.WebGPURenderer & { _nodes?: { nodeFrame?: Frame } })._nodes?.nodeFrame;
+  const frame = rendererFrame(renderer);
   const cache = frame?.updateBeforeMap;
   if (frame && cache?.get(pass)?.frameId === frame.frameId) cache.delete(pass);
 }
@@ -77,7 +92,7 @@ export function attributeBuffer(renderer: T.WebGPURenderer, attribute: T.BufferA
 }
 
 export function rendererTime(renderer: T.WebGPURenderer) {
-  const frame = (renderer as T.WebGPURenderer & { _nodes?: { nodeFrame?: { time?: number } } })._nodes?.nodeFrame;
+  const frame = rendererFrame(renderer);
   return frame?.time ?? performance.now() / 1000;
 }
 

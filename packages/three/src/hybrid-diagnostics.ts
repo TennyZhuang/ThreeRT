@@ -1,3 +1,4 @@
+import { failureDetail } from "./three-compat.ts";
 import * as THREE from "three/webgpu";
 import { vec4 } from "three/tsl";
 import type { HitModel } from "./hybrid-models.ts";
@@ -106,8 +107,7 @@ function action(reason: string) {
 // Keep one bounded, single-line cause in reports even if a third-party
 // shader builder throws the full source text or a non-Error value.
 export function failureMessage(stage: string, cause: unknown): string {
-  const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "unexpected error";
-  return stage + ": " + detail.replace(/\s+/g, " ").slice(0, 240);
+  return stage + ": " + failureDetail(cause);
 }
 
 export function problem(reason: string, slot?: string, needs?: string[]): HybridIssue {
