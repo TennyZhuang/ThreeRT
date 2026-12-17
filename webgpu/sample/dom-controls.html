@@ -22,11 +22,14 @@
     button { background: #97e5d5; border: none; color: #10283b; font-weight: 650; }
     button:hover { background: #b6f7e9; }
     button:active { transform: translateY(1px); }
+    #grab { margin-top: 10px; color: #b6f7e9; border: 1px solid #97e5d56b; background: transparent; }
+    #grab:hover { background: #97e5d51a; }
     footer { position: fixed; right: 5%; bottom: 6%; color: #c2d8e5; pointer-events: none; }
-    @media (max-width: 760px), (max-height: 410px) {
+    @media (max-width: 760px), (max-height: 460px) {
       aside { padding: 14px; width: 190px; left: 3%; }
       h1 { font-size: 21px; margin: 4px 0 10px; }
       select, input { margin-bottom: 12px; }
+      button { height: 32px; }
       footer { display: none; }
     }
   </style>
@@ -45,6 +48,7 @@
     <label for="speed">Rotation <output for="speed">1.0×</output></label>
     <input type="range" id="speed" min="0.1" max="3" step="0.1" value="1">
     <button type="button">Pause rotation</button>
+    <button id="grab" type="button">Lock pointer</button>
   </aside>
   <footer>Drag the knot to turn it</footer>
 </body>

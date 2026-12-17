@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod hud;
+mod pointer_lock;
 
 const SCENES: [&str; 5] = ["circuit", "gallery", "kaleido", "studio", "orrery"];
 
@@ -312,6 +313,7 @@ struct Preview<'a> {
     polished: bool,
     scene: usize,
     input: u8,
+    pointer_lock: pointer_lock::PointerLock,
     cursor: Option<[f64; 2]>,
     buttons: u8,
     modifiers: u8,
@@ -330,6 +332,10 @@ struct Preview<'a> {
 
 impl Preview<'_> {
     fn direct_pointer(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        if self.pointer_lock.active {
+            return true;
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if self.hud.active() {
             return false;
@@ -343,7 +349,11 @@ impl Preview<'_> {
             KeyCode::F7 => self.balanced = !self.balanced,
             KeyCode::F8 => self.next_reflection(),
             KeyCode::F9 => self.next_sampling(),
-            KeyCode::Escape => el.exit(),
+            KeyCode::Escape => {
+                if !self.release_pointer_lock() {
+                    el.exit();
+                }
+            }
             _ => {}
         }
     }
@@ -652,6 +662,22 @@ impl ApplicationHandler for Preview<'_> {
         }
     }
 
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if self.pointer_lock.active
+            && let DeviceEvent::MouseMotion { delta } = event
+        {
+            let c = self.ctx;
+            let motion = self.sys.get(c, "pointerMotion");
+            if let Err(e) = c.call(motion, Some(self.sys), &[c.num(delta.0), c.num(delta.1)]) {
+                eprintln!("[hybrid] pointer motion: {e}");
+            }
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.release_pointer_lock();
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
@@ -663,6 +689,7 @@ impl ApplicationHandler for Preview<'_> {
                     self.buttons = 0;
                     self.pointer("pointercancel", -1, [0.; 2]);
                 }
+                self.release_pointer_lock();
                 self.cursor = None;
                 self.window_event_js("blur", 0, 0);
             }
@@ -673,7 +700,9 @@ impl ApplicationHandler for Preview<'_> {
                     | (m.alt_key() as u8) << 2
                     | (m.super_key() as u8) << 3;
             }
-            WindowEvent::CursorMoved { position, .. } if self.direct_pointer() => {
+            WindowEvent::CursorMoved { position, .. }
+                if self.direct_pointer() && !self.pointer_lock.active =>
+            {
                 let x = position.x / self.opts.dpr;
                 let y = position.y / self.opts.dpr;
                 let [px, py] = self.cursor.replace([x, y]).unwrap_or([x, y]);
@@ -691,7 +720,7 @@ impl ApplicationHandler for Preview<'_> {
                 if state.is_pressed() {
                     self.buttons |= bit;
                     self.pointer("pointerdown", index, [0.; 2]);
-                } else if self.buttons & bit != 0 {
+                } else if self.buttons & bit != 0 || self.pointer_lock.active {
                     self.buttons &= !bit;
                     self.pointer("pointerup", index, [0.; 2]);
                 }
@@ -815,10 +844,11 @@ impl ApplicationHandler for Preview<'_> {
             self.fail(el, &format!("DOM overlay: {error}"));
             return;
         }
-        if EXIT.with(|e| e.get()).is_some() {
+        if el.exiting() || EXIT.with(|e| e.get()).is_some() {
             el.exit();
             return;
         }
+        self.sync_pointer_lock();
         if (self.opts.demo.smoke || self.opts.demo.window_bench)
             && self.start.elapsed().as_secs_f64() > self.opts.timeout
         {
@@ -900,7 +930,7 @@ impl ApplicationHandler for Preview<'_> {
                 let quality = if self.balanced { "half" } else { "full" };
                 if self.user_entry {
                     window.set_title(&format!(
-                        "ThreeRT  |  {mode}      F6 RT   F7 rays ({quality})   F8 {reflection}   F9 {sampling}   Esc exit"
+                        "ThreeRT  |  {mode}      F6 RT   F7 rays ({quality})   F8 {reflection}   F9 {sampling}   Esc release / exit"
                     ));
                 } else {
                     window.set_title(&format!("ThreeRT  |  {}  |  {mode}  |  {state}      1-5 scenes   Space RT   Q rays ({quality})   F8 {reflection}   F9 {sampling}   M maps   P pause   {action}   Esc exit", SCENES[self.scene]));
@@ -914,11 +944,17 @@ impl ApplicationHandler for Preview<'_> {
 }
 
 pub fn run(opts: &Opts, ctx: Ctx, sys: Value) -> i32 {
+    let user_entry = sys.get(ctx, "userEntry").to_i32(ctx) == 1;
+    let pointer_lock = pointer_lock::PointerLock::default();
+    if user_entry && !opts.demo.smoke && !opts.demo.window_bench {
+        pointer_lock.install(ctx, sys);
+    }
     let mut preview = Preview {
         opts,
         ctx,
         sys,
-        user_entry: sys.get(ctx, "userEntry").to_i32(ctx) == 1,
+        user_entry,
+        pointer_lock,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         hud: hud::Hud::default(),
         window: None,

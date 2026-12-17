@@ -2957,6 +2957,7 @@ dependencies = [
  "threert-rt",
  "threert-webgpu",
  "wgpu",
+ "windows",
  "winit",
  "wry",
 ]

@@ -2,17 +2,20 @@
 // the system view. The presentation canvas always uses the native swapchain.
 import { installDocument } from "../../runtime/dom/document.ts";
 import { initializeRayScale } from "./lighting.ts";
+import { installPointerLock, type PointerLockHost } from "./pointer-lock.ts";
 
-declare const __native: { sys: {
+declare const __native: { sys: PointerLockHost & {
   userEntry: number; mode: string; balanced: number; raySampling: string; reflectionMode: string; interactive: number; live: number;
   frames: number; frameIndex?: number; analyze?: number; analyzeAll?: number; bounces?: 1 | 2 | 3 | 4;
   profileRenderer?(renderer: object): void;
   surfaces: typeof import("../../runtime/js/shared/surfaces.ts").surfaces;
+  defineHandlers(target: object, types: string[]): void;
   html?: string; css?: string; documentURL?: string; platform?: string;
   documentReady(): void;
   hudFlush(now: number, reset: boolean): object | undefined;
   hudEvent(event: any): void;
   key(code: string, key: string, down: number, repeat: number, modifiers: number): void;
+  pointerMotion(dx: number, dy: number): void;
   pointer(type: string, x: number, y: number, button: number, buttons: number,
     dx: number, dy: number, modifiers: number): void;
 } };
@@ -27,6 +30,9 @@ const hostDocument = document;
 const dom = installDocument(sys.html ?? "<html><head></head><body></body></html>", {
   surfaces: sys.surfaces, desktop: true, post(message) { update = message; },
 });
+const lock = installPointerLock(sys, dom.primary, dom.captures);
+sys.defineHandlers(document, ["pointerlockchange", "pointerlockerror", "pointermove", "mousemove", "wheel"]);
+sys.defineHandlers(Element.prototype, ["wheel"]);
 dom.doc.hasFocus = () => hostDocument.hasFocus();
 dom.doc.activeElement = document.body;
 if (sys.css) {
@@ -51,7 +57,10 @@ export function bindWindow(canvas: HTMLCanvasElement | OffscreenCanvas | undefin
   const available = () => Array.from(document.querySelectorAll("canvas")).find(el => !(el as any)._context);
   return dom.bindWindow(canvas ?? dom.primary() ?? available() ?? stage);
 }
-export const unbindWindow = dom.unbindWindow;
+export function unbindWindow(canvas: HTMLCanvasElement | OffscreenCanvas) {
+  if (canvas === dom.primary()) lock.check(canvas);
+  dom.unbindWindow(canvas);
+}
 
 // focus() must reach the native control so that editing, selection and IME
 // stay with the browser. A native focus notification must never echo back.
@@ -88,6 +97,7 @@ sys.documentReady = () => {
 // loaded or recreated view always gets a full snapshot, never a late patch.
 sys.hudFlush = (now, reset) => {
   update = undefined;
+  lock.check();
   if (document.activeElement && !document.activeElement.isConnected) focus(null, false);
   if (reset) {
     viewReady = true;
@@ -110,14 +120,40 @@ function flags(mask: number) {
     altKey: !!(mask & 4), metaKey: !!(mask & 8) };
 }
 
+const motionKeys: EventModifierInit = {};
+function rememberKeys(event: EventModifierInit) {
+  motionKeys.shiftKey = event.shiftKey;
+  motionKeys.ctrlKey = event.ctrlKey;
+  motionKeys.altKey = event.altKey;
+  motionKeys.metaKey = event.metaKey;
+}
 sys.key = (code, key, down, repeat, modifiers) => {
   const type = down ? "keydown" : "keyup";
-  (document.activeElement ?? document).dispatchEvent(new KeyboardEvent(type, { ...flags(modifiers), code, key, repeat: !!repeat }));
+  if (down && !repeat) lock.activate();
+  const event = new KeyboardEvent(type, { ...flags(modifiers), code, key, repeat: !!repeat });
+  rememberKeys(event);
+  (document.activeElement ?? document).dispatchEvent(event);
 };
 
+// Keep coordinates fixed at the last absolute sample. Device deltas are
+// independent of the window scale and must never be added to that position.
+const position = { clientX: 0, clientY: 0, screenX: 0, screenY: 0, pointerId: 1 };
+let buttons = 0;
 function mouse(target: Element, type: string, init: PointerEventInit & WheelEventInit) {
+  const locked = document.pointerLockElement;
+  rememberKeys(init);
+  if (locked) {
+    Object.assign(init, position);
+  } else if ((init.pointerType === "mouse" && type.startsWith("pointer")) || type === "click") {
+    position.clientX = init.clientX ?? 0;
+    position.clientY = init.clientY ?? 0;
+    position.screenX = init.screenX ?? 0;
+    position.screenY = init.screenY ?? 0;
+    if (init.pointerId && init.pointerId > 0) position.pointerId = init.pointerId;
+  }
+  if (type.startsWith("pointer")) buttons = init.buttons ?? 0;
   const { pointerId = 1, clientX = 0, clientY = 0 } = init;
-  const hit = dom.captures.get(pointerId) ?? target;
+  const hit = locked ?? dom.captures.get(pointerId) ?? target;
   const box = hit.getBoundingClientRect();
   const fire = (event: MouseEvent) => {
     Object.assign(event, { offsetX: clientX - box.left, offsetY: clientY - box.top });
@@ -132,23 +168,42 @@ function mouse(target: Element, type: string, init: PointerEventInit & WheelEven
   }
 }
 
+sys.pointerMotion = (movementX, movementY) => {
+  const hit = document.pointerLockElement;
+  if (hit) mouse(hit, "pointermove", { ...motionKeys, bubbles: true, cancelable: true, view: window,
+    pointerType: "mouse", isPrimary: true, button: -1, buttons, movementX, movementY });
+};
+addEventListener("blur", () => {
+  buttons = 0;
+  rememberKeys({});
+  dom.captures.clear();
+});
+
 // winit handles direct canvas windows and the native smoke test. A visible
 // WebView supplies the actual CSS hit, native click and form events instead.
 sys.pointer = (type, x, y, button, buttons, dx, dy, modifiers) => {
   const canvas = dom.primary() ?? stage;
+  if (type === "pointerdown" || type === "pointerup") lock.activate();
   const init = { ...flags(modifiers), button, buttons, clientX: x, clientY: y, view: window,
     pointerId: 1, pointerType: "mouse", isPrimary: true };
-  mouse(canvas, type, { ...init, movementX: dx, movementY: dy, deltaX: dx, deltaY: dy });
+  if (type === "wheel") mouse(canvas, type, { ...init, deltaX: dx, deltaY: dy });
+  else mouse(canvas, type, { ...init, movementX: dx, movementY: dy });
   if (type === "pointerup") mouse(canvas, button === 0 ? "click" : button === 2 ? "contextmenu" : "auxclick", init);
 };
 
 sys.hudEvent = e => {
+  const locked = document.pointerLockElement;
+  if (locked && (e.type === "form" || e.type === "composition" ||
+      (e.type === "pointer" && e.event === "pointermove"))) return;
   if (dom.input(e)) return;
-  const node = dom.target(e.target, e.node);
-  if ((e.target || e.node) && !node?.isConnected) return;
+  const node = locked && e.type === "pointer" ? locked : dom.target(e.target, e.node);
+  if ((e.target || e.node) && !node?.isConnected && node !== locked) return;
   if (e.type === "pointer") {
+    if (e.trusted && ["pointerdown", "pointerup", "click"].includes(e.event)) lock.activate();
     mouse(node ?? dom.primary() ?? stage, e.event, { ...e.init, view: window, bubbles: true, cancelable: true });
   } else if (e.type === "key") {
+    if (e.trusted && e.event === "keydown" && !e.init.repeat) lock.activate();
+    rememberKeys(e.init);
     (node ?? document).dispatchEvent(new KeyboardEvent(e.event, { ...e.init, bubbles: true, cancelable: true }));
   } else if (e.type === "composition" && node) {
     node.dispatchEvent(new CompositionEvent(e.event, { data: e.data, bubbles: true }));
@@ -156,7 +211,6 @@ sys.hudEvent = e => {
     if (e.focused) focus(node, false);
     else if (node === document.activeElement) focus(null, false);
   } else if (e.type === "blur") {
-    dom.captures.clear();
     if (document.hasFocus()) dispatchEvent(new Event("blur"));
   } else if (e.type === "focus" && e.window && !document.hasFocus()) {
     dispatchEvent(new Event("focus"));

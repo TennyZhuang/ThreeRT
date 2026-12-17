@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::KeyCode;
+#[cfg(target_os = "windows")]
+use wry::WebViewExtWindows;
 use wry::{NewWindowResponse, PermissionResponse, Rect, WebView, WebViewBuilder, http::Response};
 
 const DOCUMENT: &[u8] = br#"<!doctype html><html><head><meta charset="utf-8">
@@ -58,6 +60,44 @@ pub(super) struct Hud {
 impl Hud {
     pub(super) fn active(&self) -> bool {
         self.view.is_some() && self.loading.is_none()
+    }
+
+    // A WebView2 child can have keyboard focus while the winit parent
+    // remains the foreground window. Never move focus across applications.
+    #[cfg(target_os = "windows")]
+    pub(super) fn foreground(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+        self.view.as_ref().is_some_and(|view| {
+            // SAFETY: Wry owns this live child HWND on the event-loop thread.
+            unsafe {
+                let root = GetAncestor(view.hwnd(), GA_ROOT);
+                !root.is_invalid() && root == GetForegroundWindow()
+            }
+        })
+    }
+
+    pub(super) fn pointer_lock(&self, locked: bool) -> wry::Result<()> {
+        let Some(view) = self.view.as_ref().filter(|_| self.active()) else {
+            return Ok(());
+        };
+        #[cfg(target_os = "windows")]
+        {
+            // WebView2 runs out of process. Give raw input, buttons and Esc
+            // to the winit parent, leaving the transparent child on screen.
+            use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+            if locked {
+                view.focus_parent()?;
+            }
+            // SAFETY: the HWND belongs to this view and remains live during the call.
+            unsafe {
+                let _ = EnableWindow(view.hwnd(), !locked);
+            }
+        }
+        view.evaluate_script(if locked {
+            "window.setCursorGrab(true)"
+        } else {
+            "window.setCursorGrab(false)"
+        })
     }
 
     pub(super) fn resize(&self, size: PhysicalSize<u32>) -> wry::Result<()> {
@@ -185,6 +225,9 @@ impl Preview<'_> {
                     reset = true;
                     self.hud
                         .scale(self.opts.dpr, self.window.as_ref().unwrap().scale_factor())?;
+                    if self.pointer_lock.active {
+                        self.hud.pointer_lock(true)?;
+                    }
                     eprintln!("[hybrid] DOM overlay ready");
                 }
                 "shortcut" => {
@@ -197,6 +240,11 @@ impl Preview<'_> {
                         _ => continue,
                     };
                     self.shortcut(el, key);
+                }
+                // Disabling the WebView2 child hands focus back to the same
+                // window. Only a loss of native focus should release this grab.
+                #[cfg(target_os = "windows")]
+                "blur" if self.pointer_lock.active || self.window.as_ref().unwrap().has_focus() => {
                 }
                 "fonts" | "layout" | "pointer" | "form" | "key" | "focus" | "blur"
                 | "composition" => {
