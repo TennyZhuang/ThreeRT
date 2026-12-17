@@ -250,7 +250,7 @@ function hasDistances(geometry: THREE.BufferGeometry): boolean {
 interface LineSource {
   style(frame: NodeMaterialFrame): LineStyle;
   drawn(object: THREE.Object3D): { first: number; drawn: number };
-  rows(object: THREE.Object3D, count: number, colors: boolean): Float32Array;
+  rows(object: THREE.Object3D, count: number, colors: boolean, element?: (k:number)=>number): Float32Array;
   version(object: THREE.Object3D): string;
 }
 
@@ -302,7 +302,7 @@ const FAT: LineSource = {
 const THIN: LineSource = {
   style: (frame) => thinLineStyle(frame.material, (frame.object as THREE.Line).geometry, (frame.renderer as { getPixelRatio(): number }).getPixelRatio()),
   drawn: (object) => thinLineSegments(object as THREE.Line),
-  rows(object, count, colors) {
+  rows(object, count, colors, element) {
     const line = object as THREE.Line;
     const g = line.geometry;
     const rows = colors ? 4 : 2;
@@ -314,7 +314,7 @@ const THIN: LineSource = {
     const segments = thinLineSegments(line);
     const n = Math.min(count, segments.capacity);
     for (let k = 0; k < n; k++) {
-      const [a, b] = segments.ends(k);
+      const [a, b] = segments.ends(element ? element(k) : k);
       // (An entry of the index that is no vertex, or a segment past a loop's range: nothing to place.)
       if (!(a >= 0 && a < position.count && b >= 0 && b < position.count)) continue;
       const at = k * rows * 4;
@@ -371,7 +371,7 @@ function linesFunction(colors: boolean, source: LineSource): CompiledParticleFun
       return out;
     },
     rows,
-    data: (object, count) => source.rows(object, count, colors),
+    data: (object, count, element) => source.rows(object, count, colors, element),
     dataVersion: (object) => source.version(object),
     own: true,
   };
@@ -406,20 +406,25 @@ export interface BuiltinMaterialShader extends AttachedMaterialShader {
  * start (`q_x`), comes of the two ends' depths as a rasteriser's interpolation does; and from it where it is
  * between the segment's ends in the world (`q_g`), which is what the colours and the distance along the line go by.
  */
-const LINE_SHAPE_CODE = `    let q_h = max(mix(i.custom.x, i.custom.y, i.uv.x), 1e-6);
+/** Shared by path and hybrid line hits. q_g is the fraction along the original segment. */
+export function lineCoordinates(custom: string, solid: string) {
+  return `    let q_h = max(mix(${custom}.x, ${custom}.y, i.uv.x), 1e-6);
     let q_y = (1.0 - 2.0 * i.uv.y) / q_h;
     var q_in = abs(q_y) <= 1.0;
     var q_g = i.uv.x;
-    if (m.mp[0].x < 0.5) {
-        let q_l = i.custom.z;
-        let q_x = i.uv.x * i.custom.y * (q_l + 2.0) / q_h - 1.0;
+    if (${solid}) {
+        let q_l = ${custom}.z;
+        let q_x = i.uv.x * ${custom}.y * (q_l + 2.0) / q_h - 1.0;
         // (Past an end by this many half widths: within the half disc there.)
         let q_past = max(-q_x, q_x - q_l);
         if (q_past > 0.0 && q_past * q_past + q_y * q_y > 1.0) { q_in = false; }
-        q_g = clamp(q_x * i.custom.x / max(i.custom.y * q_l - q_x * (i.custom.y - i.custom.x), 1e-9), 0.0, 1.0);
+        q_g = clamp(q_x * ${custom}.x / max(${custom}.y * q_l - q_x * (${custom}.y - ${custom}.x), 1e-9), 0.0, 1.0);
     }
     // (What the near plane left of the segment.)
-    if (i.custom.w > 0.0) { q_g = q_g * i.custom.w; } else if (i.custom.w < 0.0) { q_g = 1.0 + i.custom.w * (1.0 - q_g); }
+    if (${custom}.w > 0.0) { q_g = q_g * ${custom}.w; } else if (${custom}.w < 0.0) { q_g = 1.0 + ${custom}.w * (1.0 - q_g); }`;
+}
+
+const LINE_SHAPE_CODE = `${lineCoordinates("i.custom","m.mp[0].x < 0.5")}
     if (q_in && m.mp[0].x > 0.5) {
         let q_d = mix(particle_row(i, 0u).w, particle_row(i, 1u).w, q_g) * m.mp[1].x + m.mp[1].y;
         let q_period = m.mp[0].z + m.mp[0].w;

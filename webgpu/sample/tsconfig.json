@@ -5,9 +5,10 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": []
   },
-  "include": ["./scene.ts"]
+  "include": ["./*.ts", "../entry/*.ts", "../tests/entries/*.ts"]
 }

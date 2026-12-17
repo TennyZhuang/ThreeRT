@@ -1,0 +1,59 @@
+// Desktop builds use the native WebGPU host. Keep project-relative source paths
+// intact when invoking the repository's build script from another directory.
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { loadManifest } from "./manifest.ts";
+import { REPO } from "./bundle.ts";
+import type { Args } from "../threert.ts";
+
+const values = ["quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
+const toggles = ["prewarm", "with-dlss", "with-oidn", "debug", "js-only", "analyze"];
+
+export function desktopArgs({ flags, _ }: Args) {
+  const source = _[1] && /\.[cm]?[jt]sx?$/i.test(_[1]) ? _[1] : undefined;
+  if (_[0] !== "build" || _[1] && _[1] !== "desktop" && !source || _.length > 2 || flags.get("renderer") !== "hybrid") {
+    throw new Error("Use threert build [desktop] --renderer hybrid for desktop WebGPURenderer projects");
+  }
+  const value = (key: string) => {
+    const v = flags.get(key);
+    if (v === undefined) return;
+    if (typeof v !== "string" || !v) throw new Error("--" + key + " needs a value");
+    return v;
+  };
+  const params = ["--renderer", "hybrid"];
+  for (const key of flags.keys()) {
+    if (toggles.includes(key)) {
+      if (flags.get(key) !== true) throw new Error("--" + key + " takes no value");
+      params.push("--" + key);
+    } else if (values.includes(key)) {
+      params.push("--" + key, value(key)!);
+    } else if (!["project", "renderer", "out", "entry", "assets", "release"].includes(key)) {
+      throw new Error("Unknown desktop build option --" + key);
+    }
+  }
+  if (flags.has("debug") && flags.has("release")) throw new Error("Choose --debug or --release");
+  const project = resolve(value("project") ?? ".");
+  if (source && flags.has("entry")) throw new Error("Use either a positional source file or --entry");
+  const explicit = value("entry") ?? source;
+  const manifest = !explicit && (flags.has("project") || existsSync(join(project, "threert.json")))
+    ? loadManifest(project) : undefined;
+  const entry = explicit ?? manifest?.entry;
+  const assets = value("assets") ?? manifest?.assets;
+  const out = value("out");
+  if (entry) {
+    params.push("--base", project, "--entry", resolve(project, entry));
+    const vendor = flags.has("with-dlss") || flags.has("with-oidn");
+    params.push("--out", out ? resolve(out) : join(project, ".threert", vendor ? "desktop-vendor" : "desktop"));
+  } else if (out) params.push("--out", resolve(out));
+  if (assets) params.push("--assets", resolve(project, assets));
+  return params;
+}
+
+export function buildDesktop(args: Args) {
+  const result = spawnSync(process.execPath, [join(REPO, "tools", "build.ts"), ...desktopArgs(args)], {
+    cwd: REPO, stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error("Desktop build failed");
+}

@@ -1,0 +1,170 @@
+import * as T from "three/webgpu";
+import { Rows } from "./hybrid-surface.ts";
+
+export type DirectLight = T.DirectionalLight | T.PointLight | T.SpotLight;
+
+// Scene lighting uses three SoA slots in Params. Material-local lighting
+// uses the same four vectors per light in a compact, variable-length list.
+export class LightWriter {
+  private readonly position = new T.Vector3();
+  private readonly target = new T.Vector3();
+  private readonly color = new T.Color();
+
+  write(light: DirectLight, data: Float32Array, source: number, energy: number, falloff: number, spot: number) {
+    const pos = light.getWorldPosition(this.position);
+    const distant = light instanceof T.DirectionalLight;
+    if (distant) pos.sub(light.target.getWorldPosition(this.target)).normalize();
+    pos.toArray(data,source);
+    data[source+3] = distant ? 0 : 1;
+    this.color.copy(light.color).multiplyScalar(light.intensity).toArray(data,energy);
+    data[energy+3] = light.castShadow && !light.shadow.shadowNode ? light.shadow.intensity : 0;
+    if (!distant) {
+      data[falloff] = light.distance;
+      data[falloff+1] = light.decay;
+      data[falloff+2] = -1;
+      if (light instanceof T.SpotLight) {
+        data[falloff+2] = Math.cos(light.angle);
+        data[falloff+3] = Math.cos(light.angle * (1 - light.penumbra));
+        pos.sub(light.target.getWorldPosition(this.target)).normalize().toArray(data,spot);
+      }
+    }
+  }
+}
+
+type List = { offset: number; missing: string[]; area?: boolean };
+
+// One header per distinct lights([...]) node. Index zero denotes scene
+// lights. Empty lists are meaningful and must not fall back to the scene.
+export class MaterialLights {
+  readonly rows = new Rows(16,true);
+  private readonly writer = new LightWriter();
+  private readonly lists = new Map<T.LightsNode,List>();
+  private readonly position = new T.Vector3();
+  private readonly color = new T.Color();
+  private readonly row = new Float32Array(16);
+  private readonly axes = new T.Matrix4();
+  private next = 1;
+  readonly scene: T.Light[] = [];
+  sceneMissing: string[] = [];
+  sceneArea = false;
+
+  begin() {
+    this.lists.clear();
+    this.sceneArea = false;
+    this.scene.length = this.sceneMissing.length = 0;
+    this.rows.begin();
+    this.next = 1;
+  }
+
+  // Reuse the three shadow-light uniforms and sky vectors when possible.
+  // Otherwise the same list format handles all analytic scene lights, even
+  // ones which contribute illumination without casting a primary shadow.
+  finishScene(selected: readonly T.Light[], params: Float32Array) {
+    let sky: T.HemisphereLight | undefined;
+    let r = 0, g = 0, b = 0;
+    for (const light of this.scene) {
+      if (light instanceof T.AmbientLight) {
+        r += light.color.r * light.intensity;
+        g += light.color.g * light.intensity;
+        b += light.color.b * light.intensity;
+      } else if (light instanceof T.HemisphereLight && !sky) {
+        sky = light;
+      } else if (!selected.includes(light) || (light instanceof T.SpotLight && light.map)) {
+        const list = this.pack(this.scene);
+        params[55] = list.offset;
+        this.sceneMissing = list.missing;
+        this.sceneArea = !!list.area;
+        return;
+      }
+    }
+    if (sky) {
+      this.color.copy(sky.color).multiplyScalar(sky.intensity).toArray(params,52);
+      this.color.copy(sky.groundColor).multiplyScalar(sky.intensity).toArray(params,56);
+      sky.getWorldPosition(this.position).normalize().toArray(params,60);
+    }
+    params[52] += r; params[53] += g; params[54] += b;
+    params[56] += r; params[57] += g; params[58] += b;
+  }
+
+  add(node: T.LightsNode): List {
+    const known = this.lists.get(node);
+    if (known) return known;
+    // Custom LightingNodes run arbitrary setup code in Three's camera pass.
+    const result = node.constructor === T.LightsNode ? this.pack(node.getLights())
+      : {offset:0,missing:["custom LightsNode"]};
+    this.lists.set(node,result);
+    return result;
+  }
+
+  private pack(lights: readonly T.Light[]): List {
+    const result: List = {offset:0,missing:[]};
+    const { missing } = result;
+    // inputs.w holds ten flags and a positive 14-bit index, exact in f32.
+    if (this.next >= 0x4000) {
+      missing.push("light list offset");
+      return result;
+    }
+    const header = result.offset = this.next++;
+    const {row,color} = this;
+    let r = 0, g = 0, b = 0;
+    for (const light of lights) {
+      if (light instanceof T.AmbientLight) {
+        r += light.color.r*light.intensity;
+        g += light.color.g*light.intensity;
+        b += light.color.b*light.intensity;
+        continue;
+      }
+      row.fill(0);
+      if (light instanceof T.HemisphereLight) {
+        light.getWorldPosition(this.position).normalize().toArray(row);
+        row[3] = -1;
+        color.copy(light.color).multiplyScalar(light.intensity).toArray(row,4);
+        color.copy(light.groundColor).multiplyScalar(light.intensity).toArray(row,8);
+      } else if (light instanceof T.RectAreaLight) {
+        // The rectangle's local -Z emits. Like Three, ignore parent scale
+        // for width and height, retaining the orientation and world center.
+        light.getWorldPosition(this.position).toArray(row,0);
+        row[3] = 2;
+        color.copy(light.color).multiplyScalar(light.intensity).toArray(row,4);
+        this.axes.extractRotation(light.matrixWorld);
+        this.position.setFromMatrixColumn(this.axes,0).multiplyScalar(light.width*.5).toArray(row,8);
+        this.position.setFromMatrixColumn(this.axes,1).multiplyScalar(light.height*.5).toArray(row,12);
+        result.area = true;
+      } else if (light instanceof T.DirectionalLight || light instanceof T.PointLight || light instanceof T.SpotLight) {
+        if (light.shadow.shadowNode) missing.push("light.shadow.shadowNode");
+        if (light instanceof T.SpotLight && light.map) missing.push("SpotLight.map");
+        this.writer.write(light,row,0,4,8,12);
+      } else {
+        missing.push(light?.type || "custom LightingNode");
+        continue;
+      }
+      this.rows.set(this.next++,row);
+    }
+    row.fill(0);
+    row.set([r,g,b,this.next-header-1]);
+    this.rows.set(header,row);
+    return result;
+  }
+}
+
+export const lightListsWGSL = /* wgsl */ `
+struct ListedLight { source: vec4f, energy: vec4f, falloff: vec4f, spot: vec4f }
+@group(0) @binding(52) var<storage,read> materialLights: array<ListedLight>;
+
+// Vector irradiance of a one-sided spherical polygon. Its length accounts
+// for the aperture and its axis is a representative direction for the BRDF.
+// This needs no extra texture units for the camera's LTC lookup tables.
+fn sphericalEdge(a: vec3f, b: vec3f) -> vec3f {
+  let n = cross(a,b);
+  let sine = length(n);
+  return n * (atan2(sine,dot(a,b))/max(1e-7,sine));
+}
+fn rectangleIrradiance(center: vec3f, w: vec3f, h: vec3f) -> vec3f {
+  if (dot(center,cross(w,h)) <= 0.0) { return vec3f(0); }
+  let a = normalize(center-w-h);
+  let b = normalize(center+w-h);
+  let c = normalize(center+w+h);
+  let d = normalize(center-w+h);
+  return .5*(sphericalEdge(a,b)+sphericalEdge(b,c)+sphericalEdge(c,d)+sphericalEdge(d,a));
+}
+`;

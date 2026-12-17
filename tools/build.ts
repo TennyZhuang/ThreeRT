@@ -1,50 +1,118 @@
-// Unified ThreeRT build CLI: selects one renderer (`path` or `webgpu`).
+// Unified ThreeRT build CLI.
 //   node tools/build.ts --renderer webgpu [--debug] [--js-only]
+//   node tools/build.ts --renderer hybrid [--entry app.ts] [--debug] [--js-only]
 //   node tools/build.ts --renderer path   [--debug] [--js-only]
 //
 // `--renderer webgpu` builds the clean native runtime + WebGPU renderer (linking zero path-tracer code).
+// `--renderer hybrid` adds ray queries, a Three.js pass and an interactive sample to that host.
 // `--renderer path`   builds the hardware path tracer (`renderer/` + native Three.js host `path/`).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import { bundleHybridEntry } from "./hybrid-entry.ts";
+import { windowsJsc } from "./windows-jsc.ts";
 
 const root = join(import.meta.dirname, "..");
 
+type Settings = { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
+type BuildOptions = {
+  entry?: string;
+  out?: string;
+  assets?: string;
+  base?: string;
+  defaults: Settings;
+  analyze?: number;
+  analyzeAll?: boolean;
+  dlss: boolean;
+  oidn: boolean;
+};
+const choices = {
+  effects: ["marked","world"],
+  raySampling: ["fixed","sobol","adaptive"],
+  reflectionMode: ["hardware","screen-first","hit-reuse"],
+  quality: ["performance","balanced","quality","ultra"],
+  upscaler: ["auto","off","fsr","dlss","metalfx"],
+  denoiser: ["auto","off","spatial","temporal","oidn","dlss-rr","metalfx-denoised"],
+};
+
 function parseArgs(argv: string[]) {
-  let renderer: "path" | "webgpu" = "path";
+  let renderer: "path" | "webgpu" | "hybrid" = "path";
   let debug = false;
   let jsOnly = false;
+  const opts: BuildOptions = { defaults: {}, dlss: false, oidn: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--renderer") {
-      const v = argv[++i];
-      if (v !== "path" && v !== "webgpu") {
-        throw new Error(`unknown --renderer value: ${String(v)} (expected "path" or "webgpu")`);
+    if (a === "--renderer" || a.startsWith("--renderer=")) {
+      const v = a === "--renderer" ? argv[++i] : a.slice("--renderer=".length);
+      if (v !== "path" && v !== "webgpu" && v !== "hybrid") {
+        throw new Error(`unknown --renderer value: ${v} (expected "path", "webgpu" or "hybrid")`);
       }
       renderer = v;
-    } else if (a.startsWith("--renderer=")) {
-      const v = a.slice("--renderer=".length);
-      if (v !== "path" && v !== "webgpu") {
-        throw new Error(`unknown --renderer value: ${v} (expected "path" or "webgpu")`);
+    } else if (a === "--prewarm") {
+      opts.defaults.prewarm = true;
+    } else if (a === "--entry" || a.startsWith("--entry=")) {
+      opts.entry = a === "--entry" ? argv[++i] : a.slice(8);
+      if (!opts.entry || opts.entry.startsWith("-")) throw new Error("--entry requires an application source file");
+    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|base)(=|$)/.test(a)) {
+      const name = a.slice(2).split("=")[0];
+      const v = a.includes("=") ? a.slice(a.indexOf("=")+1) : argv[++i];
+      if (!v || v.startsWith("--")) throw new Error("--" + name + " needs a value");
+      if (name === "out" || name === "assets" || name === "base") opts[name] = resolve(v);
+      else if (name === "reflection-samples") {
+        if (!/^\d+$/.test(v) || Number(v) > 64) throw new Error("--reflection-samples must be an integer from 0 to 64");
+        opts.defaults.reflectionSamples = Number(v);
+      } else if (name === "bounces" || name === "transparent-layers" || name === "transmission-crossings") {
+        const key = name === "bounces" ? "reflectionBounces" : name === "transparent-layers" ? "maxTransparentLayers" : "maxTransmissionCrossings";
+        const max = name === "bounces" ? 4 : 16;
+        if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > max) throw new Error("--"+name+" must be an integer from 1 to "+max);
+        opts.defaults[key] = Number(v);
+      } else if (name === "render-scale") {
+        if (!(Number(v) >= 1/3 && Number(v) <= 1)) throw new Error("--render-scale must be between 1/3 and 1");
+        opts.defaults.renderScale = Number(v);
+      } else {
+        const key = name === "ray-sampling" ? "raySampling" : name === "reflection-mode" ? "reflectionMode" : name as keyof typeof choices;
+        if (!choices[key].includes(v)) throw new Error("Expected --" + name + " " + choices[key].join("|"));
+        opts.defaults[key] = v;
       }
-      renderer = v;
+    } else if (a === "--analyze") {
+      opts.analyze ??= 1;
+    } else if (/^--analyze-frames?(?:=|$)/.test(a)) {
+      const flag = a.split("=")[0];
+      const all = flag === "--analyze-frames";
+      if (opts.analyzeAll !== undefined && all !== opts.analyzeAll) {
+        throw new Error("Choose either --analyze-frame or --analyze-frames");
+      }
+      const v = a === flag ? argv[++i] : a.slice(flag.length+1);
+      if (!v || !/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 0xffff_ffff) {
+        throw new Error(flag+" requires a positive frame number");
+      }
+      opts.analyze = Number(v);
+      opts.analyzeAll = all;
+    } else if (a === "--with-dlss" || a === "--with-oidn") {
+      if (a === "--with-dlss") opts.dlss = true;
+      else opts.oidn = true;
     } else if (a === "--debug") {
       debug = true;
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu> [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
   }
-  return { renderer, debug, jsOnly };
+  if (renderer !== "hybrid" && (opts.entry || opts.assets || opts.out || opts.base || opts.dlss || opts.oidn || Object.keys(opts.defaults).length)) {
+    throw new Error("Application and ray tracing options require --renderer hybrid");
+  }
+  if (opts.analyze && !opts.entry) throw new Error("--analyze requires --entry or a project manifest");
+  if (opts.assets && !opts.entry) throw new Error("--assets requires --entry");
+  return { renderer, debug, jsOnly, ...opts };
 }
 
-function run(cmd: string, args: string[], cwd: string) {
-  const res = spawnSync(cmd, args, { cwd, stdio: "inherit" });
+function run(cmd: string, args: string[], cwd: string, env = process.env) {
+  const res = spawnSync(cmd, args, { cwd, env, stdio: "inherit" });
   if (res.status !== 0) {
     process.exit(res.status ?? 1);
   }
@@ -54,8 +122,10 @@ function formatMiB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-async function bundleWebGpuJs() {
-  const outDir = join(root, "out", "webgpu");
+async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions) {
+  const { entry, defaults, assets, base } = opts;
+  const name = entry ? "hybrid-app" : renderer;
+  const outDir = opts.out ?? join(root, "out", name + (opts.dlss || opts.oidn ? "-vendor" : ""));
   mkdirSync(outDir, { recursive: true });
 
   const rtRes = await build({
@@ -72,8 +142,17 @@ async function bundleWebGpuJs() {
   const rtPath = join(outDir, "runtime.js");
   writeFileSync(rtPath, rtRes.outputFiles[0].text);
 
+  if (entry) {
+    const source = await bundleHybridEntry(entry, { defaults, assets, base, out: outDir });
+    writeFileSync(join(outDir, "sample.js"), source);
+    console.log("[build] Native WebGPURenderer entry " + entry + " -> " + outDir);
+    return outDir;
+  }
+
   const sampleRes = await build({
-    entryPoints: [join(root, "webgpu", "sample", "scene.ts")],
+    entryPoints: [join(root, "webgpu", "sample", renderer === "hybrid" ? "hybrid.ts" : "scene.ts")],
+    loader: { ".glb": "binary" },
+    define: { __THREERT_HYBRID_OPTIONS__: JSON.stringify(defaults) },
     bundle: true,
     format: "iife",
     platform: "browser",
@@ -88,25 +167,72 @@ async function bundleWebGpuJs() {
   writeFileSync(samplePath, sampleRes.outputFiles[0].text);
 
   console.log(
-    `[build --renderer webgpu] JS bundles: runtime.js (${(rtRes.outputFiles[0].contents.length / 1024).toFixed(1)} KiB), ` +
+    `[build --renderer ${renderer}] JS bundles: runtime.js (${(rtRes.outputFiles[0].contents.length / 1024).toFixed(1)} KiB), ` +
       `sample.js (${(sampleRes.outputFiles[0].contents.length / 1024).toFixed(1)} KiB)`
   );
+  return outDir;
 }
 
-async function buildWebGpu(debug: boolean, jsOnly: boolean) {
-  await bundleWebGpuJs();
-  if (jsOnly) return;
+function targetDir(workspace: string) {
+  return resolve(root, workspace, process.env.CARGO_TARGET_DIR || "target");
+}
 
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    throw new Error(`native --renderer webgpu is supported on macOS and Linux (got ${process.platform})`);
+// Stage local development runtimes only when explicitly selected. Portable
+// builds never assume that a vendor SDK is installed on the build machine.
+function stageVendors(opts: BuildOptions, out: string) {
+  if (process.platform !== "win32") return;
+  if (opts.dlss) {
+    const root = process.env.DLSS_SDK!;
+    for (const f of ["nvngx_dlss.dll","nvngx_dlssd.dll"]) {
+      copyFileSync(join(root, "lib/Windows_x86_64/rel", f), join(out, f));
+    }
+    copyFileSync(join(root, "LICENSE.txt"), join(out, "DLSS-LICENSE.txt"));
   }
-  const cargoArgs = ["build", "--workspace", "--locked"];
+  if (opts.oidn) {
+    const root = process.env.OIDN_DIR!;
+    const source = join(root, "bin");
+    for (const f of readdirSync(source)) if (f.endsWith(".dll")) copyFileSync(join(source, f), join(out, f));
+    if (existsSync(join(root,"doc"))) cpSync(join(root, "doc"), join(out, "oidn-notices"), { recursive: true });
+  }
+}
+
+async function buildWebGpu(renderer: "webgpu" | "hybrid", debug: boolean, jsOnly: boolean, opts: BuildOptions) {
+  const out = await bundleWebGpuJs(renderer, opts);
+  if (jsOnly) {
+    if (opts.analyze) (await import("./hybrid-report.ts")).analyzeHybrid(out, opts.analyze, opts.analyzeAll);
+    return;
+  }
+
+  const windows = process.platform === "win32";
+  if (!windows && process.platform !== "darwin" && process.platform !== "linux") {
+    throw new Error(`unsupported desktop platform: ${process.platform}`);
+  }
+  if (opts.dlss && (!process.env.DLSS_SDK || !process.env.VULKAN_SDK)) throw new Error("--with-dlss requires DLSS_SDK and VULKAN_SDK");
+  if (opts.oidn && !process.env.OIDN_DIR) throw new Error("--with-oidn requires OIDN_DIR");
+  const env = windows ? windowsJsc(root, out) : process.env;
+  const cargoArgs = ["build", "--locked"];
+  if (renderer === "hybrid") cargoArgs.push("-p", "threert-webgpu-sample", "--features", [
+    "hybrid", opts.dlss && "dlss", opts.oidn && "oidn",
+  ].filter(Boolean).join(","));
+  else cargoArgs.push("--workspace");
   if (!debug) cargoArgs.push("--release");
-  run("cargo", cargoArgs, join(root, "webgpu"));
+  run("cargo", cargoArgs, join(root, "webgpu"), env);
 
   const profileDir = debug ? "debug" : "release";
-  const sampleBin = join(root, "webgpu", "target", profileDir, "threert-webgpu-sample");
-  const shotBin = join(root, "webgpu", "target", profileDir, "webgpu-shot");
+  const suffix = windows ? ".exe" : "";
+  const sampleBin = join(targetDir("webgpu"), profileDir, "threert-webgpu-sample" + suffix);
+  const shotBin = join(targetDir("webgpu"), profileDir, "webgpu-shot" + suffix);
+  // Cargo replaces the same sample binary when the feature set changes.
+  // Keep the two hosts alongside their own bundles for subsequent runs.
+  const bin = join(out, "threert-" + renderer + suffix);
+  copyFileSync(sampleBin, bin);
+  console.log(`[build] ${bin} (${formatMiB(statSync(bin).size)})`);
+  if (renderer === "hybrid") {
+    stageVendors(opts, out);
+    if (opts.analyze) (await import("./hybrid-report.ts")).analyzeHybrid(out, opts.analyze, opts.analyzeAll);
+    return;
+  }
+  if (windows) copyFileSync(shotBin, join(out, "webgpu-shot" + suffix));
   console.log(
     `[build --renderer webgpu] binaries (${profileDir}): ` +
       `threert-webgpu-sample=${formatMiB(statSync(sampleBin).size)}, ` +
@@ -163,21 +289,24 @@ async function buildPath(debug: boolean, jsOnly: boolean) {
   run("cargo", cargoArgs, join(root, "renderer"));
 
   const profileDir = debug ? "debug" : "release";
-  const bin = join(root, "renderer", "target", profileDir, process.platform === "win32" ? "threert-render.exe" : "threert-render");
+  const bin = join(targetDir("renderer"), profileDir, process.platform === "win32" ? "threert-render.exe" : "threert-render");
   console.log(`[build --renderer path] binary (${profileDir}): threert-render=${formatMiB(statSync(bin).size)}`);
 
-  if (process.platform === "darwin" || process.platform === "linux") {
+  if (process.platform === "darwin" || process.platform === "linux" || process.platform === "win32") {
+    const windows = process.platform === "win32";
+    const folder = join(root, "out", "path");
     const pathArgs = ["build", "--workspace", "--locked"];
     if (!debug) pathArgs.push("--release");
-    run("cargo", pathArgs, join(root, "path"));
-    const pathSampleBin = join(root, "path", "target", profileDir, "threert-path-sample");
+    run("cargo", pathArgs, join(root, "path"), windows ? windowsJsc(root, folder) : process.env);
+    const pathSampleBin = join(targetDir("path"), profileDir, windows ? "threert-path-sample.exe" : "threert-path-sample");
+    if (windows) copyFileSync(pathSampleBin, join(folder, "threert-path-sample.exe"));
     console.log(`[build --renderer path] host binary (${profileDir}): threert-path-sample=${formatMiB(statSync(pathSampleBin).size)}`);
   }
 }
 
 const opts = parseArgs(process.argv.slice(2));
-if (opts.renderer === "webgpu") {
-  await buildWebGpu(opts.debug, opts.jsOnly);
+if (opts.renderer !== "path") {
+  await buildWebGpu(opts.renderer, opts.debug, opts.jsOnly, opts);
 } else {
   await buildPath(opts.debug, opts.jsOnly);
 }

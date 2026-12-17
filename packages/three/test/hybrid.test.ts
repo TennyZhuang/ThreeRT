@@ -1,0 +1,730 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as THREE from "three/webgpu";
+import { createHybridPass, enableRayTracing, rayTracingOptions, renderRasterView } from "@threert/three/hybrid";
+import { RayGeometry } from "../src/hybrid-geometry.ts";
+import { CHANGED, InstanceTracker } from "../src/hybrid-instances.ts";
+import { HitNormals } from "../src/hybrid-normals.ts";
+import { reflectionWGSL } from "../src/hybrid-reflections.ts";
+import { historyAttachment } from "../src/hybrid-reconstruction.ts";
+import { samplingWGSL } from "../src/hybrid-sampling.ts";
+import { MotionTable } from "../src/hybrid-temporal.ts";
+import { HitCorners, Rows } from "../src/hybrid-surface.ts";
+
+test("HDR history takes only the resolved linear beauty, regardless of depth or attachment order", () => {
+  const target = new THREE.RenderTarget(16, 12, { type: THREE.HalfFloatType, count: 2, samples: 4,
+    depthTexture: new THREE.DepthTexture(16,12) });
+  const [normal, beauty] = target.textures;
+  normal.name = "normal";
+  assert.equal(historyAttachment(target,true), undefined);
+  beauty.name = "output";
+  assert.equal(historyAttachment(target,true), beauty);
+  normal.name = "output";
+  assert.equal(historyAttachment(target,true), undefined);
+  normal.name = "normal";
+  target.resolveColorBuffer = false;
+  assert.equal(historyAttachment(target,true), undefined);
+  target.samples = 0;
+  assert.equal(historyAttachment(target,true), beauty);
+  beauty.colorSpace = THREE.SRGBColorSpace;
+  assert.equal(historyAttachment(target,true), undefined);
+  beauty.colorSpace = THREE.LinearSRGBColorSpace;
+  beauty.type = THREE.UnsignedByteType;
+  assert.equal(historyAttachment(target,true), undefined);
+  target.dispose();
+});
+
+test("instanced snapshots catch direct writes, consumed ranges and per-instance tints", () => {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(), 4);
+  const tracker = new InstanceTracker();
+  const pos = {} as GPUBuffer, idx = {} as GPUBuffer;
+  // View into a larger backing store, as in a shared asset arena.
+  const attr = mesh.instanceMatrix;
+  const pool = new Float32Array(attr.array.length + 17);
+  pool.set(attr.array, 9);
+  attr.array = pool.subarray(9, 9 + attr.array.length);
+  mesh.setColorAt(3, new THREE.Color(0xff0000));
+  let frame = 0;
+  const gather = () => {
+    const batch = tracker.begin(mesh, ++frame, mesh.geometry, pos, idx, 7)!;
+    const changed = Array.from(batch.slots).flatMap((v, i) => v === CHANGED ? [i] : []);
+    batch.slots.set([4, 3, 2, 1]);
+    tracker.commit(frame);
+    return changed;
+  };
+  assert.deepEqual(gather(), [0, 1, 2, 3]);
+  attr.needsUpdate = true;
+  pool[0] = 10;
+  assert.deepEqual(gather(), []);
+  mesh.setMatrixAt(3, new THREE.Matrix4().makeTranslation(0, 1, 0));
+  attr.addUpdateRange(48, 16);
+  attr.needsUpdate = true;
+  attr.clearUpdateRanges();
+  attr.array[12] = 5; // not covered by the old range
+  mesh.instanceColor!.array[4] = 0.25;
+  assert.deepEqual(gather(), [0, 1, 3]);
+  assert.deepEqual(gather(), []);
+  mesh.instanceColor = null;
+  assert.deepEqual(gather(), [0, 1, 2, 3]);
+  assert.deepEqual(gather(), []);
+  assert.equal(mesh.getMatrixAt, THREE.InstancedMesh.prototype.getMatrixAt);
+  assert.equal(attr.array.buffer, pool.buffer);
+});
+
+test("reuse requires a continuous successful pass and the same world, bindings, mask and history", () => {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(), 3);
+  const tracker = new InstanceTracker();
+  const idx = {} as GPUBuffer;
+  let frame = 0, mask = 1, history = {}, pos = {} as GPUBuffer;
+  const gather = (commit = true) => {
+    const batch = tracker.begin(mesh, ++frame, mesh.geometry, pos, idx, mask, history)!;
+    const reused = batch.slots[0] !== CHANGED;
+    batch.slots.fill(5);
+    if (commit) tracker.commit(frame);
+    return reused;
+  };
+  assert.equal(gather(), false);
+  assert.equal(gather(false), true);
+  assert.equal(gather(), false);
+  frame++; // hidden or skipped
+  assert.equal(gather(), false);
+  for (const edit of [
+    () => { mask = 2; }, () => { history = {}; }, () => { pos = {} as GPUBuffer; },
+    () => { mesh.matrixWorld.makeTranslation(2, 0, 0); },
+    () => { mesh.material.needsUpdate = true; },
+    () => { mesh.geometry.getAttribute("position").needsUpdate = true; },
+    () => { mesh.geometry.setIndex(mesh.geometry.index!.clone()); },
+    () => { mesh.instanceMatrix = new THREE.InstancedBufferAttribute(mesh.instanceMatrix.array.slice(), 16); },
+  ]) {
+    assert.equal(gather(), true);
+    edit();
+    assert.equal(gather(), false);
+  }
+  mesh.geometry.index!.setUsage(THREE.DynamicDrawUsage);
+  assert.equal(tracker.begin(mesh, ++frame, mesh.geometry, pos, idx, mask), undefined);
+  mesh.geometry.index!.setUsage(THREE.StaticDrawUsage);
+  const pose = mesh.getMatrixAt.bind(mesh);
+  mesh.getMatrixAt = (i, matrix) => pose(i, matrix);
+  assert.equal(tracker.begin(mesh, ++frame, mesh.geometry, pos, idx, mask), undefined);
+});
+
+test("shrinking an instance pool retains the prefix and never resurrects released slots", () => {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial(), 4);
+  const tracker = new InstanceTracker();
+  const pos = {} as GPUBuffer, idx = {} as GPUBuffer;
+  const gather = (frame: number) => {
+    const batch = tracker.begin(mesh, frame, mesh.geometry, pos, idx, 7)!;
+    tracker.commit(frame);
+    return batch.slots;
+  };
+  gather(1).set([8, 3, 5, 2]);
+  mesh.count = 2;
+  mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(2, 0, 0));
+  const smaller = gather(2);
+  assert.deepEqual([...smaller.slice(0, 2)], [CHANGED, 3]);
+  smaller[0] = 8;
+  mesh.count = 4;
+  assert.deepEqual([...gather(3)], [8, 3, CHANGED, CHANGED]);
+});
+
+test("motion IDs reject replacement buffers, material edits, missing frames and float32 exhaustion", () => {
+  const g = new THREE.BoxGeometry();
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial());
+  const motion = new MotionTable();
+  function frame() {
+    motion.begin();
+    const objects = motion.register(mesh, 1);
+    motion.add(mesh, objects, 0, mesh.matrixWorld);
+    return objects.instances[0].id;
+  }
+  const first = frame();
+  mesh.matrixWorld.makeTranslation(1, 2, 3);
+  assert.equal(frame(), first);
+  assert.equal(motion.moving, 1);
+  g.setAttribute("position", g.getAttribute("position").clone());
+  const replaced = frame();
+  assert.notEqual(replaced, first);
+  g.setIndex(g.index!.clone());
+  const reindexed = frame();
+  assert.notEqual(reindexed, replaced);
+  mesh.material.needsUpdate = true;
+  const edited = frame();
+  assert.notEqual(edited, reindexed);
+  motion.begin();
+  assert.notEqual(frame(), edited);
+  Reflect.set(motion, "next", 2 ** 24 - 1);
+  assert.equal(frame(), 1);
+  assert.equal(motion.renewed, true);
+  assert.equal(frame(), 1);
+  assert.equal(motion.renewed, false);
+  motion.dispose();
+});
+
+test("color history follows individual tints, unversioned material edits and retained rows", () => {
+  const motion = new MotionTable(true);
+  const material = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), material, 2);
+  mesh.setColorAt(0, new THREE.Color(0xff0000));
+  mesh.setColorAt(1, new THREE.Color(0x00ff00));
+  const frame = (changed = -1) => {
+    motion.begin();
+    const set = motion.register(mesh, 2);
+    for (let i = 0; i < 2; i++) {
+      if (changed === i || !set.instances[i]) motion.add(mesh, set, i, mesh.matrixWorld);
+      else motion.retain(set, i);
+    }
+    return set.instances.map(row => row.id);
+  };
+  const first = frame();
+  assert.deepEqual(frame(), first);
+  mesh.setColorAt(1, new THREE.Color(0xffaa11));
+  const edited = frame(1);
+  assert.equal(edited[0], first[0]);
+  assert.notEqual(edited[1], first[1]);
+  assert.deepEqual(frame(), edited);
+  material.emissive.r = 4;
+  const glowing = frame();
+  assert.ok(glowing.every((id, i) => id !== edited[i]));
+  material.map!.needsUpdate = true;
+  const mapped = frame();
+  assert.ok(mapped.every((id, i) => id !== glowing[i]));
+  assert.deepEqual(frame(), mapped);
+  motion.dispose();
+});
+
+test("camera color reuse follows UV animation and attribute versions independently of transform uploads", () => {
+  const motion = new MotionTable(true);
+  const g = new THREE.PlaneGeometry();
+  const map = new THREE.Texture();
+  const m = new THREE.MeshStandardMaterial({map,vertexColors:true});
+  const mesh = new THREE.InstancedMesh(g,m,2);
+  const colors = new THREE.InterleavedBuffer(new Float32Array(16),4);
+  g.setAttribute("color",new THREE.InterleavedBufferAttribute(colors,3,1));
+  const frame = () => {
+    motion.begin();
+    const batch = motion.register(mesh,2);
+    for (let i=0;i<2;i++) {
+      if (!batch.instances[i]) motion.add(mesh,batch,i,mesh.matrixWorld);
+      else motion.retain(batch,i);
+    }
+    return batch.instances.map(row => row.id);
+  };
+  let before = frame();
+  const changed = () => {
+    const ids = frame();
+    assert.ok(ids.every((id,i) => id !== before[i]));
+    assert.deepEqual(frame(),ids);
+    before=ids;
+  };
+  map.offset.x=.5; changed();
+  map.repeat.y=2; changed();
+  map.rotation=.5; changed();
+  map.matrixAutoUpdate=false; changed();
+  map.matrix.elements[6]=.75; changed();
+  map.offset.x=.75;
+  assert.deepEqual(frame(),before);
+  colors.needsUpdate=true; changed();
+  g.getAttribute("uv").needsUpdate=true; changed();
+  g.setAttribute("uv1",g.attributes.uv.clone()); map.channel=1; changed();
+  g.getAttribute("uv").needsUpdate=true;
+  assert.deepEqual(frame(),before);
+  g.getAttribute("uv1").needsUpdate=true; changed();
+  g.getAttribute("normal").needsUpdate=true; changed();
+  m.normalMap=map; changed();
+  m.normalScale.x=.32; changed();
+  m.vertexColors=false; changed();
+  colors.needsUpdate=true;
+  assert.deepEqual(frame(),before);
+  m.map=new THREE.RenderTarget(8,8).texture;
+  assert.notDeepEqual(frame(),frame());
+  motion.dispose();
+});
+
+test("an oversized skipped view does not poison subsequent material or motion uploads", () => {
+  const rows = new Rows(4);
+  const calls: number[][] = [];
+  const buffer = { size: 64 } as GPUBuffer;
+  rows.buffer = buffer;
+  const device = { queue: { writeBuffer(_b: GPUBuffer, offset: number, _a: Float32Array, _start: number, words: number) {
+    calls.push([offset, words]);
+  } } } as unknown as GPUDevice;
+  rows.set(70, new Float32Array([1, 2, 3, 4]));
+  assert.ok(rows.bytes > buffer.size);
+  rows.begin();
+  rows.set(0, new Float32Array([1, 1, 1, 1]));
+  assert.equal(rows.bytes, 16);
+  assert.equal(rows.upload(device), 64);
+  assert.deepEqual(calls, [[0, 16]]);
+  rows.begin();
+  rows.set(0, new Float32Array([1, 1, 1, 1]));
+  assert.equal(rows.upload(device), 0);
+});
+
+test("sparse rows skip large gaps, preserve canceled/out-of-order changes and retry a failed upload", () => {
+  const rows = new Rows(16);
+  const gpu = new Float32Array(1024 * 16);
+  rows.buffer = { size: gpu.byteLength } as GPUBuffer;
+  let calls = 0, fail = false;
+  const device = { queue: {
+    writeBuffer(_b: GPUBuffer, offset: number, data: Float32Array, first: number, count: number) {
+      if (++calls === 2 && fail) throw Error("upload failed");
+      gpu.set(data.subarray(first, first + count), offset / 4);
+    },
+  } } as unknown as GPUDevice;
+  const edit = (slot: number, value: number) => rows.set(slot, new Float32Array(16).fill(value));
+  edit(0, 4); edit(1, 5); edit(1000, 6);
+  fail = true;
+  assert.throws(() => rows.upload(device), /upload failed/);
+  fail = false;
+  calls = 0;
+  rows.begin();
+  rows.retain(1000);
+  assert.equal(rows.bytes, 1001 * 64);
+  assert.equal(rows.upload(device), 3 * 64);
+  assert.equal(calls, 2);
+  assert.deepEqual([gpu[0], gpu[16], gpu[1000 * 16]], [4, 5, 6]);
+  rows.begin();
+  edit(1, 7); edit(1000, 8);
+  rows.begin(); // no upload for the previous frame
+  edit(540, 9);
+  rows.upload(device);
+  assert.deepEqual([gpu[16], gpu[540 * 16], gpu[1000 * 16]], [7, 9, 8]);
+  assert.equal(rows.upload(device), 0);
+});
+
+test("hybrid forwards to an ordinary WebGPURenderer without native ray queries", () => {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera();
+  let draws = 0;
+  const renderer = {
+    backend: { device: {} },
+    render(s: THREE.Scene, c: THREE.Camera) {
+      assert.equal(this, renderer);
+      assert.equal(s, scene);
+      assert.equal(c, camera);
+      draws++;
+    },
+  };
+  const pass = createHybridPass(renderer as unknown as THREE.WebGPURenderer, { reflectionSamples: 2 });
+  assert.equal(pass.available, false);
+  assert.equal(pass.bounceAvailable, false);
+  pass.render(scene, camera);
+  assert.equal(pass.stats.active, false);
+  assert.equal(pass.stats.instances, 0);
+  pass.enabled = false;
+  pass.render(scene, camera);
+  assert.equal(draws, 2);
+  pass.dispose();
+  pass.dispose();
+  assert.throws(() => pass.render(scene, camera), /disposed/);
+  assert.equal(draws, 2);
+});
+
+test("hit normals share geometry, retain pending updates and upload only the edited range", () => {
+  const table = new HitNormals();
+  // Preallocate a fake buffer to test the table without a native device.
+  let disposed = false;
+  table.buffer = { size: 64, destroy() { disposed = true; } } as GPUBuffer;
+  const data = new Uint32Array(16);
+  const device = { queue: {
+    writeBuffer(_: GPUBuffer, offset: number, src: Uint32Array, start: number, count: number) {
+      data.set(src.subarray(start, start + count), offset / 4);
+    },
+  } } as unknown as GPUDevice;
+  const a = new THREE.BufferGeometry();
+  a.setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+  const b = a.clone().setIndex([0, 1, 2]);
+  const gather = () => {
+    table.begin();
+    const A = table.add(a), B = table.add(b);
+    assert.equal(table.add(a), A);
+    table.layout(64);
+    assert.equal(A.offset, 0);
+    assert.equal(B.offset, 1);
+    assert.equal(table.bytes, 32);
+  };
+  gather();
+  assert.equal(table.upload(device), 32);
+  assert.equal(data[3] >>> 20, 1022); // face normal +Z
+  assert.equal(data[7], data[3]);
+  gather();
+  assert.equal(table.upload(device), 0);
+  b.index!.set([0, 2, 1]);
+  b.index!.needsUpdate = true;
+  gather(); // The host skips this frame before submitting a draw.
+  gather();
+  assert.equal(table.upload(device), 16);
+  assert.equal(data[7] >>> 20, 0); // -Z
+  assert.equal(data[3] >>> 20, 1022);
+  gather();
+  assert.equal(table.upload(device), 0);
+  table.dispose();
+  assert.ok(disposed);
+});
+
+test("quality presets share sample counts, explicit effect switches take precedence", () => {
+  assert.equal(rayTracingOptions().rayScale, 0.5);
+  assert.equal(rayTracingOptions({ quality: "performance" }).renderScale, 0.5);
+  assert.equal(rayTracingOptions({ quality: "ultra" }).reflectionBounces, 2);
+  assert.equal(rayTracingOptions({ quality: "quality" }).rayScale, 1);
+  const opts = rayTracingOptions({ quality: "ultra", reflections: false, reflectionSamples: 8,
+    ambientOcclusion: false, globalIllumination: false, shadows: false, denoise: false, rayScale: 0.5 });
+  assert.deepEqual([opts.reflectionSamples, opts.aoSamples, opts.diffuseSamples, opts.shadows, opts.denoiser,
+    opts.rayScale], [0, 0, 0, false, "off", 0.5]);
+  assert.throws(() => rayTracingOptions({ quality: "__proto__" as never }), RangeError);
+});
+
+test("sampling budgets and sample counters are independently opt-in", async () => {
+  const renderer = { backend: {} } as THREE.WebGPURenderer;
+  const invalid = { raySampling: "random" as never };
+  assert.throws(() => rayTracingOptions(invalid), /raySampling/);
+  assert.throws(() => createHybridPass(renderer, invalid), /raySampling/);
+  for (const raySampling of ["fixed", "sobol", "adaptive"] as const) {
+    const options = rayTracingOptions({ raySampling, reflectionSamples: 2, samplingCounters: true });
+    assert.equal(options.raySampling, raySampling);
+    assert.equal(options.reflectionSamples, 2);
+    const pass = createHybridPass(renderer, options);
+    assert.equal(await pass.readSamplingCounters(), null);
+    assert.equal(pass.stats.raySampling, null);
+    pass.dispose();
+    const plain = samplingWGSL(raySampling, false);
+    const counted = samplingWGSL(raySampling, true);
+    assert.doesNotMatch(Object.values(plain).join(""), /atomic|rayCounts\[/);
+    assert.match(counted.budgets, /atomicAdd/);
+    assert.match(counted.shadow, /atomicAdd/);
+    assert.equal(plain.budgets.includes("velocity"), raySampling === "adaptive");
+    assert.equal(plain.declarations.includes("sobol_pair"), raySampling !== "fixed");
+  }
+});
+
+test("reflection shortcuts and GPU diagnostics are opt-in and independent", async () => {
+  const renderer = { backend: {} } as THREE.WebGPURenderer;
+  const invalid = { reflectionMode: "maybe" as never };
+  assert.throws(() => rayTracingOptions(invalid), /reflectionMode/);
+  assert.throws(() => createHybridPass(renderer, invalid), /reflectionMode/);
+  for (const mode of ["hardware", "screen-first", "hit-reuse"] as const) {
+    const opts = rayTracingOptions({ reflectionMode: mode, reflectionCounters: true, reflections: false });
+    assert.equal(opts.reflectionMode, mode);
+    assert.equal(opts.reflectionSamples, 0);
+    const pass = createHybridPass(renderer, opts);
+    assert.equal(pass.available, false);
+    assert.equal(await pass.readReflectionCounters(), null);
+    pass.dispose();
+    const plain = reflectionWGSL(mode, false);
+    assert.doesNotMatch(Object.values(plain).join(""), /atomic/);
+    assert.equal(plain.code.includes("previousColor"), mode !== "hardware");
+    assert.equal(plain.before.includes("screenHit"), mode === "screen-first");
+    assert.equal(plain.hit.includes("projectHit"), mode === "hit-reuse");
+    assert.match(reflectionWGSL(mode, true).before, /atomicAdd/);
+  }
+});
+
+test("enableRayTracing wraps a single renderer before init and restores its methods", () => {
+  class Mock {
+    initialized = false;
+    backend = { device: {} };
+    draws = 0;
+    closes = 0;
+    target: false | THREE.RenderTarget = false;
+    getRenderTarget() { return this.target; }
+    render(_s: THREE.Scene, _c: THREE.Camera) { this.draws++; }
+    dispose() { this.closes++; }
+  }
+  const r = new Mock(), base = Mock.prototype.render;
+  const renderer = r as unknown as THREE.WebGPURenderer;
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const first = enableRayTracing(renderer);
+  assert.equal(first.available, false);
+  assert.equal(new Mock().render, base);
+  assert.notEqual(r.render, base);
+  r.render(scene, camera);
+  r.initialized = true;
+  r.target = new THREE.RenderTarget(64, 32);
+  r.render(scene, camera);
+  assert.equal(first.stats.rasterReason, null);
+  r.target.texture.userData.threeRTMainView = true;
+  r.render(scene, camera);
+  assert.equal(first.stats.rasterReason, "ray-query-unavailable");
+  r.target.dispose();
+  r.target = false;
+  first.enabled = false;
+  r.render(scene, camera);
+  first.enabled = true;
+  r.render(scene, camera);
+  assert.equal(first.stats.active, false);
+  assert.equal(r.draws, 5);
+  const second = enableRayTracing(renderer, { quality: "ultra" });
+  assert.equal(first.enabled, false);
+  first.dispose();
+  assert.notEqual(r.render, base);
+  r.dispose();
+  assert.equal(second.enabled, false);
+  assert.equal(r.closes, 1);
+  assert.equal(r.render, base);
+  assert.equal(Object.hasOwn(r, "render"), false);
+  assert.equal(Object.hasOwn(r, "dispose"), false);
+  r.render = base.bind(r);
+  const bound = r.render;
+  enableRayTracing(renderer).dispose();
+  assert.equal(r.render, bound);
+});
+
+test("ray geometry packs interleaved vertices and caches poses without changing the raster source", () => {
+  const table = new RayGeometry();
+  const g = new THREE.BufferGeometry();
+  const inter = new THREE.InterleavedBuffer(new Float32Array([1,2,3,9, 2,3,4,9, 3,4,5,9]), 4);
+  g.setAttribute("position", new THREE.InterleavedBufferAttribute(inter, 3, 0));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute([0,0,1,0,0,1,0,0,1],3));
+  g.morphAttributes.position = [new THREE.Float32BufferAttribute([2,0,0,0,0,0,0,0,0],3)];
+  g.morphAttributes.normal = [new THREE.Float32BufferAttribute([1,0,0,0,0,0,0,0,0],3)];
+  g.morphTargetsRelative = true;
+  const a = new THREE.Mesh(g), b = new THREE.Mesh(g);
+  table.begin();
+  const packed = table.get(a);
+  assert.equal(table.get(b), packed);
+  assert.equal(table.preparedBytes, 36);
+  assert.deepEqual(Array.from(packed.attributes.position.array), [1,2,3,2,3,4,3,4,5]);
+  table.end();
+  a.morphTargetInfluences![0] = 0.5;
+  table.begin();
+  const pose = table.get(a);
+  assert.notEqual(pose, table.get(b));
+  assert.equal(table.preparedBytes, 36);
+  assert.equal(pose.attributes.position.getX(0), 2);
+  assert.ok(Math.abs(pose.attributes.normal.getX(0) - 1 / Math.sqrt(5)) < 1e-6);
+  assert.equal(g.attributes.position.getX(0), 1);
+  table.end();
+  table.begin();
+  assert.equal(table.get(a), pose);
+  assert.equal(table.preparedBytes, 0);
+  table.end();
+  inter.array[0] = 0;
+  inter.needsUpdate = true;
+  table.begin();
+  assert.equal(table.get(a).attributes.position.getX(0), 1);
+  assert.equal(table.preparedBytes, 36);
+  table.end();
+  table.dispose();
+});
+
+test("bone transforms deform positions and rotate normals without translating them", () => {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute([1,0,0,0,0,0,1,0,1],3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute([1,0,0,1,0,0,1,0,0],3));
+  g.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(new Uint16Array(12),4));
+  g.setAttribute("skinWeight", new THREE.Float32BufferAttribute([1,0,0,0,1,0,0,0,1,0,0,0],4));
+  const mesh = new THREE.SkinnedMesh(g), bone = new THREE.Bone();
+  mesh.add(bone);
+  mesh.bind(new THREE.Skeleton([bone]));
+  const table = new RayGeometry();
+  const render = () => {
+    mesh.updateMatrixWorld();
+    table.begin();
+    const pose = table.get(mesh);
+    table.end();
+    return pose;
+  };
+  const pose = render();
+  assert.equal(pose.attributes.position.getX(0), 1);
+  render();
+  assert.equal(table.preparedBytes, 0);
+  bone.rotation.z = Math.PI/2;
+  bone.position.x = 7;
+  assert.equal(render(), pose);
+  assert.equal(table.preparedBytes, 36);
+  assert.equal(pose.attributes.position.getX(0), 7);
+  assert.equal(pose.attributes.position.getY(0), 1);
+  assert.ok(Math.abs(pose.attributes.normal.getX(0)) < 1e-6);
+  assert.equal(pose.attributes.normal.getY(0), 1);
+  table.dispose();
+});
+
+test("hit corner layouts keep UV and tint flags independent and reuse static rows", () => {
+  const corners = new HitCorners();
+  const data = new Uint32Array(64);
+  corners.buffer = { size: data.byteLength } as GPUBuffer;
+  const device = { queue: {
+    writeBuffer(_: GPUBuffer, offset: number, src: Uint32Array, start: number, count: number) {
+      data.set(src.subarray(start, start + count), offset / 4);
+    },
+  } } as unknown as GPUDevice;
+  const g = new THREE.BufferGeometry();
+  const p = new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0, 1,1,0], 3);
+  const tint = new THREE.Uint8BufferAttribute([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255],4,true);
+  g.setAttribute("position", p);
+  g.setAttribute("color", tint);
+  g.setAttribute("uv", new THREE.Float32BufferAttribute([0,0, 1,0, 0,1, 1,1],2));
+  g.setIndex([0,1,2, 1,3,2]);
+  const gather = () => {
+    corners.begin();
+    assert.equal(corners.add(g,false,false), undefined);
+    const both = corners.add(g,true,true)!;
+    assert.deepEqual([both.offset,both.textured,both.colored],[0,true,true]);
+    assert.equal(corners.add(g,true,true),both);
+    assert.equal(corners.add(g,true,false)?.offset,4);
+    assert.equal(corners.add(g,false,true)?.offset,6);
+    corners.layout(data.byteLength);
+    return corners.upload(device);
+  };
+  assert.equal(gather(),128);
+  assert.equal(gather(),0);
+  assert.deepEqual([...data.slice(0,3)],[255,65280,16711680]);
+  assert.deepEqual([...data.slice(8,11)],[65280,16777215,16711680]);
+  assert.deepEqual(data.slice(4,8),data.slice(16,20));
+  assert.deepEqual(data.slice(12,16),data.slice(20,24));
+  assert.deepEqual(data.slice(0,4),data.slice(24,28));
+  assert.deepEqual(data.slice(8,12),data.slice(28,32));
+  tint.setXYZ(0,0,1,1);
+  tint.needsUpdate = true;
+  assert.equal(gather(),128);
+  assert.equal(data[0],0xffff00);
+  assert.equal(data[24],0xffff00);
+  assert.equal(gather(),0);
+  g.deleteAttribute("uv");
+  g.deleteAttribute("color");
+  corners.begin();
+  assert.equal(corners.add(g,true,true),undefined);
+  corners.layout(data.byteLength);
+  assert.equal(corners.upload(device),0);
+  const hdr = new THREE.InterleavedBuffer(new Float32Array([2,0,0,0, 0,2,0,0, 0,0,2,0, 1,1,1,0]),4);
+  g.setAttribute("color",new THREE.InterleavedBufferAttribute(hdr,3,0));
+  corners.begin();
+  const only = corners.add(g,true,true)!;
+  assert.deepEqual([only.offset,only.textured,only.colored],[0,false,true]);
+  assert.equal(corners.upload(device),32);
+  assert.equal(new Float32Array(data.buffer)[3],2);
+  assert.equal(data[0],255);
+  hdr.setUsage(THREE.DynamicDrawUsage);
+  corners.begin();
+  corners.add(g,false,true);
+  assert.equal(corners.upload(device),32);
+});
+
+test("triangle records survive traversal changes, binding pressure and skipped frames", () => {
+  const table = new HitCorners();
+  const gpu = new Uint32Array(5 * 4);
+  const writes: number[] = [];
+  let fail = false;
+  table.buffer = { size: gpu.byteLength } as GPUBuffer;
+  const device = { queue: {
+    writeBuffer(_: GPUBuffer, offset: number, src: Uint32Array, start: number, count: number) {
+      if (fail) throw new Error("submission canceled");
+      writes.push(count * 4);
+      gpu.set(src.subarray(start, start + count), offset / 4);
+    },
+  } } as unknown as GPUDevice;
+  const model = (red: number) => new THREE.BufferGeometry()
+    .setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3))
+    .setAttribute("color", new THREE.Uint8BufferAttribute([red,0,0, red,0,0, red,0,0],3,true));
+  const [a,b,c,d,e,f] = [11,22,33,44,55,66].map(model);
+  function gather(geometry: THREE.BufferGeometry[], limit = gpu.byteLength) {
+    table.begin();
+    const records = geometry.map(g => table.add(g, false, true)!);
+    table.layout(limit);
+    return records.map(r => r.offset);
+  }
+  function submit(expected: number) {
+    writes.length = 0;
+    assert.equal(table.upload(device), expected);
+    assert.equal(writes.reduce((n,v) => n + v, 0), expected);
+  }
+  assert.deepEqual(gather([a,b,c,d]), [0,1,2,3]);
+  submit(64);
+  assert.deepEqual(gather([d,b,c,a,b]), [3,1,2,0,1]);
+  submit(0);
+  assert.deepEqual(gather([d,a,c]), [3,0,2]);
+  submit(0);
+  assert.deepEqual(gather([a,e,c,d]), [0,1,2,3]);
+  submit(16);
+  assert.deepEqual([gpu[0],gpu[4],gpu[8],gpu[12]], [11,55,33,44]);
+  // Fit a smaller binding without counting the hole left by e.
+  assert.deepEqual(gather([c,a,d], 48), [1,0,2]);
+  submit(32);
+  assert.deepEqual([gpu[0],gpu[4],gpu[8]], [11,33,44]);
+  assert.deepEqual(gather([e,c,a,d]), [3,1,0,2]);
+  submit(16);
+  // The stale b must not read c's current record. The next gather can
+  // still submit updates even when the oversized frame was never uploaded.
+  gather([a,b,c,d,e,f]);
+  assert.ok(table.bytes > gpu.byteLength);
+  assert.deepEqual(gather([a,b,c,d,e]), [0,4,1,2,3]);
+  submit(16);
+  assert.equal(gpu[16],22);
+  b.getAttribute("color").setX(0,1);
+  b.getAttribute("color").needsUpdate = true;
+  gather([a,b,c,d,e]);
+  fail = true;
+  assert.throws(() => table.upload(device), /canceled/);
+  fail = false;
+  gather([e,d,c,b,a]);
+  submit(80);
+  assert.equal(gpu[16],255);
+  gather([]);
+  assert.equal(table.bytes,0);
+  submit(0);
+  assert.deepEqual(gather([d]), [0]);
+  submit(16);
+  assert.equal(gpu[0],44);
+});
+
+test("edited normals do not re-upload distant clean geometry after a reorder", () => {
+  const table = new HitNormals();
+  const buffer = new Uint32Array(2048);
+  table.buffer = { size: buffer.byteLength } as GPUBuffer;
+  const writes: number[] = [];
+  const device = { queue: {
+    writeBuffer(_: GPUBuffer, offset: number, src: Uint32Array, start: number, count: number) {
+      writes.push(offset);
+      buffer.set(src.subarray(start, start + count), offset / 4);
+    },
+  } } as unknown as GPUDevice;
+  const a = new THREE.PlaneGeometry(), b = new THREE.PlaneGeometry(2,2,16,8), c = a.clone();
+  const frame = (...models: THREE.BufferGeometry[]) => {
+    writes.length = 0;
+    table.begin();
+    const ranges = models.map(g => table.add(g));
+    table.layout(buffer.byteLength);
+    table.upload(device);
+    return ranges.map(r => r.offset);
+  };
+  assert.deepEqual(frame(a,b,c), [0,2,258]);
+  assert.deepEqual(writes,[0]);
+  assert.deepEqual(frame(c,b,a), [258,2,0]);
+  assert.deepEqual(writes,[]);
+  a.getAttribute("position").needsUpdate = true;
+  c.getAttribute("normal").needsUpdate = true;
+  frame(b,c,a);
+  assert.deepEqual(writes,[0,258*16]);
+  a.setIndex([0,1,2]);
+  const offsets = frame(b,a,c);
+  assert.equal(new Set(offsets).size,3);
+  assert.deepEqual(writes,[0]);
+});
+
+test("the HDR raster draw isolates its pass and preserves application hooks and errors", () => {
+  type Hook = (...args: unknown[]) => void;
+  const target = new THREE.RenderTarget(16, 16);
+  let hook: Hook | null = null;
+  const ids: unknown[] = [];
+  const get = () => hook;
+  const renderer = {
+    getRenderTarget: () => target,
+    getRenderObjectFunction: get,
+    setRenderObjectFunction: (fn: Hook | null) => { hook = fn; },
+    renderObject: (...args: unknown[]) => { ids.push(args.at(-1)); },
+  } as unknown as THREE.WebGPURenderer;
+  renderRasterView(renderer,() => assert.equal(get(),null));
+  target.texture.userData.threeRTMainView = true;
+  assert.throws(() => renderRasterView(renderer, () => {
+    get()!(...new Array(8));
+    get()!(...new Array(8), "depth");
+    throw new Error("canceled draw");
+  }), /canceled draw/);
+  assert.deepEqual(ids,["threeRT:raster","threeRT:raster:depth"]);
+  assert.equal(get(), null);
+  const custom = () => {};
+  hook = custom;
+  renderRasterView(renderer,() => assert.equal(get(), custom));
+  assert.equal(get(), custom);
+  target.dispose();
+});

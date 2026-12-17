@@ -8,6 +8,41 @@ import { bundle } from "../src/bundle.ts";
 import { resolveDevPath } from "../src/dev.ts";
 import { init, titleOf, idOf } from "../src/init.ts";
 import { parseArgs } from "../threert.ts";
+import { desktopArgs } from "../src/desktop.ts";
+
+test("desktop builds forward the project entry, staged assets and render options", () => {
+  const root = project({ "src/main.ts": "", "museum/horse.glb": "" }, { assets: "museum" });
+  const args = desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--project", root,
+    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
+  assert.deepEqual(args, ["--renderer", "hybrid", "--quality", "ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3",
+    "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
+    "--render-scale", "0.75", "--upscaler", "fsr", "--js-only", "--base", root, "--entry", join(root, "src/main.ts"),
+    "--out", join(root, ".threert/desktop"), "--assets", join(root, "museum")]);
+  assert.throws(() => desktopArgs(parseArgs(["build", "android", "--renderer", "hybrid"])), /desktop/);
+  assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--entry", "--js-only"])), /needs a value/);
+  assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--qualities", "ultra"])), /desktop/);
+});
+
+test("prewarming is opt-in and cannot consume the application path", () => {
+  const opts = ["build","game.ts","--renderer","hybrid"];
+  assert.ok(!desktopArgs(parseArgs(opts)).includes("--prewarm"));
+  const args = desktopArgs(parseArgs([...opts,"--prewarm","--js-only"]));
+  assert.ok(args.includes("--prewarm") && args.includes("--js-only"));
+  assert.throws(()=>desktopArgs(parseArgs([...opts,"--prewarm=false"])),/takes no value/);
+});
+
+test("analyze supports a positional hybrid entry and rejects conflicting paths", () => {
+  const root = project({ "play.ts": "" });
+  const args = desktopArgs(parseArgs(["build","play.ts","--renderer","hybrid","--project",root,
+    "--analyze","--analyze-frame","12"]));
+  assert.deepEqual(args, ["--renderer","hybrid","--analyze","--analyze-frame","12",
+    "--base",root,"--entry",join(root,"play.ts"),"--out",join(root,".threert/desktop")]);
+  assert.throws(() => desktopArgs(parseArgs(["build","a.ts","--renderer","hybrid","--entry","b.ts"])), /positional/);
+  const timeline = desktopArgs(parseArgs(["build","play.ts","--renderer","hybrid","--project",root,
+    "--analyze-frames","30"]));
+  assert.deepEqual(timeline.slice(0,4), ["--renderer","hybrid","--analyze-frames","30"]);
+  assert.throws(() => desktopArgs(parseArgs(["build","a.ts","--renderer","hybrid","--analyze-frame"])), /needs a value/);
+});
 
 const input = { gamepad: { needs: ["input.buttons"] }, touch: { needs: ["input.touch"], controls: "page" } };
 

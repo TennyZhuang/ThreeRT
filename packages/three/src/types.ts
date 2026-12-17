@@ -367,13 +367,25 @@ export interface NodeMaterialFrame {
   scene: import("three").Scene | null;
   renderer: unknown;
   material: import("three").Material | null;
-  /** The object whose parameters are asked for (a particle function's: each object has its own); null for a material's. */
+  /** The actual object for per-object hybrid and particle inputs, null for a material-only frame. */
   object: import("three").Object3D | null;
   time: number;
 }
 
+/** One interpolant supplied by the hybrid renderer at a vertex or ray hit. */
+export type HybridAttribute = {
+  name: string;
+  size: number;
+  instanced: boolean;
+  /** Explicit bufferAttribute(...) input. Named inputs resolve on the current geometry. */
+  source?: import("three").BufferAttribute | import("three").InterleavedBufferAttribute;
+};
+
 /** A node material's surface slots as a material function (`@threert/three/tsl`, docs/MATERIAL_FUNCTIONS.md). */
 export interface CompiledNodeMaterial {
+  /** Extra interpolants in declaration order. Geometry names never enter the program hash. */
+  attributes?: HybridAttribute[];
+  perObject?: boolean;
   /** The function's name: a hash of its code, so materials with the same nodes share one function. */
   name: string;
   /** The body of `fn mf_<name>(i: MatIn, m: Material, base: MatOut) -> MatOut` (`o` is the result). */
@@ -400,6 +412,10 @@ export interface CompiledNodeMaterial {
    * the material is sent as the engine's unlit one, its own colour as 1 (the unit of the function's).
    */
   shown: boolean;
+  /** Hybrid only. A final color transform that reads the lit output at a hit. */
+  afterLighting?: string;
+  /** A surface graph can reject a candidate even without alphaTest or maskNode. */
+  discards?: boolean;
   /** A surface slot was compiled: `code` is a material function's body (false: the material has only a `vertex`). */
   surface: boolean;
   /**
@@ -407,7 +423,16 @@ export interface CompiledNodeMaterial {
    * `p`, the corner's new position in the mesh's own space, its helpers, and its 32 parameter floats as its
    * uniforms are now. Null where the material has none, or it could not be compiled (`dropped`).
    */
-  vertex: { name: string; code: string; helpers: string; params(frame: NodeMaterialFrame): number[] } | null;
+  vertex: {
+    name: string; code: string; helpers: string; params(frame: NodeMaterialFrame): number[];
+    /** Hybrid compute bindings. Path vertex programs receive no sampled images. */
+    textures?: import("three").Texture[];
+    attributes?: HybridAttribute[];
+    /** Parameters must be evaluated for individual meshes, even with a shared geometry and material. */
+    perObject?: boolean;
+  } | null;
+  /** A local-space vertex function used only by shadow rays, independent of positionNode. */
+  shadowVertex?: NonNullable<CompiledNodeMaterial["vertex"]>;
   /**
    * The per-instance attributes the function reads, each where it is among an instance's four custom floats: the
    * renderer sends them as the instances' custom data.
@@ -436,6 +461,8 @@ export interface CompiledParticleFunction {
   helpers: string;
   /** The 32 parameter floats as the uniforms are now, for the object in `frame.object`. */
   params(frame: NodeMaterialFrame): number[];
+  /** Native hybrid placement inputs, addressed by the source instance or point index. */
+  attributes?: HybridAttribute[];
   /** vec4s of data a particle has (`engine.particleData`): the attributes that are a value of each instance. 0: none. */
   rows: number;
   /**
@@ -454,6 +481,12 @@ export interface CompiledParticleFunction {
 
 /** What a compile is told of the object the material is on. */
 export interface NodeMaterialContext {
+  /** Hit program for the native WebGPU secondary pass, using its texture
+   * bindings and layered material outputs. Omit for the path tracer. */
+  hybrid?: {
+    unavailable?: ReadonlySet<import("three").Texture>;
+    attribute?: (name: string, source?: HybridAttribute["source"], instanced?: boolean) => HybridAttribute | undefined;
+  };
   /**
    * The geometry's attributes that are a value of each instance (`InstancedBufferAttribute`), by name, with their
    * size: read at a hit from the instance's four custom floats (`CompiledNodeMaterial.instanced`).
@@ -470,7 +503,7 @@ export interface NodeMaterialContext {
    * `instanced`) is a value of each quad, a quad is where its `position` is unless a positionNode says, and those
    * drawn are the geometry's `drawRange`.
    */
-  particles?: { center: boolean; rect: boolean; points?: boolean; vertices?: boolean };
+  particles?: { center: boolean; rect: boolean; points?: boolean; vertices?: boolean; translated?: boolean };
 }
 
 export type NodeMaterialCompiler = (material: import("three").Material, context?: NodeMaterialContext) => CompiledNodeMaterial;

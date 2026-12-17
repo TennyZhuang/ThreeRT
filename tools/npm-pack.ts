@@ -30,7 +30,14 @@ if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version ?? "")) throw new Error(`v
 const SDK_NAMES = ["scene", "gameplay", "voxel"]; // scene first: the others are built against its declarations
 const NAMES = [...SDK_NAMES, "three"];
 const REPO = "https://github.com/meshy-dev/ThreeRT";
-const run = (cmd: string, argv: string[], cwd: string, stdio: "inherit" | "pipe" = "inherit") => execFileSync(cmd, argv, { cwd, stdio: stdio === "pipe" ? ["ignore", "pipe", "pipe"] : "inherit", encoding: "utf8" });
+const run = (cmd: string, argv: string[], cwd: string, stdio: "inherit" | "pipe" = "inherit") => {
+  // On Windows npm is a .cmd shim, which execFileSync cannot invoke directly.
+  if (cmd === "npm" && process.platform === "win32") {
+    argv = [process.env.npm_execpath ?? join(process.execPath, "../node_modules/npm/bin/npm-cli.js"), ...argv];
+    cmd = process.execPath;
+  }
+  return execFileSync(cmd, argv, { cwd, stdio: stdio === "pipe" ? ["ignore", "pipe", "pipe"] : "inherit", encoding: "utf8" });
+};
 /** A step whose own output says what went wrong: no stack on top of it. */
 const step = (what: string, cmd: string, argv: string[], cwd: string) => {
   try { run(cmd, argv, cwd); } catch { console.error(`npm-pack: ${what} failed`); process.exit(1); }
@@ -104,7 +111,11 @@ function build(name: string): string {
       ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
       // @threert/three/tsl: node materials (the renderer with their compiler). @threert/three/nodes: the nodes an
       // application's materials use (three.js's node system and nothing of the renderer: a browser preview loads it).
-      ...(name === "three" ? { "./tsl": { types: "./dist/tsl.d.ts", default: "./dist/tsl.js" }, "./nodes": { types: "./dist/nodes.d.ts", default: "./dist/nodes.js" } } : {}),
+      ...(name === "three" ? {
+        "./tsl": { types: "./dist/tsl.d.ts", default: "./dist/tsl.js" },
+        "./nodes": { types: "./dist/nodes.d.ts", default: "./dist/nodes.js" },
+        "./hybrid": { types: "./dist/hybrid.d.ts", default: "./dist/hybrid.js" },
+      } : {}),
     },
     main: "./dist/index.js",
     types: "./dist/index.d.ts",
@@ -183,15 +194,19 @@ function checkThree(threeDir: string): void {
   writeFileSync(join(project, "package.json"), JSON.stringify({ name: "check-three", private: true, type: "module" }));
   run("npm", ["install", "--silent", "--no-audit", "--no-fund", "--ignore-scripts", "--legacy-peer-deps", tarball], project);
   // Link peer `three` and `@types/three` from root/node_modules so offline strict typechecking & execution run cleanly.
-  symlinkSync(join(root, "node_modules/three"), join(project, "node_modules/three"), "dir");
+  const dirLink = process.platform === "win32" ? "junction" : "dir";
+  symlinkSync(join(root, "node_modules/three"), join(project, "node_modules/three"), dirLink);
   mkdirSync(join(project, "node_modules/@types"), { recursive: true });
-  symlinkSync(join(root, "node_modules/@types/three"), join(project, "node_modules/@types/three"), "dir");
+  symlinkSync(join(root, "node_modules/@types/three"), join(project, "node_modules/@types/three"), dirLink);
   writeFileSync(join(project, "use-three.ts"), `import * as THREE from "three";
 import { ThreeRTRenderer, ThreeRTSkyAtmosphere, PMREMGenerator } from "@threert/three";
 import { MeshStandardNodeMaterial } from "three/webgpu";
 import { float, fwidth, positionWorld, sin, uv } from "three/tsl";
 import { compileNodeMaterial } from "@threert/three/tsl";
 import { rayTraced } from "@threert/three/nodes";
+import { createHybridPass, enableRayTracing, rayTracingOptions } from "@threert/three/hybrid";
+
+if (typeof createHybridPass !== "function" || typeof enableRayTracing !== "function" || rayTracingOptions({ quality: "ultra" }).rayScale !== 1) throw new Error("Missing @threert/three/hybrid entry point");
 
 const calls: string[] = [];
 const engine = {
