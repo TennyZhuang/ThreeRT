@@ -8,15 +8,15 @@ From the repository root, inspect the plan or run a short comparison.
 python3 android/bench/run.py --dry-run --display --cooldown 10
 python3 android/bench/run.py --preview -s SERIAL --games coast --variants auto pace30 pace60 --heights 720 --rounds 1 \
   --display --battery --cooldown 10 --timeout 230 --warmup 1000 --duration 10000
-python3 android/bench/run.py -s SERIAL --games derby anatomy --variants web original mobile \
+python3 android/bench/run.py -s SERIAL --games snowball coast --variants web original mobile \
   --heights 720 --rounds 2 --seed 71523 --warmup 3000 --duration 12000 \
   --display --cooldown 10 --out out/android-bench/paired
-python3 android/bench/run.py --games derby --variants handheld-stock handheld auto \
+python3 android/bench/run.py --games snowball --variants handheld-stock handheld auto \
   --heights 720 --rounds 2 --duration 60000 --display --cooldown 10 --battery --out out/android-bench/gameplay
 python3 -B -m unittest discover -s android/bench -p 'test_*.py'
 ```
 
-Omit `-s SERIAL` with one connected device. The default plan pairs `derby snowball anatomy bull coast` at 720p across four variants for two rounds; `--games lockdown siege` selects the ThreeRT WebGPU ports as well. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
+Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coast` at 720p across four variants for two rounds; `--games lockdown siege` selects the ThreeRT WebGPU ports as well. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
 
 | Variant | Runtime | Preset | Tuning | Size |
 | --- | --- | --- | --- | --- |

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { cards, detect, versionOf } from "../discover.ts";
@@ -12,20 +13,20 @@ test("every catalog game has one valid self-contained threert.json manifest and 
   const portsDir = join(import.meta.dirname, "..", "ports");
   const meshyManifests = loadCatalogManifests(gamesDir);
   const portManifests = loadCatalogManifests(portsDir);
-  assert.equal(meshyManifests.length, 5);
-  assert.equal(meshyManifests[0].origin?.slug, "neon-coast-z2eikiyl4tnx", "Neon Coast is listed first");
+  assert.equal(meshyManifests.length, 2);
+  assert.equal(meshyManifests[0].origin?.slug, "neon-coast-z2eikiyl4tnx", "Neon Coast is Meshy Land's first");
   assert.equal(portManifests.length, 2);
 
   const { catalog, hosted, manifests } = readSources();
-  assert.equal(hosted.length, 7);
-  assert.equal(catalog.games[0].slug, "neon-coast-z2eikiyl4tnx");
-  assert.ok(catalog.games.some(g => g.slug === "lockdown"));
-  assert.ok(catalog.games.some(g => g.slug === "brick-siege"));
+  assert.equal(hosted.length, 4);
+  // Lockdown, Neon Coast and Brick Siege lead the library; the rest follow by source.
+  assert.deepEqual(catalog.games.map(g => g.slug),
+    ["lockdown", "neon-coast-z2eikiyl4tnx", "brick-siege", "snowball-showdown-aziya2emdfxl", "open"]);
   const solo = hosted.filter(g => !g.roomRequired);
-  assert.equal(solo.length, 7);
+  assert.equal(solo.length, 4);
 
   const lock = entriesLock(hosted);
-  assert.equal(lock.size, 7);
+  assert.equal(lock.size, 4);
 
   for (const m of manifests) {
     assert.deepEqual(validateManifestSchema(m), []);
@@ -38,8 +39,26 @@ test("every catalog game has one valid self-contained threert.json manifest and 
       assert.ok(m.trial === "guest" || m.trial?.boot?.length, `${m.id} declares a declarative or guest trial`);
     }
   }
-  assert.ok(catalog.games.some(g => g.slug === "showcase"));
-  assert.ok(catalog.games.some(g => g.slug === "open"));
+});
+
+test("featured titles lead the library in their order, from any source, and must be listed", () => {
+  const root = mkdtempSync(join(tmpdir(), "threert-sources-"));
+  const write = (featured: string[]) => writeFileSync(join(root, "sources.json"), JSON.stringify({ featured, sources: [
+    { id: "a", kind: "included", default: true, games: [{ slug: "a1", title: "A1" }, { slug: "a2", title: "A2" }] },
+    { id: "b", kind: "builtin", games: [{ slug: "b1", title: "B1" }, { slug: "b2", title: "B2" }] },
+  ] }));
+  try {
+    write(["b2", "a2"]);
+    const { catalog } = readSources(root);
+    assert.deepEqual(catalog.games.map(g => g.slug), ["b2", "a2", "a1", "b1"]);
+    assert.deepEqual(catalog.featured, ["b2", "a2"]);
+    write(["c1"]);
+    assert.throws(() => readSources(root), /features c1, which no source lists/);
+    write(["a1", "a1"]);
+    assert.throws(() => readSources(root), /Duplicate slug in catalog\/sources.json featured/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("no legacy tuning scripts or game-specific conditionals remain in generic runtime, controls, trial or UI", () => {

@@ -1,5 +1,6 @@
 {
-  "$comment": "The sources a ThreeRT build ships with. Each hosted title in a manifests folder is one self-contained threert.json under android/catalog/games/<slug>/threert.json.",
+  "$comment": "The sources a ThreeRT build ships with. Each hosted title in a manifests folder is one self-contained threert.json under android/catalog/games/<slug>/threert.json. featured lists titles, by slug and from any source, that the library shows first in this order.",
+  "featured": ["lockdown", "neon-coast-z2eikiyl4tnx", "brick-siege"],
   "sources": [
     {
       "id": "meshy.land",
@@ -18,12 +19,7 @@
       "kind": "builtin",
       "url": "https://threert.dev/",
       "manifests": "ports",
-      "description": "WebGPU games and sample scenes built for ThreeRT.",
-      "games": [
-        {"slug": "showcase", "title": "Orbit Foundry", "genre": "Sample", "author": "ThreeRT",
-         "hint": "Left stick or drag to orbit · A changes the light", "badge": "Offline",
-         "input": {"gamepad": {"needs": ["input.buttons"]}, "touch": {"needs": ["input.touch"], "controls": "page"}}}
-      ]
+      "description": "WebGPU games built for ThreeRT."
     },
     {
       "id": "device",

@@ -53,7 +53,7 @@ If the second screen goes away, the main screen returns to the grid. If it comes
 
 ## Sources
 
-ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **Meshy Land** is the default source: it ships with the app, so the library is full on first launch and nothing needs to be set up. The offline sample comes from the **ThreeRT** source, and **Open project** from **This device**.
+ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **Meshy Land** is the default source: it ships with the app, so the library is full on first launch and nothing needs to be set up. Lockdown and Brick Siege come from the **ThreeRT** source, and **Open project** from **This device**.
 
 The default source stays out of the way. The first screen is the library, with no setup step and no source prompt. Meshy Land appears as the source line of its titles, as **Default source** in its heading in the list, and on the **Sources** page.
 
@@ -64,20 +64,21 @@ The default source stays out of the way. The first screen is the library, with n
 - On the second screen, tap a source to list only its titles.
 - **Add a source** sits below the list. Adding your own sources is in development: a source will be a feed address that ThreeRT follows for new titles, as an RSS reader follows a feed or a package manager its sources. Until then, pressing the card says so.
 
-A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exactly one source is `default`. A source either names a hosted `catalog` file, whose titles need [module plans](catalog/README.md), or lists its `games` inline.
+A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exactly one source is `default`. A source names a folder of `manifests`, one `threert.json` per title whose plans are made by [`tools/prepare.ts`](catalog/README.md), names a hosted `catalog` file, or lists its `games` inline. `featured` names titles, from any source, that lead the library in that order.
 
 ```json
 {
+  "featured": ["lockdown", "neon-coast-z2eikiyl4tnx", "brick-siege"],
   "sources": [
     {"id": "meshy.land", "name": "Meshy Land", "kind": "included", "default": true, "url": "https://meshy.land/",
-     "catalog": "land.json", "collection": "Popular games and selected titles", "description": "…"},
-    {"id": "threert", "name": "ThreeRT", "kind": "builtin", "description": "…", "games": [{"slug": "showcase", "…": "…"}]},
+     "manifests": "games", "collection": "Popular games and selected titles", "description": "…"},
+    {"id": "threert", "name": "ThreeRT", "kind": "builtin", "url": "https://threert.dev/", "manifests": "ports", "description": "…"},
     {"id": "device", "name": "This device", "kind": "local", "description": "…", "games": [{"slug": "open", "…": "…"}]}
   ]
 }
 ```
 
-`build.ts` writes the packaged `catalog.json`: the `sources`, then every title with its `source`, grouped by source in this order. A catalog without `sources` reads as one source named by its `provider` field.
+`build.ts` writes the packaged `catalog.json`: the `sources`, `featured`, then every title with its `source`: the featured titles first, the rest grouped by source in this order. The full list on the second screen shows the featured titles under their own **Featured** heading; a source's own list keeps them in place. A catalog without `sources` reads as one source named by its `provider` field.
 
 Sources are fixed at build time. A user cannot add a source by address yet. Hosted titles need module plans made by `tools/prepare.ts`, so a source added at run time would have to publish plans with its titles.
 

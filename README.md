@@ -149,7 +149,7 @@ node android/build.ts --release
 adb install -r out/android/ThreeRT.apk
 ```
 
-Choose **Orbit Foundry** for the offline sample. **Open project** runs a bundled JavaScript file selected in Android Files. Catalog games fetch the published content at launch. The previous Android path-tracing demo is retired.
+**Open project** runs a bundled JavaScript file selected in Android Files. Catalog games fetch the published content at launch. The previous Android path-tracing demo is retired.
 
 ### Package one three.js game as an Android and an iOS app
 

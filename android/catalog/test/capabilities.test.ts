@@ -51,9 +51,9 @@ test("a device offers the modes it has the input for", () => {
 test("the page sees a coarse pointer by touch, or when its controller mapping plays its touch controls", () => {
   const manifests = new Map(loadCatalogManifests(join(import.meta.dirname, "..", "games")).map(m => [m.origin!.slug, m]));
   const snowball = manifests.get("snowball-showdown-aziya2emdfxl")!.input;
-  const derby = manifests.get("demolition-derby-smash-sxn37j2dlhku")!.input;
-  assert.equal(pagePointer(derby, "gamepad"), "fine");
-  assert.equal(pagePointer(derby, "touch"), "coarse");
+  const coast = manifests.get("neon-coast-z2eikiyl4tnx")!.input;
+  assert.equal(pagePointer(coast, "gamepad"), "fine");
+  assert.equal(pagePointer(coast, "touch"), "coarse");
   assert.equal(pagePointer(snowball, "gamepad"), "coarse");
   assert.equal(pagePointer(undefined, "gamepad"), "fine");
 });
@@ -87,7 +87,7 @@ test("every shipped title declares valid input, except a local project", () => {
 
 test("controller needs follow from each threert.json manifest's bindings", () => {
   const { manifests } = readSources();
-  assert.ok(manifests.length >= 7);
+  assert.equal(manifests.length, 4);
   for (const manifest of manifests) {
     const slug = manifest.origin?.slug ?? manifest.id;
     const needs = manifest.input.gamepad?.needs ?? [];
@@ -122,5 +122,5 @@ test("the static matrix: what each reference device can play before anything is 
   assert.equal(remote["neon-coast-z2eikiyl4tnx"], "✓ gamepad");
   assert.equal(row("phone", "touch")["neon-coast-z2eikiyl4tnx"], "✓ touch");
   assert.equal(remote["snowball-showdown-aziya2emdfxl"], "✗ Needs a controller with a right stick or a touchscreen");
-  assert.equal(remote["demolition-derby-smash-sxn37j2dlhku"], "✓ gamepad");
+  assert.equal(remote["brick-siege"], "✓ gamepad");
 });

@@ -17,7 +17,7 @@ On a single screen the library is a grid. On a dual-screen handheld the second s
 
 In **Touch** mode (**Settings › Controls** on a device with both, see [Input capabilities](../INPUT.md)) the library drops the controller glyphs and the guide leads with touch. A title the device cannot play is dimmed with a badge such as **Needs touch**, its footer says why, and **A** and **Y** do not launch it.
 
-**Auto** starts with the game's recommended settings when available and uses general adaptive rendering otherwise. **Quality** keeps more scene detail. **Performance** favors smoother motion. All three can adapt the internal render size. See Stats for measured FPS. These preferences apply to native catalog games. Local projects, the offline sample and external lobbies use their own graphics settings.
+**Auto** starts with the game's recommended settings when available and uses general adaptive rendering otherwise. **Quality** keeps more scene detail. **Performance** favors smoother motion. All three can adapt the internal render size. See Stats for measured FPS. These preferences apply to native catalog games. Local projects and external lobbies use their own graphics settings.
 
 The loading screen gives way to the first game frame or publisher menu. After a benchmark, the final frame stays behind the result card. The card reports average FPS, P95 frame time, frame count and measured size. A changing resolution shows the last observed size. Press **A**, **L3**, Android Back or tap the card to return to the library.
 

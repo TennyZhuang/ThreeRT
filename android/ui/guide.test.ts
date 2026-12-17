@@ -14,8 +14,6 @@ test("shipped guides read declarative threert.json rows and fall back cleanly to
     assert.ok(rows.length >= 4 && rows.length <= 7, game.title);
     for (const [key, action] of rows) assert.ok(key && action, game.title);
   }
-  const bull = title("bull");
-  assert.ok(guideFor(bull).rows.some(([key, label]) => key === "Y" && /camera/i.test(label)));
   assert.ok(guideFor(title("snowball")).rows.some(([key, label]) => key === "Y" && /camera/i.test(label)));
 
   // A title without explicit guide.rows derives rows generically from its flat controls summary.
@@ -38,7 +36,7 @@ test("external-lobby titles open in the browser without running a solo benchmark
   assert.equal(lobby(room), "meshy.land");
   assert.match(hint(room), /Two signed-in friends/);
   assert.match(guideFor(room).intro, /sign in/);
-  assert.equal(lobby(title("derby")), undefined);
+  assert.equal(lobby(title("coast")), undefined);
   const sent: Request[] = [];
   const library = new Library({ width: 720, height: 540, catalog: { provider: "Meshy Land", games: [room] } },
     request => sent.push(request));

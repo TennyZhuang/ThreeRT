@@ -63,7 +63,7 @@ fn native_catalog_trial() {
         });
     let file = |p: &str| std::fs::read_to_string(root.join(p)).expect("Build JS assets first");
     let json_file = |p: &str| serde_json::from_str::<Json>(&file(p)).unwrap();
-    let id = std::env::var("THREERT_TRIAL").unwrap_or("derby".into());
+    let id = std::env::var("THREERT_TRIAL").unwrap_or("coast".into());
     let catalog = json_file("catalog.json");
     let mut game = catalog["games"]
         .as_array()
@@ -284,10 +284,6 @@ fn native_catalog_trial() {
                 }
                 "trial" => {
                     active = m["phase"] == "active";
-                    if active && id == "anatomy" {
-                        let ready = c.eval(r#"!!document.querySelector('.ent .tl') && !/Preparing the procedure|Loading anatomy/i.test(document.body.textContent)"#, "gate.js").unwrap();
-                        assert!(ready.to_bool(c), "Anatomy loader is still visible");
-                    }
                     eprintln!("{m}");
                 }
                 "log" => {

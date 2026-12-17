@@ -10,7 +10,7 @@ Use **Select** to change graphics in the library. On a single screen, press **X*
 
 All three work without a profile. [DeviceProfile](app/src/dev/threert/play/DeviceProfile.java) and [DeviceTier](app/src/dev/threert/play/DeviceTier.java) classify hardware capabilities (`low`, `mid`, `high`) from physical memory, peak CPU clock, Vulkan feature level and display modes without hardcoding device model names. High-capability handhelds default to a `1080p` ceiling (`900p` initial in Auto, `1080p` in Quality), request native `120 Hz` display modes when supported, raise sampler anisotropy up to `8x`, and select the `high` / `ultra` full-pipeline presets. Entry-level handhelds retain a `720p` internal ceiling (`360p–414p` start) and the `mobile` / `rapid` presets. Developer launches can override both ceiling and preset. A saved `pace30` or `original` selection migrates to Quality, `pace60` or `performance` to Performance, and other legacy values to Auto.
 
-The adaptive controls apply to native catalog entries running with handheld tuning. The offline sample, local files and publisher browser path have different launch options.
+The adaptive controls apply to native catalog entries running with handheld tuning. Local files and the publisher browser path have different launch options.
 
 ## What changes automatically
 
