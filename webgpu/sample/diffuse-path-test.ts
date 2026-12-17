@@ -38,7 +38,7 @@ async function main() {
       pass.render(scene, camera);
       const { active, tracedSky, historyFrames, blasBuilds } = pass.stats;
       if (!active || !tracedSky || historyFrames !== age || pass.stats.diffuseBounces !== diffuseBounces ||
-          ((label === "night" || label.startsWith("emission")) &&
+          ((label === "night" || label.startsWith("emission") || label.startsWith("lamp")) &&
            (blasBuilds !== 0 || pass.stats.tlasBuilt))) throw Error(JSON.stringify(pass.stats));
       __native.sys.shot(__THREERT_SHOT_DIR__ + "/diffuse-" + label + ".png");
     }
@@ -68,6 +68,22 @@ async function main() {
       await shot("emission-off", 1);
       scene.environmentIntensity = 1;
       await shot("return", 1);
+      // An unshadowed lamp behind the receiver lights the panel. It
+      // occupies no primary shadow slot and keeps the same RGB power.
+      const lamp = new T.PointLight(0xffffff, 128, 12);
+      lamp.position.z = -1;
+      scene.environmentIntensity = 0;
+      scene.add(lamp);
+      await shot("lamp-on", 1);
+      lamp.position.x += 0.02;
+      await shot("lamp-slow", 2);
+      lamp.position.x = 10;
+      await shot("lamp-moved", 1);
+      pass.resetHistory();
+      await shot("lamp-control", 1);
+      lamp.distance = 1;
+      await shot("lamp-short", 1);
+      scene.remove(lamp);
     }
     await next();
     pass.dispose();

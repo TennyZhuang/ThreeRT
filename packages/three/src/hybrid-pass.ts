@@ -196,6 +196,7 @@ export class VisibilityPass {
     for (const texture of this.outputs) texture.generateMipmaps = false;
     this.chroma.generateMipmaps = false;
     if (options.lightRadius !== undefined) this.hits.lightWriter.defaultRadius = clamp(options.lightRadius, 0, 1000);
+    if (this.temporal) this.temporal.lighting.writer = this.hits.lightWriter;
     this.sampling[1] = Math.floor(clamp(options.shadowSamples ?? 8, 1, 128));
     this.sampling[3] = clamp(options.aoRadius ?? 1, 0, 1e6);
     this.sampling[2] = this.sampling[3] ? Math.floor(clamp(options.aoSamples ?? 8, 0, 128)) : 0;

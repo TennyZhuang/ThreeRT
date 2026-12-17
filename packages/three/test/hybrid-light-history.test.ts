@@ -11,6 +11,7 @@ function view() {
   const camera = new T.PerspectiveCamera();
   const params = new Float32Array(152);
   const writer = new LightWriter();
+  filter.lighting.writer = writer;
   function frame(selected: DirectLight[] = [], lights?: T.Light[]) {
     selected.forEach((light, i) => {
       params[28+i] = writer.write(light, params, 16 + 4*i, 40 + 4*i, 72 + 4*i, 84 + 4*i);
@@ -23,7 +24,7 @@ function view() {
     }
     return age;
   }
-  return { frame, scene };
+  return { frame, scene, writer };
 }
 
 test("individual light sizes use path units and restore the pass default", () => {
@@ -191,4 +192,62 @@ test("a faint sun can hand over to a rising moon without a cut", () => {
   key.position.set(1,0.01,0);
   key.intensity = 0;
   assert.equal(frame([key]),1);
+});
+
+test("lamps outside the shadow slots follow parent transforms, targets and source sizes", () => {
+  const { frame, writer } = view();
+  writer.defaultRadius = 0.8;
+  const group = new T.Group();
+  const bulb = new T.PointLight(0xffb16d, 30);
+  const spot = new T.SpotLight(0xffffff, 100);
+  const sun = new T.DirectionalLight();
+  group.add(bulb);
+  const selected = [new T.DirectionalLight(), new T.SpotLight(), new T.SpotLight()];
+  const all = [...selected, bulb, spot, sun];
+  const render = () => frame(selected, all);
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+  group.position.x = 10;
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+  spot.target.position.z = -3;
+  assert.equal(render(), 1);
+  sun.target.position.z = 3;
+  assert.equal(render(), 1);
+  bulb.userData.radius = 0.06;
+  assert.equal(render(), 1);
+  delete bulb.userData.radius;
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+});
+
+test("point and spot range, falloff and cone cuts work with and without a shadow slot", () => {
+  for (const primary of [true, false]) {
+    const { frame } = view();
+    const lamp = new T.PointLight(0xffcc77, 18, 0);
+    const spot = new T.SpotLight(0xffffff, 32, 20, 0.6, 0.1);
+    const lights = [lamp, spot];
+    const render = () => frame(primary ? lights : [], lights);
+    assert.equal(render(), 1);
+    assert.equal(render(), 2);
+    lamp.distance = 0.01;
+    assert.equal(render(), 1);
+    lamp.distance = 0;
+    assert.equal(render(), 1);
+    lamp.decay = 1;
+    assert.equal(render(), 1);
+    spot.distance = 2;
+    assert.equal(render(), 1);
+    spot.angle = 0.12;
+    assert.equal(render(), 1);
+    spot.penumbra = 0.9;
+    assert.equal(render(), 1);
+    for (let i = 0; i < 16; i++) {
+      spot.target.position.x += 0.01;
+      spot.angle += 0.001;
+      spot.distance += 0.05;
+      lamp.position.x += 0.1;
+      assert.equal(render(), Math.min(12, i + 2));
+    }
+  }
 });

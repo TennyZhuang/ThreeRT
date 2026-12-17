@@ -249,7 +249,7 @@ With a supported scene environment, the traced diffuse estimate replaces the uno
 
 When both lobes trace visibility, the high-level preset skips its additional ambient occlusion rays by default. Set `ambientOcclusion: true` or an explicit `aoSamples` to retain them. The low-level pass continues to use the caller's sample settings. With motion enabled, mapped surfaces store 7-bit roughness and the full 22-bit row address in the existing normal target. Unmapped surfaces keep their original encoding.
 
-Inspect `stats.diffuseBounces` and `stats.tracedSky` on a live pass. A large change in sky or light energy, or a jump in a shadow light's direction, restarts history even if the same light objects stay in the scene. Gradual animation keeps the previous frame.
+Inspect `stats.diffuseBounces` and `stats.tracedSky` on a live pass. Large changes in sky or light energy restart history. For directional, point and spot lights the pass also watches the world-space pose and source size. A sudden change in range, decay or spot cone can change an indirect hit even with constant power. This includes scene lights outside the three primary shadow slots when tracing secondary rays. Slow motion and fades keep accumulating.
 
 With `diffuseBounces` enabled, switching a window or sign on or off can also change the lighting of other surfaces. The pass tracks built-in emissive color times intensity and changes of the emissive texture, even outside the camera view. A slow fade keeps accumulating. For abrupt changes inside a custom shader or the contents of an existing texture, call `pass.resetHistory()` at the cut.
 

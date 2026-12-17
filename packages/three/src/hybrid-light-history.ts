@@ -2,6 +2,7 @@
 // energy, not just their IDs. Compare consecutive frames (never the oldest
 // accumulated frame), so a slow orbit or a fade can keep converging.
 import * as T from "three/webgpu";
+import { isDirectLight, LightWriter } from "./hybrid-lights.ts";
 
 // Compare the whole RGB vector. Adding a tiny blue component to a bright
 // red source shouldn't be treated as a cut.
@@ -57,6 +58,8 @@ export class LightHistory {
   private intensity = 0;
   private readonly rotation = new T.Quaternion();
   private readonly next = new T.Quaternion();
+  private readonly extra = new Float32Array(16);
+  writer?: LightWriter;
 
   private vector(x: number, y: number, z: number, floor: number, relative = 0) {
     const v = this.values;
@@ -68,6 +71,27 @@ export class LightHistory {
     v[i + 1] = y;
     v[i + 2] = z;
     this.cursor += 3;
+  }
+
+  // Use the same world-space light representation for primary shadows and
+  // secondary rays. The latter also see lights outside the three shadow slots.
+  private source(light: T.Light, data: Float32Array, at: number, power: number, aim: number, radius: number) {
+    const local = light instanceof T.PointLight || light instanceof T.SpotLight;
+    // A sun can hand its slot to a dark moon at the horizon. Record its new
+    // pose without invalidating the view until its energy changes abruptly.
+    const dark = data[power]**2 + data[power+1]**2 + data[power+2]**2 < 0.05**2;
+    this.vector(data[at], data[at+1], data[at+2], dark ? Infinity : local ? 4 : 0.35);
+    this.vector(radius, 0, 0, dark ? Infinity : 0.005, 0.45);
+    this.vector(data[power+3], local ? light.decay : 0, 0, dark ? Infinity : 0.35);
+    if (local) {
+      // Zero is unlimited. A change between a finite range and zero is
+      // significant even when the scene is authored in very small units.
+      this.vector(light.distance, 0, 0, dark ? Infinity : 0, 0.45);
+    }
+    if (light instanceof T.SpotLight) {
+      this.vector(data[aim], data[aim+1], data[aim+2], dark ? Infinity : 0.35);
+      this.vector(light.angle, light.angle * (1-light.penumbra), 0, dark ? Infinity : 0.005, 0.35);
+    }
   }
 
   update(params: Float32Array, scene: T.Scene, selected: readonly T.Light[], lights = selected) {
@@ -82,30 +106,24 @@ export class LightHistory {
       this.intensity = value;
       this.rotation.copy(this.next);
     }
-    // Reuse the world-space directions already written by LightWriter.
-    // Oversized position jumps follow the camera's four-unit cut rule.
     for (let i = 0; i < selected.length; i++) {
-      if (this.values[this.cursor] !== selected[i].id) this.cut = true;
-      this.values[this.cursor++] = selected[i].id;
-      const offset = 16 + i * 4;
-      const local = params[offset + 3] > 0;
-      // A sun can hand its slot to the moon at zero power. Remember its
-      // new direction without invalidating every pixel at the horizon.
-      // A sudden power change still triggers the RGB test below.
-      const at = 40 + i * 4;
-      const faint = !local && params[at]**2 + params[at+1]**2 + params[at+2]**2 < 0.05**2;
-      this.vector(params[offset], params[offset + 1], params[offset + 2], local ? 4 : faint ? Infinity : 0.35);
-      this.vector(params[28 + i], 0, 0, 0.005, 0.45);
-      if (selected[i] instanceof T.SpotLight) {
-        const spot = 84 + i * 4;
-        this.vector(params[spot], params[spot + 1], params[spot + 2], 0.35);
-      }
+      const light = selected[i];
+      if (this.values[this.cursor] !== light.id) this.cut = true;
+      this.values[this.cursor++] = light.id;
+      const offset = i * 4;
+      this.source(light, params, 16 + offset, 40 + offset, 84 + offset, params[28 + i]);
     }
     // Include bounced light from emitters outside the three shadow slots.
     for (const light of lights) {
       const { color: c, intensity: k } = light;
       const local = light instanceof T.PointLight || light instanceof T.SpotLight;
       this.vector(c.r*k, c.g*k, c.b*k, local ? 0.5 : 0.05, 0.45);
+      // Unselected lamps still light secondary hits. Write a scratch row
+      // with the pass's own size defaults and world-space transforms.
+      if (!selected.includes(light) && isDirectLight(light)) {
+        const radius = (this.writer ??= new LightWriter()).write(light, this.extra, 0, 4, 8, 12);
+        this.source(light, this.extra, 0, 4, 12, radius);
+      }
       if (light instanceof T.HemisphereLight) {
         const g = light.groundColor;
         this.vector(g.r*k, g.g*k, g.b*k, 0.05, 0.45);

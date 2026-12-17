@@ -537,7 +537,7 @@ export class TemporalFilter {
   private camera?: THREE.Camera;
   private scene?: THREE.Scene;
   private target?: THREE.RenderTarget | null;
-  private readonly lighting = new LightHistory();
+  readonly lighting = new LightHistory();
   private projectionScale = 1;
   private parity = 0;
   private frame = 0;

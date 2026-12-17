@@ -633,6 +633,9 @@ if (!log.includes("hardware ray queries: true")) {
     equivalent("diffuse-emission-blue", "diffuse-emission-control");
     equivalent("diffuse-emission-off", "diffuse-night");
     equivalent("diffuse-red", "diffuse-return");
+    assert.ok(center("lamp-on")[0] > 100, "unshadowed lamp lights the panel");
+    equivalent("diffuse-lamp-moved", "diffuse-lamp-control");
+    equivalent("diffuse-lamp-short", "diffuse-night");
   }
   await runFixture("glossy-sky", /glossy sky checks passed/);
   for (const mode of ["spatial","temporal"]) for (const offset of [0,1]) {

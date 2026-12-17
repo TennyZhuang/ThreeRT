@@ -91,6 +91,9 @@ renderer.setAnimationLoop(() => pipeline.render());
 
 [流光蝶与运动回归](HYBRID-MOTION.zh-CN.md) 覆盖 `SkinnedMesh`、`morphTargetInfluences` 和 `InstancedMesh.setMorphAt`。继续通过 Three 的 API 更新姿态和材质。切镜或整体替换关卡后，可用混合通道或渲染器接入句柄的 `resetHistory()` 主动清空历史。
 
+- 设置 `diffuseBounces: 2` 时，漫反射最多追踪两段路径，支持的范围为 1 到 4。标准材质和物理材质使用受遮挡的天空光。未指定时保留原有的叠加方式。可用 `stats.tracedSky` 和 `stats.diffuseBounces` 核对实际配置。
+- 天空或光源能量突变时，混合通道会自动清空历史。方向光、点光和聚光灯的位置或方向、光源尺寸、照射距离、衰减与锥角也会影响判定。追踪二次光线时，未占用三个主阴影通道的场景灯也参与检测。缓慢移动与渐变保留历史。
+- 启用 `diffuseBounces` 后，切换视野外的发光材质或更换发光贴图也会触发重置。原地更新贴图内容或修改自定义着色器时，可在突变后的第一帧绘制前调用 `pass.resetHistory()`。桌面打包入口支持 `renderer.resetHybridHistory?.()` 和 `renderer.hybridStats?.historyFrames`。
 - `historyFrames` 反映视图的积累进度。单个像素或实例仍会独立拒绝历史。`movingInstances` 和 `motionUploadBytes` 只统计刚体变换及运动表，GPU 里的逐顶点位移另算。
 - `reflectionHistory` 表示本帧能否尝试读取旧的主视图颜色。使用 `screen-first` 或 `hit-reuse` 时，`reflectionHistoryReason` 可能是 `history-reset`、`missing-color`、`medium` 或 `previous-medium`。没有阻止原因或没有请求颜色复用时为 `null`。硬件反射和时域降噪可以继续工作。
 - `deformedVertices` 和 `deformationUploadBytes` 记录 GPU 变形顶点数及该通道的写入量。`preparedVertexBytes` 反映 CPU 准备的几何数据。`blasBuilds` 是本帧底层加速结构的构建次数。
