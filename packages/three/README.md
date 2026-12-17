@@ -56,6 +56,8 @@ To shift eligible node builds to the first draw of each view, opt into `enableHy
 
 Use `light.castShadow`, `mesh.castShadow` and `mesh.receiveShadow` as in three.js. Check `hybrid.available` and `hybrid.stats` for the actual render size, traced geometry and reconstruction provider. Use `hybrid.resetHistory()` on cuts. `reflectionMode` defaults to `"hardware"`. `"screen-first"` attempts a screen intersection before the hardware query. `"hit-reuse"` keeps the hardware intersection and tries to reuse previous color for the hit. Both require hardware ray queries and a valid previous image to skip work. For explicit HDR targets and custom compositors use `createHybridPass` directly. See [presets and supported geometry](https://github.com/meshy-dev/ThreeRT/blob/main/webgpu/HYBRID.md).
 
+If a custom presentation node throws while ThreeRT inspects its inputs, the handle returned by `enableHybridRayTracing` exposes the stage and a short error in `hybrid.viewFailure`. The next presentation clears that message before inspecting the graph again. With diagnostics enabled, inspect `hybrid.diagnostics.draws[].issues[].needs` for light and material binding failures. A transient exception in a registered light or a material's light selection is retried on the next scene gather.
+
 ## Usage
 
 ```ts

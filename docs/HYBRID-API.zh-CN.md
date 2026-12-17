@@ -48,6 +48,8 @@ renderer.setAnimationLoop(() => pipeline.render());
 
 手动目标尺寸改变、裁剪、切到另一个 mip 或立方体面、提交抛错时，之前判断的主视图不再适用。材质切换贴图时读取当前绑定。更新节点图后照常设置 `material.needsUpdate` 或 `pipeline.needsUpdate`。法线预绘制会暂时屏蔽场景和对象的常规绘制回调，结束时还原回调、背景、清屏标志和输出状态。影响光追场景的变换和参数应在调用 `render` 前更新，在相机绘制回调里才做的改动可能到下一帧才进入光追。
 
+通过 `enableHybridRayTracing` 安装后，可以读取返回句柄的 `viewFailure`。如果自定义节点在枚举子节点或读取纹理时抛错，这里会记录出错阶段和一行原因。原有的 Three.js 绘制仍会执行。下一次分析全屏合成时，旧错误会清除。没有错误也可能因为存在多个候选视图而保留光栅结果。
+
 ## 材质和投影
 
 [NodeMaterial](https://threejs.org/docs/pages/NodeMaterial.html) 的相机绘制仍由 Three 执行。光追命中别处时可能没有片元导数、屏幕邻居或应用自定义的渲染上下文，所以要单独核对阴影和镜面。
@@ -82,6 +84,8 @@ renderer.setAnimationLoop(() => pipeline.render());
 [GPU 粒子与体积](HYBRID-VFX.zh-CN.md) 介绍 `--effects marked|world`、`HybridOptions.effects`、`secondaryDistance` 和每批次上传统计，并提供镜面、软粒子、三维纹理与重复几何的验证方法。
 
 更多材质、透明层、光栅特效和逐对象提示见[材质与特效兼容性](HYBRID-MATERIALS.zh-CN.md)。兼容性报告只覆盖所采样的状态，零提示不能证明全部材质逐像素等价。
+
+开启 `setDiagnostics("report")` 后，在 `diagnostics.draws[].issues[].needs` 查看灯光初始化、更新和材质绑定的失败原因。注册灯光的初始化或更新、材质的灯光选择如果临时抛错，下次收集场景时会重试。成功后，新报告会清除对应错误。对无法表达的节点结构，仍会沿用已有判断，直到相关输入发生变化。
 
 ## 运动历史与动态几何
 
@@ -146,6 +150,8 @@ node tools/profile-hybrid-compile.ts --out out/hybrid --trials 7
 ```
 
 ## 升级 Three.js 时如何检查
+
+先检查 [Three.js 渲染器接口](../packages/three/src/three-compat.ts)和 [WGSL 构建器接口](../packages/three/src/tsl-compat.ts)。[场景收集](../packages/three/src/hybrid-gather.ts)与 [GPU 绘制](../packages/three/src/hybrid-pass.ts)共用同一套材质判断。预编译会跳过当前无法光追的视图，例如分屏视口。它不会提交实例或推进运动历史。
 
 构建原生混合宿主后，运行 `npm run check:hybrid:parity`。也可指定 `npm run check:hybrid:parity -- --out out/hybrid --browser msedge`。需要本机已安装对应的 Chromium 浏览器并能使用 WebGPU。工具在浏览器中运行原版 Three，在原生端运行同一入口的光栅模式，核对相机绘制、MRT、Bloom、全屏拷贝、尺寸与裁剪变化、4 倍多重采样、分屏及自定义绘制回调、透明精灵，还会比对回调次数和小矩形像素读回。两端截图和误差记录在输出目录的 `test/parity`。这项检查不评价光追质量。
 
