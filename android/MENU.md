@@ -53,36 +53,34 @@ If the second screen goes away, the main screen returns to the grid. If it comes
 
 ## Sources
 
-ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **Meshy Land** is the default source: it ships with the app, so the library is full on first launch and nothing needs to be set up. Lockdown and Brick Siege come from the **ThreeRT** source, and **Open project** from **This device**.
+ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **Meshy Land** is the default source: it ships with the app, so the library is full on first launch and nothing needs to be set up. Every hosted title, Lockdown, Neon Coast, Brick Siege and Snowball Showdown, comes from Meshy Land, and **Open project** from **This device**.
 
 The default source stays out of the way. The first screen is the library, with no setup step and no source prompt. Meshy Land appears as the source line of its titles, as **Default source** in its heading in the list, and on the **Sources** page.
 
-**Sources** lists each source with a fan of its covers, its kind (**Default**, **Built in** or **Local**), address, title count and last update.
+**Sources** lists each source with a fan of its covers, its kind (**Default**, **Included** or **Local**), address, title count and last update.
 
 - A switch shows or hides the source's titles on both screens. The last shown source cannot be turned off. The choice persists.
 - **Show every source** appears when a source is hidden and turns them all back on.
 - On the second screen, tap a source to list only its titles.
 - **Add a source** sits below the list. Adding your own sources is in development: a source will be a feed address that ThreeRT follows for new titles, as an RSS reader follows a feed or a package manager its sources. Until then, pressing the card says so.
 
-A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exactly one source is `default`. A source names a folder of `manifests`, one `threert.json` per title whose plans are made by [`tools/prepare.ts`](catalog/README.md), names a hosted `catalog` file, or lists its `games` inline. `featured` names titles, from any source, that lead the library in that order.
+A build's sources are set in [`catalog/sources.json`](catalog/sources.json). Exactly one source is `default`. A source names a folder of `manifests`, one `threert.json` per title whose plans are made by [`tools/prepare.ts`](catalog/README.md), names a hosted `catalog` file, or lists its `games` inline. A folder's titles are listed in their manifests' `origin.rank` order.
 
 ```json
 {
-  "featured": ["lockdown", "neon-coast-z2eikiyl4tnx", "brick-siege"],
   "sources": [
     {"id": "meshy.land", "name": "Meshy Land", "kind": "included", "default": true, "url": "https://meshy.land/",
      "manifests": "games", "collection": "Popular games and selected titles", "description": "…"},
-    {"id": "threert", "name": "ThreeRT", "kind": "builtin", "url": "https://threert.dev/", "manifests": "ports", "description": "…"},
     {"id": "device", "name": "This device", "kind": "local", "description": "…", "games": [{"slug": "open", "…": "…"}]}
   ]
 }
 ```
 
-`build.ts` writes the packaged `catalog.json`: the `sources`, `featured`, then every title with its `source`: the featured titles first, the rest grouped by source in this order. The full list on the second screen shows the featured titles under their own **Featured** heading; a source's own list keeps them in place. A catalog without `sources` reads as one source named by its `provider` field.
+`build.ts` writes the packaged `catalog.json`: the `sources`, the `coverImages`, then every title with its `source`, grouped by source in this order. A catalog without `sources` reads as one source named by its `provider` field.
 
 Sources are fixed at build time. A user cannot add a source by address yet. Hosted titles need module plans made by `tools/prepare.ts`, so a source added at run time would have to publish plans with its titles.
 
-Each feed row shows a 2:1 cover beside the title. Each source card shows a fan of its first three covers. A cover is the same print as the title's tile on the main screen. The library guest paints each cover once at 256 × 128 and posts it as a JPEG; the menu keeps it for the rest of the session. Until a cover arrives, a wash in the genre's tint holds its place.
+Each feed row shows a 2:1 cover beside the title. Each source card shows a fan of its first three covers. A cover is the same picture as the title's tile on the main screen: the title's own cover image when its manifest names one (`"cover": "cover.webp"`, beside `threert.json`), otherwise an original print for its genre. Every hosted title uses its Meshy Land listing's card, cropped to 2:1 and stored as a 512 × 256 WebP, the size of a library tile and of the largest texture PocketJS takes. The library realm reads no files, so `catalog.json` carries the images as `data:` URLs in `coverImages`, by slug; a launched game's record never includes them. The library guest decodes them before its first layout, paints each cover once at 256 × 128 for the menu and posts it as a JPEG; the menu keeps it for the rest of the session. Until a cover arrives, a wash in the genre's tint holds its place.
 
 ## Pages in a game
 

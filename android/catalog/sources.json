@@ -1,6 +1,5 @@
 {
-  "$comment": "The sources a ThreeRT build ships with. Each hosted title in a manifests folder is one self-contained threert.json under android/catalog/games/<slug>/threert.json. featured lists titles, by slug and from any source, that the library shows first in this order.",
-  "featured": ["lockdown", "neon-coast-z2eikiyl4tnx", "brick-siege"],
+  "$comment": "The sources a ThreeRT build ships with. Each hosted title in a manifests folder is one self-contained threert.json under android/catalog/games/<slug>/threert.json, listed in origin.rank order.",
   "sources": [
     {
       "id": "meshy.land",
@@ -9,17 +8,9 @@
       "default": true,
       "url": "https://meshy.land/",
       "manifests": "games",
-      "updated": "Dec 16, 2026",
+      "updated": "Dec 18, 2026",
       "collection": "Popular games and selected titles",
       "description": "Three.js games published on Meshy Land, checked for ThreeRT."
-    },
-    {
-      "id": "threert",
-      "name": "ThreeRT",
-      "kind": "builtin",
-      "url": "https://threert.dev/",
-      "manifests": "ports",
-      "description": "WebGPU games built for ThreeRT."
     },
     {
       "id": "device",

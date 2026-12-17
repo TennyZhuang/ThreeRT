@@ -1,5 +1,6 @@
-// Small, original category prints for the offline launcher. Canvas 2D draws
-// each once into an RGBA texture; PocketJS owns the resulting GPU resource.
+// Covers for the launcher: a title's own cover image (threert.json cover, which
+// catalog.json carries as coverImages), or else a small original category print.
+// Canvas 2D draws each once into an RGBA texture; PocketJS owns the GPU resource.
 type Context = OffscreenCanvasRenderingContext2D;
 type Ink = string | CanvasGradient;
 const tau = 2 * Math.PI;
@@ -239,7 +240,38 @@ function resolveMotif(slugOrMotif: string): string {
   return slugOrMotif;
 }
 
+/** Decoded cover images by slug. */
+const images = new Map<string, ImageBitmap>();
+const decoding = new Set<string>();
+
+/**
+ * Decodes the cover images (data: URLs by slug) not decoded yet. Resolves true when
+ * any new one is ready to paint; a title whose image fails keeps its print.
+ */
+export async function decodeCovers(covers: Record<string, string> = {}): Promise<boolean> {
+  const fresh = Object.entries(covers).filter(([slug]) => !images.has(slug) && !decoding.has(slug));
+  for (const [slug] of fresh) decoding.add(slug);
+  const done = await Promise.all(fresh.map(async ([slug, url]) => {
+    try {
+      images.set(slug, await createImageBitmap(await (await fetch(url)).blob()));
+      return true;
+    } catch (error) {
+      console.warn(`Cover ${slug}: ${error}`);
+      return false;
+    }
+  }));
+  return done.includes(true);
+}
+
 function paint(c: Context, slugOrMotif: string) {
+  const image = images.get(slugOrMotif);
+  if (image) {
+    // Fill the 2:1 frame, cropping the image's longer side about its centre.
+    const scale = Math.max(512 / image.width, 256 / image.height), sw = 512 / scale, sh = 256 / scale;
+    c.imageSmoothingQuality = "high";
+    c.drawImage(image, (image.width - sw) / 2, (image.height - sh) / 2, sw, sh, 0, 0, 512, 256);
+    return;
+  }
   const motif = resolveMotif(slugOrMotif);
   switch (motif) {
     case "racing": racing(c); break;
@@ -261,7 +293,10 @@ function paint(c: Context, slugOrMotif: string) {
 }
 
 // All paths belong to this shell, including the mark from site/brand/mark.svg.
-/** A print as RGBA pixels. Library tiles round the top corners; the dual-screen stage rounds all four. */
+/**
+ * A cover as 512 × 256 RGBA pixels, PocketJS's largest texture (spec TEX_MAX_DIM).
+ * Library tiles round the top corners; the dual-screen stage rounds all four.
+ */
 export function artwork(slug: string, corners: number[] = [20, 20, 0, 0]) {
   const icon = slug === "mark" || slug === "external", w = icon ? 128 : 512, h = icon ? 128 : 256;
   const canvas = new OffscreenCanvas(w, h);

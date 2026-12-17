@@ -17,33 +17,27 @@ import org.json.JSONObject;
  * The library as sources of titles. ThreeRT is the player; a source supplies
  * titles, as a package source does for a package manager. Meshy Land is the
  * default source: it ships with the app (android/catalog/sources.json) and
- * needs no setup, so the library is full on first launch. The built-in sample
- * and local files are sources too, so every title says where it comes from
- * and new sources slot in beside them.
+ * needs no setup, so the library is full on first launch. Local files are a
+ * source too, so every title says where it comes from and new sources slot in
+ * beside them.
  *
  * The user can hide a source's titles from the Sources page. {@link #games}
  * lists the shown titles, in the order both screens list them; the library
  * guest gets the same list ({@link #shown()}), so an index means the same
  * title on both screens. {@link #all} keeps every title for the Sources page.
  *
- * Featured titles, from any source, lead the list in their own order; the
- * rest follow grouped by source.
- *
  * catalog.json: {sources: [{id, name, kind, default, url, description,
- * collection, updated}], featured: [slug, …], games: [{slug, title, source, …}]}.
- * A catalog without sources reads as one source named by its old "provider" field.
+ * collection, updated}], coverImages: {slug: data URL}, games: [{slug, title,
+ * source, …}]}. The library guest paints the cover images. A catalog without
+ * sources reads as one source named by its old "provider" field.
  */
 final class Catalog {
     record Source(String id, String name, String kind, boolean isDefault, String url, String description,
                   String collection, String updated) {
-        /** "Default", "Included", "Built in" or "Local". */
+        /** "Default", "Included" or "Local". */
         String kindLabel() {
             if (isDefault) return "Default";
-            return switch (kind) {
-                case "builtin" -> "Built in";
-                case "local" -> "Local";
-                default -> "Included";
-            };
+            return kind.equals("local") ? "Local" : "Included";
         }
 
         String host() {
@@ -59,8 +53,6 @@ final class Catalog {
     JSONArray games = new JSONArray();
     /** Sources whose titles the user hid. */
     final Set<String> hidden = new java.util.HashSet<>();
-    /** Slugs of the titles listed first, in order (android/catalog/sources.json featured). */
-    private final List<String> featured = new ArrayList<>();
     private final JSONObject json;
     /** Cover prints by slug. The library guest paints them (see android/ui/art.ts cover). */
     private final Map<String, Bitmap> covers = new HashMap<>();
@@ -88,8 +80,6 @@ final class Catalog {
         if (sources.isEmpty())
             sources.add(new Source("default", json == null ? "Library" : json.optString("provider", "Library"), "included",
                 true, "", "", "", ""));
-        JSONArray f = json == null ? null : json.optJSONArray("featured");
-        for (int i = 0; f != null && i < f.length(); i++) if (!f.optString(i).isEmpty()) featured.add(f.optString(i));
         hide(hidden);
     }
 
@@ -98,26 +88,16 @@ final class Catalog {
         Set<String> want = new java.util.HashSet<>(ids);
         hidden.clear();
         for (Source s : sources) if (want.contains(s.id())) hidden.add(s.id());
-        // The order the second screen's feed lists them: shown featured titles, then the
-        // rest grouped by source in source order.
+        // Shown titles grouped by source in source order: the order the second screen's feed lists them.
         games = new JSONArray();
-        for (String slug : featured) {
-            for (int i = 0; i < all.length(); i++) {
-                JSONObject g = all.optJSONObject(i);
-                if (g != null && g.optString("slug").equals(slug) && shows(sourceId(g))) { games.put(g); break; }
-            }
-        }
         for (Source src : sources) {
             if (hidden.contains(src.id())) continue;
             for (int i = 0; i < all.length(); i++) {
                 JSONObject g = all.optJSONObject(i);
-                if (g != null && sourceId(g).equals(src.id()) && !featured(g)) games.put(g);
+                if (g != null && sourceId(g).equals(src.id())) games.put(g);
             }
         }
     }
-
-    /** Whether a title leads the list instead of sitting under its source. */
-    boolean featured(JSONObject game) { return game != null && featured.contains(game.optString("slug")); }
 
     /** The catalog for the library guest: every source, and the titles of shown sources. */
     JSONObject shown() {
@@ -204,7 +184,7 @@ final class Catalog {
         if (game == null) return "";
         Source s = sourceOf(game);
         String author = game.optString("author");
-        String by = author.isEmpty() || author.equals("ThreeRT") || author.equals("On device") ? "" : "by " + author;
+        String by = author.isEmpty() || author.equals("On device") ? "" : "by " + author;
         String from = s == null ? "" : s.name();
         return by.isEmpty() ? from : from.isEmpty() ? by : by + "  ·  " + from;
     }

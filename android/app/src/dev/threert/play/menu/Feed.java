@@ -15,9 +15,8 @@ import org.json.JSONObject;
 
 /**
  * The library feed: titles grouped under their source, in one vertical list
- * that flings like any Android list. Featured titles lead the full list under
- * their own heading. Only visible rows are drawn, so a source can list
- * thousands of titles; the current section's heading stays pinned.
+ * that flings like any Android list. Only visible rows are drawn, so a source
+ * can list thousands of titles; the current section's heading stays pinned.
  *
  * Tap a title to select it on the main screen, tap it again to play. Keys:
  * up and down select, A plays. In the library on a dual-screen handheld the
@@ -29,9 +28,8 @@ final class Feed extends View implements Nav.Target {
         void play(int game);
     }
 
-    private static final int HEADER = 0, ROW = 1, FEATURED = -1;
-    // {HEADER, source index or FEATURED, titles in the section} or {ROW, game index}
-    private final List<int[]> entries = new ArrayList<>();
+    private static final int HEADER = 0, ROW = 1;
+    private final List<int[]> entries = new ArrayList<>(); // {type, source index or game index}
     private float[] tops = new float[0];
     private float total;
     private Catalog catalog;
@@ -80,12 +78,15 @@ final class Feed extends View implements Nav.Target {
         this.filter = filter;
         entries.clear();
         if (catalog != null) {
-            // The full list starts with the featured titles; a source's own list has them in place.
-            if (filter == null) section(FEATURED, g -> catalog.featured(catalog.game(g)));
             for (int s = 0; s < catalog.sources.size(); s++) {
-                String id = catalog.sources.get(s).id();
-                if (filter != null && !filter.equals(id)) continue;
-                section(s, g -> catalog.sourceId(catalog.game(g)).equals(id) && (filter != null || !catalog.featured(catalog.game(g))));
+                Catalog.Source src = catalog.sources.get(s);
+                if (filter != null && !filter.equals(src.id())) continue;
+                boolean any = false;
+                for (int g = 0; g < catalog.size(); g++) {
+                    if (!catalog.sourceId(catalog.game(g)).equals(src.id())) continue;
+                    if (!any) { entries.add(new int[]{HEADER, s}); any = true; }
+                    entries.add(new int[]{ROW, g});
+                }
             }
         }
         tops = new float[entries.size()];
@@ -98,16 +99,6 @@ final class Feed extends View implements Nav.Target {
         pressed = -1;
         scrollTo(0, clamp(getScrollY()));
         invalidate();
-    }
-
-    /** A heading and the titles under it, or nothing when none are. */
-    private void section(int source, java.util.function.IntPredicate lists) {
-        int[] head = {HEADER, source, 0};
-        for (int g = 0; g < catalog.size(); g++) {
-            if (!lists.test(g)) continue;
-            if (head[2]++ == 0) entries.add(head);
-            entries.add(new int[]{ROW, g});
-        }
     }
 
     String filter() { return filter; }
@@ -291,7 +282,7 @@ final class Feed extends View implements Nav.Target {
             float y = tops[i], h = e[0] == HEADER ? headerH() : rowH();
             if (e[0] == HEADER && y <= top) pinned = i;
             if (y + h < top || y > bottom) continue;
-            if (e[0] == HEADER) header(c, e, y, w);
+            if (e[0] == HEADER) header(c, catalog.sources.get(e[1]), y, w);
             else row(c, e[1], y, w, i == pressed);
         }
         // The current section's heading stays at the top while its titles scroll under it.
@@ -301,7 +292,7 @@ final class Feed extends View implements Nav.Target {
             if (next >= 0) y = Math.min(top, tops[next] - headerH());
             fill.setColor(Theme.BG);
             c.drawRect(0, y, w, y + headerH(), fill);
-            header(c, entries.get(pinned), y, w);
+            header(c, catalog.sources.get(entries.get(pinned)[1]), y, w);
         }
         edges(c, w, top);
     }
@@ -311,18 +302,16 @@ final class Feed extends View implements Nav.Target {
         return -1;
     }
 
-    private void header(Canvas c, int[] entry, float y, float w) {
+    private void header(Canvas c, Catalog.Source s, float y, float w) {
         float base = y + 25 * d;
-        Catalog.Source s = entry[1] == FEATURED ? null : catalog.sources.get(entry[1]);
-        String name = s == null ? "Featured" : s.name();
+        String name = s.name();
         c.drawText(name, 4 * d, base, headInk);
         float x = 4 * d + headInk.measureText(name) + 8 * d;
-        int n = entry[2];
+        int n = catalog.count(s.id());
         String count = n + (n == 1 ? " title" : " titles");
         float cw = headMeta.measureText(count);
         headMeta.setColor(Theme.FAINT);
         c.drawText(count, w - 4 * d - cw, base, headMeta);
-        if (s == null) return;
         // The default source says so once, in its heading, and stays out of the way otherwise.
         String detail = s.collection().isEmpty() ? s.kindLabel() : s.isDefault() ? "Default source  ·  " + s.collection() : s.collection();
         Theme.line(c, headMeta, detail, x, base, w - cw - x - 16 * d);
