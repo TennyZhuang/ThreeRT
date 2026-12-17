@@ -4,7 +4,7 @@ Meshy Land is the default source of hosted projects in the Android library: it s
 
 ## Selection and controls
 
-[`land.json`](./land.json) records a snapshot of the [public home page](https://meshy.land/) at **2026-12-13 12:21:29.564 UTC**. Discovery found 112 unique linked listings across the displayed categories. Two lacked a seven-day count. The script sorts by descending `playersLast7Days`, breaking ties by ascending slug, and inspects the leading titles until it finds seven verified Three.js projects. Paws Clash had 525 players and used Unity, so it was excluded from this ranking. The counts describe that snapshot of the home page. The app does not rerank at launch.
+The reviewed [project manifests](./games/) supply the ordering, version and controller bindings. The library does not rerank at launch. The optional discovery tool reports upstream metadata for review.
 
 | Order | Published title | Version | Players | Source | First steps on the handheld |
 | ---: | --- | --- | ---: | --- | --- |
@@ -19,9 +19,9 @@ Each `threert.json` manifest declares the title's `input` capabilities, declarat
 
 ## How a hosted project starts
 
-The APK contains the catalog, controller mappings, one verified plan per playable entry and optional [visual profiles](./tuning/profiles.json). The room-only listing opens the publisher lobby and needs no native plan. Publishers host the source modules and game assets. The first launch needs network access. The Android client can reuse eligible public responses in its private cache. A cached project may still need additional assets or revalidation.
+The APK contains the catalog, controller mappings, one verified plan per playable entry and the optional [quality ladder](../HANDHELD.md#one-quality-contract) from each manifest. The room-only listing opens the publisher lobby and needs no native plan. Publishers host the source modules and game assets. The first launch needs network access. The Android client can reuse eligible public responses in its private cache. A cached project may still need additional assets or revalidation.
 
-1. [Plan generation](../tools/prepare.ts) reads the versioned HTML and follows same-version JavaScript imports in memory, including literal dynamic imports. The [planner](../tools/plan.ts) parses the syntax tree and records SHA-256 digests, module dependencies, UTF-16 lengths and structural edit ranges. It rejects unfamiliar renderer graphs, escaping imports and remaining direct GL context creation. The [plan cache](../tools/plan-cache.ts) checks the origin, entry and full plan against [plans.sha256](./plans.sha256). The Android host opens only the selected game's plan.
+1. [Plan generation](../tools/prepare.ts) reads the versioned HTML and follows JavaScript imports in memory, including literal dynamic imports. The [graph planner](../tools/graph.ts) resolves exact names and longest-prefix mappings from a same-origin import map, then pins every executable dependency. The [planner](../tools/plan.ts) parses the syntax tree and records SHA-256 digests, module dependencies, UTF-16 lengths and structural edit ranges. It rejects unfamiliar renderer graphs, escaping imports and remaining direct GL context creation. The [plan cache](../tools/plan-cache.ts) checks the origin, entry and full plan against [plans.sha256](./plans.sha256). The Android host opens only the selected game's plan.
 2. The Android resource client checks executable module bytes against their digests, including lazy imports. The document can vary by region. The native player uses it for markup and evaluates only the planned modules. The Chromium harness additionally checks the HTML digest. [The loader](../runtime/modules.ts) rejects unknown imports, cyclic static imports, invalid lengths and conflicting offsets.
 3. The migrated WebGL entries (such as Snowball) use Three r187's WebGPU renderer, shared render targets, WebGPU environment-map generation and registered light nodes. The [material adapter](../runtime/materials.ts) translates the reviewed GLSL operations and material injection points into Three.js Shading Language (TSL). Point sprites use instanced quads. Asynchronous target reads restore GL row order. Existing WebGPU projects retain their own Three and TSL types. The planner removes their GL backend and disables renderer fallback. **Normal play has no WebGL rendering path.**
 4. Unsupported shader translation in a pinned title raises an error. A changed executable, unknown renderer or failed WebGPU setup requires investigation before play. Treat any reported fallback, lost context, GPU validation error or stalled canvas as an invalid comparison. The generic unpinned shader fixtures deliberately exercise separate fallback diagnostics.
@@ -30,7 +30,7 @@ The PocketJS library handles selection. A transparent WebView presents inert HUD
 
 ## Visual differences
 
-**Auto**, **Quality** and **Performance** can all vary the backing resolution. Auto takes the recommended preset from the matching profile. Quality favors detail and Performance favors motion. All three can run without a profile. See [adaptive rendering](../HANDHELD.md) for workload detection, limits and fallback behavior. Reduced geometry, simpler shadows, fewer multisamples and display-space transparency can all change the image. Match the actual backing size and effects before treating two runs as equal quality.
+**Auto**, **Quality** and **Performance** can all vary the backing resolution. Auto selects the initial step from the hardware tier and the manifest ladder, then adapts to measured load. Quality favors detail and Performance favors motion. All three can run without a profile. See [adaptive rendering](../HANDHELD.md) for workload detection, limits and fallback behavior. Reduced geometry, simpler shadows, fewer multisamples and display-space transparency can all change the image. Match the actual backing size and effects before treating two runs as equal quality.
 
 - **Snowball** uses selective geometry reduction. Eligible materials use cheaper lighting.
 
@@ -52,13 +52,13 @@ node android/catalog/test/browser.ts --live --both
 node android/catalog/test/browser.ts --live --rapid --check-lod-pixels
 ```
 
-`--check-batch-pixels` and `--check-anatomy` checked the ENT scene, which is no longer in the catalog; they stop with "No matching single-player workload".
+Use `--check-batch-pixels` only for projects declaring static batching. Offline fixtures cover [rotation kernels](../tests/rotation.test.ts) and [batching](../tests/batching.test.ts) independently of the current roster.
 
 The library's Y action tests the native renderer. The publisher baseline is a separate developer tool. A debuggable build can run the published entry in an instrumented Android WebView. Browser `--both` checks the published entry and the migrated plan in turn. Browser `--webgl-reference` hides WebGPU only in the reference context to exercise the publisher's GL path. The release build omits the reference launcher and its instrumentation.
 
-Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./trial.ts). A trial waits for a changed dip counter, consumed boost, snowball charge and release, an advancing timeline after model preparation, a live ride after the gate opens, or a running race clock with positive speed in Neon Coast. Manual input interrupts automation. The reference records intervals between drawn frames, backend and actual canvas size. It has no native GPU timer. Exclude diagnostic probes and mismatched or changing backing sizes from fixed-size comparisons.
+Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./trial.ts). An active trial requires a guest signal or the conditions declared in the manifest. Manual input interrupts automation. The reference records intervals between drawn frames, backend and actual canvas size. It has no native GPU timer. Exclude diagnostic probes and mismatched or changing backing sizes from fixed-size comparisons.
 
-### Verified scope
+### Historical checks on earlier releases
 
 | Environment | Checks that passed | Limits |
 | --- | --- | --- |
@@ -68,4 +68,4 @@ Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./tr
 
 ## Refreshing the snapshot
 
-`node android/catalog/discover.ts` prints a fresh ranking. After reviewing the public versions and controls, use `node android/catalog/discover.ts --write` to refresh the catalog. Review the entries, plan generation and optional adapters before running `node android/tools/prepare.ts --update-lock`. Review both changes together. Use `--check` for online verification without writes, `--ensure` to fill missing or invalid cached plans, or `--offline` to check an existing cache. Discovery stops for incomplete counts across linked cards, unknown engines, missing controller profiles, changed versions or changed solo availability. Check [profiles.ts](./profiles.ts), the launch steps, the title's `input` ([Input capabilities](../INPUT.md)) and the active-play signal before admitting a new revision. Re-run the checks above after refreshing.
+`node android/catalog/discover.ts` prints metadata for matching listings. Review each published version, entry digest, controls, [input capabilities](../INPUT.md), quality steps and active-play signal before editing the corresponding manifest. Run `node android/tools/prepare.ts --update-lock` and review the manifest and plan changes together. Use `--check` for online verification without writes, `--ensure` to fill missing or invalid cached plans, or `--offline` to check an existing cache. Re-run the checks above after refreshing.

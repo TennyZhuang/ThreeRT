@@ -29,7 +29,9 @@ HEIGHTS = (540, 720, 900, 1080)
 AUTO_HEIGHTS = (324, 360, 414, 468, 540, 594, 648, 720, 810, 900, 990, 1080)
 SPEED_HEIGHTS = (270, 288)
 AUTO_COLUMNS = {"width", "height", "targetFps", "thermal", "adpf"}
-GAMES = ("snowball", "coast")
+PROFILE_COLUMNS = ("gpuLevel", "cpuLevel")
+WEB = ("web", "web-opt")
+OPTIMIZED = ("web-opt", "original-opt")
 PRESETS = ("original", "ultra", "high", "lod", "mobile", "rapid")
 VARIANTS = ("web", "stock", "original", "handheld")
 ADAPTIVE = {"auto": 0, "generic": 0, "pace30": 30, "pace60": 60}
@@ -65,9 +67,9 @@ def options(argv=None):
     parser.add_argument("--adb", default="adb", help="path to adb")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument("--out", type=Path, help="new or empty output directory")
-    parser.add_argument("--games", nargs="+", default=GAMES, help="trial IDs or slugs")
+    parser.add_argument("--games", nargs="+", help="trial IDs or slugs (default one solo trial per renderer)")
     parser.add_argument("--variants", nargs="+", default=VARIANTS,
-                        help="web, stock, handheld, handheld-stock, bridge, handheld-bridge, auto, generic, pace30, pace60, "
+                        help="web, web-opt, original-opt, stock, handheld, handheld-stock, bridge, handheld-bridge, auto, generic, pace30, pace60, "
                              "or a native preset from "
                              + ", ".join(PRESETS))
     parser.add_argument("--heights", "--resolution", nargs="+", type=int, choices=HEIGHTS, default=[720])
@@ -91,11 +93,11 @@ def options(argv=None):
     if not (0 <= args.cooldown < math.inf and 0 < args.timeout < math.inf):
         parser.error("use a finite nonnegative cooldown and positive timeout")
     for item in args.variants:
-        if item not in ("web", "stock") + BRIDGE + HANDHELD + PRESETS:
+        if item not in ("web", "stock") + OPTIMIZED + BRIDGE + HANDHELD + PRESETS:
             parser.error("unsupported variant " + item)
     if any(len(set(items)) != len(items) for items in (args.heights, args.variants)):
         parser.error("duplicate heights or variants")
-    if args.passes and set(args.variants) == {"web"}:
+    if args.passes and set(args.variants).issubset(WEB):
         parser.error("--passes needs at least one native variant")
     return args
 
@@ -124,6 +126,7 @@ def _read_manifest_dir(directory: Path):
             rank=origin.get("rank", 999),
             quality=m.get("quality"),
             hasTrial=bool(m.get("trial")),
+            guestTrial=m.get("trial") == "guest",
         ))
     manifests.sort(key=lambda g: (g["rank"], g["id"]))
     return manifests, raw_blobs
@@ -162,7 +165,20 @@ def handheld_preset(game, variant):
 def plan(args, catalog):
     titles = list(catalog.get("games", [])) + list(catalog.get("supplemental", [])[:1]) + list(catalog.get("pinned", []))
     selected = []
-    for name in args.games:
+    names = args.games
+    if names is None:
+        # Cover both frontends without depending on a particular roster.
+        # Prefer a declarative interaction that both hosts can replay.
+        candidates = sorted((g for g in titles if g.get("hasTrial") and not g.get("roomRequired")),
+                            key=lambda g: bool(g.get("guestTrial")))
+        names = []
+        for backend in ("webgl", "webgpu"):
+            game = next((g for g in candidates if g.get("renderer") == backend), None)
+            if game:
+                names.append(game["slug"])
+        if not names:
+            raise ValueError("no installed solo trials")
+    for name in names:
         def matches(g):
             aliases = list(g.get("aliases") or [])
             if g.get("trial"):
@@ -179,7 +195,7 @@ def plan(args, catalog):
     # Counterbalance each pair by reversing the same block. Rotate the first
     # condition between titles and pairs. Profiled attempts run in a later block.
     for profile in ([False, True] if args.passes else [False]):
-        variants = [v for v in args.variants if not profile or v != "web"]
+        variants = [v for v in args.variants if not profile or v not in WEB]
         for r in range(args.rounds):
             seed = (args.seed - 1 + r) % MAX_SEED + 1
             for h, height in enumerate(args.heights):
@@ -187,7 +203,7 @@ def plan(args, catalog):
                     shift = (g + h + r // 2) % len(variants)
                     order = variants[shift:] + variants[:shift]
                     for variant in (reversed(order) if r % 2 else order):
-                        tune = "stock" if variant in ("web", "stock", "handheld-stock") else "handheld"
+                        tune = "stock" if variant in WEB + ("stock", "handheld-stock") else "handheld"
                         if variant in BRIDGE:
                             tune = "bridge"
                         preset = variant if variant in PRESETS else "original"
@@ -198,7 +214,7 @@ def plan(args, catalog):
                             index=len(result) + 1, round=r + 1, game=label,
                             slug=game["slug"], title=game["title"], version=game["version"],
                             revision=game["entrySha256"], sourceRenderer=game["renderer"],
-                            variant=variant, renderer="web" if variant == "web" else "native",
+                            variant=variant, renderer="web" if variant in WEB else "native",
                             preset=preset, tune=tune,
                             width=height * 16 // 9, height=height, warmupMs=args.warmup,
                             durationMs=args.duration, seed=seed, passProfile=profile))
@@ -215,7 +231,8 @@ def intent(sample, activity=ACTIVITY):
         fields["runId"] = sample["runId"]
     if sample["passProfile"]:
         fields["debug"] = "passes"
-    return ["am", "start", "-W", "-S", "-n", activity] + [
+    switches = ["--ez", "optimize", "true"] if sample.get("variant") in OPTIMIZED else []
+    return ["am", "start", "-W", "-S", "-n", activity] + switches + [
         word for k, v in fields.items() for word in ("--es", k, str(v))]
 
 
@@ -259,6 +276,27 @@ def validate_auto(report, rows, columns, cap):
         raise Failure("invalid refreshHz")
     if type(report.get("changedSize")) is not bool:
         raise Failure("missing or invalid changedSize")
+    # Older builds only reported the final levels. Never infer per-frame
+    # occupancy from them. New recordings carry both axes, or -1 before
+    # a profile has been registered (including the generic baseline).
+    if any(key in columns for key in PROFILE_COLUMNS):
+        if not all(key in columns for key in PROFILE_COLUMNS):
+            raise Failure("incomplete profile frame schema")
+        maxima = [report.get(k, -1) for k in ("profileMaxGpuLevel", "profileMaxCpuLevel")]
+        final = [report.get(k, -1) for k in ("profileGpuLevel", "profileCpuLevel")]
+        if (any(type(x) is not int or x < -1 for x in maxima + final) or
+                (-1 in maxima and maxima != [-1, -1])):
+            raise Failure("invalid profile metadata")
+        registered = False
+        for i, row in enumerate(rows):
+            levels = [row[columns[key]] for key in PROFILE_COLUMNS]
+            if not registered and levels == [-1, -1]:
+                continue
+            registered = True
+            if any(not 0 <= value <= limit for value, limit in zip(levels, maxima)):
+                raise Failure(f"invalid profile level at frame {i}")
+        if levels != final or registered != (maxima[0] >= 0):
+            raise Failure("profile disagrees with final measured frame")
     previous = None
     for i, row in enumerate(rows):
         w, h = row[columns["width"]], row[columns["height"]]
@@ -268,7 +306,7 @@ def validate_auto(report, rows, columns, cap):
         if previous is not None and previous != h and not report["changedSize"]:
             raise Failure("adaptive transition without changedSize")
         previous = h
-        if row[columns["targetFps"]] not in (30, 60):
+        if row[columns["targetFps"]] not in (30, 60, 120):
             raise Failure(f"invalid targetFps at frame {i}")
         if row[columns["thermal"]] not in range(-1, 7) or row[columns["adpf"]] not in (0, 1):
             raise Failure(f"invalid thermal or adpf at frame {i}")
@@ -287,8 +325,12 @@ def validate(report, sample):
     variant = sample.get("variant")
     auto = variant in ADAPTIVE
     expected.update(game=sample["slug"], fixed=not auto, active=True)
+    # Older baselines have no receipt. An optimized run must have installed
+    # the renderer hook. It can legitimately decline every individual draw.
+    if variant in OPTIMIZED or "optimizerAttached" in report:
+        expected["optimizerAttached"] = variant in OPTIMIZED
     if auto:
-        # Zero is the launch preference for automatic 30/60 selection. Each
+        # Zero is the launch preference for automatic 30/60/120 selection. Each
         # measured frame records the actual nonzero goal for that cycle.
         if sample["renderer"] != "native" or sample["tune"] != "handheld" or sample["height"] not in HEIGHTS:
             raise Failure("unexpected auto target")
@@ -327,7 +369,7 @@ def validate(report, sample):
         required.update(("vsyncNs", "gpuVsyncNs", "gpuNs", "totalHostNs", "guestNs"))
     if auto:
         required.update(AUTO_COLUMNS)
-    elif AUTO_COLUMNS.intersection(columns):
+    elif AUTO_COLUMNS.intersection(columns) or set(PROFILE_COLUMNS).intersection(columns):
         raise Failure("unexpected adaptive columns in fixed trial")
     if len(columns) != len(names) or not required.issubset(columns):
         raise Failure("unexpected frame schema")
@@ -421,7 +463,9 @@ def _summary(report, sample, sync):
     sizes = ([(row[columns["width"]], row[columns["height"]]) for row in rows] if auto
              else [(report["backingWidth"], report["backingHeight"])] * n)
     goals = [row[columns["targetFps"]] for row in rows] if auto else []
-    misses = {str(hz): _misses(deltas, [hz] * n) for hz in (30, 60)}
+    levels = ([tuple(row[columns[key]] for key in PROFILE_COLUMNS) for row in rows]
+              if auto and all(key in columns for key in PROFILE_COLUMNS) else [])
+    misses = {str(hz): _misses(deltas, [hz] * n) for hz in (30, 60, 120)}
     misses["target"] = _misses(deltas, goals) if auto else None
 
     def changes(values):
@@ -447,6 +491,7 @@ def _summary(report, sample, sync):
         misses=misses, windows=_windows(deltas), adaptive=auto, capHeight=sample["height"],
         resolutions=_distribution(deltas, sizes, ("width", "height")), resolutionChanges=changes(sizes),
         targets=states("targetFps"), targetChanges=changes(goals),
+        profiles=_distribution(deltas, levels, PROFILE_COLUMNS), profileChanges=changes(levels),
         thermal=states("thermal"), adpf=states("adpf"), refreshHz=report["refreshHz"] if auto else None,
         gpu=gpu, guest=guest)
 

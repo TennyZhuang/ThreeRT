@@ -16,14 +16,16 @@ python3 android/bench/run.py --games snowball --variants handheld-stock handheld
 python3 -B -m unittest discover -s android/bench -p 'test_*.py'
 ```
 
-Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coast` at 720p across four variants for two rounds; `--games lockdown siege` adds Lockdown and Brick Siege. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
+Omit `-s SERIAL` with one connected device. The default plan samples one solo title per source renderer at 720p across four variants for two rounds. It prefers declarative trials. Use `--games` to select an explicit list. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
 
 | Variant | Runtime | Preset | Tuning | Size |
 | --- | --- | --- | --- | --- |
 | `web` | Publisher's three.js in WebView | original | stock | fixed |
+| `web-opt` (opt in) | WebView with the portable optimizer | original | stock | fixed |
+| `original-opt` (opt in) | ThreeRT Vulkan with the same optimizer | original | handheld | fixed |
 | `stock` | ThreeRT Vulkan | original | stock | fixed |
 | `original` | ThreeRT Vulkan | original | handheld | fixed |
-| `handheld` | ThreeRT Vulkan | mobile for Neon Coast, rapid for the other five | handheld | fixed |
+| `handheld` | ThreeRT Vulkan | rapid if the last GPU step requests performance rasterization, otherwise mobile | handheld | fixed |
 | `handheld-stock` (opt in) | ThreeRT Vulkan | same as handheld | stock | fixed |
 | `bridge` (opt in) | ThreeRT Vulkan | original | bridge | fixed |
 | `handheld-bridge` (opt in) | ThreeRT Vulkan | same as handheld | bridge | fixed |
@@ -31,6 +33,12 @@ Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coa
 | `generic` (opt in) | ThreeRT Vulkan | mobile | handheld with profiles bypassed | same controller as Auto |
 | `pace30` (opt in) | ThreeRT Vulkan | quality or mobile | handheld with matching profile | adaptive, internal 30 Hz budget |
 | `pace60` (opt in) | ThreeRT Vulkan | performance or mobile | handheld with matching profile | adaptive, internal 60 Hz budget |
+
+Compare the [portable optimizer](../optimizer/README.md) at a matched drawing-buffer size. The collector requires an explicit `optimizerAttached` receipt for each opt-in sample. A renderer may still use the full pipeline. Check the rendered scene, interaction and size before comparing frame times.
+
+```sh
+python3 -B android/bench/run.py --preview --dry-run --variants web web-opt original original-opt --rounds 2
+```
 
 Use `stock` vs `original` or `handheld-stock` vs `handheld` to isolate host tuning at matched graphics and size. The latter pair uses the same fixed handheld preset at both tuning levels. Use `--variants` with other native presets listed by `--help`. Keep changes in quality, shadows or effects separate from host speedups. The WebView reference may use WebGL2 or WebGPU. Record the actual backend.
 
@@ -53,6 +61,10 @@ Each sample directory contains `sample.json` with the exact launch arguments and
 The runner checks run identity, activity foreground, controller-confirmed gameplay, renderer and material fallback, cadence and requested duration. Fixed samples must match the requested dimensions throughout. Adaptive trials require `adaptive=true`, `fixed=false`, a matching launch preference (`targetFps` of 0, 30 or 60) and per-frame width, height, target, thermal and ADPF fields. When measured GPU work exceeds the frame period and the controller sees missed deadlines at 324p, `pace30` can drop to 288p. `auto` and `pace60` can reach 270p. Every size must be an exact 16∶9 step from `FrameBudget` within the cap. The final backing must match the final measured frame. Changes within the interval require `changedSize=true`.
 
 ## Interpret the summary
+
+`display.windowFps` counts actual presents during the application's timed interval, excluding its left endpoint and including its right endpoint. `windowLongestMs` clips a stall at those boundaries. `display.fps` and `longestMs` retain both complete bracketing intervals. Check `leadMs` and `tailMs` for loading stalls outside the timed window. Both rates require complete SurfaceFlinger coverage.
+
+Adaptive recordings include the GPU and CPU step indices used for each submission. `profiles` groups those pairs by frame count, elapsed time, time share and submission FPS. `profileChanges` counts transitions between measured frames. The pair `(-1, -1)` means no ladder was active. Older recordings without both columns return an empty distribution. Compare step indices only within the same manifest revision and inspect `resolutions`, `targets` and the display capture alongside them.
 
 With `--display`, a complete SurfaceFlinger capture also produces `display.minimumPresents1s`. This is the fewest new buffers presented in any full sliding second inside the timed window. Samples shorter than one second yield null. Use it alongside display FPS and tail latency when checking a minimum rate.
 

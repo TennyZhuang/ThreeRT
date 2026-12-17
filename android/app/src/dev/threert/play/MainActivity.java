@@ -252,19 +252,26 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
         int targetFps=adaptive?mode.target:0;
         boolean fixed=!adaptive&&(bench?!"adaptive".equals(baseline):game.has("entry"));
-        // Seed initial resolution and minimum normal floor from hardware tier.
-        int initial=height;
+        // The portable comparison has one opt-in, only on fixed development
+        // runs. Keep it separate from adaptive presets and project packages.
+        boolean optimize=direct&&development()&&bench&&!appMode&&fixed&&game.has("entry")
+            &&"original".equals(preset)&&getIntent().getBooleanExtra("optimize",false);
+        // A manifest can lower the launcher's ceiling. A direct development
+        // run may deliberately override it for a paired resolution trial.
+        boolean forceSize=direct&&development()&&getIntent().hasExtra("resolution");
+        int ceiling=forceSize?height:Math.min(height,resolution(game.optInt("resolution",height)));
+        int initial=ceiling;
         int minNormal=324;
         String debug=direct&&development()?getIntent().getStringExtra("debug"):null;
         JSONObject calibration=null;
         if(adaptive&&deviceProfile!=null){
-            initial=deviceProfile.initialHeight(mode,height);
+            initial=deviceProfile.initialHeight(mode,ceiling);
             minNormal=deviceProfile.minNormalHeight(mode,initial);
             if(!bench&&!"cold".equals(debug)){
                 calibration=loadCalibration(game,mode);
                 if(calibration!=null){
                     int savedH=calibration.optInt("height",initial);
-                    if(savedH>=minNormal&&savedH<=height&&savedH%18==0)initial=savedH;
+                    if(savedH>=minNormal&&savedH<=ceiling&&savedH%18==0)initial=savedH;
                 }
             }
         }
@@ -272,13 +279,13 @@ public final class MainActivity extends Activity implements Menu.Host {
         int defaultLatency="queue2".equals(debug)?2:fastDisplay?3:2;
         boolean useWorker=!"sync".equals(debug)&&!"direct".equals(debug)&&(fastDisplay||"async".equals(debug)||"prefetch".equals(debug));
         boolean usePrefetch=!"sync".equals(debug)&&!"direct".equals(debug)&&!"async".equals(debug)&&((fastDisplay&&game.has("entry"))||"prefetch".equals(debug));
-        boot=json("game",game,"url",url,"title",game.optString("title"),"resolution",height,"benchmark",bench,"renderer",backend,
+        boot=json("game",game,"url",url,"title",game.optString("title"),"resolution",ceiling,"benchmark",bench,"renderer",backend,
             "runId",development()?getIntent().getStringExtra("runId"):null,
             "adaptive",adaptive,"initialHeight",initial,"minNormalHeight",minNormal,"targetFps",targetFps,
             "deviceProfile",deviceProfile!=null?deviceProfile.toJson():null,
             "calibration",calibration,
             "quality",adaptive?mode.key:"","generic",generic,
-            "fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
+            "optimize",optimize,"fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
             "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log")),
             "warmup",option("warmup",3000,0,30000),"duration",option("duration",12000,1000,120000),
             "frameLatency",direct&&development()?option("frameLatency",defaultLatency,1,3):defaultLatency,
@@ -290,7 +297,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(appMode&&devServer!=null)put(boot,"devServer",devServer);
         menu.session(boot);
         if(code!=null)menu.source("project.js",code);
-        trace("Launch "+selected+" "+backend+" "+height+"p"+(bench?" test":""));
+        trace("Launch "+selected+" "+backend+" "+ceiling+"p"+(bench?" test":""));
         if(Development.ENABLED&&backend.equals("web")) {
             put(boot,"probe",getIntent().getStringExtra("debug"));
             web=Development.reference(this,boot);
@@ -540,7 +547,11 @@ public final class MainActivity extends Activity implements Menu.Host {
     private String calibrationKey(JSONObject game,String modeKey){
         String rev=game==null?"":game.optString("entrySha256",game.optString("slug",""));
         if(rev.isEmpty())return null;
-        return "cal:"+rev+":"+Build.VERSION.INCREMENTAL+":"+modeKey;
+        // A rung number only has meaning for this ladder and hardware tier.
+        String tier=deviceProfile==null?"":deviceProfile.spec.tier;
+        String policy=tier+":"+game.optInt("resolution",0)+":"+game.optString("quality","");
+        String digest=sha256(policy.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return "cal:"+rev+":"+Build.VERSION.INCREMENTAL+":"+modeKey+":"+digest;
     }
     private JSONObject loadCalibration(JSONObject game,GraphicsMode mode){
         String key=calibrationKey(game,mode.key);

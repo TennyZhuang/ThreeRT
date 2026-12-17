@@ -1,9 +1,12 @@
+import {framebufferAccess} from './framebuffer.ts';
+import {packCpuAttributes} from './attributes.ts';
+import {sessionBoot} from './launch.ts';
+import {vertexNormals} from './geometry.ts';
 import {installEnvironment} from './budget.ts';
 import {installLighting,reduceDynamicMips} from './lighting.ts';
 import {composition} from './composition.ts';
 import {installRaycast} from './raycast.ts';
 import {installTransforms} from './transforms.ts';
-import {renderPolicy} from './policy.ts';
 import {prepareMaterials,materialStats} from './materials.ts';
 import {installUniformUploads} from './uniforms.ts';
 import {configureDisplay} from './display.ts';
@@ -47,7 +50,7 @@ export async function readTargetPixels(
 }
 
 function installAsyncLivePipelines(renderer:any){
-  if(host.__boot?.tune==='stock')return;
+  if(sessionBoot?.tune==='stock')return;
   const backend=renderer?.backend;
   const origCreate=backend?.createRenderPipeline;
   const origDraw=backend?.draw;
@@ -196,6 +199,7 @@ function adaptUnfilterableFloatTextures(renderer:any){
     const origInit=renderer.init.bind(renderer);
     renderer.init=function(...args:any[]){
       const p=origInit(...args);
+      if(renderer.hasInitialized?.())installPostInit();
       return p?.then?p.then((res:any)=>{installPostInit();return res;}):p;
     };
   }
@@ -224,6 +228,17 @@ function adaptUnfilterableFloatTextures(renderer:any){
       const proto=builder&&Object.getPrototypeOf(builder);
       if(proto?.generateTextureLoad&&!proto.__trtSignedSample){
         proto.__trtSignedSample=true;
+        // r187 passes the abstract integer "0" for a vertex fetch. Naga
+        // requires a float level for color sampling. Keep depth levels and
+        // textureLoad's integer indices intact, including array layers.
+        for(const method of ['generateTextureSampleLevel','generateTextureLevel']){
+          const sample=proto[method];
+          if(typeof sample!=='function')continue;
+          proto[method]=function(texture:any,name:string,uv:string,level:string,...rest:any[]){
+            if(!texture.isDepthTexture&&/^\d+$/.test(level)&&this.isUnfilterable(texture)===false)level+='.0';
+            return sample.call(this,texture,name,uv,level,...rest);
+          };
+        }
         const origLoad=proto.generateTextureLoad;
         proto.generateTextureLoad=function(texture:any,...rest:any[]){
           const s=origLoad.call(this,texture,...rest);
@@ -249,13 +264,14 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
       configureDisplay(renderer);
       installAsyncLivePipelines(renderer);
       if(typeof __DEVELOPMENT__!=='undefined'&&__DEVELOPMENT__){
-        observeCompilation(renderer,host.__boot);
-        observeWork(renderer,host.__boot);
+        if(sessionBoot?.optimize&&host.__portable?.renderer(renderer))post({type:'optimizer'});
+        observeCompilation(renderer,sessionBoot);
+        observeWork(renderer,sessionBoot);
       }
     }
-    installUniformUploads(renderer,host.__boot);
+    installUniformUploads(renderer,sessionBoot);
     adaptUnfilterableFloatTextures(renderer);
-    if(host.__boot)reduceDynamicMips(renderer,host.__boot);
+    if(sessionBoot)reduceDynamicMips(renderer,sessionBoot);
     configured.add(renderer);
     let w=0,h=0;
     // A full-screen pass can use the base Camera with an identity projection.
@@ -312,7 +328,7 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
   // preserve pre-init passes and their targets, then use the ordinary synchronous renderer.
   function create(options:any={}){
     const T=host.THREE;
-    installTransforms(T?.Object3D?.prototype,host.__boot);
+    installTransforms(T?.Object3D?.prototype,sessionBoot);
     allowPreInitPmrem(T?.PMREMGenerator?.prototype);
     const {context,forceWebGL,getFallback,...rest}=options;
     const isPrimary=!primaryRenderer;
@@ -320,8 +336,10 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
     (canvas as any).__trtStage=isPrimary;
     const sharedDevice=!isPrimary&&primaryRenderer?._initialized?primaryRenderer.backend?.device:undefined;
     const r=configure(new T.WebGPURenderer({...rest,...(sharedDevice&&!rest.device?{device:sharedDevice}:{}),canvas}),isPrimary);
+    if(sharedDevice&&!rest.device)r.backend.__threeRTBorrowed=true;
     prepareMaterials(r,null);
     r.readRenderTargetPixels=readTargetPixels;
+    framebufferAccess(r,rest);
     r.capabilities={
       getMaxAnisotropy:()=>r._initialized?r.getMaxAnisotropy():1,
       getMaxPrecision:()=> 'highp',
@@ -329,8 +347,9 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
     };
     const draw=r.render;
     const startup:Array<[any,any,any,number,number]>=[];
-    let ready=false;
+    let ready=false,disposed=false;
     r.render=function(scene:any,camera:any){
+      if(disposed)return;
       if(!ready){
         if(startup.length>64)throw Error('Too many pre-init passes');
         startup.push([scene,camera,r.getRenderTarget(),r.getActiveCubeFace(),r.getActiveMipmapLevel()]);
@@ -338,7 +357,8 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
       }
       return draw.call(r,scene,camera);
     };
-    r.init().then(()=>{
+    const finishInit=()=>{
+      if(disposed||ready)return;
       preserveBackground(r);
       ready=true;r.render=draw;
       const pmremJobs:Array<()=>void>|undefined=r.__trtPreInitPmrem;
@@ -356,68 +376,66 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
       }
       r.setRenderTarget(saved,face,level);
       startup.length=0;
-    }).catch((e:any)=>{console.error(String(e),e?.stack);post({type:'error',message:String(e)});});
-    if(isPrimary&&host.__boot?.benchmark){
+    };
+    const init=r.init();
+    if(r.hasInitialized?.())finishInit();
+    init.then(finishInit).catch((e:any)=>{console.error(String(e),e?.stack);post({type:'error',message:String(e)});});
+    let timer:ReturnType<typeof setInterval>|undefined;
+    if(isPrimary&&sessionBoot?.benchmark){
       let last='';
-      const timer=setInterval(()=>{
+      timer=setInterval(()=>{
         const stat=materialStats(r);
         const key=JSON.stringify(stat);
         if(stat&&key!==last){last=key;post({type:'materials',...stat});}
       },1000);
-      const dispose=r.dispose.bind(r);
-      r.dispose=()=>{clearInterval(timer);dispose();};
     }
+    // A transient renderer may be discarded in the same turn as its
+    // construction. Release it once, even on dispose + forceContextLoss.
+    // Three keeps a caller-supplied (shared) GPUDevice alive on dispose.
+    const dispose=r.dispose.bind(r);
+    let release:Promise<void>|undefined;
+    r.dispose=r.forceContextLoss=()=>{
+      if(!disposed){
+        disposed=true;
+        if(timer!==undefined)clearInterval(timer);
+        startup.length=0;
+        r.__trtPreInitPmrem=undefined;
+        if(primaryRenderer===r)primaryRenderer=undefined;
+        release=dispose();
+      }
+      return release;
+    };
     return r;
   }
-  renderPolicy(host.__boot).initialize?.(host.__boot,post);
-  const shade=installLighting(host.__boot);
+  const shade=installLighting(sessionBoot);
   host.__threeRTShade=shade;
   if(host.THREE){
     for(const [marker,key] of [
+      ['isPointLight','PointLight'],['isSpotLight','SpotLight'],
       ['isMeshLambertNodeMaterial','MeshLambertNodeMaterial'],
       ['isMeshPhongNodeMaterial','MeshPhongNodeMaterial'],
       ['isMeshStandardNodeMaterial','MeshStandardNodeMaterial'],
       ['isMeshPhysicalNodeMaterial','MeshPhysicalNodeMaterial'],
     ] as const)if(host.THREE[key])shade(marker,host.THREE[key]);
   }
-  host.__threeRTGraph=composition(host.__boot,post);
-  if(host.__boot?.adaptive)host.__threeRTEnvironment=installEnvironment;
-  // Unpack padded normalized InterleavedBufferAttributes when a glTF geometry
-  // carries custom CPU-animation channels (`_*`) that read `.array` directly.
-  function unpackNormalizedChannels(geometry:any){
-    const attrs=geometry?.attributes;
-    const pos=attrs?.position;
-    if(!geometry?.isBufferGeometry||!pos?.isBufferAttribute||pos.isInterleavedBufferAttribute||
-       !(pos.array instanceof Float32Array)||pos.count<1||pos.count>65536)return;
-    const names=Object.keys(attrs);
-    if(!names.some(k=>k.startsWith('_')))return;
-    for(const name of names){
-      const a=attrs[name];
-      if(a?.isInterleavedBufferAttribute&&a.normalized&&a.offset===0&&
-         a.count===pos.count&&a.data?.stride===a.itemSize+1&&
-         (a.itemSize===1||a.itemSize===3)&&
-         (a.array instanceof Int16Array||a.array instanceof Uint16Array)){
-        const values=new Float32Array(pos.count*a.itemSize);
-        for(let i=0,k=0;i<pos.count;i++){
-          values[k++]=a.getX(i);
-          if(a.itemSize===3){values[k++]=a.getY(i);values[k++]=a.getZ(i);}
-        }
-        const unpacked=new pos.constructor(values,a.itemSize,false);
-        unpacked.name=a.name;
-        if(a.data?.usage)unpacked.setUsage(a.data.usage);
-        geometry.setAttribute(name,unpacked);
-      }
-    }
+  const observeGraph=composition(sessionBoot,post);
+  host.__threeRTGraph=typeof __DEVELOPMENT__!=='undefined'&&__DEVELOPMENT__&&sessionBoot?.optimize
+    ? (node:any)=>{observeGraph(node);host.__portable?.graph(node);}
+    : observeGraph;
+  if(sessionBoot?.adaptive)host.__threeRTEnvironment=installEnvironment;
+  const cpuAttributes=sessionBoot?.generic||sessionBoot?.tune==='stock'?undefined:sessionBoot?.game?.quality?.geometry?.packedAttributes;
+  if (host.__native?.mesh?.vertexNormals && sessionBoot?.tune !== 'stock') {
+    host.__threeRTNormals = (geometry:any, Attribute:any) => vertexNormals(host.__native.mesh, geometry, Attribute);
   }
   host.__threeRTMesh=(Mesh:any)=>{
-    class AdaptedMesh extends Mesh {
+    const GuestMesh=cpuAttributes?.length?class extends Mesh {
       constructor(geometry?:any,material?:any){
-        unpackNormalizedChannels(geometry);
+        packCpuAttributes(geometry,cpuAttributes);
         super(geometry,material);
       }
-    }
-    installRaycast({Mesh:AdaptedMesh},host.__boot);
-    return AdaptedMesh;
+    }:Mesh;
+    installRaycast({Mesh},sessionBoot);
+    return GuestMesh;
   };
   host.__threeRTConfigure=configure;
   host.__threeRTCreateRenderer=create;

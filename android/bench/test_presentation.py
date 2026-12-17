@@ -54,6 +54,24 @@ class Tests(unittest.TestCase):
         p.poll()
         self.assertEqual((len(p.rows), p.gaps), (9, 1))
 
+    def test_refresh_switch_must_precede_the_whole_measurement(self):
+        polls = iter([(PERIOD//2, rows(3)), (PERIOD, rows(5)), (PERIOD, rows(10))])
+
+        def shell(*args, **kwargs):
+            if args[-1] == "--list":
+                return LAYER
+            period, data = next(polls)
+            return (str(period)+"\n"+"\n".join(" ".join(map(str,r)) for r in data)).encode()
+
+        observer = sf.Presentations(shell)
+        for _ in range(3):
+            observer.poll()
+        data = dict(capture(rows(10)), refreshChanges=observer.refresh_changes)
+        self.assertEqual(data["refreshChanges"], [[5*PERIOD, PERIOD//2, PERIOD]])
+        for start in [2, 5, 6]:
+            score = sf.summarize_presents(app(start*PERIOD, 10*PERIOD), data)
+            self.assertEqual(score["complete"], start == 6)
+
     def test_no_inferred_rate_when_coverage_is_incomplete(self):
         report = app(2*PERIOD, 7*PERIOD)
         for data in [capture(rows(5)), capture(rows(7, 3)), capture(rows(7)+rows(2)),
@@ -77,6 +95,22 @@ class Tests(unittest.TestCase):
         score = sf.summarize_presents(app(PERIOD, 127*PERIOD), data)
         self.assertTrue(score["complete"])
         self.assertEqual(score["minimumPresents1s"], 30)
+
+    def test_compare_the_same_window_and_retain_the_entire_previous_stall(self):
+        score = sf.summarize_presents(app(601*PERIOD, 661*PERIOD), capture(rows(1)+rows(61, 602)))
+        self.assertAlmostEqual(score["windowFps"], 60, places=4)
+        self.assertEqual(score["windowCount"], 60)
+        self.assertAlmostEqual(score["windowLongestMs"], PERIOD*1e-6)
+        self.assertAlmostEqual(score["leadMs"], PERIOD*600*1e-6)
+        self.assertLess(score["fps"], 6)
+        self.assertAlmostEqual(score["longestMs"], PERIOD*601*1e-6)
+
+    def test_window_excludes_both_the_left_endpoint_and_the_following_buffer(self):
+        score = sf.summarize_presents(app(PERIOD, 6*PERIOD), capture(rows(9)[::2]))
+        self.assertEqual(score["windowCount"], 2)
+        self.assertEqual(score["count"], 3)
+        self.assertAlmostEqual(score["windowMs"], PERIOD*5*1e-6)
+        self.assertAlmostEqual(score["windowLongestMs"], PERIOD*2*1e-6)
 
     def test_final_long_interval_is_never_trimmed_away(self):
         data = capture(rows(6)+rows(3, 606))

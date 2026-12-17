@@ -113,6 +113,7 @@ final class ResourceClient implements AutoCloseable {
         if ("threert.invalid".equals(base.getHost())) return false;
         String path=uri.normalize().getPath();
         if (base.getHost().equals(uri.getHost())) return path.startsWith(base.getPath()) ||
+            ((path.endsWith(".js") || path.endsWith(".mjs")) && pins.containsKey(path)) ||
             path.startsWith("/landing-assets/3d-games/_site/");
         return "cdn.meshy.ai".equals(uri.getHost()) && path.startsWith("/landing-assets/");
     }

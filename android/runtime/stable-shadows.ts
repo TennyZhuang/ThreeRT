@@ -4,7 +4,6 @@
 // render-group shadow weight to zero. Both SunShadowNode and ShadowNode use
 // mix(1, visibility, intensity). The old map is neither drawn nor displayed.
 
-import {guardShadowToggle} from './lighting.ts';
 const installed = new WeakSet<object>();
 type Ready = {scene:any;light:any;shadow:any;map:any;depth:any;lifetime:{disposed:boolean}};
 
@@ -32,7 +31,6 @@ export function installStableShadows(renderer:any,boot:any) {
       typeof renderer._renderObjects!=='function' || typeof renderer._renderObjectDirect!=='function' ||
       installed.has(renderer)) return;
   installed.add(renderer);
-  guardShadowToggle(renderer);
   const warm=new WeakMap<object,Ready>();
   const targets=new WeakMap<object,{disposed:boolean}>();
   const render=renderer._renderObjects;
@@ -47,7 +45,7 @@ export function installStableShadows(renderer:any,boot:any) {
     const s=state.shadow;
     const weight=s.intensity, automatic=s.autoUpdate, dirty=s.needsUpdate;
     try {
-      policy.__trtSetEnabled ? policy.__trtSetEnabled(true) : (policy.enabled=true);
+      policy.enabled=true;
       s.intensity=0;
       s.autoUpdate=false;
       s.needsUpdate=false;
@@ -56,7 +54,7 @@ export function installStableShadows(renderer:any,boot:any) {
       s.needsUpdate=dirty;
       s.autoUpdate=automatic;
       s.intensity=weight;
-      policy.__trtSetEnabled ? policy.__trtSetEnabled(false) : (policy.enabled=false);
+      policy.enabled=false;
     }
   }
 

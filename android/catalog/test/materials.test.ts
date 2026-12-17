@@ -115,3 +115,92 @@ test("readback converts GL origin, reverses rows, and releases the target while 
   assert.deepEqual([...buffer], [5, 6, 7, 8, 1, 2, 3, 4]);
   await assert.rejects(readTargetPixels.call(renderer, target, 0, 5, 1, 2, buffer), /outside/);
 });
+
+test("unresolved overloads, recursion and invalid swizzle destinations reject translation", () => {
+  for (const [code, reason] of [
+    ["float f(float v){return v;} float f(int v){return 1.;} void main(){gl_FragColor=vec4(f(1.));}",/overload/],
+    ["float f(float v){return f(v);} void main(){gl_FragColor=vec4(f(1.));}",/recursion/],
+    ["void main(){vec4 v=vec4(1.);v.ww=vec2(0.);gl_FragColor=v;}",/repeated swizzle/],
+  ] as const) {
+    const r = setup();
+    r.library.fromMaterial(new THREE.ShaderMaterial({ vertexShader, fragmentShader:code }));
+    const stats = materialStats(r)!;
+    assert.equal(stats.fallbacks, 1);
+    assert.match(JSON.stringify(stats.reasons), reason);
+  }
+});
+
+test("large fragment branches guard dependent sampling, keep loop joins compact and merge all outputs", () => {
+  const r = setup();
+  r.hasFeature = () => false;
+  const source = new THREE.ShaderMaterial({
+    vertexShader, uniforms: { amount: { value: 2 }, tex: { value: new THREE.Texture() } },
+    fragmentShader: `
+      uniform sampler2D tex;
+      uniform float amount;
+      void main(){
+        vec4 val=vec4(.75);
+        float a=0.;
+        if(amount>1.){
+          for(int j=0;j<12;j++){
+            if(val.x>amount) val*=.75;
+            else val+=texture2D(tex,val.yz);
+          }
+          a=val.w;
+        }else {a=amount;}
+        gl_FragColor=vec4(val.rgb,a);
+      }`,
+  });
+  const shader = r.library.fromMaterial(source);
+  assert.equal(materialStats(r)?.fallbacks, 0);
+  const builder: any = new THREE.WGSLNodeBuilder(null as any, r);
+  builder.setShaderStage("fragment");
+  const {code, result} = builder.flowStagesNode(shader.fragmentNode, "vec4");
+  const [outside, taken, other] = code.split(/\bif \(|\} else \{/);
+  assert.doesNotMatch(outside + other, /textureSample/);
+  assert.equal(taken.match(/textureSample\(/g)?.length, 12);
+  assert.equal(taken.match(/select\(/g)?.length, 12);
+  const outputs = new Set<string>(result.match(/nodeVar\d+/g));
+  assert.equal(outputs.size, 2);
+  for (const target of outputs) {
+    assert.ok(taken.includes(target + " = "));
+    assert.ok(other.includes(target + " = "));
+  }
+});
+
+test("a live uniform test can bypass only a proven identity reduction", () => {
+  const build = (predicate: string, extra = "") => {
+    const r = setup();
+    r.hasFeature = () => false;
+    const source = new THREE.ShaderMaterial({
+      uniforms: { table: { value: new Float32Array(40) } },
+      vertexShader: `
+        uniform vec4 table[10];
+        void main(){
+          float total=.25;
+          for(int index=0;index<10;index++){
+            vec4 sampleRow=table[index];
+            float value=sampleRow.x*sampleRow.z;
+            if(${predicate}){total+=sampleRow.y;}
+            ${extra}
+          }
+          gl_Position=vec4(total,0.,0.,1.);
+        }`,
+      fragmentShader: "void main(){gl_FragColor=vec4(1.);}",
+    });
+    const shader = r.library.fromMaterial(source);
+    assert.equal(materialStats(r)?.fallbacks, 0);
+    const builder: any = new THREE.WGSLNodeBuilder(null as any, r);
+    builder.setShaderStage("vertex");
+    return builder.flowStagesNode(shader.vertexNode, "vec4").code;
+  };
+  for (const predicate of ["value>0.", "value<0."]) {
+    const code = build(predicate);
+    assert.equal(code.match(/!= 0\.0/g)?.length, 10);
+    assert.ok(code.indexOf("if (") > 0 && code.indexOf("if (") < code.indexOf("select("));
+  }
+  for (const predicate of ["value>=0.", "value==0.", "value>-.5", "value+.25>0."]) {
+    assert.doesNotMatch(build(predicate), /!= 0\.0/);
+  }
+  assert.doesNotMatch(build("value>0.", "total+=.1;"), /!= 0\.0/);
+});

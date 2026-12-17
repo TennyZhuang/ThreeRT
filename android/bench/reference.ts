@@ -68,6 +68,11 @@ let glVersion = "";
 const framebuffer = new WeakSet<object>();
 const restore: Array<() => void> = [];
 const contexts = new Map<HTMLCanvasElement, WebGLRenderingContext>();
+const displayed = new WeakSet<HTMLCanvasElement>();
+const released = new WeakSet<HTMLCanvasElement>();
+const watchedExtensions = new WeakSet<object>();
+const retired = (canvas: HTMLCanvasElement) =>
+  released.has(canvas) && !canvas.isConnected && !displayed.has(canvas);
 let renderer: any, diagnosticCount = 0, checkedStall = false, observed = 0, glTotal = 0, submitTotal = 0;
 let blits = 0, glMethods = 0;
 
@@ -238,6 +243,7 @@ function diagnostic(message: string) {
 host.__referenceViewport = (value: any) => {
   renderer = value;
   pinViewport(value, boot);
+  if((globalThis as any).__portable?.renderer(value))emit('optimizer');
 };
 
 function listen(target: EventTarget, type: string, fn: (e: any) => void) {
@@ -263,6 +269,7 @@ if (prototype && Object.getOwnPropertyDescriptor(prototype, "getContext")?.writa
         // A context can be lost before the renderer attaches its canvas or
         // before the trial starts. A later restore cannot rescue that sample.
         const lost = (e?: WebGLContextEvent) => {
+          if (retired(this)) return;
           diagnostic("WebGL context lost " + (e?.statusMessage ?? ""));
           finish("WebGL context lost during " + (activeAt < 0 ? "startup" : "gameplay"));
         };
@@ -286,14 +293,14 @@ if (prototype && Object.getOwnPropertyDescriptor(prototype, "getContext")?.writa
 
 // Preserve receiver, return value and exceptions. Keep expensive calls like getParameter,
 // readPixels, console logging and performance.now outside the individual draw calls.
-function watch(prototype: object | undefined, name: string, observed: (this: any, a?: any, b?: any) => void) {
+function watch(prototype: object | undefined, name: string, observed: (this: any, a?: any, b?: any, result?:any) => void) {
   if (!prototype) return;
   const method = Object.getOwnPropertyDescriptor(prototype, name);
   if (!method?.writable || typeof method.value !== "function") return;
   const original = method.value;
   function measured(this: object) {
     const result = Reflect.apply(original, this, arguments);
-    if (name !== "blitFramebuffer" || (arguments[8] & 0x4000)) observed.call(this, arguments[0], arguments[1]);
+    if (name !== "blitFramebuffer" || (arguments[8] & 0x4000)) observed.call(this, arguments[0], arguments[1],result);
     return result;
   }
   Object.defineProperty(prototype, name, { ...method, value: measured });
@@ -311,6 +318,29 @@ for (const [name, context] of [
   ["WebGL2", window.WebGL2RenderingContext],
   ["WebGL", window.WebGLRenderingContext],
 ] as const) {
+  // Thumbnail and capability renderers may explicitly retire a detached
+  // context. Any unexpected loss (including before attach) is still fatal.
+  watch(context?.prototype, "getExtension", function(key, _ignored, extension) {
+    if(!extension||String(key).toLowerCase()!=="webgl_lose_context"||watchedExtensions.has(extension))return;
+    watchedExtensions.add(extension);
+    const canvas=this.canvas;
+    const lose=extension.loseContext;
+    if(typeof lose!=='function')return;
+    const own=Object.getOwnPropertyDescriptor(extension,'loseContext');
+    function release(this:object){
+      if(this===extension&&!canvas.isConnected&&!displayed.has(canvas))released.add(canvas);
+      try{return Reflect.apply(lose,this,arguments);}
+      catch(e){released.delete(canvas);throw e;}
+    }
+    try{
+      Object.defineProperty(extension,'loseContext',{configurable:true,writable:true,value:release});
+      restore.push(()=>{
+        if(extension.loseContext!==release)return;
+        if(own)Object.defineProperty(extension,'loseContext',own);
+        else delete extension.loseContext;
+      });
+    }catch{ /* A non-extensible implementation keeps strict loss checks. */ }
+  });
   watch(context?.prototype, "bindFramebuffer", function (target, fbo) {
     // READ_FRAMEBUFFER affects readback but does not change the destination of draws.
     if (target === 0x8ca8) return;
@@ -321,6 +351,7 @@ for (const [name, context] of [
     glDraws++;
     if (!glTarget && !framebuffer.has(this) && canvasOnPage(this.canvas)) {
       glTarget = this.canvas;
+      displayed.add(this.canvas);
       glVersion = name;
     }
   }
@@ -332,6 +363,7 @@ for (const [name, context] of [
     blits++;
     if (!glTarget && !framebuffer.has(this) && canvasOnPage(this.canvas)) {
       glTarget = this.canvas;
+      displayed.add(this.canvas);
       glVersion = name;
     }
   });
@@ -361,7 +393,7 @@ function finish(error?: string) {
   // Loss events are queued by the browser. Check once before accepting the
   // final frame, even if the event hasn't been delivered yet.
   if (!error && boot.benchmark) {
-    for (const gl of contexts.values()) if (gl.isContextLost?.()) {
+    for (const [canvas,gl] of contexts) if (!retired(canvas)&&gl.isContextLost?.()) {
       error = "WebGL context lost during gameplay";
       break;
     }

@@ -28,8 +28,6 @@ final class DeviceProfile {
     int resolutionCeiling() { return spec.resolutionCeiling(); }
     int initialHeight(GraphicsMode mode, int ceiling) { return spec.initialHeight(mode, ceiling); }
     int minNormalHeight(GraphicsMode mode, int initial) { return spec.minNormalHeight(mode, initial); }
-    int initialGpuLevel(GraphicsMode mode, int maxLevel) { return spec.initialGpuLevel(mode, maxLevel); }
-    int initialCpuLevel(GraphicsMode mode, int maxLevel) { return spec.initialCpuLevel(mode, maxLevel); }
     String presetFor(GraphicsMode mode, String configured) { return spec.presetFor(mode, configured); }
 
     JSONObject toJson() {

@@ -32,3 +32,18 @@ export function installViewport(renderer:any,boot:any) {
   updates.add(setHeight);
   renderer.addEventListener?.('dispose',()=>updates.delete(setHeight));
 }
+
+// Effect composers may own their own color/depth targets. Notify their
+// resize handlers once, after all live renderers report the new backing.
+// The stage, HUD and pointer coordinates stay in logical pixels.
+export function resizeViewport(boot:any,height:number,host:any=globalThis){
+  if(!boot?.adaptive||!Number.isInteger(height)||height<(boot.targetFps===30?288:270)||
+     height>boot.resolution||height===boot.initialHeight)return;
+  boot.initialHeight=height;
+  for(const resize of boot.viewportUpdates??[])resize(height);
+  if(boot.tune!=='stock'&&typeof host.dispatchEvent==='function'){
+    const prop=Object.getOwnPropertyDescriptor(host,'devicePixelRatio');
+    if(prop?.writable)host.devicePixelRatio=height/540;
+    host.dispatchEvent(new Event('resize'));
+  }
+}

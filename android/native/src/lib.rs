@@ -482,7 +482,9 @@ mod tests {
             );
             assert_eq!(sample.token, n);
             assert_eq!(sample.batches, if n == 2 { 2 } else { 1 });
-            assert_eq!(sample.passes.len(), n.min(40) as usize);
+            // These fixtures fit the current profiler. Verify all attachments,
+            // including passes beyond the old forty-entry limit.
+            assert_eq!(sample.passes.len(), n as usize);
             for p in sample.passes {
                 assert_eq!(p["draws"], 0);
                 let color = &p["colors"][0];

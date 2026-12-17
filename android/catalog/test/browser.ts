@@ -1,8 +1,8 @@
 // Opt-in developer smoke. Uses a fresh profile with no credentials. The default only
 // uses synthetic shader fixtures. --live opens the installed single-player games.
-// --live --rapid --check-batch-pixels checks only the anatomy scene, in memory.
+// --live --rapid --check-batch-pixels checks projects with declared batching.
 // --live --rapid --check-lod-pixels compares the full and reduced geometry for selected games.
-// --live --rapid --check-anatomy follows animated surfaces through step three.
+import { portablePixels } from "./optimizer.ts";
 import {readSources, type Hosted as Game} from "../sources.ts";
 import {entriesLock, readPlan} from "../../tools/plan-cache.ts";
 import { chromium, type Browser } from "playwright-core";
@@ -35,13 +35,11 @@ const webglReference = process.argv.includes("--webgl-reference");
 const presets = ["mobile", "rapid", "lod"].filter(v => process.argv.includes("--" + v));
 assert.ok(presets.length <= 1, "Select only one detail preset");
 const detailPreset = presets[0];
-const anatomy = process.argv.includes("--check-anatomy");
+for (const option of process.argv.filter(v=>v.startsWith("--check-")))
+  assert.ok(["--check-batch-pixels","--check-lod-pixels"].includes(option), "Unknown comparison option "+option);
 const checks = ["batch","lod"].filter(v => process.argv.includes("--check-" + v + "-pixels"));
 assert.ok(checks.length <= 1, "Run the batch and LOD comparisons separately");
 const compare = checks[0] ?? null;
-if (anatomy) assert.ok(process.argv.includes("--live") && detailPreset==="rapid" &&
-  !compare && !webglReference && !process.argv.includes("--both"),
-  "Use --live --rapid --check-anatomy separately from renderer comparisons");
 if (compare) assert.ok(process.argv.includes("--live") && fixed && resolution === 720 && detailPreset,
   "Use --live and a fixed 720p detail preset");
 if (compare === "batch") assert.ok(["rapid","mobile"].includes(detailPreset), "Batching requires --rapid or --mobile");
@@ -49,42 +47,8 @@ if (compare === "batch") assert.ok(["rapid","mobile"].includes(detailPreset), "B
 // Separate probe for workload size, never installed when measuring timings.
 // Count what these same draws, including instances and shadows, would submit
 // with the source indices. The active state excludes menus and initial loads.
-function inspectDetail(compare: string | null, anatomy: boolean) {
+function inspectDetail(compare: string | null) {
   const g = globalThis as any;
-  const motion = {surfaces:0,active:0,seconds:0,maxMotion:0,radiusError:0,axisError:0,normalError:0};
-  const states = new Map<number,{second:number; active:boolean}>();
-  // Sample each second of the actual timeline. An axis-angle rotation must
-  // preserve the distance to its hinge, up to quantization and Float32 error.
-  function checkSurface(geometry:any) {
-    const a=geometry.attributes;
-    if (!a._axis || !a._theta || !a._hinge) return;
-    const elapsed=document.querySelector(".ent .tl .row2")?.textContent?.match(/(\d+):(\d+)\s*\//);
-    if (!elapsed) return;
-    const second=Number(elapsed[1])*60+Number(elapsed[2]);
-    const state=states.get(geometry.id)??{second:-1,active:false};
-    if (state.second===second) return;
-    state.second=second;
-    states.set(geometry.id,state);
-    motion.surfaces=states.size;
-    motion.seconds=Math.max(motion.seconds,second);
-    const count=a.position.count;
-    for(const attr of [a.position,a.normal,a.rest,a._hinge,a._axis,a._theta]){
-      const size=attr===a._theta?1:3;
-      if (!(attr?.array instanceof Float32Array) || attr.array.length!==count*size ||
-          attr.normalized || attr.itemSize!==size) throw Error("Unexpected animation channel layout");
-    }
-    const pos=a.position.array,rest=a.rest.array,hinge=a._hinge.array,axis=a._axis.array,n=a.normal.array;
-    for(let i=0;i<count*3;i+=3){
-      const radius=(v:any)=>Math.hypot(v[i]-hinge[i],v[i+1]-hinge[i+1],v[i+2]-hinge[i+2]);
-      const length=(v:any)=>Math.hypot(v[i],v[i+1],v[i+2]);
-      const moved=Math.hypot(pos[i]-rest[i],pos[i+1]-rest[i+1],pos[i+2]-rest[i+2]);
-      if(!state.active && moved>.001){motion.active++;state.active=true;}
-      motion.maxMotion=Math.max(motion.maxMotion,moved);
-      motion.radiusError=Math.max(motion.radiusError,Math.abs(radius(pos)-radius(rest)));
-      motion.axisError=Math.max(motion.axisError,Math.abs(length(axis)-1));
-      motion.normalError=Math.max(motion.normalError,Math.abs(length(n)-1));
-    }
-  }
   const renderers = new Set<any>();
   const comparisons: Promise<unknown>[] = [];
   const active = { draws: 0, original: 0, submitted: 0 };
@@ -96,7 +60,6 @@ function inspectDetail(compare: string | null, anatomy: boolean) {
       const { geometry, object, material } = ro;
       const counts = renderer.__comparing ?? active;
       if (!renderer.__comparing && g.__trial?.phase !== "active") return draw.call(this, ro, ...args);
-      if (anatomy) checkSurface(geometry);
       counts.draws++;
       if (object.isMesh && !object.isBatchedMesh && !geometry.indirect && !material.wireframe) {
         const params = ro.getDrawParameters();
@@ -125,7 +88,6 @@ function inspectDetail(compare: string | null, anatomy: boolean) {
     ...active, savedPercent: Math.round(1000 * (1 - active.submitted / active.original)) / 10,
     renderers: [...renderers].map(g.lodStats),
     batches: [...renderers].map(g.batchStats).filter(Boolean),
-    motion: anatomy ? motion : undefined,
     checks: compare ? await Promise.all(comparisons) : undefined,
   });
 }
@@ -148,11 +110,17 @@ async function pixels(browser: Browser) {
     const camera = new T.Camera();
     const src = new T.RenderTarget(16, 16);
     const dst = src.clone();
-    const vertexShader = "varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}";
+    const vertexShader = "varying vec2 v; void coords(){v=uv;} void main(){coords();gl_Position=vec4(position.xy,0.,1.);}";
     const gradient = new T.ShaderMaterial({
       vertexShader,
       uniforms: { tint: { value: new T.Color(1, 1, 0) } },
-      fragmentShader: "varying vec2 v;uniform vec3 tint;void main(){gl_FragColor=vec4(vec3(v,1.)*tint,.75);}",
+      fragmentShader: [
+        "varying vec2 v; uniform vec3 tint;",
+        "void fill(inout vec2 pair){pair=vec2(0.,.75);}",
+        "vec2 selectUV(vec2 s){return s;} vec2 selectUV(vec3 s){return s.xy;}",
+        "void main(){vec2 p=v; vec4 color=vec4(vec3(selectUV(p),1.)*tint,0.);",
+        "fill(color.zw); gl_FragColor=color;}",
+      ].join("\n"),
     });
     const quad = new T.Mesh(new T.PlaneGeometry(2, 2), gradient);
     quad.frustumCulled = false;
@@ -160,6 +128,12 @@ async function pixels(browser: Browser) {
     r.setRenderTarget(src);
     await r.compileAsync(scene, camera);
     r.render(scene, camera);
+    const gl = r.getContext();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, r.properties.get(src).__webglFramebuffer);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, r.properties.get(dst).__webglFramebuffer);
+    gl.blitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     const copy = new T.ShaderMaterial({
       vertexShader, uniforms: { source: { value: src.texture }, w: { value: 0 } },
       fragmentShader: [
@@ -180,10 +154,38 @@ async function pixels(browser: Browser) {
     r.setRenderTarget(src);
     r.render(scene, camera);
     const mixed = await r.readRenderTargetPixelsAsync(src, 0, 0, 1, 1);
+    // The translated shader must see a zero -> nonzero -> zero weight change
+    // without a recompile. Exercise both accumulator outputs, a varying read
+    // and both sides of a long, dependent fragment branch.
+    const weights = Array.from({length: 12}, () => new T.Vector4());
+    const masked = new T.ShaderMaterial({
+      uniforms: {weights: {value: weights}, amount: {value: 0}},
+      vertexShader: [
+        "uniform vec4 weights[12]; varying vec2 sums;",
+        "void main(){ vec2 total=vec2(.125, .25); float cap=0.;",
+        "for(int i=0;i<12;i++){vec4 q=weights[i];float k=length(position.xy)*.70710678*q.y;",
+        "if(k>0.){total+=q.xz*k;cap=max(cap,k);}}",
+        "sums=vec2(total.x+cap,total.y);gl_Position=vec4(position.xy,0.,1.);}",
+      ].join("\n"),
+      fragmentShader: [
+        "varying vec2 sums;uniform float amount;void main(){",
+        "vec2 v=sums;float a=.125;if(amount>.5){",
+        "for(int j=0;j<12;j++){if(v.x>.1)v.y+=.015625;else v.y+=.03125;}",
+        "a=v.x;v.x*=.5;}else{a=.75;}gl_FragColor=vec4(v,a,1.);}",
+      ].join("\n"),
+    });
+    quad.material = masked;
+    const states: number[][] = [];
+    for (const value of [0, .25, 0, -.25]) {
+      weights[10].set(.5,value,1,0);
+      masked.uniforms.amount.value = value === 0 ? 0 : 1;
+      r.render(scene, camera);
+      states.push([...(await r.readRenderTargetPixelsAsync(src, 0, 0, 1, 1))]);
+    }
     const validation = (await device.popErrorScope())?.message;
     const stats = g.materialStats(r);
     r.dispose();
-    return { top: [...top], bottom: [...bottom], mixed: [...mixed], stats, validation };
+    return { top: [...top], bottom: [...bottom], mixed: [...mixed], states, stats, validation };
   });
   assert.equal(result.validation, undefined);
   assert.equal(result.stats.fallbacks, 0);
@@ -192,7 +194,11 @@ async function pixels(browser: Browser) {
   near(result.top, [8, 247, 0, 191]);
   near(result.bottom, [8, 8, 0, 191]);
   near(result.mixed, [131, 124, 0, 191]);
-  console.log("WebGPU pixel orientation, readback, alpha and dynamic uniforms passed");
+  near(result.states[0], [32, 64, 191, 255]);
+  near(result.states[1], [64, 175, 128, 255]);
+  near(result.states[2], result.states[0]);
+  near(result.states[3], [16, 112, 32, 255]);
+  console.log("WebGPU pixel orientation, readback, alpha, guarded loops and dynamic uniforms passed");
   await page.close();
 }
 
@@ -202,13 +208,15 @@ type Revision = { modules: Modules; html: string };
 // load the identical plan output through the browser's regular ES module loader.
 function moduleBody(source: string, plan: Modules[string]) {
   return "const __trtNS=Object.create(null),__trtMeta=import.meta," +
-    "__trtLoad=async s=>(await import(new URL(s,import.meta.url))).default;\n" +
+    "__trtLoad=async s=>(await import(s)).default;\n" +
     "const __trtDeps=await Promise.all(" + JSON.stringify(plan.imports ?? []) + ".map(__trtLoad));\n" +
     applyPlan(source, plan) + "\nexport default __trtNS;";
 }
 
 async function live(browser: Browser, game: Game, revision: Revision, migrated: boolean) {
-  versionOf(game.slug, game.playUrl);
+  const firstParty=/^https:\/\/threert\.dev\/games\/([a-z0-9-]+)\/v[0-9]+\/index\.html$/.exec(game.playUrl);
+  if(firstParty)assert.equal(firstParty[1],game.slug);
+  else versionOf(game.slug,game.playUrl);
   assert.ok(!game.roomRequired);
   const root = new URL(".", game.playUrl).href;
   const context = await browser.newContext({
@@ -217,16 +225,17 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
   });
   try {
     const boot = { game:migrated?{...game,revision}:game, resolution, fixed, seed: 71523, benchmark: true, warmup: 500,
-      duration: anatomy ? 27000 : compare === "batch" ? 3900 : 1500,
+      duration: compare === "batch" ? 3900 : 1500,
       preset: migrated ? detailPreset : undefined };
     const errors: string[] = [];
     await context.routeWebSocket("**/*", socket => socket.close());
     await context.route("**/*", async route => {
       const req = route.request();
       const url = req.url();
-      if (!url.startsWith(root) || req.method() !== "GET" || req.redirectedFrom()) return route.abort();
-      const path = url.slice(root.length);
+      if (new URL(url).origin !== new URL(root).origin || req.method() !== "GET" || req.redirectedFrom()) return route.abort();
+      const path = url.startsWith(root) ? url.slice(root.length) : url.slice(new URL(root).origin.length);
       const plan = revision.modules[path];
+      if (!url.startsWith(root) && !plan) return route.abort();
       const html = url === game.playUrl;
       if (!html && !plan) return req.resourceType() === "script" ? route.abort() : route.continue();
       // Match the catalog fetch. Asking specifically for text/html adds a CDN
@@ -242,7 +251,7 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
         const body = moduleBody(new TextDecoder().decode(bytes), plan);
         return route.fulfill({ contentType: "text/javascript", body });
       }
-      if (!migrated && fixed && path === game.entry) {
+      if (!migrated && fixed && plan?.referenceOffset !== undefined) {
         const src = new TextDecoder().decode(bytes);
         const offset = plan.referenceOffset ?? -1;
         if (src[offset] !== "}") {
@@ -256,7 +265,7 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
     });
     const setup = "globalThis.__boot=" + JSON.stringify(boot) + ";\n" + instrumentation;
     const migrate = '\n' + engine + '\ninstallRenderer(m => console.log("TRT:" + JSON.stringify(m)));';
-    const observe = detailPreset ? "\n(" + inspectDetail.toString() + ")(" + JSON.stringify(compare) + "," + anatomy + ");" : "";
+    const observe = detailPreset ? "\n(" + inspectDetail.toString() + ")(" + JSON.stringify(compare) + ");" : "";
     await context.addInitScript({ content: setup + (migrated ? migrate + observe : "") });
     // Exercise Three's original fallback on a browser without navigator.gpu.
     if (!migrated && webglReference) {
@@ -307,12 +316,6 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
       assert.ok(detail.renderers.length && detail.renderers.every((v: any) => v?.ready && !v.errors));
       assert.ok(detail.submitted > 0 && detail.original >= detail.submitted);
       assert.ok(detail.batches.every((v:any) => !v.failures));
-      if (anatomy) {
-        const m=detail.motion;
-        assert.equal(m.surfaces,6);
-        assert.ok(m.seconds>=20 && m.active>=2 && m.maxMotion>.01 && m.maxMotion<.4);
-        assert.ok(m.radiusError<.00005 && m.axisError<.00005 && m.normalError<.001);
-      }
       if (compare) {
         assert.ok(detail.checks.length > 0);
         assert.ok(detail.checks.every((v: any) => v.repeat.mean <= .5 && v.detail.mean < 4));
@@ -340,13 +343,14 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.TRT_CHROMIUM });
 try {
   await pixels(browser);
+  await portablePixels(browser);
   if (process.argv.includes("--live")) {
     const {hosted} = readSources();
     const lock = entriesLock(hosted);
     const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7);
     const gamesToRun = hosted.filter(g =>
       !g.roomRequired && (!only || g.slug === only || g.aliases?.includes(only)) &&
-        (!(anatomy || compare === "batch") || g.aliases?.includes("anatomy")));
+        (compare !== "batch" || g.quality?.gpu?.some((step:any)=>step.staticBatching)));
     assert.ok(gamesToRun.length, "No matching single-player workload");
     for (const game of gamesToRun) {
       const revision = readPlan(game,lock);

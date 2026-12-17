@@ -1,9 +1,8 @@
 // The native broad phase removes clear misses. For dense, simple r187 meshes
 // it also computes hit records. Three retains traversal, sorting and all other
 // intersection paths, including UVs, morphs and material groups.
-import {renderPolicy, type RaycastExtension} from './policy.ts';
 import {installTransforms} from './transforms.ts';
-import {installQueries} from './geometry.ts';
+import {installQueries, type geometryStats} from './geometry.ts';
 
 const g = globalThis as any;
 const installed = new WeakSet<object>();
@@ -11,11 +10,11 @@ const sphereInstalled = new WeakSet<object>();
 const cache = new WeakMap<object, Entry>();
 const poses = new WeakMap<object, Entry>();
 const lastWeight = new WeakMap<object, number>();
-type Entry = {id:number, position:any, index:any, pv:number, iv:number, views?:WeakMap<object, View>, dense:number,
+type Entry = {id:number, raw:any, indices:any, target:any, position:any, index:any, pv:number, iv:number, views?:WeakMap<object, View>, dense:number,
   stride:number, offset:number, normalized:boolean, morph:any, mv?:number, weight:number, relative:number};
 const counts = {classes:0, fallbacks:0, invalidated:0, hits:0};
 const reasons: Record<string, number> = {};
-let queryStats:RaycastExtension['stats'] | undefined;
+let queryStats:typeof geometryStats | undefined;
 let lastReport = -Infinity;
 
 export function raycastStats() {
@@ -143,9 +142,11 @@ export function installRaycast(THREE:any, boot:any) {
   const original = proto._computeIntersections;
   const query = native.queryCompact ?? native.query;
   const queryBounded = native.queryBounded;
+  const versioned = !boot?.generic && boot?.game?.quality?.geometry?.versionedQueries===true;
+  const snapshot = versioned && native.querySnapshot;
   if (typeof original !== 'function' || typeof proto.getVertexPosition !== 'function') return;
   if (typeof native.sphere === 'function') {
-    let geoProto: any = g.THREE?.BufferGeometry?.prototype;
+    let geoProto: any = THREE?.BufferGeometry?.prototype;
     if (!geoProto) {
       try { geoProto = Object.getPrototypeOf(new proto.constructor().geometry); } catch {}
     }
@@ -154,26 +155,26 @@ export function installRaycast(THREE:any, boot:any) {
       sphereInstalled.add(geoProto);
       geoProto.computeBoundingSphere = function (this: any) {
         const pos = this.attributes?.position;
+        if (!this.boundingSphere) return origSphere.call(this);
+        if (pos?.isInterleavedBufferAttribute && queries?.bounds(this)) return;
         if (!this.morphAttributes?.position?.length && pos?.isBufferAttribute &&
             !pos.isInterleavedBufferAttribute && !pos.normalized && pos.itemSize === 3 &&
             pos.array instanceof Float32Array && pos.count > 0 && pos.count * 3 === pos.array.length &&
             standardReaders(pos)) {
-          if (!this.boundingSphere) origSphere.call(this);
-          else {
-            const s = native.sphere(pos.array);
-            if (s) {
-              this.boundingSphere.center.set(s[0], s[1], s[2]);
-              this.boundingSphere.radius = s[3];
-              return;
-            }
+          const s = native.sphere(pos.array);
+          if (s) {
+            this.boundingSphere.center.set(s[0], s[1], s[2]);
+            this.boundingSphere.radius = s[3];
+            return;
           }
         }
         return origSphere.call(this);
       };
     }
   }
-  const raycastExt=renderPolicy(boot).raycast??(boot?.tune!=='stock'?installQueries:undefined);
-  const queries=raycastExt?.(native,original,n=>counts.hits+=n);
+  const onHits=(n:number)=>{counts.hits+=n;};
+  const queries=boot?.tune!=='stock'?
+    installQueries(native,original,onHits,versioned):undefined;
   const batch=queries?.batch;
   if (queries) queryStats=queries.stats;
   // Only opt into exact hit arithmetic on r187 or its pinned catalog builds.
@@ -247,6 +248,7 @@ export function installRaycast(THREE:any, boot:any) {
     if (entry?.id && morph && entry.morph===morph && entry.weight!==weight &&
         entry.relative===relative && native.pose?.(entry.id,weight)) entry.weight=weight;
     if (!entry || entry.position !== position || entry.pv !== data.version ||
+        entry.raw !== array || entry.indices !== index?.array || entry.target !== morph?.array ||
         entry.morph !== morph || entry.weight !== weight || entry.relative !== relative || entry.mv !== morph?.version ||
         entry.stride !== stride || entry.offset !== offset || entry.normalized !== position.normalized ||
         entry.index !== index || entry.iv !== (index?.version ?? 0)) {
@@ -256,6 +258,7 @@ export function installRaycast(THREE:any, boot:any) {
       const id = morph ? native.build(array,index?.array ?? null,stride,offset,normalized,morph.array,weight,relative)
         : native.build(array, index?.array ?? null, stride, offset, normalized);
       entry = {id, morph, weight, relative, mv:morph?.version, dense:0,
+        raw:array, indices:index?.array, target:morph?.array,
         position, index, pv:data.version, iv:index?.version ?? 0, stride, offset, normalized:position.normalized};
       table.set(geometry, entry);
     }
@@ -285,6 +288,9 @@ export function installRaycast(THREE:any, boot:any) {
     }
     const result:Uint32Array|Float64Array|number|null = normals
       ? native.queryHits(entry.id,o.x,o.y,o.z,d.x,d.y,d.z,array,index?.array ?? null,layout,normals)
+      : snapshot && Number.isSafeInteger(data.version) && (!index || Number.isSafeInteger(index.version)) &&
+          (!morph || Number.isSafeInteger(morph.version))
+      ? snapshot(entry.id,o.x,o.y,o.z,d.x,d.y,d.z,maxLocalT)
       : Number.isFinite(maxLocalT)
       ? (morph
           ? queryBounded(entry.id,o.x,o.y,o.z,d.x,d.y,d.z,maxLocalT,array,index?.array ?? null,morph.array,weight,relative)

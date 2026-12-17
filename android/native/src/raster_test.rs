@@ -115,3 +115,85 @@ fn forward_and_tsl_share_a_depth_buffer() {
         c.eval("paint(3)", "dispose.js").unwrap();
     }
 }
+
+#[test]
+#[ignore = "needs a GPU and node android/build.ts --js-only"]
+fn portable_policy_draws_with_native_simplification() {
+    let _guard = tests::JS_THREAD.lock().unwrap();
+    webgpu::init(&Default::default()).unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/android/assets");
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let off = webgpu::Offscreen::new(320, 180, format);
+    let target = off.texture().clone();
+    webgpu::set_window_surface((320, 180), (320., 180.), format, move || Ok(target.clone()));
+    let page = jsc::Context::new("portable");
+    let c = page.ctx();
+    let _session = Session;
+    let boot = Viewport::new(320, 180, 1.)
+        .unwrap()
+        .boot(json!({
+            "game":{}, "storage":"{}", "tune":"stock", "preset":"original",
+            "benchmark":true, "optimize":true, "fixed":true, "resolution":180
+        }))
+        .unwrap();
+    install(c, &boot, &read("runtime.js")).unwrap();
+    c.eval(&read("portable.js"), "portable.js").unwrap();
+    c.eval(&read("three.js"), "three.js").unwrap();
+    c.eval(
+        r#"
+      globalThis.ready=0;
+      (async()=>{
+        const r=new THREE.WebGPURenderer({antialias:true});
+        __portable.renderer(r);
+        r.setSize(320,180,false);
+        await r.init();
+        const s=new THREE.Scene(),cam=new THREE.PerspectiveCamera(50,16/9,.1,10);
+        cam.position.z=4;
+        const g=new THREE.SphereGeometry(1,60,36),source=g.index;
+        const m=new THREE.MeshBasicNodeMaterial({color:0xff0000});
+        const o=new THREE.Mesh(g,m);
+        s.add(o);
+        const pass=TSL.pass(s,cam),pipeline=new THREE.RenderPipeline(r,pass.getTextureNode());
+        __portable.graph(pipeline);
+        globalThis.draw=()=>{
+          pipeline.render();
+          if(g.index!==source||o.material!==m)throw Error('Source mutated');
+          return JSON.stringify(__portable.stats(r));
+        };
+        globalThis.release=()=>{pipeline.dispose();g.dispose();m.dispose();r.dispose();};
+        ready=1;
+      })().catch(e=>{globalThis.failure=String(e)+' '+e.stack;ready=-1;});
+    "#,
+        "portable-scene.js",
+    )
+    .unwrap();
+    for _ in 0..150 {
+        advance(c, rt::page_now()).unwrap();
+        if c.eval("ready", "poll").unwrap().to_num(c) != 0. {
+            break;
+        }
+        webgpu::poll_for(Duration::from_millis(4));
+    }
+    assert_eq!(
+        c.eval("ready", "poll").unwrap().to_num(c),
+        1.,
+        "{}",
+        c.eval("globalThis.failure", "poll").unwrap().to_string(c)
+    );
+    let result = c.eval("draw()", "draw.js").unwrap().to_string(c);
+    let info: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert!(webgpu::end_window_frame().drew);
+    let pixels = off.read_rgba(true).unwrap();
+    let errors = webgpu::gpu::take_uncaptured();
+    assert!(errors.is_empty(), "{errors:?}");
+    let center = &pixels[(90 * 320 + 160) * 4..][..3];
+    assert!(
+        center[0] > 220 && center[1] < 20 && center[2] < 20,
+        "{center:?}"
+    );
+    assert_eq!(info["plan"], "inline", "{info}");
+    assert_eq!(info["geometry"]["native"], true, "{info}");
+    assert_eq!(info["geometry"]["reduced"], 1, "{info}");
+    c.eval("release()", "dispose.js").unwrap();
+}

@@ -249,6 +249,24 @@ pub fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, mip: u32, origin: wgpu::
     );
 }
 
+// Mapped GPU memory can be uncached. Read it just once in contiguous
+// spans and swizzle/convert on regular memory. Never copy row padding.
+fn read_u8_row(src: &[u8], dst: &mut [u8], bgra: bool, opaque: bool, premultiplied: bool) {
+    dst.copy_from_slice(src);
+    if bgra {
+        for px in dst.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+    }
+    if opaque {
+        for px in dst.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else if premultiplied && !compatible_alpha(dst, true) {
+        convert_alpha(dst, true);
+    }
+}
+
 pub(crate) fn read_pixels(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, bpt: u64) -> Result<(wgpu::Buffer, u64), String> {
     if !tex.usage().contains(wgpu::TextureUsages::COPY_SRC) {
         return Err("texture lacks COPY_SRC".into());
@@ -298,23 +316,21 @@ pub fn read_rgba(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, o
     for y in 0..h as usize {
         let src = &data[y * padded as usize..][..row as usize];
         let dst = &mut out[y * w as usize * 4..][..w as usize * 4];
+        if bpt == 4 {
+            let bgra = matches!(format, F::Bgra8Unorm | F::Bgra8UnormSrgb);
+            read_u8_row(src, dst, bgra, opaque, premultiplied);
+            continue;
+        }
         for x in 0..w as usize {
-            let mut p = match format {
-                F::Bgra8Unorm | F::Bgra8UnormSrgb => [src[x * 4 + 2], src[x * 4 + 1], src[x * 4], src[x * 4 + 3]],
-                F::Rgba8Unorm | F::Rgba8UnormSrgb => [src[x * 4], src[x * 4 + 1], src[x * 4 + 2], src[x * 4 + 3]],
-                _ => {
-                    let mut c = [0u8; 4];
-                    for (i, v) in c.iter_mut().enumerate() {
-                        let f = if bpt == 8 {
-                            f16_to_f32(u16::from_le_bytes([src[x * 8 + i * 2], src[x * 8 + i * 2 + 1]]))
-                        } else {
-                            f32::from_le_bytes(src[x * 16 + i * 4..x * 16 + i * 4 + 4].try_into().unwrap())
-                        };
-                        *v = (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    }
-                    c
-                }
-            };
+            let mut p = [0u8; 4];
+            for (i, v) in p.iter_mut().enumerate() {
+                let f = if bpt == 8 {
+                    f16_to_f32(u16::from_le_bytes([src[x * 8 + i * 2], src[x * 8 + i * 2 + 1]]))
+                } else {
+                    f32::from_le_bytes(src[x * 16 + i * 4..x * 16 + i * 4 + 4].try_into().unwrap())
+                };
+                *v = (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
             if opaque {
                 p[3] = 255;
             } else if premultiplied && p[3] != 0 && p[3] != 255 {
@@ -334,6 +350,37 @@ pub fn read_rgba(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_matches_channel_conversion() {
+        let input: Vec<_> = (0..=255u8).flat_map(|a| {
+            (0..=255u8).flat_map(move |c| [c, a ^ c, 255 - c, a])
+        }).collect();
+        for bgra in [false, true] {
+            for opaque in [false, true] {
+                for premul in [false, true] {
+                    let mut output = vec![0; input.len()];
+                    // Uneven rows exercise both full vectors and their tails.
+                    for (s, d) in input.chunks(67 * 4).zip(output.chunks_mut(67 * 4)) {
+                        read_u8_row(s, d, bgra, opaque, premul);
+                    }
+                    for (src, dst) in input.chunks_exact(4).zip(output.chunks_exact(4)) {
+                        let mut p = [src[0], src[1], src[2], src[3]];
+                        if bgra { p.swap(0, 2); }
+                        let a = p[3] as u32;
+                        if opaque {
+                            p[3] = 255;
+                        } else if premul && a != 0 && a != 255 {
+                            for c in &mut p[..3] {
+                                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                            }
+                        }
+                        assert_eq!(p, dst);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn half_floats() {

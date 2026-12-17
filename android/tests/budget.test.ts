@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {composition} from '../runtime/composition.ts';
-import {defaults,extractPassExposure,installEnvironment,reducedLighting,singleView,workload} from '../runtime/budget.ts';
+import {defaults,extractPassExposure,installEnvironment,installImperativeBudget,reducedLighting,singleView,workload} from '../runtime/budget.ts';
 import {scenePressure,highPressure} from '../runtime/pressure.ts';
 import {limitSampling} from '../runtime/draw-budget.ts';
 import {installProfileBridge} from '../runtime/profile.ts';
@@ -44,6 +44,23 @@ test('a heavy, single MRT view needs no title, manifest, or external profile',as
   pipeline.render();
   await renderer.compileAsync(scene,camera);
   assert.deepEqual(counts(),[1,1,1]);
+});
+
+test('a live material output suspends the generic single-view shortcut',()=>{
+  const {renderer,mesh,scene,environment,pipeline,pass,counts}=mock();
+  const graph=composition(boot,()=>{});
+  const material={mrtNode:null as object|null};
+  Object.assign(mesh,{material});
+  graph(pass);graph(pipeline);
+  pipeline.render();
+  material.mrtNode={isMRTNode:true,outputNodes:{velocity:{isNode:true}}};
+  pipeline.render();
+  assert.deepEqual(counts(),[1,1,0]);
+  assert.equal(scene.environment,environment);
+  assert.equal(renderer.shadowMap.enabled,true);
+  material.mrtNode=null;
+  pipeline.render();
+  assert.deepEqual(counts(),[1,2,0]);
 });
 
 test('retains original passes for small scenes, offscreen targets, XR and multi-view effects',()=>{
@@ -214,7 +231,9 @@ test('high and ultra presets preserve full RenderPipeline, shadows, IBL and stag
   };
   const generator:any={_renderer:renderer,fromScene:(x:any)=>x,fromCubemap(_t:any,dest:any){filters++;return dest;}};
   installEnvironment(generator);
-  const graph=composition({adaptive:true,preset:'high',quality:'auto',tune:'handheld',probeFaces:1},()=>{});
+  const high={adaptive:true,preset:'high',quality:'auto',tune:'handheld',game:{quality:{gpu:[{probeHz:1}]}}};
+  installProfileBridge({__boot:high},()=>{});
+  const graph=composition(high,()=>{});
   graph(pass);graph(pipeline);
   const filtered={};
   const captureProbe=()=>{
@@ -244,6 +263,8 @@ test('high and ultra presets preserve full RenderPipeline, shadows, IBL and stag
   assert.equal(cubeRenders,12);
   assert.equal(filters,2);
   assert.deepEqual(counts(),[7,0,0]);
+  captureProbe();
+  assert.equal(cubeRenders,12,'probeHz limits complete updates even on fast frames');
 });
 
 test('highPressure promotes under sustained 60Hz headroom and tightens auxiliary cadence without pipeline drop',()=>{
@@ -308,4 +329,242 @@ test('extractPassExposure recovers live pre-tonemap exposure uniforms for inline
   assert.equal(seenTone,4);
   assert.equal(renderer.toneMappingExposure,1);
   assert.equal(renderer.toneMapping,0);
+});
+
+test('declarative post processing follows live budgets in both directions on all tiers',()=>{
+  for(const [tier,preset,initial] of [['high','high',0],['low','rapid',1]] as const) {
+    const boot:any={adaptive:true,tune:'handheld',preset,deviceProfile:{tier},calibration:{gpuLevel:initial},
+      game:{quality:{gpu:[{label:'detail',post:'full'},{label:'economy',post:'inline-tonemap',exposure:.75}]}}};
+    const bridge=installProfileBridge({__boot:boot},()=>{});
+    const submitted:string[]=[];
+    const camera={isCamera:true,isPerspectiveCamera:true};
+    const scene={isScene:true};
+    const pass:any={isPassNode:true,scope:'color',camera,scene};
+    const renderer:any={toneMappingExposure:2,toneMapping:0,getRenderTarget:()=>null,render(s:any,c:any){
+      assert.equal(s,scene);assert.equal(c,camera);submitted.push('inline');
+      assert.equal(renderer.toneMappingExposure,1.5);
+    }};
+    const outputNode={passNode:pass};
+    const pipeline:any={isRenderPipeline:true,renderer,outputNode,render(){submitted.push('full');}};
+    const link=composition(boot,()=>{});
+    link(pass);link(pipeline);
+    for(const level of [0,1,0,1]){
+      bridge.onBudgetEvent({gpuLevel:level});
+      pipeline.render();
+      assert.equal(renderer.toneMappingExposure,2);
+    }
+    pipeline.outputNode={type:'ConstNode'};
+    pipeline.render();
+    pipeline.outputNode=outputNode;
+    renderer.xr={isPresenting:true};
+    pipeline.render();
+    assert.deepEqual(submitted,['full','inline','full','inline','full','full']);
+  }
+});
+
+test('imperative display exposure follows the active level once, including recovery and thrown draws',()=>{
+  for(const preset of ['high','rapid']){
+    const {scene,camera,renderer,pass,pipeline}=mock();
+    const host:any={__boot:{...boot,preset,deviceProfile:{tier:preset==='high'?'high':'low'},
+      game:{quality:{gpu:[{post:'full'},{post:'inline-tonemap',exposure:1.5}]}}}};
+    const bridge=installProfileBridge(host,()=>{});
+    const seen:number[]=[];
+    let target:any=null,output:any=null,fail=false;
+    renderer.toneMappingExposure=2;
+    renderer.getRenderTarget=()=>target;
+    renderer.getOutputRenderTarget=()=>output;
+    renderer.render=()=>{
+      seen.push(renderer.toneMappingExposure);
+      if(fail)throw new Error('draw');
+    };
+    installImperativeBudget(renderer,host.__boot);
+    const draw=()=>{
+      renderer.render(scene,camera);
+      assert.equal(renderer.toneMappingExposure,2);
+    };
+    bridge.onBudgetEvent({gpuLevel:1});
+    draw();
+    target={texture:{}};draw();
+    target=null;output={};draw();
+    output=null;fail=true;
+    assert.throws(draw,/draw/);
+    assert.equal(renderer.toneMappingExposure,2);
+    fail=false;
+    bridge.onBudgetEvent({gpuLevel:0});
+    draw();
+    bridge.onBudgetEvent({gpuLevel:1});
+    const graph=composition(host.__boot,()=>{});
+    graph(pass);graph(pipeline);
+    pipeline.render();
+    assert.equal(renderer.toneMappingExposure,2);
+    assert.deepEqual(seen,[3,2,2,3,2,3]);
+  }
+});
+
+test('automatic mobile rendering retains indirect light and enabled shadows without a manifest',()=>{
+  const {renderer,scene,camera,environment}=mock();
+  renderer.render=()=>{
+    assert.equal(scene.environment,environment);
+    assert.equal(renderer.shadowMap.enabled,true);
+    assert.equal(renderer.toneMappingExposure,1);
+  };
+  installImperativeBudget(renderer,boot);
+  renderer.render(scene,camera);
+});
+
+for (const initial of [0,1]) test(`pre-frame cube captures and PMREM share one budget from initial step ${initial}`,()=>{
+  const {scene,pass,renderer,pipeline,counts}=mock();
+  const host:any={__boot:{...boot,preset:'high',quality:'auto',deviceProfile:{tier:'high'},
+    calibration:{gpuLevel:initial},
+    game:{quality:{gpu:[{post:'full',probeHz:0},{post:'inline-tonemap',probeHz:0,shaderFastMath:true,shadows:'off'}]}}}};
+  const bridge=installProfileBridge(host,()=>{});
+  let face=0,cubes=0,filters=0,direct=0;
+  const cube={isCubeTexture:true,isRenderTargetTexture:true},dest={};
+  const target={texture:cube};
+  let output:any=null;
+  renderer.getRenderTarget=()=>output;
+  renderer.getActiveCubeFace=()=>face;
+  renderer.render=()=>{
+    if(output===target){
+      assert.equal(renderer.shadowMap.enabled,initial===0);
+      cubes++;
+    }else direct++;
+  };
+  const generator:any={_renderer:renderer,fromScene:(x:any)=>x,fromCubemap(_t:any,dest:any){filters++;return dest;}};
+  installEnvironment(generator);
+  installImperativeBudget(renderer,host.__boot);
+  const graph=composition(host.__boot,()=>{});
+  graph(pass);graph(pipeline);
+  for(const level of [initial,initial,1-initial,1-initial,1-initial,initial]){
+    bridge.onBudgetEvent({gpuLevel:level});
+    output=target;
+    for(face=0;face<6;face++)renderer.render(scene,{isCamera:true});
+    assert.equal(renderer.shadowMap.enabled,true);
+    output=null;
+    generator.fromCubemap(cube,dest);
+    pipeline.render();
+  }
+  assert.equal(cubes,6);
+  assert.equal(filters,1);
+  assert.equal(direct,3);
+  assert.equal(counts()[0],3);
+});
+
+test('high detail re-reads the active quality step and releases limits on recovery',()=>{
+  const policy:any={current:{detailPixels:12,instancePixels:20,reflectionHz:0,probeHz:0}};
+  const {limits,observe}=highPressure(false,'auto',60,policy);
+  assert.deepEqual([limits.detailPixels,limits.instancePixels,limits.reflectionHz,limits.probeHz],[12,20,0,0]);
+  policy.current={probeHz:8,reflectionHz:15};
+  observe(10);
+  assert.deepEqual([limits.detailPixels,limits.instancePixels,limits.reflectionHz,limits.probeHz],[1.5,2.2,15,8]);
+  policy.current=undefined;
+  observe(20);
+  assert.deepEqual([limits.reflectionHz,limits.probeHz],[30,0]);
+});
+
+test('closure-backed outputs observe one live pass and revalidate graph changes',()=>{
+  const {renderer,scene,camera}=mock();
+  const ops:string[]=[];
+  renderer.render=()=>ops.push('direct');
+  const hook=composition({...boot,renderPolicy:{directColor:true}},()=>{});
+  const view=(key:string)=>({isPassNode:true,scope:'color',camera,scene,dispose(){},updateBefore(_frame:any){ops.push(key);}});
+  const a=view('a'),b=view('b');
+  const outputNode={isNode:true,getChildren:()=>[]};
+  let list=[a];
+  const pipeline={renderer,isRenderPipeline:true,outputNode,needsUpdate:false,render(){
+    this.needsUpdate=false;
+    for(const p of list)p.updateBefore({renderer});
+  }};
+  hook(a);hook(b);hook(pipeline);
+  pipeline.render();
+  pipeline.render();
+  assert.deepEqual(ops,['a','direct']);
+  list=[a,b];
+  pipeline.needsUpdate=true;
+  pipeline.render();
+  pipeline.render();
+  assert.deepEqual(ops.slice(-4),['a','b','a','b']);
+  pipeline.outputNode={...outputNode};
+  list=[b];
+  pipeline.render();
+  pipeline.render();
+  assert.deepEqual(ops.slice(-2),['b','direct']);
+  b.dispose();
+  list=[a];
+  pipeline.render();
+  assert.equal(ops.at(-1),'a');
+});
+
+test('a skipped pass in an explicit multi-view graph cannot be inferred away',()=>{
+  const {renderer,scene,camera}=mock();
+  let count=0;
+  renderer.render=()=>assert.fail('a cached view must remain in the composite');
+  const graph=composition({...boot,renderPolicy:{directColor:true}},()=>{});
+  const a={isPassNode:true,scene,camera,scope:'color',updateBefore(_frame:any){count++;}};
+  const b={...a};
+  const pipeline={isRenderPipeline:true,renderer,
+    outputNode:{isNode:true,getChildren:()=>[{passNode:a},{passNode:b}]},
+    render(){a.updateBefore({renderer});}};
+  graph(a);graph(b);graph(pipeline);
+  pipeline.render();
+  pipeline.render();
+  assert.equal(count,2);
+});
+
+test('pass textures for screen-space effects do not add a second camera',()=>{
+  const {renderer,pass,counts}=mock();
+  const graph=composition({...boot,renderPolicy:{directColor:true}},()=>{});
+  const effect={isNode:true,getChildren:()=>[{passNode:pass},{passNode:pass}]};
+  const outputNode={isNode:true,passNode:effect,getChildren:()=>[effect]};
+  let draws=0;
+  renderer.render=()=>draws++;
+  const pipeline={isRenderPipeline:true,renderer,outputNode,render(){assert.fail('expected one inline view');}};
+  graph(pass);graph(pipeline);
+  pipeline.render();
+  assert.equal(draws,1);
+  assert.equal(counts()[0],0);
+});
+
+test('an adaptive ladder defers only an obsolete direct-view warmup',async()=>{
+  for(const reason of ['direct','full','exact','unrelated','alternate','xr','small','layer','offscreen','multi','disposed','resolved']){
+    const {scene,camera,renderer,mesh,pass,pipeline,counts}=mock();
+    const state={...boot,renderPolicy:{
+      levels:[{post:'full'},{post:'inline-tonemap'}],directColor:reason!=='full',
+      current:{shaderFastMath:reason!=='exact'},
+    }};
+    const graph=composition(state,()=>{});
+    if(reason!=='resolved')(pipeline as any).outputNode={type:'ConstNode'};
+    if(reason==='offscreen')renderer.getRenderTarget=()=>({});
+    if(reason==='xr')renderer.xr={isPresenting:true};
+    if(reason==='layer')pass._layers={mask:2};
+    if(reason==='small')mesh.count=1;
+    graph(pass);graph(pipeline);
+    if(reason==='disposed')pass.dispose();
+    if(reason==='multi')graph({...pass,scope:'depth'});
+    await renderer.compileAsync(reason==='unrelated'?{}:scene,camera,...(reason==='alternate'?[{}]:[]));
+    assert.deepEqual(counts(),[0,0,reason==='direct'?0:1],reason);
+  }
+});
+
+test('an imperative low tier preserves the original shadow filter across recovery and failures',()=>{
+  const {renderer,scene,camera}=mock();
+  const host:any={__boot:{...boot,preset:'rapid',deviceProfile:{tier:'low'},
+    game:{quality:{gpu:[{shadows:'full'},{shadows:'stable'},{shadows:'off'}]}}}};
+  const bridge=installProfileBridge(host,()=>{});
+  const states:any[]=[];
+  renderer.shadowMap.type=2;
+  renderer.render=()=>{
+    const {enabled,type}=renderer.shadowMap;
+    states.push([enabled,type]);
+    if(!enabled)throw Error('surface lost');
+  };
+  installImperativeBudget(renderer,host.__boot);
+  for(const level of [0,1,2,0]){
+    bridge.onBudgetEvent({gpuLevel:level});
+    if(level===2)assert.throws(()=>renderer.render(scene,camera),/surface lost/);
+    else renderer.render(scene,camera);
+    assert.equal(renderer.shadowMap.type,2);
+    assert.equal(renderer.shadowMap.enabled,true);
+  }
+  assert.deepEqual(states,[[true,2],[true,0],[false,0],[true,2]]);
 });

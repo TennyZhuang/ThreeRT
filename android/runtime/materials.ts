@@ -1,5 +1,5 @@
+import {sessionBoot} from './launch.ts';
 // Translate a useful subset of Three r187 ShaderMaterial at program construction.
-import {renderPolicy, type RenderPolicy} from './policy.ts';
 // No per-frame scene walk, second renderer, source evaluation, or game-specific shaders.
 import GLSLDecoder from "three/addons/transpiler/GLSLDecoder.js";
 
@@ -17,7 +17,6 @@ type State = {
   T: any;
   THREE: any;
   catalog: boolean;
-  compactChoices?: RenderPolicy['compactChoices'];
   stats: Stats;
   variants: WeakMap<object, string>;
   patches: WeakMap<object, { version: number; shader: Program }>;
@@ -36,12 +35,17 @@ const operators = new Map(Object.entries({
   "&": "bitAnd", "|": "bitOr", "^": "bitXor", "<<": "shiftLeft", ">>": "shiftRight",
 }));
 const functions = new Set((
-  "float int uint bool vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 mat2 mat3 mat4 " +
+  "float int uint bool bvec2 bvec3 bvec4 vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 mat2 mat3 mat4 " +
   "abs acos all any asin atan ceil clamp cos cross degrees distance dot exp exp2 floor fract fwidth " +
   "greaterThan greaterThanEqual inverse inverseSqrt length lessThan lessThanEqual log log2 max min mix mod " +
   "normalize notEqual equal pow radians reflect refract round saturate sign sin smoothstep sqrt step tan transpose dFdx dFdy"
 ).split(" "));
 const swizzle = /^(?:[xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4})$/;
+const toneFunctions = new Map(Object.entries({
+  ACESFilmicToneMapping:'acesFilmicToneMapping', LinearToneMapping:'linearToneMapping',
+  ReinhardToneMapping:'reinhardToneMapping', CineonToneMapping:'cineonToneMapping',
+  AgXToneMapping:'agxToneMapping', NeutralToneMapping:'neutralToneMapping',
+}));
 const assignment = /^(?:=|[+\-*/%&|^]=|<<=|>>=)$/;
 const uniforms = /\b(?:(?:flat|smooth|noperspective)\s+)?(uniform|varying|attribute|in|out)\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{}]+);/g;
 class Unsupported extends Error {}
@@ -100,6 +104,9 @@ class Graph {
   broken: any;
   returned = false;
   compactChoices: boolean;
+  outputs: ReadonlySet<string> = new Set();
+  activeFunctions = new Set<any>();
+  types = new Map<string, string>();
   constructor(T: any, env: Env, compactChoices = false, funcs = new Map<string, any>(), budget = { steps: 0, choices: 0 }, consts = new Map<string, number>()) {
     this.T = T;
     this.scope = env;
@@ -126,28 +133,79 @@ class Graph {
     return fields.reduce(field, this.scope.get(name));
   }
 
+  private width(n: any): number | undefined {
+    if (n?.isAccessor) {
+      const [name, key] = n.property.split(".");
+      if (key && swizzle.test(key)) return key.length;
+      return this.width(this.types.get(name));
+    }
+    const type = n?.isFunctionCall ? n.name : typeof n === 'string' ? n : undefined;
+    if (typeof type !== 'string') return;
+    const v = /^[iub]?vec([234])$/.exec(type);
+    if (v) return +v[1];
+    if (/^(float|int|uint|bool)$/.test(type)) return 1;
+  }
+
+  private write(path: string, value: any) {
+    const [name, key, extra] = path.split(".");
+    if (key) {
+      if (extra || !swizzle.test(key)) throw new Unsupported("nested assignment");
+      // Three r187 sorts SetNode components alphabetically (zw becomes wz),
+      // then replaces a contiguous span. For disjoint, reordered or trailing
+      // w writes, take every lane from the same original RHS.
+      const lanes = "xyzw";
+      const indices = [...key].map(c => lanes["xyzwrgbastpq".indexOf(c) % 4]);
+      if (new Set(indices).size !== indices.length) throw new Unsupported("repeated swizzle destination");
+      const src = this.lookup(name);
+      const fields = indices.join("");
+      value = indices.length === 1 || "xyz".includes(fields)
+        ? src["set" + fields.toUpperCase()](value)
+        : indices.reduce((prior, lane, i) => prior["set" + lane.toUpperCase()](value[lanes[i]]), src);
+    }
+    this.scope.set(name, value);
+  }
+
   call(name: string, args: any[], rawParams?: any[]) {
     const T = this.T;
     if (this.funcs.has(name)) {
-      const fn = this.funcs.get(name);
-      if (args.length !== fn.params.length) throw new Unsupported("arity " + name);
+      const matches = this.funcs.get(name).filter((fn: any) => fn.params.length === args.length);
+      const candidates = matches.length > 1 ? matches.filter((fn: any) =>
+        fn.params.every((p: any,i: number) => {
+          const width = this.width(rawParams?.[i]);
+          return width === undefined || this.width(p.type) === width;
+        })) : matches;
+      if (candidates.length !== 1) throw new Unsupported("overload " + name);
+      const fn = candidates[0];
+      if (this.activeFunctions.has(fn)) throw new Unsupported("recursion " + name);
       const local: Env = new Map(this.scope);
       local.delete("__return");
       for (let i = 0; i < fn.params.length; i++) local.set(fn.params[i].name, args[i]);
       const sub = new Graph(T, local, this.compactChoices, this.funcs, this.budget, new Map(this.consts));
+      sub.activeFunctions = new Set(this.activeFunctions).add(fn);
+      sub.types = new Map(this.types);
+      for (const param of fn.params) sub.types.set(param.name, param.type);
+      // A vertex helper can initialize a global varying. Only carry
+      // declared outputs across the call, never its locals or parameters.
+      sub.outputs = new Set([...this.outputs].filter(name =>
+        !fn.params.some((p: any) => p.name === name) && !fn.body.some((s: any) => s.isVariableDeclaration && s.name === name)));
       sub.discarded = this.discarded;
       sub.run(fn.body);
+      for (const name of sub.outputs) if (sub.scope.has(name)) this.scope.set(name, sub.scope.get(name));
       this.discarded = sub.discarded;
       if (rawParams) {
         for (let i = 0; i < fn.params.length; i++) {
           const q = fn.params[i].qualifier;
           if ((q === "inout" || q === "out") && rawParams[i]?.isAccessor && sub.scope.has(fn.params[i].name)) {
-            this.scope.set(rawParams[i].property, sub.scope.get(fn.params[i].name));
+            this.write(rawParams[i].property, sub.scope.get(fn.params[i].name));
           }
         }
       }
       return sub.scope.get("__return") ?? T.float(0);
     }
+    const tone = toneFunctions.get(name);
+    if (tone) return T[tone](args[0], T.toneMappingExposure);
+    if (name === "sRGBTransferOETF" || name === "sRGBTransferEOTF")
+      return T.vec4(T[name](args[0].rgb),args[0].a);
     if (name === "normalize") {
       const v = args[0], len2 = T.dot(v, v);
       return this.select(T.greaterThan(len2, 1e-20), T.mul(v, T.inverseSqrt(T.max(len2, 1e-20))), T.mul(v, 0.0));
@@ -254,6 +312,16 @@ class Graph {
   }
 
   assign(stmt: any) {
+    if (stmt.left.isAccessorElements && stmt.left.object?.isAccessor && stmt.left.elements.length === 1) {
+      const name = stmt.left.object.property, index = staticInt(stmt.left.elements[0].value, this.consts);
+      const values = this.scope.get(name);
+      if (Array.isArray(values) && index !== null && index >= 0 && index < values.length && stmt.type === "=") {
+        const next = values.slice();
+        next[index] = this.expr(stmt.right);
+        this.scope.set(name, next);
+        return;
+      }
+    }
     if (!stmt.left.isAccessor) throw new Unsupported("indexed assignment");
     const [name, key, extra] = stmt.left.property.split(".");
     let rhs = this.expr(stmt.right);
@@ -268,13 +336,45 @@ class Graph {
         this.scope.set(name, { ...cur, [key]: rhs });
         return;
       }
-      if (extra || !swizzle.test(key)) throw new Unsupported("nested assignment");
-      rhs = this.lookup(name)["set" + key.toUpperCase()](rhs);
     }
-    this.scope.set(name, rhs);
+    this.write(stmt.left.property,rhs);
   }
 
-  loop(stmt: any) {
+  // A static loop can expand into hundreds of per-vertex operations. Follow
+  // the false arms of all its live-out values. When every one returns to
+  // its initial value through comparisons of the form x * uniform > 0,
+  // zero weights make the entire loop an identity. Test the actual uniforms
+  // in the shader so edits between draws need no invalidation or recompilation.
+  guardReductions = false;
+  private guardLoop(before: Env) {
+    const T = this.T;
+    const weights = new Set<any>();
+    const changes = new Map<string, any>();
+    for (const [name, original] of before) {
+      let v = this.scope.get(name);
+      if (v === original) continue;
+      changes.set(name, v);
+      for (let i = 0; v !== original; ++i) {
+        if (i >= 32 || !v?.isVarNode || !v.node?.isContextNode || !v.node.value?.uniformFlow) return;
+        const branch = v.node.node, test = branch?.condNode;
+        if (branch?.type !== "ConditionalNode" || !test?.isOperatorNode ||
+            !["<", ">"].includes(test.op) || !test.bNode.isConstNode || test.bNode.value !== 0) return;
+        const product = test.aNode;
+        if (!product.isOperatorNode || product.op !== "*") return;
+        const weight = [product.aNode, product.bNode].find(n =>
+          n.isUniformNode && n.nodeType === "float" || n.isSplitNode && n.components.length === 1 &&
+          n.node.isUniformNode && /^vec[234]$/.test(n.node.nodeType));
+        if (!weight) return;
+        weights.add(weight);
+        v = branch.elseNode;
+      }
+    }
+    if (weights.size < 8 || weights.size > 32) return;
+    const active = [...weights].map(w => T.notEqual(w, T.float(0))).reduce((a, b) => T.or(a, b));
+    for (const [name, value] of changes) this.scope.set(name, T.select(active, value, before.get(name)).toConst());
+  }
+
+  loop(stmt: any, top: boolean) {
     const { initialization: start, condition: cond, afterthought: after } = stmt;
     const first = start?.isVariableDeclaration ? staticInt(start.value, this.consts) : null;
     const right = cond ? staticInt(cond.right, this.consts) : null;
@@ -284,6 +384,8 @@ class Graph {
       throw new Unsupported("dynamic loop");
     const stop = right + (cond.type === "<=" ? 1 : 0);
     if (!Number.isInteger(first) || !Number.isInteger(stop) || stop - first > 32) throw new Unsupported("loop limit");
+    const beforeLoop = this.guardReductions && top && stop - first >= 8 && !this.scope.has(start.name)
+      ? new Map(this.scope) : undefined;
     const isUint = start.type === "uint";
     const prevBreak = this.broken;
     this.broken = undefined;
@@ -308,15 +410,42 @@ class Graph {
     this.broken = prevBreak;
     this.scope.delete(start.name);
     this.consts.delete(start.name);
+    if (beforeLoop && !this.discarded && !this.returned) this.guardLoop(beforeLoop);
   }
 
-  branch(stmt: any, rest: any[]) {
+  // Only standalone fragment graphs have an owning Fn. Keep the interior of
+  // loops and nested branches in SSA form, but let a large top-level branch
+  // avoid executing every texture read on both sides of the condition.
+  statements?: Array<() => void>;
+
+  private conditional(test: any, yes: Env, no: Env) {
+    const T = this.T;
+    const writes: {name: string; out: any; a: any; b: any}[] = [];
+    for (const [name, a] of yes) {
+      const b = no.get(name);
+      if (!no.has(name) || a === b) continue;
+      const type = this.types.get(name);
+      if (!this.scope.has(name) || !a?.isNode || !b?.isNode || !type ||
+          !/^(float|int|uint|bool|[iub]?vec[234])$/.test(type)) return false;
+      writes.push({name, out: T.property(type), a, b});
+    }
+    if (!writes.length) return false;
+    for (const {name, out} of writes) this.scope.set(name, out);
+    this.statements!.push(() => {
+      T.If(test, () => { for (const {out, a} of writes) out.assign(a); })
+        .Else(() => { for (const {out, b} of writes) out.assign(b); });
+    });
+    return true;
+  }
+
+  branch(stmt: any, rest: any[], top: boolean) {
     const T = this.T;
     const test = this.expr(stmt.cond);
     const before = this.scope;
     const prevDisc = this.discarded, prevCont = this.continued, prevBreak = this.broken, prevRet = this.returned;
     const yes = this.scope = new Map(before);
     this.returned = false;
+    const start = this.budget.choices;
     this.run(stmt.body.concat(rest));
     const yesDisc = this.discarded, yesCont = this.continued, yesBreak = this.broken, yesRet = this.returned;
     this.discarded = prevDisc; this.continued = prevCont; this.broken = prevBreak; this.returned = false;
@@ -329,6 +458,8 @@ class Graph {
     if (yesCont !== this.continued) this.continued = this.select(test, yesCont ?? T.bool(false), this.continued ?? T.bool(false));
     if (yesBreak !== this.broken) this.broken = this.select(test, yesBreak ?? T.bool(false), this.broken ?? T.bool(false));
     this.scope = before;
+    if (top && this.statements && !yesRet && !noRet && !yesDisc && !this.discarded &&
+        this.budget.choices - start > 8 && this.conditional(test, yes, no)) return;
     for (const [k, v] of yes) {
       if (no.has(k)) before.set(k, v === no.get(k) ? v : this.select(test, v, no.get(k)));
       else if (k === "__return" || noRet) before.set(k, v);
@@ -338,13 +469,14 @@ class Graph {
     }
   }
 
-  run(body: any[]) {
+  run(body: any[], top = false) {
     for (let i = 0; i < body.length; i++) {
       const stmt = body[i];
       if (stmt.isComment || stmt.isUniform || stmt.isVarying) continue;
       if (stmt.isFunctionCall) { this.expr(stmt); continue; }
       if (stmt.isVariableDeclaration) {
         for (let d = stmt; d; d = d.next) {
+          this.types.set(d.name, d.type);
           this.scope.set(d.name, d.value ? this.expr(d.value) : this.call(d.type, []));
           if ((d.type === "int" || d.type === "uint") && d.value) {
             const c = staticInt(d.value, this.consts);
@@ -355,7 +487,7 @@ class Graph {
         this.assign(stmt);
         if (stmt.left.isAccessor) this.consts.delete(stmt.left.property);
       }
-      else if (stmt.isFor) this.loop(stmt);
+      else if (stmt.isFor) this.loop(stmt, top);
       else if (stmt.isDiscard) this.discarded = this.T.bool(true);
       else if (stmt.isContinue) { this.continued = this.T.bool(true); this.returned = true; return; }
       else if (stmt.isBreak) { this.broken = this.T.bool(true); this.returned = true; return; }
@@ -364,12 +496,12 @@ class Graph {
         this.returned = true;
         return;
       }
-      else if (stmt.isConditional && stmt.cond?.property === "true") this.run(stmt.body);
+      else if (stmt.isConditional && stmt.cond?.property === "true") this.run(stmt.body, top);
       else if (stmt.isConditional) {
         const jumps = (list: any[]): boolean => list.some((s: any) => s.isReturn || s.isContinue || s.isBreak ||
           (s.isConditional && (jumps(s.body) || (s.elseConditional && jumps(s.elseConditional.cond ? [s.elseConditional] : s.elseConditional.body)))));
         const early = jumps(stmt.body) || (stmt.elseConditional ? jumps(stmt.elseConditional.cond ? [stmt.elseConditional] : stmt.elseConditional.body) : false);
-        this.branch(stmt, early ? body.slice(i + 1) : []);
+        this.branch(stmt, early ? body.slice(i + 1) : [], top && !early);
         if (early) return;
       } else throw new Unsupported("unsupported statement");
     }
@@ -381,11 +513,16 @@ class Graph {
     (decoder as any).keywords = [];
     // Standalone scopes from chunk injections are otherwise parsed as array
     // literals by r187. A constant condition keeps the block's statements intact.
-    const program: any = decoder.parse(source.replace(/([;{}])\s*\{/g, "$1 if(true){"));
+    // A leading unary minus after "return" is otherwise parsed as
+    // subtraction with an empty Return on the left by the r187 decoder.
+    const program: any = decoder.parse(source.replace(/([;{}])\s*\{/g, "$1 if(true){")
+      .replace(/\breturn\s*(-[^;{}]+);/g, "return ($1);"));
     for (const stmt of program.body) {
       if (stmt.isFunctionDeclaration) {
-        if (stmt.name === "main") return this.run(stmt.body);
-        this.funcs.set(stmt.name, stmt);
+        if (stmt.name === "main") return this.run(stmt.body, true);
+        const overloads = this.funcs.get(stmt.name) ?? [];
+        overloads.push(stmt);
+        this.funcs.set(stmt.name, overloads);
       } else this.run([stmt]);
     }
     throw new Unsupported("missing main");
@@ -394,7 +531,7 @@ class Graph {
 
 // Only request injection sites the native node materials can represent. Keep Three's
 // lighting, alpha test, fog and tone mapping in its normal material implementation.
-const vertexTemplate = "#include <common>\nvoid main() {\n#include <beginnormal_vertex>\n#include <begin_vertex>\n#include <project_vertex>\n}";
+const vertexTemplate = "#include <common>\nvoid main() {\n#include <beginnormal_vertex>\n#include <begin_vertex>\n#include <project_vertex>\n#include <worldpos_vertex>\n}";
 const fragmentTemplate = [
   "#include <common>",
   "#include <envmap_physical_pars_fragment>",
@@ -425,13 +562,14 @@ function program(state: State, material: any): Program {
 }
 
 const ALLOWED_CHUNKS = new Set([
-  "common", "packing", "beginnormal_vertex", "begin_vertex", "project_vertex",
+  "common", "packing", "beginnormal_vertex", "begin_vertex", "project_vertex", "worldpos_vertex",
   "skinning_pars_vertex", "skinbase_vertex", "skinnormal_vertex", "skinning_vertex",
   "fog_pars_vertex", "fog_vertex", "fog_pars_fragment", "fog_fragment",
   "clipping_planes_fragment", "color_fragment", "map_fragment", "alphamap_fragment",
   "roughnessmap_fragment", "metalnessmap_fragment", "normal_fragment_maps", "emissivemap_fragment",
   "envmap_physical_pars_fragment", "lights_fragment_maps", "lights_fragment_end",
   "aomap_fragment", "opaque_fragment", "tonemapping_fragment", "colorspace_fragment",
+  "tonemapping_pars_fragment", "colorspace_pars_fragment",
 ]);
 
 function defaultUniformValue(THREE: any, type: string) {
@@ -546,13 +684,15 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
       ? src.match(/\breflectVec\s*=\s*(\w+)\s*\(\s*reflectVec\s*\)\s*;/)?.[1]
       : undefined;
     src = src.replace(/#include\s*<(\w+)>/g, (_, chunk: string) => {
+      if ((chunk === 'dithering_pars_fragment' || chunk === 'dithering_fragment') &&
+          !material.dithering && !material.defines?.DITHERING) return "";
       if (!ALLOWED_CHUNKS.has(chunk)) throw new Unsupported("chunk " + chunk);
       return "";
     });
     if (/#\s*(?:if|ifdef|ifndef|elif|define|undef)\b/.test(src) || Object.keys(material.defines ?? {}).length > 0 || state.variants.has(material)) {
       let defines = state.variants.get(material) ?? "";
       for (const [key, value] of Object.entries(material.defines ?? {})) {
-        if (/^\w+$/.test(key) && value !== false && value !== undefined && value !== null) {
+        if (/^\w+(?:\(\s*\w+(?:\s*,\s*\w+)*\s*\))?$/.test(key) && value !== false && value !== undefined && value !== null) {
           const body = typeof value === "boolean" || value === "" ? "1" : String(value);
           defines += "#define " + key + " " + body + "\n";
         }
@@ -560,6 +700,17 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
       src = (new GLSLDecoder() as any).preprocess(defines + src);
     }
     if (reflFn) src = src.replace(/\}\s*$/, `reflectVec = ${reflFn}(reflectVec);\n}`);
+    // A GL output pass can explicitly request the same display transform
+    // that WebGPU already applies to the screen. Fold only the matching
+    // terminal operations. A different or intermediate transform must
+    // still be translated (or rejected), never silently discarded.
+    if (!vertex && material.isRawShaderMaterial &&
+        (state.renderer.isOutputTarget || state.renderer.getRenderTarget?.()?.isPostProcessingRenderTarget)) {
+      if (state.renderer.outputColorSpace === THREE.SRGBColorSpace)
+        src = src.replace(/\bgl_FragColor\s*=\s*sRGBTransferOETF\s*\(\s*gl_FragColor\s*\)\s*;(?=\s*\}\s*$)/, "");
+      src = src.replace(/\bgl_FragColor\.rgb\s*=\s*((?:ACESFilmic|Linear|Reinhard|Cineon|AgX|Neutral)ToneMapping)\s*\(\s*gl_FragColor\.rgb\s*\)\s*;(?=\s*\}\s*$)/,
+        (stmt: string, name: string) => THREE[name] === state.renderer.toneMapping ? "" : stmt);
+    }
     if (/#\s*(?:if|elif|ifdef|ifndef|include|pragma)\b/.test(src)) throw new Unsupported("preprocessor directive");
     // GLSLDecoder's literalRegExp requires an ASCII letter first; remap leading-underscore identifiers.
     src = src.replace(/(?<![\w.])_([A-Za-z0-9_]+)/g, "trtU_$1");
@@ -578,7 +729,13 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
             : uniform(state, material, orig, type));
         } else if (d === "attribute" || (vertex && d === "in")) {
           if (!symbols.has(name)) symbols.set(name, T.attribute(orig, type));
-        } else if (d === "out" || (vertex && d === "varying")) outputs.push(name);
+        } else if (d === "out" || (vertex && d === "varying")) {
+          if (size) {
+            if (+size < 1 || +size > 32) throw new Unsupported("varying array limit");
+            symbols.set(name, new Array(+size));
+          }
+          outputs.push(name);
+        }
       }
       return "";
     });
@@ -587,13 +744,19 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
   const [vertex, varyings] = stage(shader.vertexShader, true);
   const [fragment, outputs] = stage(shader.fragmentShader, false);
   let vert = new Graph(T, new Map(symbols));
+  vert.outputs = new Set(varyings);
   vert.compile(vertex);
   if (vert.budget.choices > 8) {
     vert = new Graph(T, new Map(symbols), true);
+    vert.outputs = new Set(varyings);
+    vert.guardReductions = true;
     vert.compile(vertex);
   }
   for (const name of varyings) {
-    if (vert.scope.has(name)) symbols.set(name, T.varying(vert.lookup(name)));
+    if (vert.scope.has(name)) {
+      const value=vert.lookup(name);
+      symbols.set(name, Array.isArray(value) ? value.map(v=>T.varying(v)) : T.varying(value));
+    }
   }
 
   symbols.set("vUv", symbols.get("vUv") ?? T.uv());
@@ -641,12 +804,12 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
     symbols.set("clearcoatSpecularIndirect", T.vec3(1));
     symbols.set("gl_FragColor", T.output);
   }
-  // Keep lazy branches unless the material has a reviewed shader policy or >8 choices.
-  const compact = state.compactChoices?.(material,fragment) ?? false;
-  let frag = new Graph(T, new Map(symbols), compact);
+  // Keep lazy branches for short shaders. Compact long choice graphs to bound pipeline size.
+  let frag = new Graph(T, new Map(symbols));
   frag.compile(fragment);
-  if (!compact && frag.budget.choices > 8) {
+  if (frag.budget.choices > 8) {
     frag = new Graph(T, new Map(symbols), true);
+    if (material.isShaderMaterial) frag.statements = [];
     frag.compile(fragment);
   }
   if (material.isShaderMaterial) {
@@ -659,8 +822,13 @@ function compile(state: State, material: any, node: any, shader: Program, sprite
     }
     node.vertexNode = clip;
     const color = frag.lookup(outputs[0] ?? "gl_FragColor");
-    node.fragmentNode = frag.discarded
-      ? T.Fn(() => { T.Discard(frag.discarded); return color; })()
+    const {discarded, statements} = frag;
+    node.fragmentNode = discarded || statements?.length
+      ? T.Fn(() => {
+          if (statements) for (const emit of statements) emit();
+          if (discarded) T.Discard(discarded);
+          return color;
+        })()
       : color;
   } else {
     const position = vert.lookup("transformed");
@@ -807,15 +975,13 @@ function installPointSprites(state: State) {
 }
 
 /** Safe to call at the start of every render, including nested render-target passes. */
-export function prepareMaterials(renderer: any, _scene: any): void {
+export function prepareMaterials(renderer: any, _scene: any, boot = sessionBoot): void {
   if (!renderer?.library?.fromMaterial || installed.has(renderer)) return;
   const { THREE, TSL: T } = globalThis as any;
   if (!THREE?.NodeMaterial || !T?.Fn) return;
   const stats: Stats = { shaders: 0, patches: 0, sprites: 0, fallbacks: 0, reasons: [] };
-  const boot = (globalThis as any).__boot;
   const catalog = !!boot?.game?.revision;
-  const compactChoices = catalog && boot.tune !== "stock" ? renderPolicy(boot).compactChoices : undefined;
-  const state = { renderer, THREE, T, stats, catalog, compactChoices, patches: new WeakMap(), variants: new WeakMap() };
+  const state = { renderer, THREE, T, stats, catalog, patches: new WeakMap(), variants: new WeakMap() };
   installed.set(renderer, state);
   const sprites = installPointSprites(state);
   const library = renderer.library;
@@ -844,6 +1010,15 @@ export function prepareMaterials(renderer: any, _scene: any): void {
     }
     try {
       compile(state, material, node, program(state, material), sprites.has(material));
+      // r187's observer scans builder.material (the original GLSL material).
+      // Its translated nodes are on this adapter. Without a full node update,
+      // unchanged transforms/targets can freeze live uniforms on later draws.
+      const observe = node.setupObserver;
+      node.setupObserver = function (builder: any) {
+        const observer = observe.call(this, builder);
+        observer.hasNode = true;
+        return observer;
+      };
       if (custom) stats.shaders++;
       else stats.patches++;
       return node;

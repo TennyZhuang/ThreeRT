@@ -154,6 +154,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     library?asset(activity,"ui.js"):null,null,null));
                 started=true;
                 if(!library) {
+                    if(boot.optBoolean("optimize"))check(NativeHost.eval(asset(activity,"portable.js"),"portable.js"));
                     String id=boot.optJSONObject("game").optString("slug");
                     boolean project=id.equals("open")||id.equals("app");
                     if (id.equals("showcase") || project || boot.optJSONObject("game").optString("renderer").equals("webgl")) {
@@ -269,6 +270,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     activity.store.edit().putString(boot.optString("url"),msg.optString("value")).apply();
                 break;
             case "passes": metrics.passes(msg);break;
+            case "optimizer": metrics.optimizerAttached=boot.optBoolean("optimize");break;
             case "activity": metrics.activity(msg);break;
             case "presentation":
                 if(hints!=null && !started){
@@ -310,6 +312,9 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
     private void pace(long timeNanos){
         hints.frame(stats[3]);
         metrics.environment(budget.target(),hints);
+        // Attribute this submission to the levels that drew it. The change
+        // decided below applies to the next frame, even at the end of a run.
+        if(hasGuestProfile)metrics.profile(budget.gpuLevel(),budget.cpuLevel(),budget.maxGpuLevel(),budget.maxCpuLevel());
         boolean changed=budget.frame(timeNanos,stats[3],stats[11],stats[12],hints.thermalStatus(),hints.modeHz());
         if(!changed){
             if(!boot.optBoolean("benchmark")&&budget.stable())
@@ -321,7 +326,6 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
         int next=budget.height();
         int nextGpu=budget.gpuLevel();
         int nextCpu=budget.cpuLevel();
-        if(hasGuestProfile)metrics.profile(nextGpu,nextCpu,budget.maxGpuLevel(),budget.maxCpuLevel());
         if(lastHeight!=next){
             activity.runOnUiThread(()->{
                 if(ready())getHolder().setFixedSize(Math.round(next*16f/9f),next);
@@ -359,6 +363,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
             long deadline=budget==null||budget.target()!=30||!timestamps?0:
                 FrameBudget.presentationTime(budget.displaySlot(timeNanos),hints.modeHz(),presentation<0?budget.lead():presentation);
             check(NativeHost.frame(timeNanos,deadline,stats));
+            if(budget!=null&&stats[0]==0)budget.idle(timeNanos);
             if(!library && boot.optBoolean("companion"))
                 activity.frameSample(timeNanos,stats,lastHeight,hints==null?-1:hints.thermalStatus());
             if(!library && !paused && stats[0]!=0){

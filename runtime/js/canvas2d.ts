@@ -931,6 +931,14 @@ export function installCanvas2D() {
     return ctx;
   });
 
+  surfaces.encodeBlob = (canvas, callback, type, quality) => {
+    const ctx = canvas._context;
+    if (!(ctx instanceof CanvasRenderingContext2D) || typeof c2d.encodeBlob !== "function") return false;
+    const q = typeof quality === "number" ? quality : NaN;
+    ctx._flushRects();
+    return c2d.encodeBlob(ctx._id, type, q, callback);
+  };
+
   surfaces.toDataURL = (canvas: CanvasHost, type?: string, quality?: number) => {
     const t = type === undefined ? "image/png" : String(type);
     const q = typeof quality === "number" ? quality : NaN;

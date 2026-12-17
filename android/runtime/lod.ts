@@ -1,4 +1,5 @@
-import {reducedLighting} from './budget.ts';
+import {unpackTriples} from './geometry.ts';
+import {reducedLighting} from './lighting-state.ts';
 // Optional mobile detail preset for the Three r187 WebGPU backend. Retain the
 // original geometry (including raycasts, bounds and animation) and swap only
 // the index stream that Geometries supplies to the GPU. Shadows share it too.
@@ -25,11 +26,10 @@ const version = (a: any) => a?.data?.version ?? a?.version;
 // Color meshes can carry a second packed vertex channel (e.g. surface
 // parameters or wind weights). Preserve it in the simplifier error metric.
 // The exact same source vertices and shader attributes remain bound.
-function packedChannel(g:any,object:any,renderer:any) {
+function packedChannel(g:any,renderer:any) {
   const a=g.attributes;
-  if(g.index||!(a.color?.itemSize===3||!a.color&&object.material?.isMeshPhysicalNodeMaterial)||
-     !a.normal||!reducedLighting(renderer)||
-     !(object.material?.positionNode||a.position?.count<24000))return;
+  if(g.index||!a.normal||a.color&&a.color.itemSize!==3||a.tangent||a.skinIndex||a.skinWeight||
+     !reducedLighting(renderer))return;
   const extra=Object.keys(a).filter(k=>!['position','normal','color','uv'].includes(k));
   if(extra.length!==1)return;
   const attribute=a[extra[0]];
@@ -41,7 +41,7 @@ function eligible(g: any, mobile: boolean, indexedAttributes?: readonly string[]
   const p = g.attributes.position;
   const size = g.index?.count ?? p?.count;
   if (!p || p.itemSize !== 3 || p.count > 300000 || size > 600000 || size % 3 ||
-      size < (g.index ? (minimum ?? (mobile ? 1440 : 2700)) : (extra ? 1800 : mobile ? 10800 : 24000)) ||
+      size < (minimum ?? (g.index ? (mobile ? 1440 : 2700) : (extra ? 1800 : mobile ? 10800 : 24000))) ||
       g.indirect || g.isInstancedBufferGeometry ||
       g.groups?.length || Object.keys(g.morphAttributes).length) return false;
   if (g.index && (g.index.usage !== 35044 || g.index.itemSize !== 1 ||
@@ -56,18 +56,19 @@ function eligible(g: any, mobile: boolean, indexedAttributes?: readonly string[]
 }
 
 function reduce(opt: Optimizer|null, IndexAttribute: Index, g: any, instanced: boolean, mobile: boolean,
-                budget?: GeometryBudget, extra?:any) {
+                budget?: GeometryBudget, extra?:any, preserved?:readonly string[]) {
   const {position: p, normal, uv, color, skinWeight, skinIndex} = g.attributes;
   const skin = skinWeight && skinIndex;
   if (!!skinWeight !== !!skinIndex || (skin && (skinWeight.itemSize !== 4 || skinIndex.itemSize !== 4))) return;
-  const pos = p.array instanceof Float32Array && !p.isInterleavedBufferAttribute
-    ? p.array : new Float32Array(p.count * 3);
-  if (pos !== p.array) {
+  const stream = unpackTriples(p);
+  const pos = stream ?? new Float32Array(p.count * 3);
+  if (!stream) {
     for (let i = 0, k = 0; i < p.count; i++) {
       pos[k++] = p.getX(i); pos[k++] = p.getY(i); pos[k++] = p.getZ(i);
     }
   }
-  for (let i = 0; i < pos.length; i++) if (!Number.isFinite(pos[i])) return;
+  // The native parser validates every position, weight, index and channel.
+  if (opt) for (let i = 0; i < pos.length; i++) if (!Number.isFinite(pos[i])) return;
 
   // Include normals, UVs and color in the collapse error. Encode joint weights
   // in eight buckets so changing joint IDs also penalizes a collapse. No new
@@ -75,17 +76,34 @@ function reduce(opt: Optimizer|null, IndexAttribute: Index, g: any, instanced: b
 
   const weights: number[] = [];
   if (normal) weights.push(.005, .005, .005);
-  if (uv) weights.push(.02, .02);
+  // UV charts can be tiny adjacent islands in an atlas. A low geometric
+  // error alone does not prevent a collapsed seam from sampling a neighbor.
+  if (uv) weights.push(.2, .2);
   if (color) weights.push(.10, .10, .10);
-  if (extra) for(let j=0;j<extra.itemSize;j++)weights.push(.08);
+  const channels:any[]=extra?[extra]:[];
+  if (g.index && preserved) for (const key of preserved) {
+    const attr=g.attributes[key];
+    if (attr && !/^(position|normal|tangent|color|uv|skinIndex|skinWeight)$/.test(key))channels.push(attr);
+  }
+  for(const channel of channels){
+    if(!Number.isInteger(channel.itemSize)||channel.itemSize<1||channel.itemSize>4||
+       typeof channel.getX!=='function'||channel.isFloat16BufferAttribute)return;
+    for(let j=0;j<channel.itemSize;j++)weights.push(.08);
+  }
   if (skin) weights.push(...Array(8).fill(.03));
-  if (!weights.length) return;
-  const attr = new Float32Array(p.count * weights.length);
-  for (let i = 0, k = 0; i < p.count; i++) {
+  if (!weights.length || weights.length>16) return;
+  const norm = normal && weights.length===3 ? unpackTriples(normal) : undefined;
+  const attr = norm ?? new Float32Array(p.count * weights.length);
+  if (!norm) for (let i = 0, k = 0; i < p.count; i++) {
     if (normal) { attr[k++] = normal.getX(i); attr[k++] = normal.getY(i); attr[k++] = normal.getZ(i); }
     if (uv) { attr[k++] = uv.getX(i); attr[k++] = uv.getY(i); }
     if (color) { attr[k++] = color.getX(i); attr[k++] = color.getY(i); attr[k++] = color.getZ(i); }
-    if (extra) for(let j=0;j<extra.itemSize;j++)attr[k++]=extra.array[i*extra.itemSize+j];
+    for(const channel of channels){
+      attr[k++]=channel.getX(i);
+      if(channel.itemSize>1)attr[k++]=channel.getY(i);
+      if(channel.itemSize>2)attr[k++]=channel.getZ(i);
+      if(channel.itemSize>3)attr[k++]=channel.getW(i);
+    }
     if (skin) {
       for (let j = 0; j < 4; j++) attr[k + (skinIndex.getComponent(i, j) & 7)] += skinWeight.getComponent(i, j);
       k += 8;
@@ -98,16 +116,17 @@ function reduce(opt: Optimizer|null, IndexAttribute: Index, g: any, instanced: b
   // Error limits take precedence over the requested count.
   // A one-percent object-space bound is roughly one pixel for a 100 px
   // subject. Keep material seams in the error metric even at the low tier.
-  const [ratio, tolerance] = extra ? (instanced ? [.16,.035] : p.count>75000 ? [.075,.01] : [.15,.015]) : budget ? [budget.ratio,budget.tolerance] : mobile
+  const [ratio, errorLimit] = budget ? [budget.ratio,budget.tolerance] : extra ? (instanced ? [.16,.035] : p.count>75000 ? [.075,.01] : [.15,.015]) : mobile
     ? skin ? [.35,.003] : instanced ? [.18,.015] : g.index ? [.24,.0035] : [.30,.004]
     : [skin ? .50 : .40, skin ? .002 : instanced ? .008 : .0025];
   const size=indices?.length ?? p.count;
   const target = Math.floor(size / 3 * ratio) * 3;
-  const permissive = instanced || !indices || budget?.permissive;
+  const tolerance=uv?Math.min(errorLimit,.005):errorLimit;
+  const permissive = !uv && (instanced || !indices || budget?.permissive);
   if (!opt) {
     // Keep the vertex ABI identical in both indexed and non-indexed draws.
     // The native simplifier also constructs the seam-preserving position map.
-    const mode=extra ? 32 : skin ? 17 : permissive ? 33 : 1;
+    const mode=skin ? 17 : permissive ? extra ? 32 : 33 : 1;
     if(scratch.length<size)scratch=new Uint32Array(size);
     const level=(globalThis as any).__native.simplify(pos,indices??null,attr,new Float32Array(weights),target,tolerance,mode,scratch);
     if(!level || !Number.isSafeInteger(level.count) || level.count < 3 || level.count > size * .85 || !(level.error <= tolerance)) return;
@@ -128,41 +147,60 @@ function reduce(opt: Optimizer|null, IndexAttribute: Index, g: any, instanced: b
       }
     }
   }
+  const flags:import('meshoptimizer/simplifier').Flags[]=skin ? ['LockBorder', 'Regularize'] :
+    permissive ? extra ? ['Permissive'] : ['LockBorder', 'Permissive'] : ['LockBorder'];
+  // As in the native path, welding a triangle soup leaves vertex gaps.
+  if (!g.index) flags.push('Sparse');
   const [compact, error] = opt.simplifyWithAttributes(
-    indices, pos, 3, attr, weights.length, weights, null, target, tolerance,
-    extra ? ['Permissive'] : skin ? ['LockBorder', 'Regularize'] :
-      permissive ? ['LockBorder', 'Permissive'] : ['LockBorder'],
+    indices, pos, 3, attr, weights.length, weights, null, target, tolerance, flags,
   );
   if (compact.length < 3 || compact.length > indices.length * .85 || !(error <= tolerance)) return;
   return {index: new IndexAttribute(compact, 1), error};
 }
 
+// Other Three draw paths may have their index provider ready before
+// renderer.init(). They share validation, cache lifetime and fallback.
+export interface IndexSource {
+  getIndex(ro: any): any;
+  updateAttribute?(index: any, type: number): void;
+  attributes: { delete(index: any): void };
+}
+
 function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data: Stats, report: () => void,
-                policy?: GeometryPolicy) {
-  const manager = renderer._geometries;
+                policy?: GeometryPolicy, manager: IndexSource = renderer._geometries) {
   if (!manager?.getIndex) throw Error('Expected r187 WebGPU Geometries');
   const original = manager.getIndex;
   const mobile = data.tier === 'mobile';
-  type Level = {index: any; position: any; count: number; iv: number; pv: number; reduced: any; normal?: any; nv?:number; channels?:[string,any,number][]};
-  const cache = new WeakMap<object, Level | null>();
-  function build(g: any, object: any): Level | null {
-    if (policy?.exclude?.(g)) return null;
-    const budget=policy?.budget?.(object,g);
-    const extra=packedChannel(g,object,renderer);
+  type Level = {index: any; position: any; iv: number; pv: number; reduced: any; reducedOnly:boolean; channels:[string,any,number][]};
+  // Keep a single stream for meshes sharing a source at one level.
+  // A reduced index (or a rejection) must not survive a change of budget.
+  const cache = new WeakMap<object, Map<number, Level | null>>();
+  // A newly added attribute can carry data that was absent from the error
+  // metric. Check the full layout without allocating a key array per draw.
+  function sameChannels(g: any, level: Level) {
+    let count = 0;
+    for (const key in g.attributes) if (key !== 'position') count++;
+    if (count !== level.channels.length) return false;
+    for (const [key, attribute, previous] of level.channels) {
+      if (g.attributes[key] !== attribute || version(attribute) !== previous) return false;
+    }
+    return true;
+  }
+  function build(g: any, object: any, budget?:GeometryBudget): Level | null {
+    const extra=packedChannel(g,renderer);
     if (!eligible(g, mobile, policy?.indexedAttributes, budget?.minimumIndices, extra)) return null;
     data.checked++;
     const start = performance.now();
     try {
       const result = reduce(opt, IndexAttribute, g, object.isInstancedMesh && object.count >= 4, mobile,
-        budget, extra);
+        budget, extra, policy?.indexedAttributes);
       if (!result) return null;
       const reduced = result.index;
       if ('cached' in result && result.cached) data.cacheHits++;
       data.maxError = Math.max(data.maxError, result.error);
       const {index, attributes: {position}} = g;
-      const level:Level = {index, position, count: position.count, iv: version(index), pv: version(position), reduced};
-      if(extra)level.channels=Object.entries<any>(g.attributes).map(([name,a])=>[name,a,version(a)]);
-      if (budget && g.attributes.normal) { level.normal=g.attributes.normal;level.nv=version(level.normal); }
+      const level:Level = {index, position, iv:version(index), pv:version(position), reduced, reducedOnly:!!extra,
+        channels:Object.entries<any>(g.attributes).filter(([key])=>key!=='position').map(([key,a])=>[key,a,version(a)])};
       // A cached material path can skip updateAttributes on a later pass.
       // Prime the buffer on transitions. Three deduplicates by render call.
       manager.updateAttribute?.(reduced, 2); // r187 AttributeType.INDEX
@@ -192,31 +230,35 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
         ro.group || g.drawRange.start !== 0 || g.drawRange.count < (g.index?.count ?? g.attributes.position?.count)) {
       return original.call(this, ro);
     }
-    let level = cache.get(g);
+    if (policy?.exclude?.(g)) return original.call(this, ro);
+    const budget=policy?.budget?.(object,g);
+    if (policy?.budget && !budget) return original.call(this,ro);
+    const key=policy?.level ?? 0;
+    let levels = cache.get(g);
+    if (!levels) cache.set(g, levels=new Map());
+    let level = levels.get(key);
     if (level === undefined) {
-      level = build(g, object);
-      cache.set(g, level);
+      level = build(g, object, budget);
+      levels.set(key, level);
     }
-    if (level === null) return g.index;
-    if(level.channels&&(!reducedLighting(renderer)||
-         level.channels.some(([key,a,v])=>g.attributes[key]!==a||version(a)!==v)))return original.call(this,ro);
-    if ((!level.normal || (g.attributes.normal===level.normal && version(level.normal)===level.nv)) &&
-        g.index === level.index && version(g.index) === level.iv &&
-        g.attributes.position === level.position &&
-        (version(level.position) === level.pv || (level.position.count === level.count && policy?.stableTopology?.(g)))) return level.reduced;
+    if (level === null) return original.call(this,ro);
+    if(level.reducedOnly&&!reducedLighting(renderer))return original.call(this,ro);
+    if (g.index === level.index && version(g.index) === level.iv &&
+        g.attributes.position === level.position && version(level.position) === level.pv &&
+        sameChannels(g, level)) return level.reduced;
     // Some skinned assets bake their bind pose after the first render. The
     // mobile tier allows exactly one rebuild on that first position update.
     // Streaming edits, further changes or new topology revert to the source.
     if (mobile && object.isSkinnedMesh && g.index === level.index && version(g.index) === level.iv &&
         g.attributes.position === level.position && level.pv === 0 && version(level.position) === 1) {
-      const next = build(g, object);
-      cache.set(g, next);
+      const next = build(g, object, budget);
+      levels.set(key, next);
       if (next) {
         data.rebuilt++;
         return next.reduced;
       }
     }
-    cache.set(g, null);
+    levels.set(key, null);
     if (g.index) manager.updateAttribute?.(g.index, 2);
     data.invalidated++;
     report();
@@ -226,8 +268,9 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
   report();
 }
 
-export function installLOD(renderer: any, boot: any) {
-  if (!['lod','mobile','rapid'].includes(boot?.preset) || stats.has(renderer)) return;
+export function installLOD(renderer: any, boot: any, source?: IndexSource) {
+  const available=boot?.adaptive && renderPolicy(boot).levels?.some(step=>step.geometryLod);
+  if ((!available && !['lod','mobile','rapid'].includes(boot?.preset)) || stats.has(renderer)) return;
   const data: Stats = {ready:false, checked:0, reduced:0, sourceTriangles:0, triangles:0, bytes:0,
     buildMs:0, cacheHits:0, errors:0, invalidated:0, rebuilt:0, maxError:0, tier:['mobile','rapid'].includes(boot.preset) ? 'mobile' : 'lod'};
   stats.set(renderer, data);
@@ -258,16 +301,18 @@ export function installLOD(renderer: any, boot: any) {
       await opt.ready;
       return {opt, BufferAttribute};
     }).catch(failure);
-  let installed = false;
+  const install = async () => {
+    const tools = await load;
+    if (tools && !data.ready && !data.errors) {
+      try { attach(renderer, tools.opt, tools.BufferAttribute, data, report, renderPolicy(boot).geometry, source); }
+      catch (e) { failure(e); }
+    }
+  };
+  if (source || renderer.hasInitialized?.()) return install();
   const init = renderer.init;
   renderer.init = async function(...args: any[]) {
     const result = await init.apply(this, args);
-    const tools = await load;
-    if (tools && !installed) {
-      installed = true;
-      try { attach(this, tools.opt, tools.BufferAttribute, data, report, renderPolicy(boot).geometry); }
-      catch (e) { failure(e); }
-    }
+    await install();
     return result;
   };
 }

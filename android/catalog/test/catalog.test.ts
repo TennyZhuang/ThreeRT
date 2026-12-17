@@ -83,11 +83,25 @@ test("no legacy tuning scripts or game-specific conditionals remain in generic r
   assert.equal(existsSync(join(androidRoot, "catalog/profiles.ts")), false, "catalog/profiles.ts deleted");
   assert.equal(existsSync(join(androidRoot, "catalog/land.json")), false, "catalog/land.json deleted");
 
-  const forbidden = /\b(demolition-derby|snowball-showdown|ent-neck|8-seconds|neon-coast|brick-siege|lockdown|PrevCar|NextCar|sb-touch)\b/;
+  // Derive signatures for new entries too. Avoid generic one-word aliases like "open".
+  const names = new Set(["PrevCar", "NextCar", "sb-touch", "_hinge", "8-seconds", "pulseMuzzle", "isGlowMapLight", "coatLength", "coatColour"]);
+  for (const manifest of readSources().manifests) {
+    for (const name of [manifest.id, manifest.origin?.slug, manifest.origin?.entrySha256, manifest.name]) {
+      if (!name) continue;
+      names.add(name);
+      names.add(name.replace(/[ _]/g, "-"));
+      names.add(name.replace(/-/g, "_"));
+    }
+  }
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const forbidden = new RegExp([...names].map(escape).join("|"), "i");
   const genericFiles = [
-    ...readdirSync(join(androidRoot, "runtime"))
-      .filter(f => f.endsWith(".ts"))
-      .map(f => join(androidRoot, "runtime", f)),
+    ...["runtime", "optimizer", "tools", "native/src", "app/src", "../raster/js", "../raster/src",
+         "../runtime/js", "../runtime/dom", "../webgpu/js", "../webgpu/src",
+         "../runtime/crates/canvas2d/src", "../runtime/crates/canvas2d-core/src"].flatMap(root =>
+      readdirSync(join(androidRoot, root), { recursive: true, encoding: "utf8" })
+        .filter(f => /\.(?:ts|rs|js|java)$/.test(f))
+        .map(f => join(androidRoot, root, f))),
     join(androidRoot, "catalog/controls.ts"),
     join(androidRoot, "catalog/trial.ts"),
     join(androidRoot, "catalog/pad.ts"),
@@ -96,8 +110,7 @@ test("no legacy tuning scripts or game-specific conditionals remain in generic r
     join(androidRoot, "ui/art.ts"),
     join(androidRoot, "ui/library.ts"),
     join(androidRoot, "bench/reference.ts"),
-    join(androidRoot, "tools/plan.ts"),
-    join(androidRoot, "tools/prepare.ts"),
+    join(androidRoot, "bench/portable.ts"),
   ];
 
   for (const file of genericFiles) {
@@ -145,4 +158,29 @@ test("a ramped key binding names its key and a ramp of up to two seconds", () =>
   assert.match(bind({ key: "KeyA", ramp: 0 }), /left\.ramp must be seconds/);
   assert.match(bind({ key: "", ramp: .4 }), /left\.key must be a non-empty key code/);
   assert.match(bind({ key: "KeyA", ramp: .4, click: "#go" }), /one of click, touch or key/);
+});
+
+test("hosted resolution follows the device unless the author supplies a single ceiling", () => {
+  const [game] = readSources().manifests;
+  const bare = { ...game, resolution: undefined, quality: undefined };
+  assert.equal(manifestToCatalogGame(bare,"catalog").resolution, undefined);
+  assert.equal(manifestToCatalogGame({...bare,origin:undefined},"app").resolution, 720);
+  const legacy = manifestToCatalogGame({...bare,quality:{maxResolution:540}},"catalog");
+  assert.equal(legacy.resolution,540);
+  assert.equal(legacy.quality,undefined);
+  assert.deepEqual(legacy,manifestToCatalogGame({...bare,resolution:540},"catalog"));
+});
+
+test("the quality schema rejects unconsumed fields, contradictory inputs and unsafe selectors", () => {
+  const [game] = readSources().manifests;
+  const errors = (quality: unknown) => validateManifestSchema({ ...game, resolution: 720, quality }).join("\n");
+  assert.equal(errors({maxResolution: 720, gpu: [{post: "full"}]}), "");
+  for (const bad of [
+    {maxResolution: 540}, {variants: {}}, {devices: {}}, {gpu: []}, {cpu: Array(9).fill({})},
+    {geometry: {packedAttributes: ["normal","normal"]}}, {geometry: {versionedQueries: "yes"}},
+    {cpu: [{animDecimation: .5}]}, {cpu: [{audioVoices: -1}]}, {gpu: [{localLights: -1}]},
+    {gpu: [{script: "skip"}]}, {gpu: [{omitObjects: ["*"]}]}, {gpu: [{omitObjects: ["a*b"]}]},
+    {gpu: [{geometryLod: {ratio: .2, tolerance: .1, unknown: true}}]},
+    {gpu: [{shaderFastMath: 1}]}, {gpu: [{exposure: NaN}]}, {gpu: [{shadows: "per-device"}]},
+  ]) assert.match(errors(bad), /quality/, JSON.stringify(bad));
 });

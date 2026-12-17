@@ -1,39 +1,68 @@
 // DOM surface for the JS realm. Three.js still owns its scene and materials.
 // HTML writes are mirrored as presentation data. GPU commands never cross a WebView.
-import { OverlayChanges } from './changes.ts';
-import { CanvasPreviews, widgetPixels } from './previews.ts';
+import { OverlayChanges, inlineText, rootAttributes } from './changes.ts';
+import { CanvasPreviews, widgetPixels, installHudBlobs } from './previews.ts';
 import { installTouch } from './touch.ts';
 import { pick, PRESS_EVENTS } from './hit.ts';
 import { DOMParser } from 'linkedom';
 import { textBox, canvasMeasure, approximate, FontCalibration } from './text-box.ts';
+import { installOptions } from './options.ts';
 const g=globalThis as any;
 const set=(o:any,k:string,d:{get?:(this:any)=>any;set?:(this:any,value:any)=>void;value?:any})=>Object.defineProperty(o,k,{configurable:true,...d});
 const rect=(x:number,y:number,width:number,height:number)=>({x,y,width,height,top:y,left:x,right:x+width,bottom:y+height});
 
-// Linkedom constructs an entire parser document on every innerHTML write.
-// For a repeated literal name and class-only badge, retain a private copy of
-// the parser's output. Replacing with fresh nodes preserves retained guest
-// references, event listeners and mutation records even for identical text.
-function cacheLabels(doc:Document,element:any){
+// DOMStringMap uses ASCII capitals only. A CSS hyphenator splits digits
+// (data-i18n) and runs of capitals, and misses attributes added after access.
+function installDataset(proto:object) {
+  const maps=new WeakMap<Element, DOMStringMap>();
+  const attr=(key:string)=>'data-'+key.replace(/[A-Z]/g,c=>'-'+c.toLowerCase());
+  const prop=(name:string)=>name.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase());
+  set(proto,'dataset',{get(this:Element) {
+    const previous=maps.get(this);
+    if(previous)return previous;
+    const el=this;
+    const map:DOMStringMap=new Proxy(Object.create(null),{
+      get(_,key){return typeof key==='string'?el.getAttribute(attr(key))??undefined:undefined;},
+      has(_,key){return typeof key==='string'&&el.hasAttribute(attr(key));},
+      set(_,key,value){
+        if(typeof key!=='string')return false;
+        if(/-[a-z]/.test(key))throw new SyntaxError('Invalid dataset property');
+        el.setAttribute(attr(key),String(value));
+        return true;
+      },
+      deleteProperty(_,key){
+        if(typeof key==='string')el.removeAttribute(attr(key));
+        return true;
+      },
+      ownKeys(){return el.getAttributeNames().filter(k=>k.startsWith('data-')).map(prop);},
+      getOwnPropertyDescriptor(_,key){
+        if(typeof key!=='string')return;
+        const value=el.getAttribute(attr(key));
+        if(value!==null)return {value,writable:true,enumerable:true,configurable:true};
+      }
+    });
+    maps.set(el,map);
+    return map;
+  }});
+}
+
+// Reuse the result of parsing repeated, inert inline text. Keep detached
+// copies: the guest may mutate a node after retaining a reference to it.
+function cacheInlineText(doc:Document,element:any){
   const descriptor=Object.getOwnPropertyDescriptor(element,'innerHTML');
   if(!descriptor?.configurable||!descriptor.set)return;
   const parse=descriptor.set,replace=element.replaceChildren;
-  const previous=new WeakMap<Element,{source:string,prefix:Node,badge:Node}>();
-  const literal=/^([^<>&\0\r\n]+)<span class=(["'])([\w -]+)\2>([^<>&\0\r\n]*)<\/span>$/;
+  const previous=new WeakMap<Element,{source:string,nodes:Node[]}>();
   Object.defineProperty(element,'innerHTML',{...descriptor,set(this:Element,value:string){
-    if(this.ownerDocument!==doc||this.localName!=='div'||this.replaceChildren!==replace||
-        typeof value!=='string'||value.length>384)return parse.call(this,value);
+    if(this.ownerDocument!==doc||this.replaceChildren!==replace||
+        typeof value!=='string'||value.length>512)return parse.call(this,value);
     const entry=previous.get(this);
     if(entry?.source===value){
-      this.replaceChildren(entry.prefix.cloneNode(),entry.badge.cloneNode(true));
+      this.replaceChildren(...entry.nodes.map(node=>node.cloneNode(true)));
       return;
     }
     parse.call(this,value);
-    const text=this.firstChild,badge=this.lastElementChild,match=literal.exec(value);
-    if(match&&text?.nodeType===3&&text.nodeValue===match[1]&&text.nextSibling===badge&&
-       badge?.nodeName==='SPAN'&&!badge.nextSibling&&!badge.childElementCount&&badge.attributes.length===1&&
-       badge.getAttribute('class')===match[3]&&badge.textContent===match[4])
-      previous.set(this,{source:value,prefix:text.cloneNode(),badge:badge.cloneNode(true)});
+    if(inlineText(this))previous.set(this,{source:value,nodes:Array.from(this.childNodes,n=>n.cloneNode(true))});
   }});
 }
 
@@ -129,58 +158,6 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
       close(){this.closed=true;channels.get(this.name)?.delete(this);}
     };
   }
-  const rawHudBlobs=new Map<string,any>();
-  const pendingHudBlobs=new Set<string>();
-  const blobDataUrls=new Map<string,string>();
-  let onBlobDataReady:(()=>void)|null=null;
-  if(g.URL?.createObjectURL&&!g.URL.createObjectURL.__trtHud){
-    const origCreate=g.URL.createObjectURL.bind(g.URL);
-    const origRevoke=g.URL.revokeObjectURL?.bind(g.URL);
-    const wrappedCreate=function(blob:any){
-      const u=origCreate(blob);
-      if(blob&&typeof blob.type==='string'&&blob.type.startsWith('image/')&&
-         (typeof blob.size!=='number'||blob.size<=512*1024)&&
-         typeof blob.arrayBuffer==='function'&&typeof g.btoa==='function'){
-        rawHudBlobs.set(u,blob);
-      }
-      return u;
-    };
-    (wrappedCreate as any).__trtHud=true;
-    g.URL.createObjectURL=wrappedCreate;
-    if(origRevoke)g.URL.revokeObjectURL=(u:string)=>{
-      const k=String(u);
-      rawHudBlobs.delete(k);pendingHudBlobs.delete(k);blobDataUrls.delete(k);
-      return origRevoke(u);
-    };
-  }
-  const ensureHudBlob=(u:string)=>{
-    const ready=blobDataUrls.get(u);
-    if(ready)return ready;
-    const blob=rawHudBlobs.get(u);
-    if(blob&&!pendingHudBlobs.has(u)){
-      pendingHudBlobs.add(u);
-      blob.arrayBuffer().then((buf:ArrayBuffer)=>{
-        pendingHudBlobs.delete(u);
-        if(!rawHudBlobs.has(u))return;
-        rawHudBlobs.delete(u);
-        if(buf.byteLength>512*1024)return;
-        const bytes=new Uint8Array(buf);
-        let bin='';
-        for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
-        if(blobDataUrls.size>=128){const first=blobDataUrls.keys().next().value;if(first)blobDataUrls.delete(first);}
-        blobDataUrls.set(u,`data:${blob.type};base64,${g.btoa(bin)}`);
-        onBlobDataReady?.();
-      }).catch(()=>{pendingHudBlobs.delete(u);});
-    }
-    return u;
-  };
-  const stripHugeDataUrls=(s:string)=>s.length>262144&&s.includes('data:image/')
-    ?s.replace(/url\((["']?)data:image\/[^"')\s]{196608,}\1\)/g,'none'):s;
-  const rewriteHudBlobs=(s:string)=>{
-    const out=(blobDataUrls.size||rawHudBlobs.size)&&s.includes('blob:')
-      ?s.replace(/blob:https?:\/\/[^"')\s]+/g,ensureHudBlob):s;
-    return stripHugeDataUrls(out);
-  };
   const doc:any=new DOMParser().parseFromString(html,'text/html');
   const view=doc.defaultView;
   const constructors=['HTMLCanvasElement','HTMLImageElement','HTMLElement','HTMLInputElement','HTMLTextAreaElement','HTMLSelectElement','HTMLOptionElement','HTMLFormElement','HTMLButtonElement','HTMLLinkElement','HTMLStyleElement','HTMLSpanElement','HTMLParagraphElement','HTMLLabelElement','HTMLHeadingElement','HTMLUListElement','HTMLOListElement','HTMLLIElement','HTMLTableElement','HTMLTableRowElement','HTMLTableCellElement','HTMLIFrameElement','HTMLScriptElement','HTMLAudioElement','HTMLVideoElement','HTMLMediaElement','HTMLAnchorElement','HTMLDivElement','Element','Node','SVGElement','MutationObserver','DOMParser','Document','DocumentFragment','CharacterData','Text','Comment','XMLSerializer'];
@@ -255,7 +232,8 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
     dispatchEvent:EventTarget.prototype.dispatchEvent,
     _eventParent(this:any){return this===doc?win:this.parentNode;}});
   const element=g.Element.prototype;
-  if(optimize)cacheLabels(doc,element);
+  installDataset(element);
+  if(optimize)cacheInlineText(doc,element);
   const he=g.HTMLElement.prototype;
   const lp=Object.getPrototypeOf(doc.createElement('link'));
   const notifyLink=(el:any)=>{
@@ -286,28 +264,6 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
     return textBoxes.get(el)??box(el);
   };
   range.getClientRects=function(){return [this.getBoundingClientRect()];};
-  // Libraries such as lil-gui create options with only a text label.
-  // A missing value inherits that label, while value="" stays empty.
-  const option=Object.getPrototypeOf(doc.createElement('option'));
-  set(option,'value',{get(){
-    return this.getAttribute('value')??this.textContent.replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'');
-  },set(value:string){this.setAttribute('value',String(value));}});
-  const select=Object.getPrototypeOf(doc.createElement('select'));
-  set(select,'value',{get(){
-    return this.options[this.selectedIndex]?.value??'';
-  },set(value:string){
-    const s=String(value);
-    this.selectedIndex=this.options.findIndex((o:any)=>o.value===s);
-  }});
-  set(select,'selectedIndex',{get(){
-    const options=this.options;
-    const i=options.findIndex((o:any)=>o.hasAttribute('selected'));
-    return i<0&&options.length&&!this.hasAttribute('data-trt-unselected')?0:i;
-  },set(i:number){
-    const options=this.options,selected=options[i];
-    this.toggleAttribute('data-trt-unselected',!selected);
-    for(const o of options)if(o.hasAttribute('selected')!==(o===selected))o.toggleAttribute('selected',o===selected);
-  }});
   const input=Object.getPrototypeOf(doc.createElement('input'));
   const inputVal=Object.getOwnPropertyDescriptor(input,'value');
   if(inputVal?.configurable&&inputVal.set&&inputVal.get){
@@ -364,6 +320,9 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
   if(innerText?.get&&!innerText.set)set(element,'innerText',{get:innerText.get,set(value:string){this.textContent=value;}});
   const textBoxes=new WeakMap<any,ReturnType<typeof rect>>();
   const boxes=new WeakMap<any,ReturnType<typeof rect>>();
+  const estimates=new WeakMap<any,ReturnType<typeof rect>>();
+  const sizeReaders=new WeakSet<Element>();
+  let notifyingLayout=false;
   const active=new Map<number,any>();
   const captures=new Map<number,any>();
   // Tracked nodes the HUD found under something else, or with pointer events off.
@@ -401,15 +360,17 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
     if(el===doc.body||el===doc.documentElement)return display();
     if(!el.__trtKey&&el.isConnected)track(el);
     if(desktop&&el===primary)return display();
+    if(el.isConnected&&el.localName!=='canvas')sizeReaders.add(el);
     const measured=boxes.get(el);
     if(measured)return measured;
     // The app's first tick precedes CSS layout. Empty mount containers in static HTML and canvases span the stage.
-    if(el.localName==='canvas'||el.parentElement===doc.body||initialMounts.has(el))return display();
-    // A node the WebView has not drawn yet, such as an off-screen clone a layout
-    // group measures and removes at once: size its text from its styles.
+    if(el.localName==='canvas')return display();
     const px=(v:string,f:number)=>v?.endsWith('px')?parseFloat(v):f;
     const text=textBox(el,measureText);
-    return rect(0,0,px(el.style?.width,text?text.width:16),px(el.style?.height,text?text.height:24));
+    const estimate=el.parentElement===doc.body||initialMounts.has(el)?display():
+      rect(0,0,px(el.style?.width,text?text.width:16),px(el.style?.height,text?text.height:24));
+    if(el.isConnected&&!notifyingLayout)estimates.set(el,estimate);
+    return estimate;
   };
   const chosen=(x:number,y:number)=>pick(active.values(),el=>boxes.get(el),x,y,covered)||doc.querySelector('canvas')||doc.body;
   doc.elementFromPoint=chosen;
@@ -484,6 +445,14 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
   }
   cp._setSurface=function(_:string,id:number){this._surface=id;};
   cp.toBlob=function(callback:(blob:Blob|null)=>void,type:string,q:number){
+    if(typeof callback!=='function')throw new TypeError('toBlob requires a callback');
+    type=type===undefined?"image/png":String(type);
+    if(typeof g.Blob==="function" && surfaces.encodeBlob?.(this,(bytes:Uint8Array|undefined,mime:string)=>{
+      callback(bytes?new g.Blob([bytes],{type:mime}):null);
+    },type,q)){
+      previews.mark(this);
+      return;
+    }
     const data=this.toDataURL(type,q);
     previews.mark(this);
     fetch(data).then(r=>r.blob()).then(callback,()=>callback(null));
@@ -534,7 +503,8 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
 
   const tracked='button,a,input,select,textarea,label,canvas,[role=button],[data-action],[tabindex],[data-trt-id]';
   const mutations=new OverlayChanges(doc,g.MutationObserver,desktop);
-  onBlobDataReady=()=>{mutations.invalidate();};
+  installOptions(doc,g,el=>mutations.selection(el));
+  const rewriteHudBlobs=installHudBlobs(g,()=>mutations.invalidate());
   if(optimize){
     for(const target of [Object.getPrototypeOf(doc),element]){
       if(!target)continue;
@@ -631,18 +601,38 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
       if(images.length||patches.length||probes)post({type:'overlay',patches,images,probes});
       return;
     }
-    const head=Array.from(doc.head.querySelectorAll('style,link[rel=stylesheet]'),(e:any)=>e.outerHTML).join('');
+    const head=rewriteHudBlobs(Array.from(doc.head.querySelectorAll('style,link[rel=stylesheet]'),(e:any)=>e.outerHTML).join(''));
     const rawBody=Array.from(doc.body.childNodes,(e:any)=>e.localName==='script'?'':e.outerHTML??(e.nodeType===3?e.toString():'')).join('');
     const body=rewriteHudBlobs(rawBody);
     const cls=doc.body.className,style=doc.body.getAttribute('style')||'';
     const htmlClass=doc.documentElement.className,htmlStyle=doc.documentElement.getAttribute('style')||'';
-    const combined=cls+'|'+style+'|'+htmlClass+'|'+htmlStyle+'|'+body;
+    const bodyAttrs=rootAttributes(doc.body),htmlAttrs=rootAttributes(doc.documentElement);
+    const choices=mutations.choices;
+    const combined=JSON.stringify([cls,style,htmlClass,htmlStyle,bodyAttrs,htmlAttrs,choices])+'|'+body;
     if(head!==sentHead||combined!==sentBody){
       // A structural HUD change does not invalidate a previously sent
       // stylesheet. Keep an empty string significant when styles are removed.
-      post({type:'overlay',head:head===sentHead?undefined:head,body,cls,style,htmlClass,htmlStyle,images,probes});
+      post({type:'overlay',head:head===sentHead?undefined:head,body,cls,style,htmlClass,htmlStyle,bodyAttrs,htmlAttrs,images,probes,patches:choices.length?choices:undefined});
       sentHead=head;sentBody=combined;
     }else if(images.length||probes)post({type:'overlay',images,probes});
+  }
+  // Module scripts run after the initial HTML and its blocking stylesheets.
+  // Supply measured boxes for static controls and mounts before a scene can
+  // use them to place objects just once. A missing HUD must never block boot.
+  let layoutReady:(()=>void)|undefined;
+  async function prepareLayout(){
+    if(!doc.head.querySelector('style,link[rel=stylesheet]'))return;
+    const targets=Array.from(doc.body.querySelectorAll('[id],main,header,footer,section'))
+      .filter((el:any)=>!['script','style','template','canvas'].includes(el.localName)).slice(0,96);
+    if(!targets.length)return;
+    for(const el of targets)track(el);
+    const ready=new Promise<void>(resolve=>{
+      const timer=setTimeout(resolve,600);
+      layoutReady=()=>{clearTimeout(timer);resolve();};
+    });
+    flush(performance.now());
+    await ready;
+    layoutReady=undefined;
   }
   const touch=installTouch(g,e=>active.get(e.target??0)??chosen(e.x,e.y),captures);
   function inputEvent(e:any){
@@ -659,13 +649,28 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
         fonts.dispatchEvent(done);
       }
     }else if(e.type==='layout'){
+      let resized=false;
       covered=new Set((e.covered??[]).map((id:number)=>active.get(id)).filter(Boolean));
       for(const [id,x,y,w,h,tx,ty,tw,th] of e.boxes){
         const el=active.get(id);
         if(el){
+          const guessed=estimates.get(el)??(e.reflow&&sizeReaders.has(el)?boxes.get(el):undefined);
+          if(guessed&&el.isConnected){
+            estimates.delete(el);
+            if(guessed.x!==x||guessed.y!==y||guessed.width!==w||guessed.height!==h)resized=true;
+          }
           boxes.set(el,rect(x,y,w,h));
           if(tw!==undefined)textBoxes.set(el,rect(tx,ty,tw,th));
         }
+      }
+      if(e.settled&&e.boxes.length)layoutReady?.();
+      // A camera can be fitted once before CSS resolves. Publish the whole
+      // measured batch before notifying listeners, once per provisional read.
+      // Later animated HUD updates must not trigger a resize feedback loop.
+      if(resized&&!notifyingLayout){
+        notifyingLayout=true;
+        try { g.dispatchEvent(new Event('resize')); }
+        finally { notifyingLayout=false; }
       }
       for(const obs of resizeObservers){
         const changed:any[]=[];
@@ -702,7 +707,7 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
     const hit=chosen(x,y);
     return hit===doc.body||hit?.localName==='canvas'?primary??hit:hit;
   }
-  return {doc,flush,primary:()=>primary,input:inputEvent,pick:pickAt,captures,
+  return {doc,flush,prepareLayout,primary:()=>primary,input:inputEvent,pick:pickAt,captures,
     target:(id:number,key:number)=>id?active.get(id):mutations.node(key),
     track,bindWindow,unbindWindow};
 }

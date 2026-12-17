@@ -28,7 +28,12 @@ export interface ImageHost {
 export const surfaces = {
   /** "2d" → Canvas 2D factory, "webgpu" → WebGPU canvas context factory */
   contextFactories: new Map<string, (canvas: CanvasHost, attrs: any) => any>(),
-  /** canvas.toDataURL / toBlob for a canvas with a context (or blank) */
+  /** False leaves export and callback delivery to the caller. */
+  encodeBlob: null as null | ((
+    canvas: CanvasHost, callback: (bytes: Uint8Array | undefined, mime: string) => void,
+    type: string, quality?: number,
+  ) => boolean),
+  /** Synchronous export for any supported context or a blank canvas. */
   toDataURL: null as null | ((canvas: CanvasHost, type?: string, quality?: number) => string),
   /** start loading `src` into an image element */
   loadImage: null as null | ((img: ImageHost, src: string) => void),

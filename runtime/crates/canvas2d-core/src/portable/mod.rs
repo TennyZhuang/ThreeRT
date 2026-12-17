@@ -1,9 +1,10 @@
 //! Pure-Rust Canvas 2D, image codec, and text layout backend (`tiny-skia` + `cosmic-text` + `image`).
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 mod bitfont;
+mod blit;
 pub mod canvas;
 pub mod codec;
 pub mod fonts;
@@ -19,6 +20,16 @@ pub struct Surface {
     pub version: u64,
     /// premultiplied RGBA8, top-down, stride = width * 4
     pub data: Vec<u8>,
+    source: Option<Encoded>,
+}
+
+// Uploaded static images usually live as long as their Three.js texture, but
+// their CPU copies are rarely needed afterwards. Keep the exact encoded bytes
+// that produced them. If a drawing, snapshot or second upload needs them
+// again, restore once and keep the decoded pixels for subsequent reads.
+struct Encoded {
+    bytes: Vec<u8>,
+    restored: OnceCell<Vec<u8>>,
 }
 
 thread_local! {
@@ -54,12 +65,25 @@ fn alloc_pixels(w: u32, h: u32) -> (u32, u32, Vec<u8>) {
 }
 
 impl Surface {
+    pub fn pixels(&self) -> &[u8] {
+        if self.data.is_empty() {
+            if let Some(source) = &self.source {
+                return source.restored.get_or_init(|| {
+                    codec::decode(&source.bytes).ok()
+                        .filter(|d| (d.width, d.height) == (self.width, self.height))
+                        .map(|d| d.data).unwrap_or_default()
+                });
+            }
+        }
+        &self.data
+    }
+
     /// A 2D canvas of its own, in no page's table: transparent, the default state. (Without pixels when it is empty
     /// or too large to allocate: every draw on it is then a no-op.)
     pub fn canvas(w: u32, h: u32) -> Surface {
         let (w, h, data) = alloc_pixels(w, h);
         let canvas = Canvas::new(if data.is_empty() { 0 } else { w }, if data.is_empty() { 0 } else { h });
-        Surface { width: w, height: h, canvas: Some(Box::new(canvas)), version: 1, data }
+        Surface { width: w, height: h, canvas: Some(Box::new(canvas)), version: 1, data, source: None }
     }
 }
 
@@ -88,8 +112,31 @@ pub fn resize_canvas(id: u32, w: u32, h: u32) -> bool {
 
 pub fn insert_image(width: u32, height: u32, data: Vec<u8>) -> u32 {
     let id = next_id();
-    SURFACES.with(|s| s.borrow_mut().insert(id, Surface { width, height, canvas: None, version: 1, data }));
+    SURFACES.with(|s| s.borrow_mut().insert(id, Surface { width, height, canvas: None, version: 1, data, source: None }));
     id
+}
+
+pub(crate) fn insert_decoded(img: codec::Decoded, bytes: Vec<u8>) -> u32 {
+    let size = img.data.len();
+    let id = insert_image(img.width, img.height, img.data);
+    if size >= 1024 * 1024 && bytes.capacity() < size / 2 {
+        SURFACES.with_borrow_mut(|s| {
+            s.get_mut(&id).unwrap().source = Some(Encoded { bytes, restored: OnceCell::new() });
+        });
+    }
+    id
+}
+
+// Only immutable codec output can be recovered. A canvas, an unencoded
+// bitmap or a restored image never loses its authoritative pixels.
+pub(crate) fn uploaded(id: u32) {
+    SURFACES.with_borrow_mut(|s| {
+        if let Some(surface) = s.get_mut(&id) {
+            if surface.source.is_some() && surface.canvas.is_none() {
+                surface.data = Vec::new();
+            }
+        }
+    });
 }
 
 pub fn release(id: u32) {
@@ -128,10 +175,11 @@ pub fn snapshot(id: u32) -> Option<(Vec<u8>, u32, u32)> {
     SURFACES.with(|s| {
         let s = s.borrow();
         let surf = s.get(&id)?;
-        if surf.data.is_empty() {
+        let pixels = surf.pixels();
+        if pixels.is_empty() {
             return None;
         }
-        Some((surf.data.clone(), surf.width, surf.height))
+        Some((pixels.to_vec(), surf.width, surf.height))
     })
 }
 
@@ -139,10 +187,11 @@ pub fn with_bitmap<R>(id: u32, f: impl FnOnce(&Bitmap) -> R) -> Option<R> {
     SURFACES.with(|s| {
         let s = s.borrow();
         let surf = s.get(&id)?;
-        if surf.data.is_empty() {
+        let pixels = surf.pixels();
+        if pixels.is_empty() {
             return None;
         }
-        Some(f(&Bitmap { width: surf.width, height: surf.height, stride: surf.width as usize * 4, data: &surf.data, version: surf.version }))
+        Some(f(&Bitmap { width: surf.width, height: surf.height, stride: surf.width as usize * 4, data: pixels, version: surf.version }))
     })
 }
 

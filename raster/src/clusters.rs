@@ -1,6 +1,7 @@
 //! Retain bounds for consecutive triangles of large static meshes.
 //! Only indices cross the render boundary. No positions, normals, materials
-//! or attribute bindings are rewritten. A zero area threshold is cull-only.
+//! or attribute bindings are rewritten. Small connected triangles can cover
+//! an entire surface. Only reject blocks outside the viewing frustum.
 use jsc::{Ctx, TypedArrayType as Kind, Value};
 
 const GROUP: usize = 24 * 3;
@@ -9,7 +10,6 @@ const MAX_VERTICES: usize = 1_500_000;
 struct Cluster {
     center: [f32; 3],
     radius: f32,
-    area: f32,
 }
 
 struct Clusters {
@@ -41,7 +41,6 @@ impl Clusters {
             };
             let mut lo = chunk[0];
             let mut hi = lo;
-            let mut area2 = 0.0_f32;
             for xyz in chunk {
                 for k in 0..3 {
                     if !(xyz[k].abs() <= 1e8) {
@@ -51,18 +50,11 @@ impl Clusters {
                     hi[k] = hi[k].max(xyz[k]);
                 }
             }
-            for face in chunk.chunks_exact(3) {
-                let [x, y, z] = sub(face[1], face[0]);
-                let [a, b, c] = sub(face[2], face[0]);
-                let cross = [y * c - z * b, z * a - x * c, x * b - y * a];
-                area2 = area2.max(dot(cross, cross));
-            }
             let center = std::array::from_fn(|i| 0.5 * (lo[i] + hi[i]));
             let d = sub(hi, center);
             blocks.push(Cluster {
                 center,
                 radius: dot(d, d).sqrt(),
-                area: 0.5 * area2.sqrt(),
             });
         }
         Some(Self {
@@ -72,16 +64,14 @@ impl Clusters {
         })
     }
 
-    // Column-major object-to-clip transform, followed by the permitted
-    // object-space area per squared clip w. Bound each side plane in object
+    // Column-major object-to-clip transform. Bound each side plane in object
     // space, including nonuniform scales. Leave near/far clipping to the GPU.
-    fn select(&self, data: &[f32; 17], dst: &mut [u32], front_to_back: bool) -> Option<usize> {
-        if dst.len() < self.vertices || !data.iter().all(|v| v.is_finite()) || data[16] < 0.0 {
+    fn select(&self, data: &[f32; 16], dst: &mut [u32], front_to_back: bool) -> Option<usize> {
+        if dst.len() < self.vertices || !data.iter().all(|v| v.is_finite()) {
             return None;
         }
         let row = |i: usize| [data[i], data[i + 4], data[i + 8]];
         let w = row(3);
-        let wz = dot(w, w).sqrt();
         let plane = |i: usize, sign: f32| {
             let p = std::array::from_fn(|k| w[k] + sign * row(i)[k]);
             (p, data[15] + sign * data[12 + i], dot(p, p).sqrt())
@@ -90,11 +80,9 @@ impl Clusters {
         let mut order = Vec::with_capacity(self.blocks.len());
         for (i, block) in self.blocks.iter().enumerate() {
             let depth = dot(w, block.center) + data[15];
-            let front = depth - wz * block.radius;
-            if (front > 0. && block.area < data[16] * front * front)
-                || sides
-                    .iter()
-                    .any(|&(n, b, r)| dot(n, block.center) + b < -r * block.radius - 1e-4)
+            if sides
+                .iter()
+                .any(|&(n, b, r)| dot(n, block.center) + b < -r * block.radius - 1e-4)
             {
                 continue;
             }
@@ -167,7 +155,7 @@ fn select(c: Ctx, args: &[Value], mesh: &Clusters) -> Option<usize> {
     }
     // JSC could relocate or alias views. Copy the small input before opening
     // the destination and keep no view across any call into JavaScript.
-    let data = bytemuck::try_pod_read_unaligned::<[f32; 17]>(view.bytes(c)?).ok()?;
+    let data = bytemuck::try_pod_read_unaligned::<[f32; 16]>(view.bytes(c)?).ok()?;
     mesh.select(
         &data,
         bytemuck::try_cast_slice_mut(indices.bytes(c)?).ok()?,
@@ -203,17 +191,14 @@ mod tests {
         }
         let mesh = Clusters::build(&p, None).unwrap();
         let mut dst = vec![u32::MAX; p.len()];
-        let mut m = [0.; 17];
+        let mut m = [0.; 16];
         m[0] = 1.;
         m[5] = 1.;
         m[10] = 1.;
         m[15] = 1.;
         assert_eq!(mesh.select(&m, &mut dst, false), Some(GROUP + 3));
         assert_eq!(&dst[GROUP..GROUP + 4], &[144, 145, 146, u32::MAX]);
-        m[16] = 0.02;
-        assert_eq!(mesh.select(&m, &mut dst, false), Some(0));
         m[12] = -10.;
-        m[16] = 0.;
         assert_eq!(mesh.select(&m, &mut dst, false), Some(GROUP));
         assert_eq!(dst[0], GROUP as u32);
         assert_eq!(mesh.select(&m, &mut dst[..2], false), None);
@@ -225,12 +210,38 @@ mod tests {
     }
 
     #[test]
+    fn dense_surface_keeps_every_in_frustum_triangle() {
+        let mut points = Vec::new();
+        for i in 0..512 {
+            let x = i as f32 / 512.;
+            let y = x + 1. / 512.;
+            points.extend([
+                [x, 0., 0.],
+                [y, 0., 0.],
+                [x, 1., 0.],
+                [x, 1., 0.],
+                [y, 0., 0.],
+                [y, 1., 0.],
+            ]);
+        }
+        let mesh = Clusters::build(&points, None).unwrap();
+        let mut dst = vec![0; points.len()];
+        let mut m = [0.; 16];
+        m[0] = 1.;
+        m[5] = 1.;
+        m[10] = 1.;
+        m[15] = 1.;
+        assert_eq!(mesh.select(&m, &mut dst, false), Some(points.len()));
+        assert!(dst.iter().enumerate().all(|(i, id)| *id as usize == i));
+    }
+
+    #[test]
     fn only_opaque_draws_opt_in_to_near_first_order() {
         let mut points = vec![[0., 0., 4.]; GROUP];
         points.extend(vec![[0., 0., 2.]; GROUP * 2]);
         let mesh = Clusters::build(&points, None).unwrap();
         let mut dst = vec![0; points.len()];
-        let mut m = [0.; 17];
+        let mut m = [0.; 16];
         m[11] = 1.;
         assert_eq!(mesh.select(&m, &mut dst, false), Some(3 * GROUP));
         assert_eq!(dst[0], 0);
@@ -251,7 +262,7 @@ mod tests {
         let mut ids = vec![4; GROUP];
         ids.extend([2, 0, 1, 1, 3, 2]);
         let mesh = Clusters::build(&points, Some(ids.clone())).unwrap();
-        let mut m = [0.; 17];
+        let mut m = [0.; 16];
         m[0] = 1.;
         m[15] = 1.;
         let mut dst = vec![u32::MAX; ids.len()];

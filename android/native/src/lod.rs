@@ -13,6 +13,9 @@ const MAX_VERTS: usize = 300_000;
 const MAX_INDICES: usize = 600_000;
 const MAX_ATTRS: usize = 16;
 const BUDGET: u64 = 32 << 20;
+// A level made up of many small meshes can exceed 512 index streams
+// within a few MiB. Bound directory fanout separately from the byte cap.
+const MAX_FILES: usize = 4096;
 
 struct Geometry {
     positions: Vec<f32>,
@@ -318,13 +321,13 @@ fn trim(dir: &Path) {
         files.push((m.modified().ok(), m.len(), p));
         total += m.len();
     }
-    if total <= BUDGET && files.len() <= 512 {
+    if total <= BUDGET && files.len() <= MAX_FILES {
         return;
     }
     files.sort_unstable();
     let mut count = files.len();
     for (_, size, path) in files {
-        if total <= BUDGET && count <= 512 {
+        if total <= BUDGET && count <= MAX_FILES {
             break;
         }
         if fs::remove_file(path).is_ok() {

@@ -1,4 +1,5 @@
-import {renderPolicy} from './policy.ts';
+import {sessionBoot} from './launch.ts';
+import {initialRasterQuality} from './policy.ts';
 import {installForward} from '../../raster/js/forward.ts';
 import {hudUpdater} from './handheld.ts';
 import {installRuntime,installThreeRTCapabilities} from '../../runtime/js/index.ts';
@@ -13,14 +14,14 @@ rt.extensions.register({id:'handheld',slot:'custom',hooks:{hudUpdater}});
 rt.setComputeCapabilities({backend:'webgpu-compute',workers:1});
 const g=globalThis as any;
 g.__threeRTAttributeBudget=(renderer:any,attributeBudget:(s:any,c:any)=>boolean)=>{
-  const report=g.__boot.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
+  const report=sessionBoot.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
   installForward(renderer,{preset:'rapid',attributeBudget,report});
 };
 g.__threeRTRaster=(renderer:any,quality?:'standard'|'performance')=>{
-  const b=g.__boot;
+  const b=sessionBoot;
   if(b.tune==='stock'||b.tune==='bridge')return renderer;
   const report=b.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
-  return installRaster(renderer,{quality:quality??renderPolicy(b).rasterQuality??'standard',report});
+  return installRaster(renderer,{quality:initialRasterQuality(b,quality),report});
 };
 rt.registerRenderer({
   descriptor:{

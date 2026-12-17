@@ -59,7 +59,7 @@ test('a rebuilt text and badge label keeps the original HUD id and accepts only 
     timer.innerHTML='Name<span class="waiting">'+i+'</span>';
     await Promise.resolve();
   }
-  assert.deepEqual(batch.take(),[{id:1,label:['Name','waiting','4']}]);
+  assert.deepEqual(batch.take(),[{id:1,inline:['Name',['span','waiting','4']]}]);
   timer.innerHTML='Name<span class="waiting">4</span>';
   await Promise.resolve();
   assert.deepEqual(batch.take(),[]);
@@ -67,13 +67,13 @@ test('a rebuilt text and badge label keeps the original HUD id and accepts only 
   timer.lastElementChild!.removeAttribute('class');
   timer.lastElementChild!.textContent='<img src="test">';
   await Promise.resolve();
-  assert.deepEqual(batch.take(),[{id:1,label:['A',null,'<img src="test">']}]);
+  assert.deepEqual(batch.take(),[{id:1,inline:['A',['span',null,'<img src="test">']]}]);
   batch.invalidate();
   assert.equal(batch.take(),null);
   batch.snapshot(()=>{});
   timer.lastElementChild!.textContent='9';
   await Promise.resolve();
-  assert.deepEqual(batch.take(),[{id:1,label:['A',null,'9']}]);
+  assert.deepEqual(batch.take(),[{id:1,inline:['A',['span',null,'9']]}]);
 });
 test('structural or interactive label changes always request a sanitized snapshot',async()=>{
   for(const markup of ['<span>1</span>','A<span><i>1</i></span>','A<span></span>2',
@@ -173,13 +173,29 @@ test('a recreated HUD receives styles again, preserves badges through patches an
     platform:'browser',format:'iife',globalName:'api',bundle:true,write:false
   }).outputFiles[0].text;
   const messages:any[]=[];
+  // The runtime's EventTarget methods operate on DOM nodes. The built-in
+  // Node.js implementation requires a branded EventTarget receiver.
+  const {Event,UIEvent,EventTarget}=runInNewContext(bundle('../../runtime/js/core/events')+'\napi;',
+    {__native:{sys:{now:()=>performance.now()}}});
   const events=new EventTarget();
-  const guest:any={Event,UIEvent:Event,EventTarget,performance,atob,btoa,navigator:{},location:{href:'https://example.test/'},
+  const guest:any={Event,UIEvent,EventTarget,performance,atob,btoa,navigator:{},location:{href:'https://example.test/'},
     innerWidth:960,innerHeight:540,addEventListener:events.addEventListener.bind(events),
     dispatchEvent:events.dispatchEvent.bind(events),__androidPost:(s:string)=>messages.push(JSON.parse(s))};
   runInNewContext(bundle('dom'),guest);
   const dom=guest.api.installDocument('<html><head><style>.badge{color:red}</style></head>'+
     '<body><div>A<span class="badge">1</span></div></body></html>');
+  const sample=dom.doc.createElement('span');
+  sample.setAttribute('data-i18n','greeting');
+  const data=sample.dataset;
+  assert.equal(data.i18n,'greeting');
+  sample.setAttribute('data-foo-b-a-r','123');
+  assert.equal(data.fooBAR,'123');
+  data.step3D='front';
+  assert.equal(sample.getAttribute('data-step3-d'),'front');
+  assert.deepEqual(Object.keys(data).sort(),['fooBAR','i18n','step3D']);
+  delete data.i18n;
+  assert.equal('i18n' in sample.dataset,false);
+  assert.equal(sample.hasAttribute('data-i18n'),false);
   const hud=bundle('hud');
   function receiver(){
     const doc=new DOMParser().parseFromString('<html><head></head><body></body></html>','text/html');
@@ -189,10 +205,20 @@ test('a recreated HUD receives styles again, preserves badges through patches an
     runInNewContext(hud,overlay);
     return overlay;
   }
+  dom.doc.documentElement.dataset.locale='es';
+  dom.doc.documentElement.setAttribute('lang','es');
+  dom.doc.body.setAttribute('dir','rtl');
+  dom.doc.body.setAttribute('onload','throw Error()');
+  dom.doc.body.setAttribute('data-trt-id','91');
   const view=receiver();
   dom.flush(100);
   assert.match(messages[0].head,/color:red/);
   view.applyHUD(messages.shift());
+  assert.equal(view.document.documentElement.getAttribute('data-locale'),'es');
+  assert.equal(view.document.documentElement.getAttribute('lang'),'es');
+  assert.equal(view.document.body.getAttribute('dir'),'rtl');
+  assert.equal(view.document.body.hasAttribute('onload'),false);
+  assert.equal(view.document.body.hasAttribute('data-trt-id'),false);
   const badge=view.document.querySelector('span');
   dom.doc.body.firstChild.innerHTML='B<span class="ok"></span>';
   dom.doc.body.firstChild.lastChild.textContent='<img>';
@@ -205,6 +231,7 @@ test('a recreated HUD receives styles again, preserves badges through patches an
   assert.equal(badge.textContent,'<img>');
   assert.equal(view.document.querySelector('img'),null);
   assert.equal(view.document.body.textContent,'B<img>');
+  delete dom.doc.documentElement.dataset.locale;
   dom.doc.body.appendChild(dom.doc.createElement('button'));
   await Promise.resolve();
   dom.flush(300);
@@ -212,6 +239,7 @@ test('a recreated HUD receives styles again, preserves badges through patches an
   assert.equal('head' in messages[0],false);
   view.applyHUD(messages.shift());
   assert.match(view.document.head.textContent,/color:red/);
+  assert.equal(view.document.documentElement.hasAttribute('data-locale'),false);
   const fresh=receiver();
   guest.__inputEvent({type:'hud-ready'});
   assert.match(messages[0].head,/color:red/);
@@ -247,6 +275,24 @@ test('a recreated HUD receives styles again, preserves badges through patches an
   fresh.applyHUD(messages.shift());
   assert.equal(range.value,'7');
 
+  const menu=dom.doc.querySelector('select');
+  menu.replaceChildren(new guest.Option('Default','d',true),new guest.Option('Live','l',false,true));
+  await Promise.resolve();
+  dom.flush(performance.now()+1000);
+  const initial=messages.shift();
+  assert.ok(initial.body);
+  fresh.applyHUD(initial);
+  assert.equal(fresh.document.querySelector('select').selectedIndex,1);
+  assert.equal(menu.value,'l');
+  assert.equal(menu.options[0].defaultSelected,true);
+  guest.__inputEvent({type:'form',target:menu.__trtKey,value:'d',event:'change'});
+  assert.equal(menu.value,'d');
+  dom.flush(performance.now()+1200);
+  const nextChoice=messages.shift();
+  assert.equal(nextChoice.body,undefined);
+  fresh.applyHUD(nextChoice);
+  assert.equal(fresh.document.querySelector('select').selectedIndex,0);
+
   // A template hit still replaces both children. A previously retained
   // element may have been mutated by game code or assigned lookup keys.
   const tag=dom.doc.createElement('div');
@@ -271,4 +317,30 @@ test('a recreated HUD receives styles again, preserves badges through patches an
   tag.innerHTML='A&amp;B<span><b>3</b></span>';
   assert.equal(tag.firstElementChild.firstElementChild.localName,'b');
   assert.equal(tag.textContent,'A&B3');
+  // Reading geometry before the first CSS layout requests one refit. A
+  // subsequent font or stylesheet can reflow it without a new DOM mutation.
+  const panel=dom.doc.body.firstElementChild;
+  panel.getBoundingClientRect();
+  const sizes:number[]=[];
+  events.addEventListener('resize',()=>sizes.push(panel.getBoundingClientRect().width));
+  const layout=(width:number,reflow=false)=>guest.__inputEvent({type:'layout',reflow,boxes:[[panel.__trtKey,0,0,width,30]]});
+  layout(360);
+  layout(370);
+  layout(380,true);
+  layout(380,true);
+  assert.deepEqual(sizes,[360,380]);
+
+});
+
+test('flat text runs accept several existing inline tags without transmitting HTML',async()=>{
+  const {batch,timer}=fixture();
+  timer.innerHTML='<b>High</b> score <em>5</em>';
+  await Promise.resolve();
+  batch.snapshot(()=>{});
+  timer.innerHTML='<b>Best</b> of <em class="fast">8</em>';
+  await Promise.resolve();
+  assert.deepEqual(batch.take(),[{id:1,inline:[['b',null,'Best'],' of ',['em','fast','8']]}]);
+  timer.innerHTML='<strong>Best</strong> of <em class="fast">8</em>';
+  await Promise.resolve();
+  assert.equal(batch.take(),null,'a different tag requires another snapshot');
 });

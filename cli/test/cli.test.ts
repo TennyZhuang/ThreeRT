@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { validateManifest, loadManifest, shellConfig } from "../src/manifest.ts";
+import { manifestToCatalogGame } from "../../android/catalog/manifest.ts";
 import { bundle } from "../src/bundle.ts";
 import { resolveDevPath } from "../src/dev.ts";
 import { init, titleOf, idOf } from "../src/init.ts";
@@ -167,4 +168,21 @@ test("arguments take values for the options that need them", () => {
   assert.equal(args.flags.get("port"), "9000");
   assert.equal(args.flags.get("release"), true);
   assert.equal(args.flags.get("project"), "game");
+});
+
+test("bundled and catalog games have one normalized quality contract", () => {
+  const gpu = [{ post: "full" }, { rasterQuality: "performance" }];
+  const quality = { maxResolution: 900, gpu };
+  const root = project({ "src/main.ts": "" }, { quality });
+  const m = loadManifest(root);
+  const staged = shellConfig(m);
+  const hosted = manifestToCatalogGame({ ...m, resolution: undefined, quality: { ...m.quality, maxResolution: 900 } }, "test");
+  assert.deepEqual(m.quality, { gpu });
+  assert.deepEqual(staged.quality, hosted.quality);
+  assert.equal(staged.resolution, 900);
+  assert.equal(hosted.resolution, staged.resolution);
+  assert.equal("graphics" in staged, false, "derived presets cannot be supplied by an app");
+  assert.match(validateManifest({ ...m, resolution: 720, quality }).join(), /disagree/);
+  assert.match(validateManifest({ ...m, graphics: { auto: "rapid" } }).join(), /unknown field graphics/);
+  assert.equal("quality" in shellConfig({ ...m, quality: { maxResolution: 900 } }), false);
 });

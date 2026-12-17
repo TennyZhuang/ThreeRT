@@ -123,6 +123,13 @@ function evalMedia(q: string): boolean {
         case "min-width": return viewport.width >= px;
         case "max-height": return viewport.height <= px;
         case "min-height": return viewport.height >= px;
+        case "min-aspect-ratio": case "max-aspect-ratio": case "aspect-ratio": {
+          const ratio = /^(\d+(?:\.\d+)?)(?:\s*\/\s*(\d+(?:\.\d+)?))?$/.exec(v);
+          if (!ratio || Number(ratio[2]) === 0) return false;
+          const left = viewport.width * Number(ratio[2] ?? 1);
+          const right = viewport.height * Number(ratio[1]);
+          return f === "min-aspect-ratio" ? left >= right : f === "max-aspect-ratio" ? left <= right : left === right;
+        }
         case "prefers-reduced-motion": return v === "no-preference";
         case "prefers-color-scheme": return v === "light";
         case "hover": case "any-hover": return v === (navigator.maxTouchPoints ? "none" : "hover");

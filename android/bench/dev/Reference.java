@@ -37,7 +37,8 @@ final class Reference extends WebLayer {
         } else if(type.equals("trial")&&msg.optString("phase").equals("active")){
             metrics.activate(msg);
             trace("Reference "+msg);
-        } else if(type.equals("drew")){metrics.drew();parent.drew();}
+        } else if(type.equals("optimizer")){metrics.optimizerAttached=boot.optBoolean("optimize");}
+        else if(type.equals("drew")){metrics.drew();parent.drew();}
         else if(type.equals("error"))parent.problem(msg.optString("message","Reference failed"));
         else trace( "Reference "+msg.toString().substring(0,Math.min(350,msg.toString().length())));
     }
@@ -47,25 +48,42 @@ final class Reference extends WebLayer {
             if(closed)return;
             if(data==null||msg.optInt("status")!=200){ parent.problem("Reference page unavailable · "+msg.optString("error"));return; }
             if(!boot.optBoolean("fixed")){loadReference(new String(data,StandardCharsets.UTF_8));return;}
-            // One instrumentation call after construction locks the stock renderer's DPR.
-            // Leave all original GPU code, shaders and backend selection untouched.
-            String entry=game.optString("entry");
-            entryUrl=java.net.URI.create(boot.optString("url")).resolve(entry).toString();
-            int offset=game.optJSONObject("revision").optJSONObject("modules").optJSONObject(entry).optInt("referenceOffset",-1);
+            // The fixed baseline only pins DPR. The optional comparison also
+            // observes pipeline constructors inside the same verified module.
+            JSONObject modules=game.optJSONObject("revision").optJSONObject("modules");
+            String owner=null;
+            for(java.util.Iterator<String> names=modules.keys();names.hasNext();){
+                String path=names.next();
+                if(modules.optJSONObject(path).has("referenceOffset")){
+                    if(owner!=null){parent.problem("Ambiguous reference renderer");return;}
+                    owner=path;
+                }
+            }
+            if(owner==null){parent.problem("Missing reference renderer");return;}
+            entryUrl=java.net.URI.create(boot.optString("url")).resolve(owner).toString();
+            JSONObject plan=modules.optJSONObject(owner);
             resources.request(json("id",2,"url",entryUrl),(meta,bytes)->{
                 if(bytes==null||meta.optInt("status")!=200){post(()->{if(!closed)parent.problem("Reference module unavailable");});return;}
-                String js=new String(bytes,StandardCharsets.UTF_8);
-                if(offset<=0||offset>=js.length()||js.charAt(offset)!='}'){
-                    post(()->{if(!closed)parent.problem("Invalid reference instrumentation offset");});return;
+                try {
+                    if(!sha256(bytes).equals(plan.optString("sha256")))throw new IllegalArgumentException("Renderer digest mismatch");
+                    ReferenceHooks hooks=new ReferenceHooks(plan.optInt("referenceOffset",-1));
+                    JSONArray edits=plan.optJSONArray("edits");
+                    if(boot.optBoolean("optimize")&&edits!=null)for(int i=0;i<edits.length();i++){
+                        JSONArray e=edits.optJSONArray(i);
+                        if(e!=null)hooks.observe(e.optInt(0,-1),e.optInt(1,-1),e.optString(2));
+                    }
+                    referenceModule=hooks.apply(new String(bytes,StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+                }catch(IllegalArgumentException e){
+                    post(()->{if(!closed)parent.problem("Invalid reference instrumentation. "+e.getMessage());});return;
                 }
-                referenceModule=(js.substring(0,offset)+";globalThis.__referenceViewport(this);"+js.substring(offset)).getBytes(StandardCharsets.UTF_8);
                 post(()->{if(!closed)loadReference(new String(data,StandardCharsets.UTF_8));});
             });
         }));
     }
     private void loadReference(String html) {
         String init="<meta name='viewport' content='width=960,user-scalable=no'>"+script("window.__boot="+boot+";")
-            +script(text(parent,"reference.js"))+script(text(parent,"pad.js"));
+            +script(text(parent,"reference.js"))+(boot.optBoolean("optimize")?script(text(parent,"portable.js")):"")
+            +script(text(parent,"pad.js"))+script("delete window.__boot;");
         String clean=html.replaceAll("(?is)<meta[^>]*name=[\"']?viewport[^>]*>","");
         int at=clean.toLowerCase(java.util.Locale.ROOT).indexOf("<head");
         at=at<0?0:clean.indexOf('>',at)+1;

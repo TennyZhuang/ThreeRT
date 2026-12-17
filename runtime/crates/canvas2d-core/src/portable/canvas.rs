@@ -1189,6 +1189,13 @@ impl Canvas {
             tx: dx - sx * scale_x,
             ty: dy - sy * scale_y,
         };
+        if self.state.blend == BlendMode::SourceOver && self.state.alpha == 1.0
+            && self.state.ctm.to_skia().is_identity()
+            && super::blit::source_over(&mut pm, src_pm, rect, pat_tr.to_skia(), self.state.smoothing, self.clip_mask())
+        {
+            self.dirty = true;
+            return;
+        }
         let filter = if self.state.smoothing { FilterQuality::Bilinear } else { FilterQuality::Nearest };
         let paint = SkPaint {
             shader: SkPattern::new(src_pm, SpreadMode::Pad, filter, self.state.alpha.clamp(0.0, 1.0) as f32, pat_tr.to_skia()),

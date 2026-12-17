@@ -1,4 +1,5 @@
 import type {DrawLimits} from './budget.ts';
+import type {RenderPolicy} from './policy.ts';
 
 // Resolution alone cannot fix a vertex or CPU bottleneck. Adjust the
 // projected sizes of small details in discrete steps, without recompilation,
@@ -8,19 +9,19 @@ export interface HighLimits {
   instancePixels:number;
   reflectionHz:number;
   reflectionScale:number;
-  probeFaces:number;
+  probeHz:number;
   shadowHz:number;
   shadowMaxSize:number;
   shadowTexelPixels:number;
 }
 
-export function highPressure(ultra:boolean,quality:string,target:number,initialProbeFaces=0) {
+export function highPressure(ultra:boolean,quality:string,target:number,policy?:RenderPolicy) {
   const perf=!ultra&&quality==='performance';
   const base:HighLimits=ultra
-    ? {detailPixels:.5,instancePixels:.9,reflectionHz:45,reflectionScale:.6,probeFaces:initialProbeFaces,shadowHz:30,shadowMaxSize:3072,shadowTexelPixels:1.4}
+    ? {detailPixels:.5,instancePixels:.9,reflectionHz:45,reflectionScale:.6,probeHz:0,shadowHz:30,shadowMaxSize:3072,shadowTexelPixels:1.4}
     : perf
-      ? {detailPixels:2.4,instancePixels:3.5,reflectionHz:30,reflectionScale:.4,probeFaces:initialProbeFaces,shadowHz:20,shadowMaxSize:1536,shadowTexelPixels:3.2}
-      : {detailPixels:1.5,instancePixels:2.2,reflectionHz:30,reflectionScale:.5,probeFaces:initialProbeFaces,shadowHz:30,shadowMaxSize:2048,shadowTexelPixels:2.2};
+      ? {detailPixels:2.4,instancePixels:3.5,reflectionHz:30,reflectionScale:.4,probeHz:0,shadowHz:20,shadowMaxSize:1536,shadowTexelPixels:3.2}
+      : {detailPixels:1.5,instancePixels:2.2,reflectionHz:30,reflectionScale:.5,probeHz:0,shadowHz:30,shadowMaxSize:2048,shadowTexelPixels:2.2};
   const limits:HighLimits={...base};
   let last=0,total=0,frames=0,slow=0,good=0,step=0;
   const period=1000/(target===30?30:60);
@@ -32,7 +33,6 @@ export function highPressure(ultra:boolean,quality:string,target:number,initialP
       limits.instancePixels=Math.min(base.instancePixels,1.1);
       limits.reflectionHz=60;
       limits.reflectionScale=Math.max(base.reflectionScale,.6);
-      limits.probeFaces=initialProbeFaces;
       limits.shadowHz=60;
       limits.shadowTexelPixels=Math.min(base.shadowTexelPixels,1.5);
       return;
@@ -45,11 +45,26 @@ export function highPressure(ultra:boolean,quality:string,target:number,initialP
     limits.instancePixels=Math.min(11,base.instancePixels+s*2.0);
     limits.reflectionHz=s===1?Math.min(30,base.reflectionHz):20;
     limits.reflectionScale=s===1?Math.min(.4,base.reflectionScale):.35;
-    limits.probeFaces=0;
     limits.shadowHz=s===1?24:15;
     limits.shadowTexelPixels=base.shadowTexelPixels+s*1.2;
   }
+  // Use explicit per-step limits when supplied. Pressure can only make
+  // the current budget tighter. Recovery starts from the hardware defaults.
+  let current:RenderPolicy['current'];
+  function syncBase(){
+    current=policy?.current;
+    Object.assign(limits,base);
+    apply(step);
+    if(current){
+      limits.detailPixels=Math.max(limits.detailPixels,current.detailPixels??0);
+      limits.instancePixels=Math.max(limits.instancePixels,current.instancePixels??0);
+      limits.reflectionHz=Math.min(limits.reflectionHz,current.reflectionHz??Infinity);
+      if(step<=0)limits.probeHz=current.probeHz??0;
+    }
+  }
+  syncBase();
   function observe(now:number){
+    if(current!==policy?.current)syncBase();
     const gap=now-last;
     last=now;
     if(gap<=0||gap>1000){
@@ -74,7 +89,7 @@ export function highPressure(ultra:boolean,quality:string,target:number,initialP
     if(step===next)return;
     step=next;
     good=0;
-    apply(step);
+    syncBase();
     return step;
   }
   return {limits,observe};

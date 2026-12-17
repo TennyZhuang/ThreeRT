@@ -1,3 +1,4 @@
+import {sessionBoot} from './launch.ts';
 import "./polyfills.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { seedRandom } from "../bench/seed.ts";
@@ -5,6 +6,7 @@ import './platform.ts';
 import { installCompanion } from './companion.ts';
 import { installConvolverFallback } from './audio.ts';
 import { installProfileBridge } from './profile.ts';
+import { resizeViewport } from './scaler.ts';
 installConvolverFallback();
 const g=globalThis as any;
 const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
@@ -18,14 +20,7 @@ if(net){
 g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
   if(event.type==='companion'){g.__companion?.(event);return;}
   if(event.type==='budget') {
-    const b=g.__boot;
-    const h=event.height;
-    if(b.adaptive&&Number.isInteger(h)&&h>=(b.targetFps===30?288:270)&&h<=b.resolution){
-      if(b.initialHeight!==h){
-        b.initialHeight=h;
-        for(const resize of b.viewportUpdates??[])resize(h);
-      }
-    }
+    resizeViewport(sessionBoot,event.height);
     profileBridge.onBudgetEvent(event);
     return;
   }
@@ -51,9 +46,9 @@ g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
 };
 g.__androidSurfaces=surfaces;
 installCompanion();
-if(g.__boot.benchmark) seedRandom(g.__boot.seed);
+if(sessionBoot.benchmark) seedRandom(sessionBoot.seed);
 
-if(g.__boot.diagnostic) {
+if(sessionBoot.diagnostic) {
   let left=28;
   for(const level of ['warn','error']){
     const original=g.console[level];

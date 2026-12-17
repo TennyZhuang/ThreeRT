@@ -152,3 +152,28 @@ test("a nested submit retains live IDs and reclaims abandoned recordings exactly
   assert.deepEqual(released,[413,live._id,503]);
   assert.equal(finalizers.size,0);
 });
+
+test("switching back from a reduced stream uploads a previously unseen source index once",()=>{
+  const backend:any={isWebGPUBackend:true,get:(a:any)=>a,_draw:()=>{}};
+  const full:any={array:new Uint32Array(48),isBufferAttribute:true};
+  const reduced={array:new Uint16Array(12),buffer:{_id:51},isBufferAttribute:true};
+  let current:any=reduced,uploads=0;
+  const ids:number[][]=[];
+  const pass={_raster:(w:Uint32Array)=>ids.push(Array.from(w.slice(5,7)))};
+  const renderer={backend,_geometries:{attributes:{update(index:any,type:number){
+    assert.equal(index,full);
+    assert.equal(type,2);
+    uploads++;
+    index.buffer={_id:52};
+  }}}};
+  installPrograms(renderer);
+  const ro={object:{},context:{},material:{},getIndex:()=>current,getIndirect:()=>null};
+  const draw=()=>backend._draw(ro,{update(){}},null,{_id:21},[],[],
+    {vertexCount:current.array.length,instanceCount:1,firstVertex:0},pass,{pipeline:null});
+  for(current of [reduced,full,reduced,full])draw();
+  assert.deepEqual(ids,[[51,0],[52,1],[51,0],[52,1]]);
+  assert.equal(uploads,1);
+  current={array:new Uint16Array(3)};
+  assert.throws(draw,/lost an index/);
+  assert.equal(ids.length,4);
+});

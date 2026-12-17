@@ -64,6 +64,9 @@ export function cachedBounds(previous:FastBounds,snapshot?:Snapshot):FastBounds 
       if(valid)entries.set(g,null);
       return previous(g);
     }
+    // The installed BufferGeometry method may call back through this cache.
+    // Mark the miss before invoking it, then remember only a complete result.
+    entries.set(g,null);
     g.computeBoundingSphere();
     entries.set(g,capture(g,snapshot)??null);
     return true;

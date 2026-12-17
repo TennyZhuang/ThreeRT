@@ -6,7 +6,50 @@ import {clusterIndices} from '../../raster/js/clusters.ts';
 import {visibleInstances} from '../../raster/js/instances.ts';
 import {unlitColor} from '../../raster/js/unlit.ts';
 import {prepareDraws,primeEffects} from '../runtime/draw-budget.ts';
-import {simplifyBaseLayer} from '../runtime/base-layer.ts';
+import {simplifyBaseLayer,simplifyProceduralPhysical} from '../runtime/base-layer.ts';
+
+test('physical surface reduction preserves authored colors and only changes the display view',()=>{
+  const source=new THREE.MeshPhysicalNodeMaterial();
+  source.colorNode=TSL.mix(TSL.color(0x876543),TSL.color(0x002233),TSL.float(.6));
+  source.normalNode=TSL.normalView;
+  source.roughnessNode=TSL.float(.32);
+  const mesh=new THREE.Mesh(new THREE.SphereGeometry(),source);
+  const view=Object.create(source);
+  assert.equal(simplifyProceduralPhysical(view,mesh),true);
+  assert.equal(view.normalNode,null);
+  assert.equal(source.normalNode,TSL.normalView);
+  assert.equal(view.colorNode,source.colorNode);
+  assert.equal(view.roughnessNode,source.roughnessNode);
+  for(const change of [{map:{}},{normalMap:{}},{transparent:true},{transmission:1},{maskNode:{}},{depthWrite:false}]){
+    assert.equal(simplifyProceduralPhysical(Object.assign(Object.create(source),change),mesh),false);
+  }
+  assert.equal(simplifyProceduralPhysical(Object.create(source),new THREE.Mesh()),false);
+});
+
+test('the display program follows fast math both ways even when lights and materials do not change',()=>{
+  const renderer:any={library:{fromMaterial:(m:any)=>m},_nodes:{getCacheKey:()=>17},
+    drawingPipeline:{finishRenderList(){}},_renderObjects(){},getRenderTarget:()=>target};
+  let target:any=null;
+  const levels=[{shaderFastMath:false},{shaderFastMath:true},{shaderFastMath:true}];
+  const policy={levels,current:levels[0]};
+  const filter=prepareDraws(renderer,{detailPixels:0,instancePixels:0,reflectionHz:0,probeHz:0,localLights:2,particleLayers:1},
+    {adaptive:true,preset:'mobile',renderPolicy:policy});
+  const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+  const key=()=>renderer._nodes.getCacheKey(scene,null);
+  filter.enter(scene,camera,2,false);
+  assert.equal(key(),17);
+  policy.current=levels[1];
+  const fast=key();
+  assert.notEqual(fast,17);
+  target={};
+  assert.equal(key(),17);
+  target=null;
+  policy.current=levels[2];
+  assert.equal(key(),fast);
+  policy.current=levels[0];
+  assert.equal(key(),17);
+  filter.exit();
+});
 
 test('heavy procedural base layers retain the authored mask, overlay and emission',()=>{
   const paint=TSL.attribute('color','vec3'),mask=TSL.uniform(.1),top=TSL.vec3(.1,.2,.3);
@@ -23,7 +66,14 @@ test('heavy procedural base layers retain the authored mask, overlay and emissio
   assert.equal(view.colorNode.cNode,mask);
   assert.equal(view.emissiveNode,source.emissiveNode);
   assert.notEqual(view.colorNode,source.colorNode);
-  for(const change of [{transparent:true},{maskNode:{}},{positionNode:{}},{map:{}},{emissiveNode:null}])
+  // Emission and the exact shape of the base subtree are independent of its cost.
+  const plain={...source,emissiveNode:null,colorNode:TSL.mix(source.colorNode.mul(.5),top,mask)};
+  assert.ok(simplifyBaseLayer(plain,object));
+  assert.equal((plain.colorNode as any).aNode,paint);
+  assert.equal(plain.emissiveNode,null);
+  const sampled=TSL.mix(source.colorNode.add(TSL.texture(new THREE.Texture())),top,mask);
+  assert.equal(simplifyBaseLayer({...source,colorNode:sampled},object),false);
+  for(const change of [{transparent:true},{maskNode:{}},{positionNode:{}},{map:{}}])
     assert.equal(simplifyBaseLayer({...source,...change},object),false);
 });
 
@@ -79,14 +129,15 @@ test('a private cluster stream is view-local and source edits and disposal inval
   const mesh=new THREE.Mesh(g,new THREE.MeshBasicMaterial());
   const camera=new THREE.PerspectiveCamera();
   let updated:any,disposed:any;
-  const manager:any={getIndex:()=>g.index,updateAttribute:(a:any)=>{updated=a;},
+  let selected=g.index;
+  const manager:any={getIndex:()=>selected,updateAttribute:(a:any)=>{updated=a;},
     attributes:{delete:(a:any)=>{disposed=a;}}};
   const ro={geometry:g,material:mesh.material,object:mesh,camera};
   host.__native={raster:{createClusters:(p:Float32Array,i:Uint16Array)=>{
     assert.equal(p,positions);
     assert.equal(i,indices);
     return (packet:Float32Array,dst:Uint32Array,order:number)=>{
-      assert.ok(packet[16]>0);
+      assert.equal(packet.length,16);
       assert.equal(order,1);
       dst.set([0,2,1]);
       return 3;
@@ -95,16 +146,28 @@ test('a private cluster stream is view-local and source edits and disposal inval
   try{
     const view=clusterIndices({_geometries:manager,domElement:{height:324}})!;
     view.begin(camera);
-    assert.ok(view.visible(mesh,g,mesh.material,2));
+    assert.ok(view.visible(mesh,g,mesh.material));
     assert.equal(manager.getIndex(ro),updated);
     assert.equal(updated.count,3);
     assert.equal(manager.getIndex({...ro,camera:{}}),g.index);
     assert.equal(g.index!.array,indices);
     view.end();
     assert.equal(manager.getIndex(ro),g.index);
+    selected=new THREE.BufferAttribute(new Uint16Array([0,1,2]),1);
+    view.begin(camera);
+    assert.ok(view.visible(mesh,g,mesh.material));
+    assert.equal(manager.getIndex(ro),selected);
+    view.end();
+    selected=g.index;
+    mesh.frustumCulled=false;
+    view.begin(camera);
+    assert.ok(view.visible(mesh,g,mesh.material));
+    assert.equal(manager.getIndex(ro),selected);
+    view.end();
+    mesh.frustumCulled=true;
     g.index!.needsUpdate=true;
     view.begin(camera);
-    assert.ok(view.visible(mesh,g,mesh.material,2));
+    assert.ok(view.visible(mesh,g,mesh.material));
     assert.equal(manager.getIndex(ro),g.index);
     view.end();g.dispose();
     assert.equal(disposed,updated);

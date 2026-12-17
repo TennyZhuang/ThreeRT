@@ -1,11 +1,15 @@
+import {active,reducedLighting} from './lighting-state.ts';
+import {extractPassExposure} from './exposure.ts';
+export {reducedLighting,extractPassExposure};
 // Choose the presentation path from the workload, before r187 eagerly compiles
 // shadow, velocity and effect variants. A profile may tighten the limits, but
 // is never required to recognize a heavy scene.
-import {renderPolicy} from './policy.ts';
+import {approximateMaterials,displayExposure,reducedAttributes,renderPolicy} from './policy.ts';
+import {colorPlan,withColorOutput} from './attachments.ts';
 import {installTransforms} from './transforms.ts';
 import {highPressure,scenePressure} from './pressure.ts';
 import {prepareDraws,prepareHighDraws} from './draw-budget.ts';
-import {guardShadowToggle} from './lighting.ts';
+import {installLocalLights} from './local-lights.ts';
 
 export interface DrawLimits {
   detailPixels:number;
@@ -30,87 +34,6 @@ export function singleView(pass:any,renderer:any){
   const outputs=pass._mrt?.outputNodes;
   return !!outputs?.output&&!!outputs.velocity&&Object.keys(outputs).every(
     name=>['output','normal','velocity','depth'].includes(name));
-}
-
-const exposureCache=new WeakMap<object,WeakMap<object,{factors:any[];toneMapping:number|null}|null>>();
-
-export function extractPassExposure(outputNode:any,pass:any):{scale:number;toneMapping:number|null}|null{
-  if(!outputNode||typeof outputNode!=='object'||!pass||typeof pass!=='object')return null;
-  let byPass=exposureCache.get(outputNode);
-  if(!byPass)exposureCache.set(outputNode,byPass=new WeakMap());
-  let cached=byPass.get(pass);
-  if(cached===undefined){
-    const colorTex=pass._textureNodes?.output??pass.getTextureNode?.('output');
-    let renderOut:any=null;
-    const stack=[outputNode],seen=new Set<any>();
-    while(stack.length&&seen.size<2048){
-      const n=stack.pop();
-      if(!n||seen.has(n))continue;
-      if(n.isRenderOutputNode&&n.colorNode){renderOut=n;break;}
-      seen.add(n);
-      if(n.isNode&&typeof n.getChildren==='function'){
-        for(const c of n.getChildren())stack.push(c);
-      }
-    }
-    if(!renderOut){
-      cached=null;
-    }else{
-      const memo=new Map<any,any[]|null>(),visiting=new Set<any>();
-      const isPosScalar=(n:any)=>
-        (n?.type==='UniformNode'||n?.type==='ConstNode')&&
-        typeof n.value==='number'&&Number.isFinite(n.value)&&n.value>0;
-      const trace=(n:any):any[]|null=>{
-        if(!n||typeof n!=='object')return null;
-        if(n===pass||(colorTex&&n===colorTex))return [];
-        if(memo.has(n))return memo.get(n)!;
-        if(visiting.has(n))return null;
-        visiting.add(n);
-        let res:any[]|null=null;
-        if(n.type==='SplitNode'){
-          if(n.components!=='a'&&n.components!=='w')res=trace(n.node);
-        }else if(n.type==='JoinNode'){
-          res=trace(n.nodes?.[0]);
-        }else if(n.type==='OperatorNode'&&n.op==='*'){
-          const a=trace(n.aNode),b=trace(n.bNode);
-          if(a&&!b)res=isPosScalar(n.bNode)?[...a,n.bNode]:a;
-          else if(b&&!a)res=isPosScalar(n.aNode)?[...b,n.aNode]:b;
-        }else if(n.type==='OperatorNode'&&n.op==='+'){
-          res=trace(n.aNode)??trace(n.bNode);
-        }else if(n.isTRAANode||n.type==='TRAANode'){
-          res=trace(n.beautyNode);
-        }else if(n.isPassTextureNode&&n.passNode&&n.passNode!==pass){
-          res=trace(n.passNode);
-        }else if(n.type==='BloomNode'||n.isBloomNode){
-          res=null;
-        }else if(n.node){
-          res=trace(n.node);
-        }else if(n.colorNode){
-          res=trace(n.colorNode);
-        }else if(n.textureNode){
-          res=trace(n.textureNode);
-        }else if(typeof n.getChildren==='function'){
-          for(const c of n.getChildren()){
-            const hit=trace(c);
-            if(hit){res=hit;break;}
-          }
-        }
-        visiting.delete(n);
-        memo.set(n,res);
-        return res;
-      };
-      const factors=trace(renderOut.colorNode);
-      const tm=typeof renderOut.getToneMapping==='function'?renderOut.getToneMapping():renderOut._toneMapping;
-      cached=factors?{factors,toneMapping:typeof tm==='number'&&tm>0?tm:null}:null;
-    }
-    byPass.set(pass,cached);
-  }
-  if(!cached)return null;
-  let scale=1;
-  for(let i=0;i<cached.factors.length;i++){
-    const v=cached.factors[i]?.value;
-    if(typeof v==='number'&&Number.isFinite(v)&&v>0)scale*=v;
-  }
-  return {scale,toneMapping:cached.toneMapping};
 }
 
 // Creation order alone cannot identify the input of a postprocessing graph.
@@ -143,9 +66,6 @@ export function workload(scene:any){
   });
   return {triangles,draws,lights,heavy:triangles>=500000||triangles>=150000&&draws>=100};
 }
-
-const active=new WeakSet<object>();
-export const reducedLighting=(renderer:object)=>active.has(renderer);
 
 // A scene environment is not sampled by the reduced lighting model. Keep
 // the first complete probe for explicit users, avoid baking all six faces and
@@ -214,7 +134,7 @@ export function budgetPipeline(pipeline:any,pass:any,boot:any,log:(data:object)=
     environments.set(renderer,()=>pass.scene===selected&&eligible()?selected.environment:undefined);
     frozenProbes.set(renderer,texture=>!limits.probeHz&&frozen.has(texture)&&pass.scene===selected&&eligible());
     installTransforms(Object.getPrototypeOf(s),boot);
-    filter??=prepareDraws(renderer,limits,policy.material);
+    filter??=prepareDraws(renderer,limits,boot);
     log({mode:'single-view',...load,limits});
     return true;
   }
@@ -305,14 +225,40 @@ export function budgetPipeline(pipeline:any,pass:any,boot:any,log:(data:object)=
   pipeline.render=function(...args:any[]){
     if(this.renderer!==renderer||renderer.getRenderTarget()||!select(pass.scene))
       return original.apply(this,args);
+    const plan=colorPlan(pass,renderer);
+    if(plan==='pipeline')return original.apply(this,args);
     now=performance.now();
     const step=observe(now);
     if(step!==undefined)log({mode:'detail',step,limits});
     frame++;
     primary=true;
-    try{return renderer.render(pass.scene,pass.camera);}
+    try{return withColorOutput(renderer,plan,()=>renderer.render(pass.scene,pass.camera));}
     finally{primary=false;}
   };
+}
+
+type CubeProgress={initMask:number;nextFace:number;nextCycle?:number};
+
+// Honor an explicit shadow budget for the same scene's cube cameras too.
+// The initial six faces can precede the first display frame.
+function drawProbe(renderer:any,render:Function,scene:any,camera:any,disable?:boolean){
+  const shadow=renderer.shadowMap;
+  if(!disable||!shadow?.enabled)return render.call(renderer,scene,camera);
+  shadow.enabled=false;
+  try{return render.call(renderer,scene,camera);}
+  finally{shadow.enabled=true;}
+}
+
+// Limit completed updates in Hz, stagger work to at most one face per frame.
+// Only a complete six-face cycle invalidates the prefiltered environment.
+function advanceProbe(st:CubeProgress,face:number,alreadyUpdated:number,hz:number,now:number){
+  if(!(hz>0)||alreadyUpdated||face!==st.nextFace)return false;
+  if(st.nextFace===0){
+    if(now<(st.nextCycle??-Infinity))return false;
+    st.nextCycle=now+1000/hz;
+  }
+  st.nextFace=(st.nextFace+1)%6;
+  return true;
 }
 
 // High-capability adaptive path: preserves the publisher's full RenderPipeline
@@ -323,8 +269,8 @@ export function fullPipelineBudget(pipeline:any,pass:any,boot:any,log:(data:obje
   const renderer=pipeline.renderer;
   if(!renderer||!renderer.shadowMap||typeof renderer.compileAsync!=='function')return;
   const ultra=boot?.preset==='ultra';
-  const probeFaces=typeof boot?.probeFaces==='number'?boot.probeFaces:0;
-  const {limits,observe}=highPressure(ultra,String(boot?.quality??'auto'),boot?.targetFps??0,probeFaces);
+  const policy=renderPolicy(boot);
+  const {limits,observe}=highPressure(ultra,String(boot?.quality??'auto'),boot?.targetFps??0,policy);
   let selected:any,frame=0,now=0,inside=0,insideReflector=0;
   let checked:any,output:any,skip=0;
   let filter:ReturnType<typeof prepareHighDraws>;
@@ -358,14 +304,13 @@ export function fullPipelineBudget(pipeline:any,pass:any,boot:any,log:(data:obje
     if(load.triangles<40000&&load.draws<36){skip=29;return false;}
     selected=s;
     compiledOnce=true;
-    guardShadowToggle(renderer);
     installTransforms(Object.getPrototypeOf(s),boot);
     environments.set(renderer,()=>pass.scene===selected&&eligible()?selected.environment:undefined);
     frozenProbes.set(renderer,texture=>!dirtyCubes.has(texture)&&frozenCubes.has(texture)&&pass.scene===selected&&eligible());
     s.traverse((obj:any)=>{
       if(obj.isLight&&obj.castShadow&&obj.shadow&&!obj.shadow.map)capShadowSize(obj.shadow);
     });
-    filter??=prepareHighDraws(renderer,limits);
+    filter??=prepareHighDraws(renderer,limits,boot);
     log({mode:ultra?'ultra-pipeline':'high-pipeline',...load,limits});
     return true;
   }
@@ -373,6 +318,12 @@ export function fullPipelineBudget(pipeline:any,pass:any,boot:any,log:(data:obje
   const compile=renderer.compileAsync;
   renderer.compileAsync=function(scene:any,camera:any,...args:any[]){
     if(scene===pass.scene&&camera===pass.camera&&(!this.getRenderTarget()||this.getRenderTarget()===pass.renderTarget)){
+      // A temporary pipeline output cannot warm the actual inline display
+      // variant. Its shadows, target formats and lighting graph all differ.
+      // Match the same single-view constraints as the unprofiled path.
+      if(!args.length&&!this.getRenderTarget()&&pipeline.outputNode?.type==='ConstNode'&&
+         policy.directColor&&approximateMaterials(boot)&&live()&&singleView(pass,this)&&workload(scene).heavy)
+        return Promise.resolve();
       if(compiledOnce&&selected===scene&&eligible())return Promise.resolve();
       if(pipeline.outputNode?.type!=='ConstNode')compiledOnce=true;
     }
@@ -413,7 +364,7 @@ export function fullPipelineBudget(pipeline:any,pass:any,boot:any,log:(data:obje
     };
   }
 
-  const cubeState=new WeakMap<object,{initMask:number;nextFace:number}>();
+  const cubeState=new WeakMap<object,CubeProgress>();
   let facesThisFrame=0;
   const render=renderer.render;
   renderer.render=function(scene:any,camera:any){
@@ -430,26 +381,28 @@ export function fullPipelineBudget(pipeline:any,pass:any,boot:any,log:(data:obje
       }
       // Always complete all 6 faces on initial capture so frame 1 IBL is complete.
       if(st.initMask!==0x3f){
+        const result=drawProbe(this,render,scene,camera,policy.shadowsOff);
         st.initMask|=1<<face;
         dirtyCubes.add(tex);
         if(st.initMask===0x3f)frozenCubes.add(tex);
-        return render.call(this,scene,camera);
+        return result;
       }
-      if(limits.probeFaces<=0||facesThisFrame>=limits.probeFaces||face!==st.nextFace){
-        return;
-      }
+      const hz=Math.min(limits.probeHz,policy.current?.probeHz??0);
+      if(!advanceProbe(st,face,facesThisFrame,hz,now))return;
       facesThisFrame++;
-      st.nextFace=(st.nextFace+1)%6;
       // Re-run PMREM prefilter once per completed 6-face cycle.
       if(st.nextFace===0)dirtyCubes.add(tex);
       if(!inside){
         filter.enter(scene,pass.camera);
-        try{return render.call(this,scene,camera);}
+        try{return drawProbe(this,render,scene,camera,policy.shadowsOff);}
         finally{filter.exit();}
       }
-      return render.call(this,scene,camera);
+      return drawProbe(this,render,scene,camera,policy.shadowsOff);
     }
-    if(!inside||!selected||scene!==selected)return render.call(this,scene,camera);
+    if(!target&&drawingInline(renderer)&&scene===pass.scene){
+      try{return render.call(this,scene,camera);}
+      finally{facesThisFrame=0;dirtyCubes.clear();}
+    }
     return render.call(this,scene,camera);
   };
 
@@ -476,8 +429,22 @@ export function fullPipelineBudget(pipeline:any,pass:any,boot:any,log:(data:obje
 }
 
 const pipelineManaged=new WeakSet<object>();
+const inlineDraw=new WeakMap<object,boolean>();
+export const drawingInline=(renderer:object)=>inlineDraw.has(renderer);
 export function retireImperativeBudget(renderer:object){
   pipelineManaged.add(renderer);
+}
+
+// The same RenderPipeline can move between a full pass and inline output.
+// Avoid applying both budgets to a draw and always restore nested renders.
+export function renderInline(renderer:any,scene:any,camera:any,hasPassExposure=false){
+  const nested=inlineDraw.get(renderer);
+  inlineDraw.set(renderer,hasPassExposure);
+  try{return renderer.render(scene,camera);}
+  finally{
+    if(nested===undefined)inlineDraw.delete(renderer);
+    else inlineDraw.set(renderer,nested);
+  }
 }
 
 // Generic workload-driven budget for imperative single-pass and multi-pass
@@ -492,16 +459,18 @@ export function installImperativeBudget(renderer:any,boot:any){
   const ultra=boot.preset==='ultra';
   const rapid=boot.preset==='rapid';
   const policy=renderPolicy(boot);
+  installLocalLights(renderer,policy);
   const liveDraw=policy.drawLimits;
-  const probeFaces=high?(typeof boot.probeFaces==='number'?boot.probeFaces:0):0;
-  const highCtrl=high?highPressure(ultra,String(boot.quality??'auto'),boot.targetFps??0,probeFaces):null;
+  const highCtrl=high?highPressure(ultra,String(boot.quality??'auto'),boot.targetFps??0,policy):null;
   const lowBase:DrawLimits=liveDraw?{...liveDraw}:{...defaults,localLights:Math.max(2,defaults.localLights)};
-  const lowCtrl=low?scenePressure(lowBase,boot.targetFps??30):null;
+  const canInline=boot.adaptive&&policy.levels?.some(level=>level.post==='inline-tonemap');
+  const economy=()=>low||drawingInline(renderer)||!!canInline&&!!policy.directColor&&!pipelineManaged.has(renderer);
+  const lowCtrl=low||canInline?scenePressure(lowBase,boot.targetFps??(high?60:30)):null;
 
   let selected:any,checked:any,skip=0,frame=0,now=0,lastFrameNow=-1,inside=0,heavyScene=false;
   let highFilter:ReturnType<typeof prepareHighDraws>|undefined;
   let lowFilter:ReturnType<typeof prepareDraws>|undefined;
-  const cubeState=new WeakMap<object,{initMask:number;nextFace:number}>();
+  const cubeState=new WeakMap<object,CubeProgress>();
   const dirtyCubes=new Set<object>();
   const frozenCubes=new WeakSet<object>();
   let facesThisFrame=0,localShadowsThisFrame=0;
@@ -523,11 +492,11 @@ export function installImperativeBudget(renderer:any,boot:any){
     auxHooked=true;
     const update=nodeFrame.updateBeforeNode;
     nodeFrame.updateBeforeNode=function(n:any){
-      if(inside&&!pipelineManaged.has(renderer)){
+      if(inside&&(!pipelineManaged.has(renderer)||drawingInline(renderer))){
         if(n.type==='ReflectorBaseNode'&&!n.depth&&n.textureNode){
-          const hz=highCtrl?highCtrl.limits.reflectionHz:lowCtrl!.limits.reflectionHz;
+          const hz=highCtrl&&!economy()?highCtrl.limits.reflectionHz:lowCtrl!.limits.reflectionHz;
           if(!hz)return;
-          const scale=highCtrl?highCtrl.limits.reflectionScale:.25;
+          const scale=highCtrl&&!economy()?highCtrl.limits.reflectionScale:.25;
           const last=reflectorLast.get(n);
           if(last!==undefined&&now-last<1000/hz)return;
           reflectorLast.set(n,now);
@@ -537,15 +506,15 @@ export function installImperativeBudget(renderer:any,boot:any){
         }
         if(n.shadow&&n.light&&typeof n.updateShadow==='function'){
           const isLocal=!!(n.light.isSpotLight||n.light.isPointLight);
-          const maxSz=highCtrl?highCtrl.limits.shadowMaxSize:(rapid||isLocal?512:1024);
+          const maxSz=highCtrl&&!economy()?highCtrl.limits.shadowMaxSize:(rapid||isLocal?512:1024);
           if(n.shadow.mapSize?.width>maxSz){
             resizeShadow(n.shadow,maxSz);
           }
-          const hz=highCtrl?highCtrl.limits.shadowHz:(rapid?12:isLocal?15:20);
+          const hz=highCtrl&&!economy()?highCtrl.limits.shadowHz:(rapid?12:isLocal?15:20);
           const last=shadowLast.get(n);
           if(last!==undefined){
             if(!hz||now-last<1000/hz)return;
-            if(low&&isLocal&&localShadowsThisFrame>=1)return;
+            if(economy()&&isLocal&&localShadowsThisFrame>=1)return;
           }
           if(isLocal)localShadowsThisFrame++;
           shadowLast.set(n,now);
@@ -565,28 +534,27 @@ export function installImperativeBudget(renderer:any,boot:any){
     if(!hasDeclarative&&load.triangles<25000&&load.draws<30){skip=29;return false;}
     selected=s;
     heavyScene=load.heavy;
-    guardShadowToggle(renderer);
     installTransforms(Object.getPrototypeOf(s),boot);
-    if(lowCtrl){
-      environments.set(renderer,()=>!pipelineManaged.has(renderer)&&!(globalThis as any).__hasGuestQuality?selected?.environment:undefined);
+    if(!pipelineManaged.has(renderer)){
+      if(lowCtrl)environments.set(renderer,()=>economy()&&approximateMaterials(boot)?selected?.environment:undefined);
+      frozenProbes.set(renderer,tex=>!dirtyCubes.has(tex)&&frozenCubes.has(tex));
     }
-    frozenProbes.set(renderer,tex=>!dirtyCubes.has(tex)&&frozenCubes.has(tex)&&!pipelineManaged.has(renderer));
     s.traverse((obj:any)=>{
       if(obj.isLight&&obj.castShadow&&obj.shadow){
         const isLocal=!!(obj.isSpotLight||obj.isPointLight);
-        const maxSz=highCtrl?highCtrl.limits.shadowMaxSize:(rapid||isLocal?512:1024);
+        const maxSz=highCtrl&&!economy()?highCtrl.limits.shadowMaxSize:(rapid||isLocal?512:1024);
         resizeShadow(obj.shadow,maxSz);
       }
     });
-    if(highCtrl)highFilter??=prepareHighDraws(renderer,highCtrl.limits);
-    else if(lowCtrl)lowFilter??=prepareDraws(renderer,lowCtrl.limits,policy.material);
+    if(highCtrl&&!economy())highFilter??=prepareHighDraws(renderer,highCtrl.limits,boot);
+    if(lowCtrl&&economy())lowFilter??=prepareDraws(renderer,lowCtrl.limits,boot);
     return true;
   }
 
   const compile=renderer.compileAsync;
-  if(typeof compile==='function'&&lowCtrl){
+  if(typeof compile==='function'&&low){
     renderer.compileAsync=function(scene:any,camera:any,...args:any[]){
-      if(!pipelineManaged.has(renderer)&&!(globalThis as any).__hasGuestQuality&&
+      if(!pipelineManaged.has(renderer)&&approximateMaterials(boot)&&
          scene?.isScene&&camera?.isPerspectiveCamera&&select(scene)){
         return Promise.resolve();
       }
@@ -596,7 +564,7 @@ export function installImperativeBudget(renderer:any,boot:any){
 
   const render=renderer.render;
   renderer.render=function(scene:any,camera:any){
-    if(pipelineManaged.has(renderer)||!scene?.isScene||!camera?.isCamera||this.xr?.isPresenting)
+    if(pipelineManaged.has(renderer)&&!drawingInline(renderer)||!scene?.isScene||!camera?.isCamera||this.xr?.isPresenting)
       return render.call(this,scene,camera);
     const target=this.getRenderTarget();
     const cube=!!target?.texture?.isCubeTexture;
@@ -610,17 +578,17 @@ export function installImperativeBudget(renderer:any,boot:any){
         target.addEventListener?.('dispose',()=>{cubeState.delete(target);dirtyCubes.delete(tex);frozenCubes.delete(tex);});
       }
       if(st.initMask!==0x3f){
+        const result=drawProbe(this,render,scene,camera,policy.shadowsOff);
         st.initMask|=1<<face;
         dirtyCubes.add(tex);
         if(st.initMask===0x3f)frozenCubes.add(tex);
-        return render.call(this,scene,camera);
+        return result;
       }
-      const allowed=highCtrl?highCtrl.limits.probeFaces:0;
-      if(allowed<=0||facesThisFrame>=allowed||face!==st.nextFace)return;
+      const hz=highCtrl&&!economy()?highCtrl.limits.probeHz:lowCtrl?.limits.probeHz??0;
+      if(!advanceProbe(st,face,facesThisFrame,Math.min(hz,policy.current?.probeHz??0),now))return;
       facesThisFrame++;
-      st.nextFace=(st.nextFace+1)%6;
       if(st.nextFace===0)dirtyCubes.add(tex);
-      return render.call(this,scene,camera);
+      return drawProbe(this,render,scene,camera,policy.shadowsOff);
     }
     if(inside||scene.overrideMaterial||!camera.isPerspectiveCamera||camera.isArrayCamera||!select(scene))
       return render.call(this,scene,camera);
@@ -644,39 +612,45 @@ export function installImperativeBudget(renderer:any,boot:any){
         if(liveDraw.omitDecorations!==undefined)lowCtrl.limits.omitDecorations=liveDraw.omitDecorations;
         lowCtrl.syncBase();
       }
-      if(highCtrl)highCtrl.observe(now);
+      if(highCtrl&&!economy())highCtrl.observe(now);
       else if(lowCtrl)lowCtrl.observe(now);
     }
+    const direct=economy();
+    if(direct&&lowCtrl)lowFilter??=prepareDraws(renderer,lowCtrl.limits,boot);
+    if(!direct&&highCtrl)highFilter??=prepareHighDraws(renderer,highCtrl.limits,boot);
     hookAuxiliaryNodes();
     const shadow=this.shadowMap,shadowEnabled=shadow?.enabled;
-    const disableShadows=low&&!!shadow&&(policy.shadowsOff||(!policy.stableShadows&&heavyScene));
-    if(low&&shadow){
-      shadow.type=0;
+    const shadowType=shadow?.type;
+    const nearest=low&&policy.current?.shadows!=='full';
+    const disableShadows=!!shadow&&(policy.shadowsOff||rapid&&!policy.current?.shadows&&!policy.stableShadows&&heavyScene);
+    if(shadow){
+      if(nearest)shadow.type=0;
       if(disableShadows)shadow.enabled=false;
     }
     const savedEnv=scene.environment,savedExp=this.toneMappingExposure;
-    const stripEnv=!!lowFilter&&!(globalThis as any).__hasGuestQuality&&savedEnv!=null;
-    if(stripEnv){
-      scene.environment=null;
-      const pipeScale=(this as any).__trtPipelineExp;
-      const envLift=typeof pipeScale==='number'?1.0:1.18;
-      if(envLift!==1.0)this.toneMappingExposure=savedExp*envLift;
-    }
+    // The environment may be the only source of indirect light. A request
+    // for cheaper surface detail alone must not also remove that light.
+    const stripEnv=direct&&!!lowFilter&&reducedAttributes(boot)&&(rapid||!!policy.current)&&savedEnv!=null;
+    if(stripEnv)scene.environment=null;
+    const display=!target&&!this.getOutputRenderTarget?.();
+    const scale=display&&!drawingInline(renderer)?displayExposure(policy):1;
+    const lift=display&&stripEnv&&!inlineDraw.get(renderer)?1.18:1;
+    const adjust=scale*lift!==1&&typeof savedExp==='number';
+    if(adjust)this.toneMappingExposure=savedExp*scale*lift;
     inside++;
-    if(highFilter)highFilter.enter(scene,camera);
-    else if(lowFilter){
-      active.add(this);
-      lowFilter.enter(scene,camera,frame,false);
-    }
     try{
+      if(!direct&&highFilter)highFilter.enter(scene,camera);
+      else if(lowFilter){
+        if(approximateMaterials(boot))active.add(this);
+        lowFilter.enter(scene,camera,frame,false);
+      }
       return render.call(this,scene,camera);
     }finally{
-      if(stripEnv){
-        scene.environment=savedEnv;
-        this.toneMappingExposure=savedExp;
-      }
+      if(stripEnv)scene.environment=savedEnv;
+      if(adjust)this.toneMappingExposure=savedExp;
       if(disableShadows&&shadow)shadow.enabled=shadowEnabled;
-      if(highFilter)highFilter.exit();
+      if(nearest&&shadow)shadow.type=shadowType;
+      if(!direct&&highFilter)highFilter.exit();
       else if(lowFilter){
         active.delete(this);
         lowFilter.exit();

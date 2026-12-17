@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import * as THREE from 'three/src/Three.WebGPU.js';
 import {geometryCache} from '../../raster/js/forward.ts';
 import {directOutput} from '../../raster/js/output.ts';
-import {guardShadowToggle} from '../runtime/lighting.ts';
+import {installLighting} from '../runtime/lighting.ts';
 
 test('retire immutable meshes only after submission, clear listeners on renderer disposal',()=>{
   const cache=geometryCache();
@@ -59,13 +59,15 @@ test('inline transfer leaves material keys stable and other renderers untouched'
   assert.deepEqual(custom.setupOutput({renderer:b},transfer),[4,'srgb']);
 });
 
-test('guardShadowToggle preserves stable node cache keys across shadow toggles',()=>{
-  const policy={enabled:true};
-  const info={calls:0};
-  const nodes={getCacheKey(_scene:any,_lights:any){return policy.enabled;}};
-  const r={backend:{isWebGPUBackend:true},info,shadowMap:policy,_nodes:nodes};
-  guardShadowToggle(r);
-  assert.equal(nodes.getCacheKey({},{}),true);
+test('shadow changes never suppress a publisher material update in the same turn',()=>{
+  const before=Object.getOwnPropertyDescriptor(THREE.Material.prototype,'needsUpdate');
+  const install=installLighting({preset:'high',adaptive:true});
+  install('isMeshPhysicalNodeMaterial',THREE.MeshPhysicalNodeMaterial);
+  const material=new THREE.MeshPhysicalNodeMaterial();
+  const version=material.version;
+  material.needsUpdate=true;
+  assert.equal(material.version,version+1);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(THREE.Material.prototype,'needsUpdate'),before);
 });
 
 test('two bundled copies of directOutput apply one transfer however often a material rebuilds',async()=>{

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.ts",
+    "build:optimizer": "node tools/build-optimizer.ts",
     "test": "node --test tests/*.test.ts ui/*.test.ts catalog/test/*.test.ts native/tests/*.test.mjs",
     "prepare:catalog": "node tools/prepare.ts"
   },
@@ -13,6 +14,7 @@
   },
   "devDependencies": {
     "acorn": "8.15.0",
-    "acorn-walk": "8.3.4"
+    "acorn-walk": "8.3.4",
+    "three-mesh-bvh": "0.10.1"
   }
 }

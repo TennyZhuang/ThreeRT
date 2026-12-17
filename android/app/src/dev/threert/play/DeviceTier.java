@@ -49,27 +49,6 @@ final class DeviceTier {
         return isLow() || (vulkanVersion < VULKAN_1_3 && totalMemBytes <= 4L * GIB);
     }
 
-    int initialGpuLevel(GraphicsMode mode, int maxLevel) {
-        if (maxLevel <= 0) return 0;
-        int wanted = switch (tier) {
-            case HIGH -> mode == GraphicsMode.PERFORMANCE ? 1 : 0;
-            case MID -> mode == GraphicsMode.QUALITY ? 0 : mode == GraphicsMode.AUTO ? 1 : 2;
-            default -> mode == GraphicsMode.PERFORMANCE ? maxLevel
-                : mode == GraphicsMode.QUALITY ? (maxLevel >= 3 ? 2 : 1) : 2;
-        };
-        return Math.max(0, Math.min(maxLevel, wanted));
-    }
-
-    int initialCpuLevel(GraphicsMode mode, int maxLevel) {
-        if (maxLevel <= 0) return 0;
-        int wanted = switch (tier) {
-            case HIGH -> 0;
-            case MID -> mode == GraphicsMode.QUALITY ? 0 : 1;
-            default -> mode == GraphicsMode.QUALITY ? 1 : mode == GraphicsMode.AUTO ? Math.min(2, maxLevel) : maxLevel;
-        };
-        return Math.max(0, Math.min(maxLevel, wanted));
-    }
-
     int resolutionCeiling() {
         int nativeCap = displayShortPx >= 1080 ? 1080 : displayShortPx >= 900 ? 900 : 720;
         return switch (tier) {

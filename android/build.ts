@@ -7,6 +7,7 @@ import { entriesLock, readPlan } from './tools/plan-cache.ts';
 import { manifestToCatalogGame, type ThreeRTManifest } from './catalog/manifest.ts';
 import { validateInput } from './catalog/capabilities.ts';
 import { mkdirSync, cpSync, readFileSync, writeFileSync, copyFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { referenceNoise } from './tools/materialx.ts';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join, resolve, dirname } from 'node:path';
@@ -44,10 +45,11 @@ const env = {...process.env, JAVA_HOME:jdk, PATH:bin+':'+process.env.PATH,
 const exec = (s:string, ...args:string[])=>execFileSync(s,args,{cwd:out,env,stdio:'inherit'});
 const fresh=(dir:string)=>{const path=join(out,dir);rmSync(path,{recursive:true,force:true});mkdirSync(path,{recursive:true});return path;};
 const assets=fresh('assets');
+const noiseLibrary=JSON.stringify(referenceNoise());
 const js=async (file:string,entry:string|null,extra={})=>{
   await build({...(entry ? {entryPoints:[join(root,entry)]} : {}),outfile:join(assets,file+'.js'),bundle:true,
     legalComments:'external', minify:!flags.has('--debug-js'), target:'es2019',
-    format:'iife', platform:'browser', define:{__ANDROID_HOST__:'true',__DEVELOPMENT__:String(profile==='device'),'process.env.NODE_ENV':'"production"'},...extra});
+    format:'iife', platform:'browser', define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__ANDROID_HOST__:'true',__DEVELOPMENT__:String(profile==='device'),'process.env.NODE_ENV':'"production"'},...extra});
 };
 // A packaged game needs only the runtime and three.js; the library, the hosted
 // player and the benchmark reference stay out of its APK.
@@ -59,7 +61,8 @@ await Promise.all([
     js('hud','runtime/hud.ts'),
     js('ui','ui/index.ts',{target:'es2019'}),
     js('player','catalog/player.ts'),
-    ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts')]:[]),
+    ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts'),
+      js('portable','bench/portable.ts',{define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__ANDROID_HOST__:'false',__DEVELOPMENT__:'true'}})]:[]),
     js('showcase','runtime/showcase.ts'),
   ]),
 ]);

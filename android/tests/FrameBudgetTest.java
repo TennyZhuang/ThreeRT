@@ -46,6 +46,32 @@ public final class FrameBudgetTest {
         assert phase.displaySlot(24*tick)==24*tick;
         phase.frame(24*tick,40*MS,15*MS,24*tick,0,60);
         assert !phase.due(25*tick);
+        // Alternate empty and full rAF calls on panels with a 2:1 cadence.
+        // No callback duplication, no permanent overrun after resuming play.
+        for(int rate:new int[]{30,60}){
+            FrameBudget menu=new FrameBudget(720,540,rate);
+            int hz=2*rate;
+            long delta=Math.round(1e9/hz);
+            int callbacks=0,draws=0;
+            for(int i=1;i<=2*hz;i++){
+                long t=i*delta;
+                if(!menu.due(t))continue;
+                if(++callbacks%2==0)menu.idle(t);
+                else{
+                    draws++;
+                    menu.frame(t,3*MS,0,0,0,hz);
+                }
+            }
+            assert draws==hz:draws;
+            long next=(2*hz+1)*delta;
+            assert menu.due(next);
+            menu.frame(next,3*MS,0,0,0,hz);
+            assert !menu.due(next+delta)&&menu.due(next+2*delta);
+            menu.idle(next+2*delta);
+            menu.reset();
+            menu.frame(next+3*delta,3*MS,0,0,0,hz);
+            assert !menu.due(next+4*delta);
+        }
         FrameBudgetTest steady=fixture();
         assert steady.budget.lead()==5;
         // 14 + 15 ms keeps 30 Hz (under 13.5 ms both ways is headroom for 60 Hz)
@@ -154,6 +180,43 @@ public final class FrameBudgetTest {
         cpuDraw.budget.configureProfile(3,2,2,2,true);
         cpuDraw.simulate(60,22,2,34,11,0);
         assert cpuDraw.budget.gpuLevel()==3 && cpuDraw.budget.height()==414 : "CPU draw overload steps gpuLevel at maxCpu";
+
+        // A scene change that takes 200 ms should not recur just because
+        // the new scene is cheap. The CPU and pixel budget can still recover.
+        FrameBudgetTest rebuild=new FrameBudgetTest(720,414,30);
+        rebuild.budget.configureProfile(3,1,1,1,true);
+        while(rebuild.budget.gpuLevel()==1 && rebuild.calls<60){
+            rebuild.clock+=40*MS;
+            rebuild.calls++;
+            rebuild.budget.frame(rebuild.clock,12*MS,34*MS,rebuild.clock-1,0,60);
+        }
+        assert rebuild.budget.gpuLevel()==2;
+        rebuild.clock+=40*MS;
+        rebuild.budget.frame(rebuild.clock,200*MS,7*MS,rebuild.clock-1,0,60);
+        rebuild.clock+=200*MS;
+        rebuild.simulate(60,60,19,8,7,0);
+        assert rebuild.budget.height()==720 && rebuild.budget.cpuLevel()==0;
+        assert rebuild.budget.gpuLevel()==2 : "avoid rebuilding a costly graph";
+        rebuild.simulate(60,60,26,8,7,0);
+        assert rebuild.budget.gpuLevel()<2 : "expired switch penalty must allow recovery";
+
+        FrameBudgetTest disruptive=new FrameBudgetTest(720,414,30);
+        disruptive.budget.configureProfile(3,1,1,1,true);
+        while(disruptive.budget.gpuLevel()==1 && disruptive.calls<60){
+            disruptive.clock+=40*MS;
+            disruptive.calls++;
+            disruptive.budget.frame(disruptive.clock,12*MS,34*MS,disruptive.clock-1,0,60);
+        }
+        assert disruptive.budget.gpuLevel()==2;
+        disruptive.clock+=40*MS;
+        disruptive.budget.frame(disruptive.clock,830*MS,7*MS,disruptive.clock-1,0,60);
+        disruptive.clock+=830*MS;
+        disruptive.simulate(60,60,180,8,7,0);
+        assert disruptive.budget.height()==720 && disruptive.budget.cpuLevel()==0;
+        assert disruptive.budget.gpuLevel()==2 : "a gap must not make its own rebuild eligible again";
+        disruptive.budget.reset();
+        disruptive.simulate(60,60,8,8,7,0);
+        assert disruptive.budget.gpuLevel()<2 : "resume can reassess costly transitions";
 
         System.out.println("Frame budget cadence, thermal pressure, fallback and bounds passed");
     }

@@ -1,8 +1,10 @@
 //! Native broad phase for Three.js CPU picking. For dense, double-sided meshes
 //! with simple vertex normals, one query can also resolve all r187 hit data.
 //! Other queries return ordered face candidates for Three.js to intersect.
+mod center_tree;
 mod geometry;
 mod probes;
+mod static_geometry;
 use jsc::{Ctx, TypedArrayType as Kind, Value};
 use std::{cell::RefCell, collections::HashMap, time::Instant};
 use webgpu::js_number;
@@ -34,6 +36,21 @@ impl Bounds {
             self.hi[i] = self.hi[i].max(other.hi[i]);
         }
     }
+    // Normalized components and linear morphs need outward rounding.
+    fn include(&mut self, triangle: [V3; 3], round: bool) {
+        for point in triangle {
+            let v = point.map(|x| x as f32);
+            self.extend(if round {
+                Self {
+                    lo: v.map(f32::next_down),
+                    hi: v.map(f32::next_up),
+                }
+            } else {
+                Self { lo: v, hi: v }
+            });
+        }
+    }
+
     fn intersects(self, ray: &Ray) -> bool {
         let mut start = 0.0_f64;
         let mut end = ray.max_t;
@@ -161,7 +178,8 @@ impl Ray {
         let forward = if inv < 0.0 { -depth } else { depth };
         let det_pad = 4.0 * pad;
         let depth_pad = det_pad * scale;
-        let behind = ((det > det_pad) & (forward < -depth_pad)) | ((det < -det_pad) & (forward > depth_pad));
+        let behind =
+            ((det > det_pad) & (forward < -depth_pad)) | ((det < -det_pad) & (forward > depth_pad));
         !(behind & ((inv * depth).abs() >= f64::MIN_POSITIVE))
     }
 }
@@ -203,7 +221,11 @@ impl Morph {
         if !weight.is_finite() || attribute.typed_kind(c) != Kind::Float32 {
             return None;
         }
-        Some((*attribute, weight, jsc::to_int32(js_number(c, *relative)) != 0))
+        Some((
+            *attribute,
+            weight,
+            jsc::to_int32(js_number(c, *relative)) != 0,
+        ))
     }
 }
 struct Geometry {
@@ -230,7 +252,24 @@ impl Geometry {
         Some(match kind {
             Kind::Float32 => {
                 let v = v.get(..12)?;
-                std::array::from_fn(|i| f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap()) as f64)
+                std::array::from_fn(|i| {
+                    f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap()) as f64
+                })
+            }
+            Kind::Int8 | Kind::Uint8 => {
+                let v = v.get(..3)?;
+                std::array::from_fn(|i| {
+                    let (raw, scale) = if kind == Kind::Int8 {
+                        (v[i] as i8 as f64, 127.)
+                    } else {
+                        (v[i] as f64, 255.)
+                    };
+                    if normalized {
+                        (raw / scale).max(-1.)
+                    } else {
+                        raw
+                    }
+                })
             }
             Kind::Int16 | Kind::Uint16 => {
                 let v = v.get(..6)?;
@@ -243,7 +282,11 @@ impl Geometry {
                     };
                     // Match Three's normalization in double precision, including
                     // the -32768 endpoint of a normalized signed attribute.
-                    if normalized { (raw / scale).max(-1.) } else { raw }
+                    if normalized {
+                        (raw / scale).max(-1.)
+                    } else {
+                        raw
+                    }
                 })
             }
             _ => return None,
@@ -259,7 +302,11 @@ impl Geometry {
             let attr = morph.raw.get(start..start + 12)?;
             for (i, coord) in point.iter_mut().enumerate() {
                 let target = f32::from_ne_bytes(attr[i * 4..i * 4 + 4].try_into().unwrap()) as f64;
-                let delta = if morph.relative { target } else { target - *coord };
+                let delta = if morph.relative {
+                    target
+                } else {
+                    target - *coord
+                };
                 *coord += delta * weight;
             }
         }
@@ -299,6 +346,7 @@ impl Geometry {
         let width = match kind {
             Kind::Float32 => 4,
             Kind::Int16 | Kind::Uint16 => 2,
+            Kind::Int8 | Kind::Uint8 => 1,
             _ => return None,
         };
         let stride = layout.first().map_or(3, |v| v.to_u32(c)) as usize;
@@ -361,9 +409,14 @@ impl Geometry {
 
 struct Tree {
     geo: Geometry,
+    // The BVH only encloses referenced triangles. BufferGeometry bounds
+    // include unused vertices and use the original component precision.
+    coverage: Option<std::cell::OnceCell<Option<probes::Coverage>>>,
+    vertex_bounds: std::cell::OnceCell<Option<[V3; 2]>>,
     nodes: Vec<Node>,
     faces: Vec<Face>,
     cost: usize,
+    at_endpoint: bool,
     dense_for: u8,
     next_burst: u8,
 }
@@ -373,7 +426,7 @@ impl Tree {
         // A balanced median split uses fewer than four nodes per leaf-size
         // group. Account for capacity, not just populated entries.
         let node_limit = 4 * n.div_ceil(LEAF);
-        let cost = geo.index.len()
+        let mut cost = geo.index.len()
             + geo.positions.len()
             + geo.morph.as_ref().map_or(0, |m| m.raw.len())
             + n * size_of::<Face>()
@@ -382,42 +435,81 @@ impl Tree {
             return None;
         }
         let mut faces = Vec::with_capacity(n);
-        let (lo, hi) = geo.morph.as_ref().map_or((0., 0.), |m| Morph::interval(m.weight));
+        // A morph can stay fully applied for thousands of queries. A box
+        // enclosing both poses needlessly overlaps the swept volume there.
+        let weight = geo.morph.as_ref().map_or(0., |m| m.weight);
+        let at_endpoint = geo.morph.is_some() && (weight == 0. || weight == 1.);
+        let (lo, hi) = if at_endpoint || geo.morph.is_none() {
+            (weight, weight)
+        } else {
+            Morph::interval(weight)
+        };
         for i in 0..n {
             let mut bounds = Bounds::EMPTY;
-            let mut add = |p: V3| {
-                let v = p.map(|c| c as f32);
-                // Normalized integers can land between representable floats.
-                // Round the enclosing slab outwards on both sides.
-                bounds.extend(if geo.normalized || geo.morph.is_some() {
-                    Bounds {
-                        lo: v.map(f32::next_down),
-                        hi: v.map(f32::next_up),
-                    }
-                } else {
-                    Bounds { lo: v, hi: v }
-                });
-            };
-            for p in geo.triangle_at(i, lo)? {
-                add(p);
-            }
+            bounds.include(
+                geo.triangle_at(i, lo)?,
+                geo.normalized || geo.morph.is_some(),
+            );
             if hi != lo {
-                for p in geo.triangle_at(i, hi)? {
-                    add(p);
-                }
+                bounds.include(geo.triangle_at(i, hi)?, true);
             }
-            faces.push(Face { bounds, id: i as u32 });
+            faces.push(Face {
+                bounds,
+                id: i as u32,
+            });
         }
         let mut nodes = Vec::with_capacity(node_limit);
         Self::split(&mut nodes, &mut faces, 0);
         Some(Self {
             geo,
+            coverage: probes::Coverage::reserve(n, &mut cost, budget),
+            vertex_bounds: Default::default(),
             nodes,
             faces,
             cost,
+            at_endpoint,
             dense_for: 0,
             next_burst: DENSE_BURST,
         })
+    }
+
+    fn set_weight(&mut self, weight: f64) -> Option<()> {
+        let previous = self.geo.morph.as_ref()?.weight;
+        if !weight.is_finite() || Morph::interval(weight) != Morph::interval(previous) {
+            return None;
+        }
+        if self.at_endpoint && weight != previous {
+            // Widen exactly once, in place. A failed read can only enlarge a
+            // leaf and leaves the old pose and its enclosing nodes valid.
+            for face in &mut self.faces {
+                face.bounds
+                    .include(self.geo.triangle_at(face.id as usize, 1. - previous)?, true);
+            }
+            // split emits parents before children. The first child's escape
+            // index is the second child, so refitting needs no extra stack.
+            for i in (0..self.nodes.len()).rev() {
+                let node = &self.nodes[i];
+                let mut bounds = Bounds::EMPTY;
+                if node.count == 0 {
+                    let left = &self.nodes[i + 1];
+                    bounds.extend(left.bounds);
+                    bounds.extend(self.nodes[left.next as usize].bounds);
+                } else {
+                    for face in &self.faces[node.start as usize..(node.start + node.count) as usize]
+                    {
+                        bounds.extend(face.bounds);
+                    }
+                }
+                self.nodes[i].bounds = bounds;
+            }
+            // Any rejection built from the old, tighter bounds is now stale.
+            if let Some(grid) = &mut self.coverage {
+                grid.take();
+            }
+            self.at_endpoint = false;
+        }
+        self.geo.morph.as_mut()?.weight = weight;
+        Some(())
     }
 
     fn split(nodes: &mut Vec<Node>, faces: &mut [Face], base: usize) {
@@ -436,7 +528,9 @@ impl Tree {
         });
         if faces.len() > LEAF {
             let longest = (0..3)
-                .max_by(|&a, &b| (bounds.hi[a] - bounds.lo[a]).total_cmp(&(bounds.hi[b] - bounds.lo[b])))
+                .max_by(|&a, &b| {
+                    (bounds.hi[a] - bounds.lo[a]).total_cmp(&(bounds.hi[b] - bounds.lo[b]))
+                })
                 .unwrap();
             let center = |f: &Face| f.bounds.lo[longest] + f.bounds.hi[longest];
             let mid = faces.len() / 2;
@@ -459,8 +553,9 @@ impl Tree {
         let positions = self.geo.positions.as_chunks::<12>().0;
         scratch.reserve_exact(positions.len());
         for p in positions {
-            let v =
-                std::array::from_fn(|i| f32::from_ne_bytes(p[i * 4..i * 4 + 4].try_into().unwrap()) as f64);
+            let v = std::array::from_fn(|i| {
+                f32::from_ne_bytes(p[i * 4..i * 4 + 4].try_into().unwrap()) as f64
+            });
             scratch.push(ray.project(v));
         }
         let faces = self.geo.index.as_chunks::<6>().0;
@@ -479,8 +574,9 @@ impl Tree {
                 let mut bounds = Bounds::EMPTY;
                 for chunk in indices.as_chunks::<2>().0 {
                     let p = positions[u16::from_ne_bytes(*chunk) as usize];
-                    let v =
-                        std::array::from_fn(|i| f32::from_ne_bytes(p[i * 4..i * 4 + 4].try_into().unwrap()));
+                    let v = std::array::from_fn(|i| {
+                        f32::from_ne_bytes(p[i * 4..i * 4 + 4].try_into().unwrap())
+                    });
                     bounds.extend(Bounds { lo: v, hi: v });
                 }
                 if bounds.intersects(ray) {
@@ -521,7 +617,10 @@ impl Tree {
                 tested += node.count as usize;
                 for f in &self.faces[node.start as usize..(node.start + node.count) as usize] {
                     if f.bounds.intersects(ray)
-                        && self.geo.triangle(f.id as usize).is_none_or(|v| ray.may_hit(v))
+                        && self
+                            .geo
+                            .triangle(f.id as usize)
+                            .is_none_or(|v| ray.may_hit(v))
                     {
                         out.push(f.id);
                     }
@@ -531,7 +630,10 @@ impl Tree {
         }
         // A sparse probe over folded geometry can cost several full projections.
         // Back off only on repeated positive probes. A miss resets immediately.
-        if visited * 4 > self.nodes.len() * 3 && tested * 2 > self.faces.len() && self.can_project_all() {
+        if visited * 4 > self.nodes.len() * 3
+            && tested * 2 > self.faces.len()
+            && self.can_project_all()
+        {
             self.dense_for = self.next_burst;
             self.next_burst = (self.next_burst * 2 + 1).min(MAX_DENSE_BURST);
         } else {
@@ -607,38 +709,34 @@ fn build(c: Ctx, args: &[Value]) -> Option<u32> {
     })
 }
 
-// This only selects a pose within the tree's conservative bounds.
-// Every query still validates the geometry, target bytes and weight.
+// Every selected pose remains inside the snapshot's conservative bounds.
 fn pose(c: Ctx, args: &[Value]) -> Option<()> {
     let &[id, weight] = args else {
         return None;
     };
     let id = id.to_u32(c);
     let weight = js_number(c, weight);
-    if !weight.is_finite() {
-        return None;
-    }
-    STORE.with_borrow_mut(|s| {
-        let morph = s.trees.get_mut(&id)?.geo.morph.as_mut()?;
-        if Morph::interval(weight) != Morph::interval(morph.weight) {
-            return None;
-        }
-        morph.weight = weight;
-        Some(())
-    })
+    STORE.with_borrow_mut(|s| s.trees.get_mut(&id)?.set_weight(weight))
 }
 
-fn query_inner(c: Ctx, args: &[Value], bounded: bool) -> Option<(u32, Ray, Vec<u32>)> {
-    let (handle, ox, oy, oz, dx, dy, dz, max_t, position, index, pose) = if bounded {
-        let [handle, ox, oy, oz, dx, dy, dz, max_t, position, index, pose @ ..] = args else {
-            return None;
-        };
-        (handle, ox, oy, oz, dx, dy, dz, js_number(c, *max_t), position, index, pose)
+#[derive(Clone, Copy, PartialEq)]
+enum Query {
+    Faces,
+    Compact,
+    Bounded,
+    Snapshot,
+    Hits,
+}
+
+fn query_inner(c: Ctx, args: &[Value], query: Query) -> Option<(u32, Ray, Vec<u32>)> {
+    let [handle, ox, oy, oz, dx, dy, dz, rest @ ..] = args else {
+        return None;
+    };
+    let (max_t, data) = if matches!(query, Query::Bounded | Query::Snapshot) {
+        let (limit, data) = rest.split_first()?;
+        (js_number(c, *limit), data)
     } else {
-        let [handle, ox, oy, oz, dx, dy, dz, position, index, pose @ ..] = args else {
-            return None;
-        };
-        (handle, ox, oy, oz, dx, dy, dz, f64::INFINITY, position, index, pose)
+        (f64::INFINITY, rest)
     };
     let now = Instant::now();
     let id = jsc::to_int32(js_number(c, *handle)) as u32;
@@ -647,6 +745,18 @@ fn query_inner(c: Ctx, args: &[Value], bounded: bool) -> Option<(u32, Ray, Vec<u
         [dx, dy, dz].map(|v| js_number(c, *v)),
         max_t,
     )?;
+    // The versioned bridge validates view, layout and version identities.
+    // This entry point only reads the tree's owned snapshot, never a live
+    // guest buffer. All other queries validate the input bytes below.
+    if query == Query::Snapshot {
+        if !data.is_empty() {
+            return None;
+        }
+        return traverse(id, ray, None, now);
+    }
+    let [position, index, pose @ ..] = data else {
+        return None;
+    };
     // Writes to BufferAttribute.array may bypass needsUpdate/version. Verify
     // the exact bytes before each query. Never call JSC with a store borrow.
     if !pose.is_empty() {
@@ -661,7 +771,9 @@ fn query_inner(c: Ctx, args: &[Value], bounded: bool) -> Option<(u32, Ray, Vec<u
     let bytes = position.bytes(c)?;
     let step = STORE.with_borrow(|s| {
         let geo = &s.trees.get(&id)?.geo;
-        (geo.morph.is_none() == pose.is_empty() && geo.kind == kind && geo.positions.as_ref() == bytes)
+        (geo.morph.is_none() == pose.is_empty()
+            && geo.kind == kind
+            && geo.positions.as_ref() == bytes)
             .then_some(geo.step)
     })?;
     let indices = match (step, index.typed_kind(c)) {
@@ -669,9 +781,18 @@ fn query_inner(c: Ctx, args: &[Value], bounded: bool) -> Option<(u32, Ray, Vec<u
         (2, Kind::Uint16) | (4, Kind::Uint32) => &*index.bytes(c)?,
         _ => return None,
     };
+    traverse(id, ray, Some(indices), now)
+}
+
+fn traverse(
+    id: u32,
+    ray: Ray,
+    indices: Option<&[u8]>,
+    now: Instant,
+) -> Option<(u32, Ray, Vec<u32>)> {
     STORE.with_borrow_mut(|s| {
         let tree = s.trees.get_mut(&id)?;
-        if tree.geo.index.as_ref() != indices {
+        if indices.is_some_and(|data| tree.geo.index.as_ref() != data) {
             return None;
         }
         let out = if tree.dense_for > 0
@@ -708,6 +829,13 @@ fn dot(a: V3, b: V3) -> f64 {
 // Match r187 Ray.intersectTriangle for DoubleSide. Keep the vertex order,
 // negative-direction axis swap and division order of the watertight test.
 fn intersect(ray: &Ray, triangle: [V3; 3]) -> Option<V3> {
+    intersect_side(ray, triangle, 2)
+}
+
+fn intersect_side(ray: &Ray, mut triangle: [V3; 3], side: u8) -> Option<V3> {
+    if side == 1 {
+        triangle.swap(0, 2);
+    }
     let inv = ray.inv[ray.permutation[2]];
     let [a, b, c] = triangle.map(|p| {
         let mut v = ray.project(p);
@@ -719,7 +847,7 @@ fn intersect(ray: &Ray, triangle: [V3; 3]) -> Option<V3> {
     let u = c.x * b.y - c.y * b.x;
     let v = a.x * c.y - a.y * c.x;
     let w = b.x * a.y - b.y * a.x;
-    if (u < 0. || v < 0. || w < 0.) && (u > 0. || v > 0. || w > 0.) {
+    if (u < 0. || v < 0. || w < 0.) && (side != 2 || u > 0. || v > 0. || w > 0.) {
         return None;
     }
     let det = u + v + w;
@@ -728,7 +856,9 @@ fn intersect(ray: &Ray, triangle: [V3; 3]) -> Option<V3> {
         return None;
     }
     let t = scaled / det;
-    Some(std::array::from_fn(|i| ray.origin[i] + ray.direction[i] * t))
+    Some(std::array::from_fn(|i| {
+        ray.origin[i] + ray.direction[i] * t
+    }))
 }
 
 // Three computes barycentrics again from the local hit. Reusing the projected
@@ -763,7 +893,14 @@ const HIT_WORDS: usize = 14;
 
 // One transient buffer at most 1.75 MiB. Small queries use compact face IDs.
 // Keep the original order so equal-distance ties are identical after sorting.
-fn resolve(c: Ctx, id: u32, ray: &Ray, faces: &[u32], layout: Value, normals: Value) -> Option<Value> {
+fn resolve(
+    c: Ctx,
+    id: u32,
+    ray: &Ray,
+    faces: &[u32],
+    layout: Value,
+    normals: Value,
+) -> Option<Value> {
     if !(8..=16384).contains(&faces.len()) || layout.typed_kind(c) != Kind::Float64 {
         return None;
     }
@@ -797,7 +934,9 @@ fn resolve(c: Ctx, id: u32, ray: &Ray, faces: &[u32], layout: Value, normals: Va
     let data = normals.bytes(c)?;
     let out = STORE.with_borrow_mut(|s| {
         let geo = &s.trees.get(&id)?.geo;
-        if geo.morph.is_some() || data.len() != stride.checked_mul(geo.positions.len() / geo.stride)? {
+        if geo.morph.is_some()
+            || data.len() != stride.checked_mul(geo.positions.len() / geo.stride)?
+        {
             return None;
         }
         let normal_at = |i| {
@@ -812,7 +951,8 @@ fn resolve(c: Ctx, id: u32, ray: &Ray, faces: &[u32], layout: Value, normals: Va
             };
             let [x, y, z] = local;
             let w = 1. / (m[3] * x + m[7] * y + m[11] * z + m[15]);
-            let point = std::array::from_fn(|i| (m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) * w);
+            let point =
+                std::array::from_fn(|i| (m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) * w);
             let delta = sub([p[0], p[1], p[2]], point);
             let distance = dot(delta, delta).sqrt();
             if distance < near || distance > far {
@@ -823,7 +963,8 @@ fn resolve(c: Ctx, id: u32, ray: &Ray, faces: &[u32], layout: Value, normals: Va
             let a = normal_at(first)?;
             let b = normal_at(first + 1)?;
             let c = normal_at(first + 2)?;
-            let mut normal = std::array::from_fn(|i| 0. + a[i] * bary[0] + b[i] * bary[1] + c[i] * bary[2]);
+            let mut normal =
+                std::array::from_fn(|i| 0. + a[i] * bary[0] + b[i] * bary[1] + c[i] * bary[2]);
             if dot(normal, ray.direction) > 0. {
                 normal = normal.map(|n| -n);
             }
@@ -849,12 +990,13 @@ fn resolve(c: Ctx, id: u32, ray: &Ray, faces: &[u32], layout: Value, normals: Va
     Some(c.typed_array(Kind::Float64, out.len(), bytes))
 }
 
-fn answer(c: Ctx, a: &[Value], compact: bool, detailed: bool, bounded: bool) -> Value {
+fn answer(c: Ctx, a: &[Value], query: Query) -> Value {
+    let detailed = query == Query::Hits;
     if detailed && a.len() != 11 {
         return c.null();
     }
     let args = if detailed { &a[..9] } else { a };
-    let Some((id, ray, faces)) = query_inner(c, args, bounded) else {
+    let Some((id, ray, faces)) = query_inner(c, args, query) else {
         return c.null();
     };
     if detailed {
@@ -862,7 +1004,7 @@ fn answer(c: Ctx, a: &[Value], compact: bool, detailed: bool, bounded: bool) -> 
             return hits;
         }
     }
-    if compact {
+    if query != Query::Faces {
         // Common ray misses, single hits and opposite faces require no JSC
         // typed-array allocation. Two 20-bit one-based IDs fit exactly in a
         // JS Number, reserving zero for a missing face.
@@ -883,7 +1025,9 @@ pub fn install(c: Ctx, native: Value) {
     rt::on_reset(reset);
     let mesh = c.object();
     native.set(c, "mesh", mesh);
+    center_tree::install(c, mesh);
     geometry::install(c, mesh);
+    static_geometry::install(c, mesh);
     probes::install(c, mesh);
     mesh.set(c, "strided", c.num(1.));
     mesh.set(c, "morph", c.num(1.));
@@ -897,18 +1041,31 @@ pub fn install(c: Ctx, native: Value) {
         "build",
         c.function(|c, _, a| Ok(c.num(build(c, a).unwrap_or(0) as f64))),
     );
-    mesh.set(c, "query", c.function(|c, _, a| Ok(answer(c, a, false, false, false))));
+    mesh.set(
+        c,
+        "query",
+        c.function(|c, _, a| Ok(answer(c, a, Query::Faces))),
+    );
     mesh.set(
         c,
         "queryCompact",
-        c.function(|c, _, a| Ok(answer(c, a, true, false, false))),
+        c.function(|c, _, a| Ok(answer(c, a, Query::Compact))),
     );
     mesh.set(
         c,
         "queryBounded",
-        c.function(|c, _, a| Ok(answer(c, a, true, false, true))),
+        c.function(|c, _, a| Ok(answer(c, a, Query::Bounded))),
     );
-    mesh.set(c, "queryHits", c.function(|c, _, a| Ok(answer(c, a, true, true, false))));
+    mesh.set(
+        c,
+        "querySnapshot",
+        c.function(|c, _, a| Ok(answer(c, a, Query::Snapshot))),
+    );
+    mesh.set(
+        c,
+        "queryHits",
+        c.function(|c, _, a| Ok(answer(c, a, Query::Hits))),
+    );
     mesh.set(
         c,
         "release",
@@ -948,7 +1105,7 @@ pub fn install(c: Ctx, native: Value) {
 mod tests {
     use super::*;
 
-    fn triangles(data: &[[[f32; 3]; 3]]) -> Geometry {
+    pub(super) fn triangles(data: &[[[f32; 3]; 3]]) -> Geometry {
         Geometry {
             positions: data
                 .iter()
@@ -963,6 +1120,23 @@ mod tests {
             morph: None,
             index: Box::default(),
             step: 0,
+        }
+    }
+
+    #[test]
+    fn query_bounds_include_unreferenced_vertices_and_reject_nonfinite_data() {
+        for tail in [99., f32::NAN] {
+            let mut geo = triangles(&[[[0.; 3], [1.; 3], [2.; 3]], [[tail; 3]; 3]]);
+            geo.index = [0_u16, 1, 2]
+                .into_iter()
+                .flat_map(u16::to_ne_bytes)
+                .collect();
+            geo.step = 2;
+            let tree = Tree::build(geo, 4096).unwrap();
+            assert_eq!(tree.nodes[0].bounds.hi, [2.; 3]);
+            let expected = tail.is_finite().then_some([[0.; 3], [99.; 3]]);
+            assert_eq!(tree.all_vertices(), expected);
+            assert_eq!(tree.all_vertices(), expected);
         }
     }
 
@@ -1010,7 +1184,12 @@ mod tests {
                     let a = point(-1., -1., -1.);
                     let b = point(1., -1., -1.);
                     let d = point(0., 0., 1. / scale);
-                    for (z, accepted) in [(0.25, false), (1. - f64::EPSILON, true), (1., true), (2., true)] {
+                    for (z, accepted) in [
+                        (0.25, false),
+                        (1. - f64::EPSILON, true),
+                        (1., true),
+                        (2., true),
+                    ] {
                         let c = point(0., 1., z);
                         let ray = Ray::new([0.; 3], d).unwrap();
                         assert_eq!(ray.may_hit([a, b, c]), accepted);
@@ -1078,6 +1257,41 @@ mod tests {
     }
 
     #[test]
+    fn moving_off_an_endpoint_refits_all_levels_once() {
+        let mut data = Vec::new();
+        let mut shifts = Vec::new();
+        for i in 0..(LEAF * 9) {
+            let x = (3 * i) as f32;
+            data.push([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
+            shifts.push([[0., 8., 0.]; 3]);
+        }
+        for first in [0., 1.] {
+            let mut geo = triangles(&data);
+            geo.morph = Some(Morph {
+                raw: triangles(&shifts).positions,
+                weight: first,
+                relative: true,
+            });
+            let mut tree = Tree::build(geo, MAX_BYTES).unwrap();
+            let initial = tree.nodes[0].bounds;
+            assert!(initial.hi[1] - initial.lo[1] < 1.01);
+            assert!(tree.set_weight(1.1).is_none());
+            assert!(tree.set_weight(f64::NAN).is_none());
+            tree.set_weight(first).unwrap();
+            assert!(tree.at_endpoint);
+            for weight in [0.375, 1. - first, first] {
+                tree.set_weight(weight).unwrap();
+                assert!(!tree.at_endpoint);
+                for i in 0..data.len() {
+                    let p = [3. * i as f64 + 0.2, 8. * weight + 0.2, 1.];
+                    let ray = Ray::new(p, [0., 0., -1.]).unwrap();
+                    assert_eq!(tree.query(&ray), vec![i as u32]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn swept_faces_enclose_every_intermediate_pose_and_keep_exact_contacts() {
         let data = [[[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]];
         let target = [[[3., -0.5, 0.25], [4., -0.5, 1.], [3., 1., 0.]]];
@@ -1091,9 +1305,10 @@ mod tests {
             let mut tree = Tree::build(geo, MAX_BYTES).unwrap();
             for i in 0..=256 {
                 let weight = i as f64 / 256.;
-                tree.geo.morph.as_mut().unwrap().weight = weight;
+                tree.set_weight(weight).unwrap();
                 let tri = tree.geo.triangle(0).unwrap();
-                let center: V3 = std::array::from_fn(|axis| tri.iter().map(|v| v[axis]).sum::<f64>() / 3.);
+                let center: V3 =
+                    std::array::from_fn(|axis| tri.iter().map(|v| v[axis]).sum::<f64>() / 3.);
                 let ray = Ray::new([center[0], center[1], 4.], [0., 0., -1.]).unwrap();
                 assert_eq!(tree.query(&ray), vec![0]);
                 // Other poses in the same swept box do not become hits.

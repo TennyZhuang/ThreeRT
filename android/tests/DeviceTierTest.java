@@ -12,10 +12,6 @@ public final class DeviceTierTest {
         assert low.presetFor(GraphicsMode.QUALITY, "mobile").equals("mobile");
         assert low.anisotropyCap() == 2;
         assert low.tileBandwidthConstrained();
-        assert low.initialGpuLevel(GraphicsMode.AUTO, 3) == 2;
-        assert low.initialGpuLevel(GraphicsMode.PERFORMANCE, 3) == 3;
-        assert low.initialCpuLevel(GraphicsMode.AUTO, 2) == 2;
-        assert low.initialCpuLevel(GraphicsMode.QUALITY, 2) == 1;
 
         // Mid-range handheld / phone (6 GB RAM, 2.45 GHz, Vulkan 1.1, 1080p @ 60 Hz)
         DeviceTier mid = DeviceTier.classify(6L * DeviceTier.GIB, false, 2_450_000, 0x00401000, 1080, 60f);
@@ -25,16 +21,11 @@ public final class DeviceTierTest {
         assert mid.presetFor(GraphicsMode.PERFORMANCE, "rapid").equals("rapid");
         assert mid.anisotropyCap() == 4;
         assert !mid.tileBandwidthConstrained();
-        assert mid.initialGpuLevel(GraphicsMode.AUTO, 3) == 1;
-        assert mid.initialCpuLevel(GraphicsMode.AUTO, 2) == 1;
 
         // Flagship handheld (12 GB RAM, 3.19 GHz, Vulkan 1.3, 1080p @ 120 Hz)
         DeviceTier high = DeviceTier.classify(11_800_000_000L, false, 3_187_200, 0x00403000, 1080, 120f);
         assert high.isHigh();
         assert !high.tileBandwidthConstrained();
-        assert high.initialGpuLevel(GraphicsMode.AUTO, 3) == 0;
-        assert high.initialGpuLevel(GraphicsMode.QUALITY, 3) == 0;
-        assert high.initialCpuLevel(GraphicsMode.PERFORMANCE, 2) == 0;
         assert high.resolutionCeiling() == 1080;
         assert high.initialHeight(GraphicsMode.QUALITY, 1080) == 1080;
         assert high.initialHeight(GraphicsMode.AUTO, 1080) == 900;
