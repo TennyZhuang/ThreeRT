@@ -23,7 +23,7 @@ net = { package = "threert-net", path = "../../runtime/crates/net" }
 pocket_host = { package = "threert-pocket-host", path = "../../runtime/crates/pocket-host" }
 raster = { package = "threert-raster", path = "../../raster" }
 webgpu = { package = "threert-webgpu", path = "../../webgpu" }
-wgpu = "25"
+wgpu = "31"
 getrandom = "0.3"
 log = "0.4"
 serde_json = "1"
@@ -49,3 +49,9 @@ inherits = "release"
 codegen-units = 8
 lto = "off"
 incremental = true
+
+[patch.crates-io]
+# Use the same wgpu build as the path tracer, including sparse TLAS writes.
+wgpu = { path = "../../renderer/third_party/wgpu" }
+wgpu-core = { path = "../../renderer/third_party/wgpu-core" }
+wgpu-hal = { path = "../../renderer/third_party/wgpu-hal" }

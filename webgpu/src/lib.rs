@@ -1,4 +1,4 @@
-//! WebGPU (`navigator.gpu`) for the JavaScriptCore runtime, over wgpu 25 on Metal and Vulkan.
+//! WebGPU (`navigator.gpu`) for the JavaScriptCore runtime, over wgpu 31 on Metal and Vulkan.
 //!
 //! `runtime/webgpu.ts` defines the JS objects (`GPUDevice`, `GPUBuffer`, …); every native-backed
 //! object is an integer id into a per-page slab ([`res::Slab`]). The binding is shaped for
@@ -63,8 +63,13 @@ pub mod cmd;
 pub mod desc;
 pub mod fmt;
 pub mod gpu;
+#[cfg(feature = "ray-query")]
+pub mod ray;
+#[cfg(feature = "ray-query")]
+mod reconstruction;
 pub mod image;
 mod js;
+mod pipelines;
 #[cfg(feature = "native-raster")]
 #[doc(hidden)]
 pub mod raster;
@@ -131,12 +136,10 @@ pub fn install(c: Ctx, native: Value) {
 /// fast number marshaling passed the live JSC representation checks.
 pub fn install_with_tuning(c: Ctx, native: Value, tuned: bool) -> bool {
     let fast = args::calibrate(c, tuned || !cfg!(target_os = "android"));
-    let retire_views = !c.global().get(c, "FinalizationRegistry").is_function(c);
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.tuned = tuned;
         st.anisotropy_cap = if tuned { 2 } else { 16 };
-        st.retire_views = retire_views;
     });
     js::install(c, native);
     rt::on_reset(reset);
@@ -208,15 +211,45 @@ pub struct Stats {
     /// Pipeline construction (including descriptor validation), measured on the CPU.
     pub pipelines: u64,
     pub pipeline_ns: u64,
+    /// Worker time is separate from the CPU time charged to a frame.
+    pub async_pipelines: u64,
+    pub async_pipeline_ns: u64,
+    #[cfg(feature = "ray-query")]
+    pub bridge: Option<BridgeStats>,
     #[cfg(feature = "native-raster")]
     pub raster: raster::Counters,
+}
+
+/// Optional CPU counters. Reading a JS typed array and performing the work
+/// it describes are distinct. In particular, don't charge command replay,
+/// acceleration structure encoding or deferred uploads to JS transfer.
+#[cfg(feature = "ray-query")]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct BridgeStats {
+    pub command_bytes: u64,
+    pub write_capture_ns: u64,
+    pub submit_bytes: u64,
+    pub submit_read_ns: u64,
+    pub submit_work_ns: u64,
+    pub ray_bytes: u64,
+    pub ray_section_bytes: u64,
+    pub ray_read_ns: u64,
+    pub ray_work_ns: u64,
+    pub ray_staging_ns: u64,
+}
+
+/// Start a fresh sample. Taking the stats also disables the extra timers.
+#[cfg(feature = "ray-query")]
+pub fn begin_bridge_profile() {
+    STATE.with(|s| {
+        s.borrow_mut().stats = Stats { bridge: Some(BridgeStats::default()), ..Stats::default() };
+    });
 }
 
 #[derive(Default)]
 pub(crate) struct State {
     pub tuned: bool,
     pub anisotropy_cap: u16,
-    pub retire_views: bool,
     pub command_words: Vec<u32>,
     pub slab: Slab,
     /// canvas contexts by id (index 0 unused)
@@ -228,6 +261,7 @@ pub(crate) struct State {
     pub pending_uploads: bool,
     pub stats: Stats,
     pub pipeline_cache: Option<wgpu::PipelineCache>,
+    pub compiler: Option<pipelines::Compiler>,
     pub timer: Option<timing::Timer>,
     /// the encoder a submit replays into (writes queued before it, then its command buffers)
     pub frame: Option<wgpu::CommandEncoder>,
@@ -300,6 +334,7 @@ fn reset() {
     reset_page(!cfg!(target_os = "android") && !gpu::is_lost());
     gpu::reset_errors();
     if let Some(g) = gpu::get().filter(|_| !gpu::is_lost()) {
+        g.save_pipeline_cache();
         let _ = g.device.poll(wgpu::PollType::Poll);
     }
 }
@@ -318,14 +353,14 @@ pub(crate) fn encode_writes(st: &mut State, g: &Gpu, enc: &mut wgpu::CommandEnco
     // allocations too, while keeping one-off asset uploads out of the pool.
     let staging_limit = if st.tuned { 4 * BELT_CHUNK } else { BELT_CHUNK };
     let (staging, base) = if need <= staging_limit {
-        let belt = w.belt.get_or_insert_with(|| wgpu::util::StagingBelt::new(BELT_CHUNK));
+        let belt = w.belt.get_or_insert_with(|| wgpu::util::StagingBelt::new(g.device.clone(), BELT_CHUNK));
         let size = wgpu::BufferSize::new(need).expect("writes are not empty");
-        let slice = belt.allocate(size, wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT).unwrap(), &g.device);
-        slice.get_mapped_range_mut().copy_from_slice(&w.staging);
+        let slice = belt.allocate(size, wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT).unwrap());
+        slice.get_mapped_range_mut().expect("mapped staging allocation").copy_from_slice(&w.staging);
         (slice.buffer().clone(), slice.offset())
     } else {
         let buf = g.device.create_buffer(&wgpu::BufferDescriptor { label: Some("writeBuffer staging"), size: need, usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
-        buf.slice(..).get_mapped_range_mut().copy_from_slice(&w.staging);
+        buf.slice(..).get_mapped_range_mut().expect("mapped staging allocation").copy_from_slice(&w.staging);
         buf.unmap();
         (buf, 0)
     };
@@ -460,7 +495,8 @@ struct LazyWindow {
     physical: (u32, u32),
     logical: (f64, f64),
     format: wgpu::TextureFormat,
-    acquire: Box<dyn Fn() -> Result<wgpu::Texture, String>>,
+    attempted: bool,
+    acquire: Box<dyn Fn() -> Result<Option<wgpu::Texture>, String>>,
 }
 
 impl Window {
@@ -474,10 +510,10 @@ impl Window {
     }
 
     fn acquire(&mut self) -> Result<(), String> {
-        if self.target.is_none() {
-            if let Some(l) = &self.lazy {
-                self.target = Some(Target { texture: (l.acquire)()?, logical: l.logical });
-            }
+        if self.target.is_none() && let Some(l) = &mut self.lazy && !l.attempted {
+            let next = (l.acquire)()?;
+            l.attempted = true;
+            self.target = next.map(|texture| Target { texture, logical: l.logical });
         }
         Ok(())
     }
@@ -491,10 +527,22 @@ pub fn set_window_surface(
     format: wgpu::TextureFormat,
     acquire: impl Fn() -> Result<wgpu::Texture, String> + 'static,
 ) {
+    set_optional_window_surface(physical, logical, format, move || acquire().map(Some));
+}
+
+/// Defer acquisition until the first real canvas draw. A transiently
+/// unavailable surface can return Ok(None) to keep the draw in the owned
+/// canvas. Bind the replacement image before ending that window frame.
+pub fn set_optional_window_surface(
+    physical: (u32, u32),
+    logical: (f64, f64),
+    format: wgpu::TextureFormat,
+    acquire: impl Fn() -> Result<Option<wgpu::Texture>, String> + 'static,
+) {
     WINDOW.with(|w| {
         let mut w = w.borrow_mut();
         w.target = None;
-        w.lazy = Some(LazyWindow { physical, logical, format, acquire: Box::new(acquire) });
+        w.lazy = Some(LazyWindow { physical, logical, format, attempted: false, acquire: Box::new(acquire) });
         w.drew = false;
     });
 }
@@ -565,8 +613,21 @@ pub fn end_window_frame() -> WindowFrame {
         let mut w = w.borrow_mut();
         w.drew = out.drew;
         w.target = None;
+        if let Some(l) = &mut w.lazy { l.attempted = false; }
     });
     out
+}
+
+/// A page can draw once at startup, from an input event, or after a loader
+/// completes without scheduling another animation frame. Such draws use an
+/// owned canvas until the host binds the next target and ends the frame.
+pub fn pending_window_frame() -> bool {
+    STATE.with(|s| {
+        let st = s.borrow();
+        st.canvases.get(st.window_canvas as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|canvas| canvas.current != 0)
+    })
 }
 
 /// Physical size the page set on the window canvas (`canvas.width/height`), if it has one.
@@ -589,7 +650,7 @@ pub fn poll() {
 /// Block until the GPU finished all submitted work (headless pacing, measurements).
 pub fn wait_idle() {
     if let Some(g) = gpu::get() {
-        let _ = g.device.poll(wgpu::PollType::Wait);
+        let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
     }
     reclaim::poll();
 }
@@ -612,6 +673,7 @@ impl Offscreen {
     /// `format`: normally `Bgra8Unorm` (what a Metal surface uses).
     pub fn new(width: u32, height: u32, format: wgpu::TextureFormat) -> Self {
         let texture = device().create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("offscreen window"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -651,14 +713,53 @@ mod write_tests {
     use super::*;
 
     #[test]
+    fn lazy_surface_defers_empty_frames_and_retries_transient_misses() {
+        use std::{cell::Cell, rc::Rc};
+        let count = Rc::new(Cell::new(0));
+        let calls = count.clone();
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        set_optional_window_surface((8, 4), (4., 2.), format, move || {
+            calls.set(calls.get() + 1);
+            Ok(None)
+        });
+        WINDOW.with(|window| {
+            let mut w = window.borrow_mut();
+            assert_eq!(w.dimensions(), Some((8, 4, 4., 2.)));
+            assert_eq!(w.format(), Some(format));
+            assert_eq!(count.get(), 0);
+            w.acquire().unwrap();
+            w.acquire().unwrap();
+            assert_eq!(count.get(), 1);
+            assert!(w.target.is_none());
+        });
+        clear_window_target();
+        let (device, _) = wgpu::Device::noop(&Default::default());
+        let image = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 8, height: 4, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        set_window_target(&image, 4., 2.);
+        WINDOW.with(|window| assert!(window.borrow().target.is_some()));
+        clear_window_target();
+    }
+
+    #[test]
     fn reload_releases_android_allocations_and_isolates_pending_maps() {
+        let (dev, _) = wgpu::Device::noop(&Default::default());
         let stale = completion(11., 1);
         completion(12., 0)(0);
         for _ in 0..8 {
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 st.writes.push(1, 0, &[0; 8192], true);
-                st.writes.belt = Some(wgpu::util::StagingBelt::new(BELT_CHUNK));
+                st.writes.belt = Some(wgpu::util::StagingBelt::new(dev.clone(), BELT_CHUNK));
                 st.stats.writes = 1;
                 st.canvases.push(None);
                 st.command_words.resize(2048, 0);

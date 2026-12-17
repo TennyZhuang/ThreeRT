@@ -12,5 +12,11 @@ license = "MIT"
 rt = { package = "threert-rt", path = "../runtime/crates/rt" }
 jsc = { package = "threert-jsc", path = "../runtime/crates/jsc" }
 webgpu = { package = "threert-webgpu", path = "../webgpu", features = ["native-raster"] }
-wgpu = "25"
+wgpu = "31"
 bytemuck = "1"
+
+[patch.crates-io]
+# Use the same wgpu build as the path tracer, including sparse TLAS writes.
+wgpu = { path = "../renderer/third_party/wgpu" }
+wgpu-core = { path = "../renderer/third_party/wgpu-core" }
+wgpu-hal = { path = "../renderer/third_party/wgpu-hal" }

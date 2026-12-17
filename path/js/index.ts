@@ -1,13 +1,14 @@
 // ThreeRT native path-tracing runtime entrypoint (`out/path/runtime.js`):
 //   1. Mounts the shared web-platform runtime (`runtime/js`: events, timers, window, Canvas 2D, net, Web Audio).
 //   2. Installs `globalThis.__threertGpuCanvas` (EventTarget-backed viewport canvas for `OrbitControls` / pointer input).
-//   3. Installs `URL.createObjectURL` / `blob:` URL support, local `--assets` `fetch`, and `HTMLImageElement` (`Image`)
+//   3. Installs `URL.createObjectURL` / `blob:` URL support, local `--assets` `fetch`, and uses the shared image loader
 //      over `__native.c2d`, so unmodified `THREE.GLTFLoader`, `HDRLoader`, `EXRLoader`, and `TextureLoader` work natively.
 //   4. Installs `globalThis.__engine` backed by `__native.path` (`threert-path` -> `LiveCore`).
 //   5. Registers the `"path"` renderer plugin in `globalThis.ThreeRT` (`runtime/js/core/capabilities.ts`).
 
 import { installRuntime, installThreeRTCapabilities } from "../../runtime/js/index.ts";
 import { Event, EventTarget } from "../../runtime/js/core/events.ts";
+import { installAssetFetch } from "../../runtime/js/net.ts";
 import { viewport } from "../../runtime/js/core/window.ts";
 
 interface NativePathBridge {
@@ -58,6 +59,7 @@ installRuntime();
 
 const g = globalThis as Record<string, any>;
 const N = g.__native?.path as NativePathBridge | undefined;
+if (N && !g.__native.net) installAssetFetch();
 
 class WindowPathCanvas extends EventTarget {
   readonly tagName = "CANVAS";
@@ -311,78 +313,6 @@ g.fetch = async (input: any, init?: any): Promise<any> => {
   }
   throw new TypeError(`fetch: cannot load ${rawUrl}`);
 };
-
-if (!g.Image && g.__native?.c2d) {
-  const c2d = g.__native.c2d;
-  class HTMLImageElementShim extends EventTarget {
-    _imageId = 0;
-    naturalWidth = 0;
-    naturalHeight = 0;
-    width = 0;
-    height = 0;
-    complete = false;
-    crossOrigin: string | null = null;
-    onload: ((ev: any) => void) | null = null;
-    onerror: ((ev: any) => void) | null = null;
-    private _src = "";
-
-    get src(): string {
-      return this._src;
-    }
-    set src(value: string) {
-      this._src = String(value ?? "");
-      this.complete = false;
-      if (!this._src) return;
-      g.fetch(this._src)
-        .then((res: any) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.arrayBuffer();
-        })
-        .then((buf: ArrayBuffer) => {
-          c2d.decode(buf, (id: number, w: number, h: number) => {
-            if (!id) {
-              const errEv = new Event("error");
-              this.onerror?.(errEv);
-              this.dispatchEvent(errEv);
-              return;
-            }
-            this._imageId = id;
-            this.naturalWidth = w;
-            this.naturalHeight = h;
-            this.width = w;
-            this.height = h;
-            this.complete = true;
-            const loadEv = new Event("load");
-            this.onload?.(loadEv);
-            this.dispatchEvent(loadEv);
-          });
-        })
-        .catch(() => {
-          const errEv = new Event("error");
-          this.onerror?.(errEv);
-          this.dispatchEvent(errEv);
-        });
-    }
-  }
-  g.Image = HTMLImageElementShim;
-  g.HTMLImageElement = HTMLImageElementShim;
-}
-
-if (g.document) {
-  const origCreateElement = g.document.createElement?.bind(g.document);
-  const createEl = (tag: string) => {
-    const lower = String(tag).toLowerCase();
-    if (lower === "img" && typeof g.Image === "function") return new g.Image();
-    if (lower === "canvas" && typeof g.OffscreenCanvas === "function") return new g.OffscreenCanvas(300, 150);
-    if (origCreateElement) return origCreateElement(tag);
-    const el = new EventTarget() as any;
-    el.tagName = String(tag).toUpperCase();
-    el.style = {};
-    return el;
-  };
-  g.document.createElement = createEl;
-  g.document.createElementNS = (_ns: string | null, tag: string) => createEl(tag);
-}
 
 if (g.navigator && typeof g.navigator.userAgent === "string" && g.navigator.userAgent.includes("Safari/") && !g.navigator.userAgent.includes("Version/")) {
   try {

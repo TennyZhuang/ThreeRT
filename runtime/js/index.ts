@@ -9,7 +9,8 @@ import { console } from "./core/console.ts";
 import * as web from "./core/web.ts";
 import * as win from "./core/window.ts";
 import { installCanvas2D } from "./canvas2d.ts";
-import { installNet } from "./net.ts";
+import { surfaces, type ImageHost } from "./shared/surfaces.ts";
+import { installAssetFetch, installNet } from "./net.ts";
 import { installThreeRTCapabilities } from "./core/capabilities.ts";
 import { installOS } from "./os.ts";
 import { installWasm } from "./core/wasm.ts";
@@ -18,6 +19,47 @@ export * from "./core/capabilities.ts";
 export type * from "./os.ts";
 
 let installed = false;
+
+// ImageLoader / TextureLoader use an img event target even without a layout
+// engine. Share Canvas2D's decoder, cancellation and native image lifetime.
+class RuntimeImage extends events.EventTarget implements ImageHost {
+  _imageId = 0;
+  naturalWidth = 0;
+  naturalHeight = 0;
+  complete = true;
+  crossOrigin: string | null = null;
+  private source = "";
+  private displayWidth?: number;
+  private displayHeight?: number;
+
+  constructor(width?: number, height?: number) {
+    super();
+    this.displayWidth = width;
+    this.displayHeight = height;
+  }
+  get width() { return this.displayWidth ?? this.naturalWidth; }
+  set width(value: number) { this.displayWidth = value; }
+  get height() { return this.displayHeight ?? this.naturalHeight; }
+  set height(value: number) { this.displayHeight = value; }
+  get src() { return this.source; }
+  set src(value: string) {
+    this.source = String(value);
+    this.complete = false;
+    surfaces.loadImage!(this, this.source);
+  }
+  _loaded(id: number, width: number, height: number) {
+    this._imageId = id;
+    this.naturalWidth = width;
+    this.naturalHeight = height;
+    this.complete = true;
+    this.dispatchEvent(new events.Event("load"));
+  }
+  _failed() {
+    this.complete = true;
+    this.dispatchEvent(new events.Event("error"));
+  }
+}
+events.defineHandlers(RuntimeImage.prototype, ["load", "error"]);
 
 export function installRuntime() {
   if (installed) return;
@@ -105,13 +147,18 @@ export function installRuntime() {
   installWasm();
 
   // optional native subsystems (only mounted when the host installs them on __native)
-  if (__native.c2d) installCanvas2D();
+  if (__native.c2d) {
+    installCanvas2D();
+    if (!g.Image) Object.assign(g, { Image: RuntimeImage, HTMLImageElement: RuntimeImage });
+  }
   if (__native.net) installNet();
+  else if (__native.sys.readAsset) installAssetFetch();
   installThreeRTCapabilities();
   installOS(); // ThreeRT.os: app icons, wallpaper, appearance... (empty without __native.os)
 
   // Minimal document surface for libraries (three.js, UI helpers) without a browser DOM.
   const documentTarget = new events.EventTarget() as events.EventTarget & { _hidden?: boolean };
+  documentTarget._eventParent = () => windowTarget;
   let focused = true;
   windowTarget.addEventListener("focus", () => { focused = true; });
   windowTarget.addEventListener("blur", () => { focused = false; });
@@ -123,9 +170,11 @@ export function installRuntime() {
     set title(_v: string) { /* the shell owns the window title */ },
     documentElement: { lang: __boot.lang ?? "en-US", style: {} },
     createElement(tag: string) {
+      if (String(tag).toLowerCase() === "img" && g.Image) return new g.Image();
       if (String(tag).toLowerCase() === "canvas") return new g.OffscreenCanvas(300, 150);
       throw new DOMException(`no DOM in this runtime: <${tag}>`, "NotSupportedError");
     },
+    createElementNS(_namespace: string | null, tag: string) { return g.document.createElement(tag); },
   });
 
   g.__rt = {

@@ -1,7 +1,25 @@
 //! Android's Vulkan swapchain can time out while the previous frame is
 //! exceptionally expensive. A timeout does not consume an image or advance
 //! the Vulkan semaphore. Retry once without reconfiguring the surface.
-use wgpu::SurfaceError;
+use wgpu::CurrentSurfaceTexture;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceError { Timeout, Occluded, Lost, Outdated, Validation }
+
+impl std::fmt::Display for SurfaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
+}
+
+pub(crate) fn next(surface: &wgpu::Surface<'_>) -> Result<wgpu::SurfaceTexture, SurfaceError> {
+    match surface.get_current_texture() {
+        CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+        CurrentSurfaceTexture::Timeout => Err(SurfaceError::Timeout),
+        CurrentSurfaceTexture::Occluded => Err(SurfaceError::Occluded),
+        CurrentSurfaceTexture::Outdated => Err(SurfaceError::Outdated),
+        CurrentSurfaceTexture::Lost => Err(SurfaceError::Lost),
+        CurrentSurfaceTexture::Validation => Err(SurfaceError::Validation),
+    }
+}
 
 pub(crate) fn frame<T>(
     mut acquire: impl FnMut(bool) -> Result<T, SurfaceError>,
@@ -72,8 +90,8 @@ mod tests {
         );
         assert_eq!(simulate([Outdated, Lost], false), (vec![false, true], Err(Lost)));
         assert_eq!(
-            simulate([Timeout, OutOfMemory], false),
-            (vec![false, false], Err(OutOfMemory))
+            simulate([Timeout, Validation], false),
+            (vec![false, false], Err(Validation))
         );
     }
 
@@ -82,7 +100,7 @@ mod tests {
         for error in [Lost, Outdated, Timeout] {
             assert_eq!(simulate([error.clone()], true), (vec![false], Err(error)));
         }
-        for error in [OutOfMemory, Other] {
+        for error in [Validation, Occluded] {
             assert_eq!(simulate([error.clone()], false), (vec![false], Err(error)));
         }
     }

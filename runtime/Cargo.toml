@@ -8,6 +8,7 @@ members = [
     "crates/net",
     "crates/pocket-host",
     "crates/os",
+    "third_party/pocket-wgpu-render",
 ]
 
 [workspace.package]
@@ -25,9 +26,9 @@ pocket-runtime = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7
 pocket-drivers = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
 pocket-package = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
 pocket-guest-jsc = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
-pocket-wgpu-render = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
+pocket-wgpu-render = { path = "third_party/pocket-wgpu-render" }
 pocketjs-core = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
-wgpu = "25"
+wgpu = "31"
 
 [profile.dev]
 opt-level = 1
@@ -41,3 +42,9 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[patch.crates-io]
+# Use the same wgpu build as the path tracer, including sparse TLAS writes.
+wgpu = { path = "../renderer/third_party/wgpu" }
+wgpu-core = { path = "../renderer/third_party/wgpu-core" }
+wgpu-hal = { path = "../renderer/third_party/wgpu-hal" }

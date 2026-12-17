@@ -162,6 +162,7 @@ pub fn texture_usage(bits: u32) -> wgpu::TextureUsages {
 impl TextureSpec {
     pub fn desc(&self) -> wgpu::TextureDescriptor<'_> {
         wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: self.label.as_deref(),
             size: self.size,
             mip_level_count: self.mips,
@@ -209,6 +210,7 @@ pub fn view(j: &J) -> R<ViewSpec> {
 impl ViewSpec {
     pub fn desc(&self) -> wgpu::TextureViewDescriptor<'_> {
         wgpu::TextureViewDescriptor {
+            swizzle: Default::default(),
             label: self.label.as_deref(),
             format: self.format,
             dimension: self.dimension,
@@ -233,7 +235,10 @@ pub fn sampler(j: &J) -> R<wgpu::SamplerDescriptor<'static>> {
         address_mode_w: am("addressModeW")?,
         mag_filter: f("magFilter")?,
         min_filter: f("minFilter")?,
-        mipmap_filter: f("mipmapFilter")?,
+        mipmap_filter: match f("mipmapFilter")? {
+            wgpu::FilterMode::Linear => wgpu::MipmapFilterMode::Linear,
+            wgpu::FilterMode::Nearest => wgpu::MipmapFilterMode::Nearest,
+        },
         lod_min_clamp: num(j, "lodMinClamp", 0.0)? as f32,
         lod_max_clamp: num(j, "lodMaxClamp", 32.0)? as f32,
         compare: if get(j, "compare").is_some() { Some(req_enum(j, "compare", fmt::compare)?) } else { None },
@@ -248,7 +253,7 @@ pub fn bind_group_layout(j: &J) -> R<Vec<wgpu::BindGroupLayoutEntry>> {
     let mut out = Vec::new();
     for e in array(j, "entries") {
         let binding = req_u32(e, "binding")?;
-        let visibility = wgpu::ShaderStages::from_bits_truncate(req_u32(e, "visibility")?);
+        let visibility = wgpu::ShaderStages::from(wgpu::wgt::ShaderStagesWebGPU::from_bits_truncate(req_u32(e, "visibility")?));
         let ty = if let Some(b) = get(e, "buffer") {
             let ty = match string(b, "type").unwrap_or("uniform") {
                 "uniform" => wgpu::BufferBindingType::Uniform,
@@ -257,6 +262,8 @@ pub fn bind_group_layout(j: &J) -> R<Vec<wgpu::BindGroupLayoutEntry>> {
                 s => return Err(format!("'{s}' is not a valid GPUBufferBindingType")),
             };
             wgpu::BindingType::Buffer { ty, has_dynamic_offset: boolean(b, "hasDynamicOffset", false), min_binding_size: wgpu::BufferSize::new(u64_of(b, "minBindingSize", 0)?) }
+        } else if cfg!(feature = "ray-query") && get(e, "accelerationStructure").is_some() {
+            wgpu::BindingType::AccelerationStructure { vertex_return: false }
         } else if let Some(s) = get(e, "sampler") {
             wgpu::BindingType::Sampler(match string(s, "type").unwrap_or("filtering") {
                 "filtering" => wgpu::SamplerBindingType::Filtering,
@@ -369,6 +376,8 @@ impl BindGroupSpec {
                     wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &b.buf, offset: *offset, size: size.and_then(wgpu::BufferSize::new) })
                 }
                 BgResource::Object(id) => match slab.get(*id) {
+                    #[cfg(feature = "ray-query")]
+                    Some(Res::RayScene(scene)) => scene.binding()?,
                     Some(Res::Sampler(s)) => wgpu::BindingResource::Sampler(s),
                     Some(Res::View(ViewRes { view, .. })) => wgpu::BindingResource::TextureView(view),
                     Some(Res::Texture(_)) => wgpu::BindingResource::TextureView(&views.iter().find(|(i, _)| i == id).unwrap().1),
@@ -497,8 +506,8 @@ pub fn render_pipeline(j: &J) -> R<RenderPipelineSpec> {
         None => None,
         Some(d) => Some(wgpu::DepthStencilState {
             format: req_enum(d, "format", fmt::texture_format)?,
-            depth_write_enabled: boolean(d, "depthWriteEnabled", false),
-            depth_compare: enum_of(d, "depthCompare", wgpu::CompareFunction::Always, fmt::compare)?,
+            depth_write_enabled: Some(boolean(d, "depthWriteEnabled", false)),
+            depth_compare: Some(enum_of(d, "depthCompare", wgpu::CompareFunction::Always, fmt::compare)?),
             stencil: wgpu::StencilState {
                 front: stencil_face(get(d, "stencilFront"))?,
                 back: stencil_face(get(d, "stencilBack"))?,
@@ -551,49 +560,20 @@ fn options<'a>(c: &'a [(&'a str, f64)]) -> wgpu::PipelineCompilationOptions<'a> 
     wgpu::PipelineCompilationOptions { constants: c, zero_initialize_workgroup_memory: true }
 }
 
-pub(crate) struct PreparedRenderPipeline {
-    spec: RenderPipelineSpec,
-    device: wgpu::Device,
-    cache: Option<wgpu::PipelineCache>,
+/// Native handles retained across the asynchronous boundary. JS resource
+/// indices belong to the owning page and may be recycled before compilation.
+pub(crate) struct PipelineInputs {
     layout: Option<wgpu::PipelineLayout>,
-    vertex_module: wgpu::ShaderModule,
-    fragment_module: Option<wgpu::ShaderModule>,
+    module: wgpu::ShaderModule,
+    fragment: Option<wgpu::ShaderModule>,
 }
 
-impl PreparedRenderPipeline {
-    pub(crate) fn compile(self) -> wgpu::RenderPipeline {
-        let vconst = constants(&self.spec.vertex);
-        let buffers: Vec<wgpu::VertexBufferLayout> = self
-            .spec
-            .buffers
-            .iter()
-            .map(|b| wgpu::VertexBufferLayout { array_stride: b.stride, step_mode: b.step, attributes: &b.attributes })
-            .collect();
-        let fconst = self.spec.fragment.as_ref().map(|(s, _)| constants(s)).unwrap_or_default();
-        let fragment = match (&self.spec.fragment, &self.fragment_module) {
-            (Some((s, targets)), Some(module)) => Some(wgpu::FragmentState {
-                module,
-                entry_point: s.entry.as_deref(),
-                compilation_options: options(&fconst),
-                targets,
-            }),
-            _ => None,
-        };
-        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: self.spec.label.as_deref(),
-            layout: self.layout.as_ref(),
-            vertex: wgpu::VertexState {
-                module: &self.vertex_module,
-                entry_point: self.spec.vertex.entry.as_deref(),
-                compilation_options: options(&vconst),
-                buffers: &buffers,
-            },
-            primitive: self.spec.primitive,
-            depth_stencil: self.spec.depth_stencil.clone(),
-            multisample: self.spec.multisample,
-            fragment,
-            multiview: None,
-            cache: self.cache.as_ref(),
+impl PipelineInputs {
+    fn new(slab: &Slab, layout: Option<u32>, module: u32, fragment: Option<u32>) -> R<Self> {
+        Ok(Self {
+            layout: layout.map(|id| slab.pipeline_layout(id).cloned()).transpose()?,
+            module: slab.shader(module)?.module.clone(),
+            fragment: fragment.map(|id| slab.shader(id).map(|s| s.module.clone())).transpose()?,
         })
     }
 }
@@ -602,39 +582,23 @@ impl RenderPipelineSpec {
     pub fn create(&self, dev: &wgpu::Device, slab: &Slab) -> R<wgpu::RenderPipeline> {
         self.create_cached(dev, slab, None)
     }
-    pub(crate) fn prepare(self, dev: &wgpu::Device, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> R<PreparedRenderPipeline> {
-        let layout = match self.layout {
-            Some(id) => Some(slab.pipeline_layout(id)?.clone()),
-            None => None,
-        };
-        let vertex_module = slab.shader(self.vertex.module)?.module.clone();
-        let fragment_module = match &self.fragment {
-            Some((s, _)) => Some(slab.shader(s.module)?.module.clone()),
-            None => None,
-        };
-        Ok(PreparedRenderPipeline {
-            spec: self,
-            device: dev.clone(),
-            cache: cache.cloned(),
-            layout,
-            vertex_module,
-            fragment_module,
-        })
-    }
     pub(crate) fn create_cached(&self, dev: &wgpu::Device, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> R<wgpu::RenderPipeline> {
-        let layout = match self.layout {
-            Some(id) => Some(slab.pipeline_layout(id)?),
-            None => None,
-        };
-        let vmod = &slab.shader(self.vertex.module)?.module;
+        self.build(dev, &self.resolve(slab)?, cache)
+    }
+    pub(crate) fn resolve(&self, slab: &Slab) -> R<PipelineInputs> {
+        PipelineInputs::new(slab, self.layout, self.vertex.module, self.fragment.as_ref().map(|(f, _)| f.module))
+    }
+    pub(crate) fn build(&self, dev: &wgpu::Device, inputs: &PipelineInputs, cache: Option<&wgpu::PipelineCache>) -> R<wgpu::RenderPipeline> {
+        let layout = inputs.layout.as_ref();
+        let vmod = &inputs.module;
         let vconst = constants(&self.vertex);
-        let buffers: Vec<wgpu::VertexBufferLayout> =
-            self.buffers.iter().map(|b| wgpu::VertexBufferLayout { array_stride: b.stride, step_mode: b.step, attributes: &b.attributes }).collect();
+        let buffers: Vec<Option<wgpu::VertexBufferLayout>> =
+            self.buffers.iter().map(|b| Some(wgpu::VertexBufferLayout { array_stride: b.stride, step_mode: b.step, attributes: &b.attributes })).collect();
         let fconst = self.fragment.as_ref().map(|(s, _)| constants(s)).unwrap_or_default();
         let fragment = match &self.fragment {
             None => None,
             Some((s, targets)) => Some(wgpu::FragmentState {
-                module: &slab.shader(s.module)?.module,
+                module: inputs.fragment.as_ref().ok_or("missing fragment shader")?,
                 entry_point: s.entry.as_deref(),
                 compilation_options: options(&fconst),
                 targets,
@@ -648,7 +612,7 @@ impl RenderPipelineSpec {
             depth_stencil: self.depth_stencil.clone(),
             multisample: self.multisample,
             fragment,
-            multiview: None,
+            multiview_mask: None,
             cache,
         }))
     }
@@ -666,56 +630,23 @@ pub fn compute_pipeline(j: &J) -> R<ComputePipelineSpec> {
     Ok(ComputePipelineSpec { label: label(j), layout: layout_ref(j)?, stage: stage(c)? })
 }
 
-pub(crate) struct PreparedComputePipeline {
-    spec: ComputePipelineSpec,
-    device: wgpu::Device,
-    cache: Option<wgpu::PipelineCache>,
-    layout: Option<wgpu::PipelineLayout>,
-    module: wgpu::ShaderModule,
-}
-
-impl PreparedComputePipeline {
-    pub(crate) fn compile(self) -> wgpu::ComputePipeline {
-        let c = constants(&self.spec.stage);
-        self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: self.spec.label.as_deref(),
-            layout: self.layout.as_ref(),
-            module: &self.module,
-            entry_point: self.spec.stage.entry.as_deref(),
-            compilation_options: options(&c),
-            cache: self.cache.as_ref(),
-        })
-    }
-}
-
 impl ComputePipelineSpec {
     pub fn create(&self, dev: &wgpu::Device, slab: &Slab) -> R<wgpu::ComputePipeline> {
         self.create_cached(dev, slab, None)
     }
-    pub(crate) fn prepare(self, dev: &wgpu::Device, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> R<PreparedComputePipeline> {
-        let layout = match self.layout {
-            Some(id) => Some(slab.pipeline_layout(id)?.clone()),
-            None => None,
-        };
-        let module = slab.shader(self.stage.module)?.module.clone();
-        Ok(PreparedComputePipeline {
-            spec: self,
-            device: dev.clone(),
-            cache: cache.cloned(),
-            layout,
-            module,
-        })
-    }
     pub(crate) fn create_cached(&self, dev: &wgpu::Device, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> R<wgpu::ComputePipeline> {
-        let layout = match self.layout {
-            Some(id) => Some(slab.pipeline_layout(id)?),
-            None => None,
-        };
+        self.build(dev, &self.resolve(slab)?, cache)
+    }
+    pub(crate) fn resolve(&self, slab: &Slab) -> R<PipelineInputs> {
+        PipelineInputs::new(slab, self.layout, self.stage.module, None)
+    }
+    pub(crate) fn build(&self, dev: &wgpu::Device, inputs: &PipelineInputs, cache: Option<&wgpu::PipelineCache>) -> R<wgpu::ComputePipeline> {
+        let layout = inputs.layout.as_ref();
         let c = constants(&self.stage);
         Ok(dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: self.label.as_deref(),
             layout,
-            module: &slab.shader(self.stage.module)?.module,
+            module: &inputs.module,
             entry_point: self.stage.entry.as_deref(),
             compilation_options: options(&c),
             cache,
@@ -815,8 +746,8 @@ mod tests {
         assert_eq!(p.primitive.cull_mode, Some(wgpu::Face::Back));
         assert_eq!(p.primitive.front_face, wgpu::FrontFace::Cw);
         let ds = p.depth_stencil.unwrap();
-        assert!(ds.depth_write_enabled);
-        assert_eq!(ds.depth_compare, wgpu::CompareFunction::LessEqual);
+        assert_eq!(ds.depth_write_enabled, Some(true));
+        assert_eq!(ds.depth_compare, Some(wgpu::CompareFunction::LessEqual));
         assert_eq!(ds.stencil.front.pass_op, wgpu::StencilOperation::Replace);
         assert_eq!(ds.stencil.back, wgpu::StencilFaceState::IGNORE);
         assert_eq!(ds.bias.constant, -2);

@@ -1,0 +1,15 @@
+[package]
+name = "pocket-wgpu-render"
+version = "0.17.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/pocket-nexus/pocketjs"
+publish = false
+
+[dependencies]
+pocket-drivers.workspace = true
+pocket-spec = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
+pocket-render = { git = "https://github.com/pocket-nexus/pocketjs", rev = "72b7d9a8521b7e1aac55c9f1358853ded2076bce" }
+wgpu.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"

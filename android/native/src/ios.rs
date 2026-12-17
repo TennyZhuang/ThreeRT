@@ -64,11 +64,11 @@ impl Swapchain {
         if let Some(frame) = &self.current {
             return Ok(frame.texture.clone());
         }
-        let frame = match self.surface.get_current_texture() {
+        let frame = match crate::acquire::next(&self.surface) {
             Ok(frame) => frame,
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+            Err(crate::acquire::SurfaceError::Outdated | crate::acquire::SurfaceError::Lost) => {
                 self.surface.configure(webgpu::device(), &self.config);
-                self.surface.get_current_texture().map_err(|e| format!("Metal surface acquire: {e}"))?
+                crate::acquire::next(&self.surface).map_err(|e| format!("Metal surface acquire: {e}"))?
             }
             Err(e) => return Err(format!("Metal surface acquire: {e}")),
         };
@@ -142,7 +142,7 @@ impl MetalWindow {
         webgpu::end_window_frame();
         let mut s = self.0.borrow_mut();
         if let Some(frame) = s.current.take() {
-            frame.present();
+            webgpu::queue().present(frame);
         }
         s.config.width = width;
         s.config.height = height;
@@ -164,7 +164,7 @@ impl MetalWindow {
             ui.present(&view, (texture.width(), texture.height()), (!out.drew).then_some(wgpu::Color::BLACK))?;
         }
         let Some(frame) = s.current.take() else { return Ok(false) };
-        frame.present();
+        webgpu::queue().present(frame);
         Ok(out.drew || has_ui)
     }
 }
@@ -173,7 +173,7 @@ impl Drop for MetalWindow {
     fn drop(&mut self) {
         webgpu::clear_window_target();
         if let Some(frame) = self.0.borrow_mut().current.take() {
-            frame.present();
+            webgpu::queue().present(frame);
         }
     }
 }

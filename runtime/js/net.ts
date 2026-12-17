@@ -60,8 +60,8 @@ const FETCH_HEAD = 1, FETCH_BODY = 2, FETCH_ERROR = 3;
 const WS_OPEN = 10, WS_TEXT = 11, WS_BINARY = 12, WS_CLOSE = 13;
 const AUDIO_ENDED = 20;
 
-const decodeUtf8 = (b: ArrayBuffer | ArrayBufferView) => native.utf8Decode(b);
-const encodeUtf8 = (s: string) => native.utf8Encode(s);
+const decodeUtf8 = (b: ArrayBuffer | ArrayBufferView) => native ? native.utf8Decode(b) : new TextDecoder().decode(b);
+const encodeUtf8 = (s: string) => native ? native.utf8Encode(s) : new TextEncoder().encode(s);
 const swallow = () => {};
 /** Network errors go to the log the way Chromium's console shows them, without calling the page's
  *  (possibly hooked) console.error. */
@@ -1478,6 +1478,46 @@ function onAudioEnded(id: number) {
 }
 
 // ---------------------------------------------------------------- install
+
+/** Offline desktop bundles can use the normal FileLoader, ImageBitmapLoader
+ * and GLTFLoader paths without starting a server. Only packaged files, data
+ * URLs and blobs created in this page are resolvable here. */
+export function installAssetFetch() {
+  // Identify the standalone host itself. GLTFLoader would otherwise detect a
+  // pre-17 Safari and disable ImageBitmapLoader for embedded images.
+  navigator.userAgent = "ThreeRT/0.1 (JavaScriptCore; WebGPU)";
+  const blobs = new Map<string, Blob>();
+  let serial = 0;
+  URL.createObjectURL = (value: unknown) => {
+    if (!(value instanceof Blob)) throw new TypeError("Expected a Blob");
+    const url = location.origin + "/__threert_blob/" + (++serial);
+    blobs.set(url, value);
+    return url;
+  };
+  URL.revokeObjectURL = value => { blobs.delete(String(value)); };
+  async function localFetch(input: unknown, init?: RequestInit) {
+    const req = new Request(input, init);
+    if (req.signal.aborted) throw req.signal.reason;
+    const url = new URL(req.url);
+    if (url.protocol === "data:") return dataUrlResponse(url);
+    if (url.origin !== location.origin) throw new TypeError("This application loads local assets only");
+    if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
+    const sys = __native.sys;
+    const path = decodeURIComponent(url.pathname);
+    const local = sys.files?.[path];
+    const blob = blobs.get(url.href);
+    if (!blob && !local) return new Response(null, { status: 404 });
+    const bytes = blob ? await blob.bytes() : sys.readAsset!(local![0]);
+    if (req.signal.aborted) throw req.signal.reason;
+    const headers = { "content-type": blob?.type ?? local![1], "content-length": String(bytes.byteLength) };
+    const result = new Response(req.method === "GET" ? bytes : null, { status: 200, statusText: "OK", headers });
+    result._url = url.href;
+    result._type = "basic";
+    result.headers._guard = "immutable";
+    return result;
+  }
+  Object.assign(g, { fetch: localFetch, Request, Response, Headers, Blob, File, FormData });
+}
 
 export function installNet() {
   native.setHandler((kind, id, a, b, c, d, e, f) => {

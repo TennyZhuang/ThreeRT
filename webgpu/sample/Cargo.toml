@@ -9,9 +9,16 @@ license.workspace = true
 name = "threert-webgpu-sample"
 path = "src/main.rs"
 
+[features]
+dlss = ["hybrid", "threert-webgpu/dlss"]
+oidn = ["hybrid", "threert-webgpu/oidn"]
+hybrid = ["threert-webgpu/ray-query", "dep:winit", "dep:serde_json"]
+
 [dependencies]
+serde_json = { version = "1", optional = true }
 jsc.workspace = true
 rt.workspace = true
 canvas2d.workspace = true
 threert-webgpu = { path = ".." }
 wgpu.workspace = true
+winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06", "x11"] }

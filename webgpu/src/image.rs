@@ -249,17 +249,7 @@ pub fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, mip: u32, origin: wgpu::
     );
 }
 
-/// Read a 2D texture (mip 0, layer 0) back as RGBA8, rows top-down. Blocks until the GPU is done.
-/// `opaque` forces alpha to 255 (an opaque canvas as composited); otherwise colours are
-/// un-premultiplied when `premultiplied`.
-pub fn read_rgba(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, opaque: bool, premultiplied: bool) -> Result<(u32, u32, Vec<u8>), String> {
-    let format = tex.format();
-    let bpt = match format {
-        F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Bgra8Unorm | F::Bgra8UnormSrgb => 4,
-        F::Rgba16Float => 8,
-        F::Rgba32Float => 16,
-        f => return Err(format!("readback of {f:?} is not supported")),
-    };
+pub(crate) fn read_pixels(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, bpt: u64) -> Result<(wgpu::Buffer, u64), String> {
     if !tex.usage().contains(wgpu::TextureUsages::COPY_SRC) {
         return Err("texture lacks COPY_SRC".into());
     }
@@ -279,13 +269,31 @@ pub fn read_rgba(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, o
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r.is_ok());
     });
-    dev.poll(wgpu::PollType::Wait).map_err(|e| format!("GPU readback failed: {e}"))?;
+    dev.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU readback failed: {e}"))?;
     // Wait has already run the mapping callback. Do not block a second time
     // on a channel that a lost device may never deliver to.
     if !rx.try_recv().unwrap_or(false) {
         return Err("readback map failed".into());
     }
-    let data = slice.get_mapped_range();
+    Ok((buf, padded))
+}
+
+/// Read a 2D texture (mip 0, layer 0) back as RGBA8, rows top-down. Blocks until the GPU is done.
+/// `opaque` forces alpha to 255 (an opaque canvas as composited); otherwise colours are
+/// un-premultiplied when `premultiplied`.
+pub fn read_rgba(dev: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, opaque: bool, premultiplied: bool) -> Result<(u32, u32, Vec<u8>), String> {
+    let format = tex.format();
+    let bpt = match format {
+        F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Bgra8Unorm | F::Bgra8UnormSrgb => 4,
+        F::Rgba16Float => 8,
+        F::Rgba32Float => 16,
+        f => return Err(format!("readback of {f:?} is not supported")),
+    };
+    let (w, h) = (tex.width(), tex.height());
+    let row = w as u64 * bpt;
+    let (buf, padded) = read_pixels(dev, queue, tex, bpt)?;
+    let slice = buf.slice(..);
+    let data = slice.get_mapped_range().map_err(|e| format!("GPU readback range: {e}"))?;
     let mut out = vec![0u8; w as usize * h as usize * 4];
     for y in 0..h as usize {
         let src = &data[y * padded as usize..][..row as usize];

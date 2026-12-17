@@ -5,14 +5,13 @@ Rust.txt includes the notices for the Android host and its locked Rust
 dependencies. It lists both runtime and build dependencies. The license
 texts retain the upstream copyright statements.
 
-The Android build modifies wgpu-core 25.0.2, Copyright (c) 2021 The gfx-rs
-developers. On 2026-12-13 ThreeRT backported deferred device-loss cleanup
-in src/device/resource.rs to prevent a lock recursion on a failed Vulkan
-submit. The upstream change is available at
-https://github.com/gfx-rs/wgpu/commit/c13fc3d14187bc07dc17d5b9c7f7bc8bb6daf007
-ThreeRT also adapted src/present.rs to return a lost surface status and
-release the acquired texture when the Vulkan device becomes invalid.
-The exact transformations are in android/native/wgpu.ts in ThreeRT.
+ThreeRT uses modified copies of wgpu, wgpu-core and wgpu-hal 31.0.1.
+The changes cover incremental instance uploads, timed presentation and
+Android surface retirement on device loss. See the patches and licenses
+under renderer/third_party/wgpu, wgpu-core and wgpu-hal in ThreeRT.
+
+ThreeRT adapts PocketJS pocket-wgpu-render for wgpu 31. The source,
+upstream revision and MIT notice accompany runtime/third_party/pocket-wgpu-render.
 
 The meshopt 0.7.0 wrapper embeds meshoptimizer 1.3, Copyright (c) 2016-2026
 Arseny Kapoulkine. Its MIT license appears alongside meshopt in Rust.txt.

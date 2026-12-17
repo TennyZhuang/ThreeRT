@@ -8,12 +8,17 @@ use crate::fmt;
 /// The shared GPU: one wgpu device for the whole process (JS pages and the host's own
 /// renderers use the same `Device`/`Queue`).
 pub struct Gpu {
-    pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    #[cfg(feature = "ray-query")]
+    pub context: threert_reconstruction::Context,
+    #[cfg(not(feature = "ray-query"))]
+    pub context: threert_gpu::GpuContext,
     /// WebGPU names of the features pages see (subset of the device's features)
     pub js_features: Vec<&'static str>,
+}
+
+impl std::ops::Deref for Gpu {
+    type Target = threert_gpu::GpuContext;
+    fn deref(&self) -> &Self::Target { &self.context }
 }
 
 impl AsRef<Gpu> for Gpu {
@@ -73,19 +78,25 @@ pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
         return Ok(g);
     }
     let debug = opts.debug || std::env::var_os("THREERT_WGPU_DEBUG").is_some() || std::env::var_os("POCKET_WGPU_DEBUG").is_some();
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: BACKENDS,
+    let backends = BACKENDS;
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let backends = wgpu::Backends::from_env().map_or(backends, |requested| requested & backends);
+    let desc = wgpu::InstanceDescriptor {
+        backends,
         flags: if debug { wgpu::InstanceFlags::debugging() } else { wgpu::InstanceFlags::empty() },
-        ..Default::default()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: opts.power_preference,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-    }))
-    .map_err(|e| format!("no GPU adapter: {e}"))?;
+        ..threert_gpu::instance_descriptor()
+    };
+    let prefer_rays = cfg!(feature = "ray-query") && opts.extra_features.contains(threert_gpu::RAY_QUERY)
+        && threert_gpu::rays_allowed();
+    let (instance, adapter) = pollster::block_on(threert_gpu::select_adapter(desc, opts.power_preference, prefer_rays))
+        .map_err(|e| format!("no GPU adapter: {e}"))?;
     let have = adapter.features();
     let mut want = opts.extra_features & have;
+    if !prefer_rays { want.remove(threert_gpu::RAY_QUERY); }
+    let cache_dir = std::env::var_os("THREERT_PIPELINE_CACHE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    if cache_dir.is_some() {
+        want |= threert_gpu::pipeline_cache::PipelineCache::feature(&adapter, &adapter.get_info()).unwrap_or_default();
+    }
     let mut js_features = vec!["core-features-and-limits"];
     for (name, f) in fmt::FEATURES {
         if have.contains(*f) {
@@ -93,15 +104,14 @@ pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
             js_features.push(name);
         }
     }
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("threert-webgpu"),
-        required_features: want,
-        required_limits: adapter.limits(),
-        memory_hints: opts.memory_hints.clone(),
-        trace: wgpu::Trace::Off,
-    }))
-    .map_err(|e| format!("request_device: {e}"))?;
-    device.on_uncaptured_error(Box::new(|e| sink_wgpu(e)));
+    let descriptor = threert_gpu::device_descriptor("threert-webgpu", want, adapter.limits(), opts.memory_hints.clone());
+    #[cfg(feature = "ray-query")]
+    let request = threert_reconstruction::Context::request(instance, adapter, descriptor, crate::ray::FEATURES, cache_dir.as_deref());
+    #[cfg(not(feature = "ray-query"))]
+    let request = threert_gpu::GpuContext::request(instance, adapter, descriptor, wgpu::Features::empty(), cache_dir.as_deref());
+    let context = pollster::block_on(request).map_err(|e| format!("request_device: {e}"))?;
+    let device = &context.device;
+    device.on_uncaptured_error(std::sync::Arc::new(sink_wgpu));
     device.set_device_lost_callback(|reason, msg| {
         if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
             INVALID.store(true, std::sync::atomic::Ordering::Release);
@@ -112,7 +122,7 @@ pub fn init(opts: &GpuOptions) -> Result<Handle, String> {
             *LOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
         }
     });
-    let created = Gpu { instance, adapter, device, queue, js_features };
+    let created = Gpu { context, js_features };
     #[cfg(not(target_os = "android"))]
     let _ = GPU.set(created);
     #[cfg(target_os = "android")]

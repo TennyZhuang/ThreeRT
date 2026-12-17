@@ -312,8 +312,8 @@ pub fn aspect_code(c: u32) -> wgpu::TextureAspect {
 /// WebGPU feature name ↔ wgpu feature, for the features this binding exposes to pages.
 /// Features that change the WGSL a page generates in ways naga may not accept (`shader-f16`,
 /// `subgroups`, `clip-distances`, `dual-source-blending`) are deliberately not exposed, and so is
-/// `timestamp-query`: wgpu 25's Metal backend samples pass timestamps at vertex/fragment stage
-/// boundaries and the end-of-pass sample reads 0 on Apple GPUs here, so three.js's
+/// `timestamp-query`: prior Metal backends sampled pass timestamps at vertex/fragment stage
+/// boundaries and the end-of-pass sample read 0 on Apple GPUs here, so three.js's
 /// `trackTimestamp` would report garbage (without the feature it turns tracking off).
 pub const FEATURES: &[(&str, wgpu::Features)] = &[
     ("depth-clip-control", wgpu::Features::DEPTH_CLIP_CONTROL),
