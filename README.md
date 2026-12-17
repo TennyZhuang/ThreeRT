@@ -108,6 +108,20 @@ node tools/check-webgpu-gate.ts --render   # dependency isolation, JS layering, 
 
 The sample is plain three.js and TSL ([`webgpu/sample/scene.ts`](webgpu/sample/scene.ts)); the Omarchy wallpaper host is [`webgpu/wallpaper`](webgpu/wallpaper). How it is built and measured: [`docs/RENDERING-METHODS.md`](docs/RENDERING-METHODS.md).
 
+### Add hardware ray queries to WebGPURenderer (`hybrid`, experimental)
+
+The [hybrid examples](webgpu/HYBRID.md) run three.js r187 on a native GPU. WebGPURenderer draws the main image. Hardware ray queries add soft shadows, ambient occlusion, diffuse bounce light and reflections. A temporal filter uses per-instance motion. The [shared wgpu 31 crates](gpu/README.md) also serve the path tracer. The same app falls back to the ordinary WebGPU draw when queries are unavailable.
+
+```sh
+npm ci
+npm run build:hybrid
+./out/hybrid/threert-hybrid   # Windows x64 builds threert-hybrid.exe
+```
+
+Press **1–5** to switch scenes, **Space** to toggle tracing, **Q** to change ray resolution, **F8** to compare [reflection paths](webgpu/HYBRID.md#reflection-paths), **F9** to compare [ray sampling](webgpu/HYBRID.md#ray-sampling), **P** to pause, and **Esc** to exit. Run `npm run bench:hybrid` then `npm run capture:hybrid` on a ray-query GPU for an offline comparison in `out/hybrid/compare.html`.
+
+To package a single-canvas app, run `node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --out out/hybrid-app`. The [build adapter](webgpu/HYBRID.md#package-an-existing-source-entry) also accepts `--project` and `--assets`. See the [measured results and limits in Chinese](docs/HYBRID-FEASIBILITY.zh-CN.md). Try [Astral Tide](webgpu/sample/astral-tide.ts) to inspect animated wireframe, multi-material instancing, custom blending and their reflections. The [r187 verification notes](docs/HYBRID-PATHS.zh-CN.md) include controls, reproducible benchmarks and known material limits.
+
 ### Run the handheld app (`raster`, Android)
 
 Follow [the toolchain setup](android/SETUP.md), then build and install the signed ARM64 package.

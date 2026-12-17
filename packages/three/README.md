@@ -12,6 +12,34 @@ Instead of rewriting a scene against a custom scene graph, import standard `thre
 npm install three @threert/three
 ```
 
+## Native WebGPU hybrid pass
+
+For three.js **r187** applications using `three/webgpu`, the optional `@threert/three/hybrid` entry adds ray-traced lighting to the main view. The ThreeRT hybrid host exposes native ray queries. With an ordinary WebGPU device the pass forwards the draw to the existing renderer.
+
+```ts
+import { enableRayTracing } from "@threert/three/hybrid";
+
+await renderer.init();
+const hybrid = enableRayTracing(renderer, { quality: "balanced", denoiser: "temporal" });
+await renderer.compileAsync(scene, camera);
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+// Set hybrid.enabled = false to bypass the pass, or call hybrid.dispose() to detach it.
+```
+
+A unique current color `PassNode` presented by a `RenderPipeline` can be traced on frame one, including `mrt({ output, normal: normalView })`. Configure the pass first and use `await scenePass.compileAsync(renderer)` to prepare it. Check `hybrid.stats.pipelineSource` for `"compileAsync"`, `"cache"` or `"render"` on a traced frame. The API also works without a compile call. On manually filled full-size HDR targets, automatic selection takes one presentation. Set `target.texture.userData.threeRTMainView` to `true` to choose a target immediately or `false` for a raster-only draw. See [Nightline 04](https://github.com/meshy-dev/ThreeRT/blob/main/webgpu/sample/nightline.ts) for a pure Three.js entry.
+
+Set `raySampling: "adaptive"` to let the temporal filter choose per-receiver shadow, AO, diffuse and reflection sample counts up to the configured limits. The default `"fixed"` keeps the original pattern. `"sobol"` changes the sequence with the counts held fixed. Check `stats.raySampling` for the effective mode. If another denoiser owns the lighting history, adaptive falls back to Sobol. For diagnostics only, opt into `samplingCounters: true` and call `await hybrid.readSamplingCounters()` after an active draw. This reads the scheduled budgets. `readReflectionCounters()` with `reflectionCounters: true` counts actual first-segment queries separately.
+
+Use `hybrid.setDiagnostics("report")` to populate `hybrid.diagnostics` on the next main view. It includes per-draw groups, object paths, material IDs, compiled TSL slots and reasons for omissions. `"coverage"` draws a color preview, and `"off"` stops collection. A regular frame has diagnostics disabled by default. Groups, draw ranges, standard `alphaTest`, clearcoat and filterable cube probes work at secondary hits. Use `mesh.userData.threeRTDecal = true` only for markings intended to project onto nearby receivers. Three.js keeps the camera's transparent sorting. Secondary hits can combine up to four normal-blended layers and approximate tinted shadows from ordinary thin casters. Set `userData.threeRTEffect = true` for selected Sprite, Points or additive effects. Use `threeRTComposite` to keep separate draws out of the ray scene.
+
+The hybrid pass can share GPU-computed positions from a supported `positionNode` or standard `displacementMap` between the main draw, depth pass and ray queries. Look at `deformedVertices`, `deformationUploadBytes` and `blasBuilds` together. A changed pose still needs a new acceleration structure build. See [Tide Garden](https://github.com/meshy-dev/ThreeRT/blob/main/webgpu/sample/tide-garden.ts) and the [compatibility guide](https://github.com/meshy-dev/ThreeRT/blob/main/docs/HYBRID-MATERIALS.zh-CN.md).
+
+[Spectral Bloom](https://github.com/meshy-dev/ThreeRT/blob/main/webgpu/sample/spectral-bloom.ts) uses physical layers, named vertex and instance attributes, TSL coverage and bounded media. Ray hits can follow texture UV channels 0–3, custom scalar or vector attributes, per-object parameters and a separate coat normal. The hybrid pass shares generated hit functions while keeping each record's parameters and textures independent. Compare `stats.programmedMaterials` with `stats.materialPrograms`.
+
+To shift eligible node builds to the first draw of each view, opt into `enableRayTracing(renderer, { prewarm:true })`. This can increase startup time. Set `object.userData.threeRTPrewarm = false` on subtrees with side effects. To place a homogeneous local medium with secondary lighting enabled, add an Object3D with `field.userData.threeRTVolume = {shape:"box", density:0.08, color:0xe0f2ff}`. Its transform scales the unit half-extents. The pass reports `volumes` and `skippedVolumes`.
+
+Use `light.castShadow`, `mesh.castShadow` and `mesh.receiveShadow` as in three.js. Check `hybrid.available` and `hybrid.stats` for the actual render size, traced geometry and reconstruction provider. Use `hybrid.resetHistory()` on cuts. `reflectionMode` defaults to `"hardware"`. `"screen-first"` attempts a screen intersection before the hardware query. `"hit-reuse"` keeps the hardware intersection and tries to reuse previous color for the hit. Both require hardware ray queries and a valid previous image to skip work. For explicit HDR targets and custom compositors use `createHybridPass` directly. See [presets and supported geometry](https://github.com/meshy-dev/ThreeRT/blob/main/webgpu/HYBRID.md).
+
 ## Usage
 
 ```ts

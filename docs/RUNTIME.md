@@ -1870,7 +1870,12 @@ Vertices and indices, one layout for hardware and software traversal (`renderer/
 
 ## Random numbers
 
-`shaders/sample.wgsl`: shuffled, Owen-scrambled Sobol (Burley 2020; Cycles' Sobol-Burley), four dimensions padded by
+The path tracer and hybrid WebGPU backend compile the same [Sobol functions](../gpu/shaders/sequence.wgsl)
+and [reflection geometry](../gpu/shaders/reflection.wgsl). They share the sequence and virtual-image math.
+Each renderer owns its own history layout, validation, and sampling policy. The hybrid pass uses two
+dimensions for per-frame stratified sampling when [enabled](../webgpu/HYBRID.md#ray-sampling).
+
+`shaders/sample.wgsl` uses shuffled, Owen-scrambled Sobol (Burley 2020, Cycles' Sobol-Burley), four dimensions padded by
 dimension ids. Each decision at a path vertex has an id (`rng_dim`: path, vertex, slot `D_*`; `rng_sub`: a loop's
 iteration or a light), which seeds the scramble: one id's samples are stratified over the sample index (the sample
 offline, the frame live; 16 bits), ids are uncorrelated.

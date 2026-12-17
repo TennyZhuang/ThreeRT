@@ -1,6 +1,6 @@
-# Renderers: Path Tracer (`path`), WebGPU (`webgpu`), and native scene-graph renderers
+# Path tracing, WebGPU, hybrid rendering and native scene-graph renderers
 
-The macOS and Linux builds select `path` or `webgpu`. Android uses [`raster`](../raster/README.md). All three use the native guest runtime. The [console ports](../console/README.md) use PocketJS and hardware-specific graphics APIs. Windows support remains planned.
+Desktop builds select `path`, `webgpu`, or the experimental [`hybrid` renderer](../webgpu/HYBRID.md). Windows x64 has a development host for all three, with offline file loading. Android uses [`raster`](../raster/README.md). These builds share the native guest runtime and [wgpu 31 services](../gpu/README.md). The [console ports](../console/README.md) use PocketJS and hardware-specific graphics APIs.
 
 ## Android native rasterization
 
@@ -15,7 +15,9 @@ The desktop `webgpu` build stays independent of both native scene renderers. Run
 
 ## Desktop renderer selection
 
-| | **`path`** (Path Tracer) | **`webgpu`** (WebGPU rasterization on macOS and Linux) |
+`--renderer hybrid` opts the WebGPU sample into native ray queries. Three.js r187 rasterizes the primary view and executes TSL. A normal, ID and depth pass feeds a compute pass on the same device. It supplies per-light shadows, ambient occlusion, diffuse bounce lighting and up to two reflection segments. An optional temporal filter uses camera and instance motion. FSR and optional native reconstruction providers process HDR before the final display transform. The `--entry app.ts` build adapts direct WebGPURenderer calls on the main canvas. The [pass API and compatibility limits](../webgpu/HYBRID.md) describe the supported views and hardware. The ordinary WebGPU build keeps its dependency and binary-size checks.
+
+| | **`path`** (Path Tracer) | **`webgpu`** (WebGPU rasterization on macOS, Linux and the Windows development host) |
 |---|---|---|
 | Keeps of three.js | unmodified `three.js` scene graph + loaders/addons via `@threert/three` (`ThreeRTRenderer`), **or** `@threert/scene` | three.js and its `WebGPURenderer`, unchanged |
 | Replaces | three.js's raster renderer (`WebGLRenderer` / `WebGPURenderer`) | the browser |
@@ -191,8 +193,8 @@ Renderer backends (`path`, `webgpu`, and console scene-graph renderers `rsx`, `g
 
 ## Open questions
 
-- **The guest on Windows.** Linux uses JavaScriptCore from WebKitGTK. The Windows port still needs
-  a JIT-capable guest for the JavaScript work that three.js's `WebGPURenderer` does each frame.
+- **Windows distribution.** The WebGPU development host loads JavaScriptCore from a pinned WebKit build.
+  Packaging and servicing that runtime for production Windows apps remain open.
 - **TSL coverage.** `webgpu` runs three.js `WebGPURenderer` as written; materials that rely on
   `onBeforeCompile` or GLSL `ShaderMaterial` need TSL equivalents (Pocket Island's port is the worked
   example).
