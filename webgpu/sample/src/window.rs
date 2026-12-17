@@ -440,9 +440,9 @@ impl Preview<'_> {
             }
             return Err("no window draw".into());
         };
-        let frame = match result {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        let (frame, suboptimal) = match result {
+            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             other => {
                 // No image was available. The draw is still pending on the
                 // owned canvas, so a one-shot application gets another try.
@@ -465,6 +465,9 @@ impl Preview<'_> {
         }
         win.pre_present_notify();
         webgpu::queue().present(frame);
+        if suboptimal {
+            surface.configure(webgpu::device(), config);
+        }
         if self.paused {
             el.set_control_flow(ControlFlow::Wait);
         }

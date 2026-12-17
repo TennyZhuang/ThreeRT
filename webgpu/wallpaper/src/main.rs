@@ -505,7 +505,12 @@ fn main() {
                 if w.state.resized {
                     w.reconfigure(&gpu.device, output_scale * current_render_scale(battery));
                 }
-                match w.surface.get_current_texture() {
+                let acquired = w.surface.get_current_texture();
+                // Reconfigure on the next turn, after releasing the current image.
+                if matches!(&acquired, wgpu::CurrentSurfaceTexture::Suboptimal(_)) {
+                    w.state.resized = true;
+                }
+                match acquired {
                     wgpu::CurrentSurfaceTexture::Success(surface_tex) | wgpu::CurrentSurfaceTexture::Suboptimal(surface_tex) => {
                         let f0 = Instant::now();
                         let (lw, lh) = w.logical_size();

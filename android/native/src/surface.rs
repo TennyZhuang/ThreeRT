@@ -1,7 +1,7 @@
 //! The swapchain is held only while the Java Surface is available. The GPU and
 //! JS realm live across resizes. Never allocate a texture or synchronize CPU/GPU
 //! merely because Java delivered a Choreographer callback.
-use crate::{Guest, Viewport};
+use crate::{Guest, Viewport, acquire::Acquisition};
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -44,7 +44,6 @@ pub enum DisplayMode {
     Prefetch,
 }
 
-type Acquisition = Result<wgpu::SurfaceTexture, crate::acquire::SurfaceError>;
 type DisplayQueue = crate::present::Presenter<(wgpu::SurfaceTexture, bool), Option<Acquisition>>;
 
 struct Swapchain {
@@ -57,6 +56,7 @@ struct Swapchain {
     logical: [u32; 2],
     config: wgpu::SurfaceConfiguration,
     current: Option<wgpu::SurfaceTexture>,
+    reconfigure_next: bool,
     acquire_time: Duration,
     error: Option<String>,
 }
@@ -101,7 +101,7 @@ impl Swapchain {
 
     fn retire(&mut self) -> Result<(), String> {
         let ahead = self.reclaim()?;
-        let frame = self.current.take().or_else(|| ahead?.ok());
+        let frame = self.current.take().or_else(|| ahead?.ok().map(|frame| frame.image));
         if let Some(image) = frame
             && !webgpu::gpu::is_lost()
         {
@@ -110,16 +110,20 @@ impl Swapchain {
         Ok(())
     }
 
-    fn next(&mut self) -> Result<wgpu::Texture, String> {
+    fn next(&mut self) -> Result<Option<wgpu::Texture>, String> {
         check_device()?;
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
         if let Some(frame) = &self.current {
-            return Ok(frame.texture.clone());
+            return Ok(Some(frame.texture.clone()));
         }
         let begin = Instant::now();
         let mut ahead = self.reclaim()?;
         check_device()?;
         let mut config_error = None;
         let got = crate::acquire::frame(
+            &mut self.reconfigure_next,
             |reconfigure| {
                 if reconfigure && let Err(error) = configure(&self.surface, &self.config) {
                     // HAL can have retired the old swapchain on failure.
@@ -140,9 +144,10 @@ impl Swapchain {
             self.error = Some(error.clone());
             error
         })?;
+        let Some(frame) = frame else { return Ok(None) };
         let texture = frame.texture.clone();
         self.current = Some(frame);
-        Ok(texture)
+        Ok(Some(texture))
     }
 }
 
@@ -233,6 +238,7 @@ impl VulkanWindow {
             logical,
             config,
             current: None,
+            reconfigure_next: false,
             acquire_time: Duration::ZERO,
             error: None,
         }));
@@ -277,7 +283,7 @@ impl VulkanWindow {
         let surface = self.0.borrow();
         let [w, h] = surface.logical;
         let config = &surface.config;
-        webgpu::set_window_surface(
+        webgpu::set_optional_window_surface(
             (config.width, config.height),
             (w as f64, h as f64),
             config.format,
@@ -332,6 +338,7 @@ impl VulkanWindow {
             let mut s = self.0.borrow_mut();
             configure(&s.surface, &next)?;
             s.config = next;
+            s.reconfigure_next = false;
         }
         self.bind();
         Ok(self)
@@ -358,11 +365,17 @@ impl VulkanWindow {
         if let Some(error) = surface.error.take() {
             return Err(error);
         }
+        // An occluded canvas drew to its owned texture. Do not acquire again for the overlay.
+        if out.drew && surface.current.is_none() {
+            return Ok((false, false));
+        }
         let ui = guest.presentation(out.drew);
         let has_ui = ui.is_some();
         if let Some(ui) = ui {
             crate::trace::stage("ui.present");
-            let texture = surface.next()?;
+            let Some(texture) = surface.next()? else {
+                return Ok((false, false));
+            };
             let view = texture.create_view(&Default::default());
             ui.present(
                 &view,
@@ -392,8 +405,11 @@ impl VulkanWindow {
             }
         }
         if let Some(worker) = &mut surface.worker {
-            let ahead =
-                surface.display == DisplayMode::Prefetch && out.drew && presentation_ns == 0;
+            // A prefetched image would still be live when the owner reconfigures.
+            let ahead = surface.display == DisplayMode::Prefetch
+                && !surface.reconfigure_next
+                && out.drew
+                && presentation_ns == 0;
             if let Err((image, _)) = worker.handoff((frame, ahead)) {
                 webgpu::queue().present(image);
                 return Err("Display worker could not accept the image".into());
