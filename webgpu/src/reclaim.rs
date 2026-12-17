@@ -11,20 +11,23 @@
 //! the host's poll.
 #[cfg(target_os = "macos")]
 mod imp {
+    use objc2::{Message, rc::Retained, runtime::ProtocolObject};
+    use objc2_metal::{MTLPurgeableState, MTLResource, MTLTexture};
+    type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
     use std::cell::RefCell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     thread_local! {
         /// textures given up since the last `arm`
-        static STAGED: RefCell<Vec<metal::Texture>> = const { RefCell::new(Vec::new()) };
+        static STAGED: RefCell<Vec<Texture>> = const { RefCell::new(Vec::new()) };
         /// textures waiting for the work queued before them
-        static PENDING: RefCell<Vec<(Arc<AtomicBool>, Vec<metal::Texture>)>> = const { RefCell::new(Vec::new()) };
+        static PENDING: RefCell<Vec<(Arc<AtomicBool>, Vec<Texture>)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn texture(tex: &wgpu::Texture) {
         // SAFETY: the handle is only retained and marked purgeable, never destroyed by us
-        let raw = unsafe { tex.as_hal::<wgpu::hal::api::Metal, _, _>(|h| h.map(|h| h.raw_handle().clone())) };
+        let raw = unsafe { tex.as_hal::<wgpu::hal::api::Metal>() }.map(|h| h.raw_handle().retain());
         if let Some(raw) = raw {
             STAGED.with(|s| s.borrow_mut().push(raw));
         }
@@ -55,7 +58,7 @@ mod imp {
                     return true;
                 }
                 for t in textures {
-                    t.set_purgeable_state(metal::MTLPurgeableState::Empty);
+                    t.setPurgeableState(MTLPurgeableState::Empty);
                 }
                 false
             });

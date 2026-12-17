@@ -6,24 +6,32 @@
 //   2. One-way Rust crate graph: `webgpu/` (`threert-webgpu` and `threert-webgpu-sample`) links
 //      zero path-tracer, denoiser, voxel, physics, QuickJS, or audio crates.
 //   3. Release stripped binary size budget for `threert-webgpu-sample` (macOS).
-//   4. Optional headless Metal smoke render (`--render`): renders the three.js r187 WebGPURenderer
+//   4. Optional headless GPU smoke render (`--render`): renders the three.js r187 WebGPURenderer
 //      sample scene and verifies a non-blank PNG is produced.
+//   5. With --render and a GPU adapter, check native pipeline promises and the
+//      Three.js post-processing path on a host built without ray queries.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { buildSync } from "esbuild";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 
 const root = join(import.meta.dirname, "..");
+const sample = join(root, "out", "webgpu", "threert-webgpu" + (process.platform === "win32" ? ".exe" : ""));
 
-// Crates that MUST NEVER appear in the `webgpu/` dependency graph.
+// Enforce isolation for the default build, even with hybrid support in the same workspace.
 const FORBIDDEN_CRATES = [
   "threert-render",
   "threert-path",
+  "threert-rt-scene",
+  "threert-reconstruction",
+  "pocket-wgpu-render",
   "voxel-core",
   "physics-core",
   "rapier3d",
   "oidn",
   "dlss",
+  "dlss_wgpu",
   "rquickjs",
   "rquickjs-core",
   "rquickjs-sys",
@@ -94,7 +102,7 @@ function checkCargoTreeIsolation() {
 }
 
 function checkBinarySize() {
-  const bin = join(root, "webgpu", "target", "release", "threert-webgpu-sample");
+  const bin = sample;
   if (!existsSync(bin)) {
     throw new Error(`release binary missing: ${bin} (run \`node tools/build.ts --renderer webgpu\` first)`);
   }
@@ -108,7 +116,7 @@ function checkBinarySize() {
 }
 
 function checkHeadlessRender() {
-  const bin = join(root, "webgpu", "target", "release", "threert-webgpu-sample");
+  const bin = sample;
   const rt = join(root, "out", "webgpu", "runtime.js");
   const script = join(root, "out", "webgpu", "sample.js");
   const shot = join(root, "out", "webgpu", "sample.png");
@@ -146,8 +154,43 @@ function checkHeadlessRender() {
     throw new Error(`rendered frame looks blank/flat: lum=[${minLum}, ${maxLum}], coverage=${coverage.toFixed(1)}%`);
   }
   console.log(
-    `[gate] headless Metal render OK: ${shot} (${png.width}x${png.height}, lum=[${minLum},${maxLum}], coverage=${coverage.toFixed(1)}%)`
+    `[gate] headless WebGPU render OK: ${shot} (${png.width}x${png.height}, lum=[${minLum},${maxLum}], coverage=${coverage.toFixed(1)}%)`
   );
+  checkRendererContracts(rt);
+}
+
+// Use the same Three fixtures even on the CI runners without native ray
+// queries. A successful fallback should still recognize the presented
+// PassNode, preserve both attachments and resolve native async pipelines.
+function checkRendererContracts(runtime: string) {
+  const folder = join(root, "out", "webgpu", "contracts");
+  mkdirSync(folder, {recursive: true});
+  for (const [name, success] of [
+    ["pipeline-api", "pipeline API checks passed true"],
+    ["pass-node", "raster pass node checks passed"],
+  ]) {
+    const script = join(folder, name + ".js");
+    buildSync({
+      entryPoints: [join(root, "webgpu", "sample", name + "-test.ts")],
+      format: "iife", target: "es2022", bundle: true, outfile: script,
+      define: { __THREERT_SHOT_DIR__: JSON.stringify(folder) },
+    });
+    const run = spawnSync(sample, ["--runtime", runtime, "--script", script, "--size", "641x401", "--timeout", "60"], {
+      cwd: root, encoding: "utf8", timeout: 75_000, windowsHide: true,
+    });
+    if (run.error) throw run.error;
+    const log = run.stdout + run.stderr;
+    if (run.status !== 0 || !log.includes(success) || /uncaptured|validation error|device lost|\[error\]/i.test(log)) {
+      throw new Error(name + " failed on the raster host\n" + log.slice(-2000));
+    }
+  }
+  const pixels = (name: string) => PNG.sync.read(readFileSync(join(folder,"pass-" + name + ".png"))).data;
+  const reference = pixels("reference");
+  if (!pixels("automatic").equals(pixels("optout")) || !pixels("traced").equals(reference)) {
+    throw new Error("A raster-only PassNode changed when enabling the hybrid adapter");
+  }
+  if (reference.equals(pixels("automatic"))) throw new Error("MRT did not change the presentation");
+  console.log("[gate] native pipeline promises and Three.js PassNode / MRT fallback OK");
 }
 
 const args = new Set(process.argv.slice(2));
@@ -157,9 +200,10 @@ if (args.has("--build")) {
 }
 
 checkJsLayering();
-if (process.platform === "darwin" || process.platform === "linux") {
+if (process.platform === "darwin" || process.platform === "linux" || process.platform === "win32") {
   checkCargoTreeIsolation();
-  checkBinarySize();
+  // The Unix executable budgets don't account for a Windows development JSC DLL.
+  if (process.platform !== "win32") checkBinarySize();
   if (args.has("--render")) {
     checkHeadlessRender();
   }

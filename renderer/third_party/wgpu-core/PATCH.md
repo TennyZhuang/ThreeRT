@@ -1,12 +1,16 @@
 # wgpu 31.0.1 and wgpu-core 31.0.1, patched for ThreeRT
 
 These are wgpu 31.0.1 (`third_party/wgpu`), wgpu-core 31.0.1 (this directory) and wgpu-hal 31.0.1 (`third_party/wgpu-hal`)
-from crates.io (MIT OR Apache-2.0, the licenses beside each) with two changes:
+from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes four changes.
 1. **a TLAS build writes only the instances that changed since the last one** (below);
 2. **display-compositor timed presentation** (`src/present.rs` `Surface::present_after`, `Queue::present_after` and
-   `Surface::supports_timed_present`; see `../wgpu-hal/PATCH.md`).
+   `Surface::supports_timed_present`, see `../wgpu-hal/PATCH.md`).
+3. Android releases outstanding acquisitions on presentation and discard after device loss in
+   `src/present.rs`. Errors on a valid device still reach the normal error handler.
+   wgpu-core 31 already defers destruction of resources until the queue is idle.
+4. Per-command BLAS and TLAS updates, including validation in submission order.
 
-`renderer/Cargo.toml` uses them through `[patch.crates-io]`.
+The renderer and native host workspaces select the same patches through `[patch.crates-io]`.
 
 ## Why
 
@@ -68,6 +72,37 @@ TokyoRT's day tour (90 s of fast flight over Shinjuku, streaming all the way; M3
 | kit instances (470 k), patched | 4.9 ms | 2.4 ms | 16.4 ms | 16.7 / 43.3 ms |
 
 (Measured with 30.0.1.) The in-place tests add, move, hide and remove instances and compare with the scene rebuilt.
+
+## In-place acceleration structure updates
+
+Derived from [gfx-rs/wgpu PR 11078](https://github.com/gfx-rs/wgpu/pull/11078),
+[revision b7aab93a](https://github.com/gfx-rs/wgpu/commit/b7aab93a1e613505b0e18eb57cd4714fadd4e08e)
+by JMS55, under the same MIT OR Apache-2.0 terms. The local port retains the 31.0.1
+`wgpu-types` descriptors and the existing build-only entry point. The new explicit
+`build_acceleration_structures_with_modes` entry point takes a mode per structure.
+The core command stores an `update` bit. Existing custom dispatchers fall back to full builds.
+
+- `ALLOW_UPDATE` is a creation flag. The first command must build. A later update uses
+  the same source and destination and reserves the update scratch size. Native size queries
+  expose the driver's pre-compaction storage and scratch requirements for profiling.
+- The last submitted BLAS signature records the ordered geometry counts and strides.
+  Creation descriptors constrain formats, geometry flags and transform availability.
+  The caller must keep index values and active primitives stable. ThreeRT checks an
+  index revision separately and limits refitting to known deformation sources.
+- A slot layout revision advances on a change of length or occupancy, including swaps
+  between slots. It is maintained alongside the existing sparse records. Transform or
+  visibility mask edits preserve it. Submission validation compares the recorded revision
+  with the last submitted one.
+- Each upload also records its table version. Partial copies require the previous
+  version in both the CPU dependency table and the submitted GPU table. Dropped
+  commands, cloned handles with stale edits and failed submissions force the next
+  recording to resend all slots, including on build-only devices. Submitting a stale
+  partial copy out of order fails validation. A failed submission also invalidates
+  the affected update sources until the next successful full build.
+
+Run `cargo test --manifest-path gpu/Cargo.toml -p threert-rt-scene -- --nocapture`
+on a ray-query device. The native tests check moved hits, mask and slot changes, submission
+ordering, missing flags, mismatched strides, failure and recovery.
 
 ## Updating wgpu
 

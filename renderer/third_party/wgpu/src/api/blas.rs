@@ -37,6 +37,17 @@ static_assertions::assert_impl_all!(AccelerationStructureGeometryFlags: Send, Sy
 pub type AccelerationStructureUpdateMode = wgt::AccelerationStructureUpdateMode;
 static_assertions::assert_impl_all!(AccelerationStructureUpdateMode: Send, Sync);
 
+/// ThreeRT: per-command choice, independent of the legacy descriptor hint.
+/// Use with [`crate::CommandEncoder::build_acceleration_structures_with_modes`].
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum AccelerationStructureBuildMode {
+    /// Construct the hierarchy from scratch, also used for the first build.
+    #[default]
+    Build,
+    /// Refit an existing hierarchy in place. Requires [`AccelerationStructureFlags::ALLOW_UPDATE`].
+    Update,
+}
+
 /// Descriptor to create bottom level acceleration structures.
 pub type CreateBlasDescriptor<'a> = wgt::CreateBlasDescriptor<Label<'a>>;
 static_assertions::assert_impl_all!(CreateBlasDescriptor<'_>: Send, Sync);
@@ -236,6 +247,13 @@ static_assertions::assert_impl_all!(Blas: WasmNotSendSync);
 crate::cmp::impl_eq_ord_hash_proxy!(Blas => .inner);
 
 impl Blas {
+    /// ThreeRT: size requirements at creation, before any compaction.
+    /// Excludes driver overhead and allocator padding.
+    #[cfg(wgpu_core)]
+    pub fn build_sizes(&self) -> Option<hal::AccelerationStructureBuildSizes> {
+        Some(self.inner.as_core_opt()?.wgpu_blas.build_sizes())
+    }
+
     /// Raw handle to the acceleration structure, used inside raw instance buffers.
     pub fn handle(&self) -> Option<u64> {
         self.handle

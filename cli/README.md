@@ -1,4 +1,22 @@
-# threert: one three.js game as an Android and an iOS app
+# Package a three.js game with threert
+
+## Desktop WebGPURenderer
+
+Build a source entry from the repository root with `node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --out out/hybrid-app`. On Windows, open `out/hybrid-app/threert-hybrid.exe` with its JS and DLL files in place. Use F6 to toggle tracing, F7 to switch ray resolution, F8 to cycle reflection paths and F9 to cycle sampling. The default reflection path is `hardware`. Select `--reflection-mode screen-first` or `--reflection-mode hit-reuse` at build time or when launching the application. Both experimental paths require a ray-query device.
+
+Use `--ray-sampling adaptive --reflection-samples 4` when building or launching to let the GPU choose how many samples to spend per receiver. The default is `fixed`. `sobol` uses progressive sampling without changing the sample counts. Adaptive sampling needs the built-in temporal filter. Check `stats.raySampling` for the effective path. Launch flags override bundled settings.
+
+For a material audit, add `--analyze` to run the native app and inspect frame 1, `--analyze-frame 24` to inspect frame 24, or `--analyze-frames 180` to capture changes over the first 180 frames. Select just one option. The multi-frame report can isolate findings that have disappeared by the last frame. The output directory contains a self-contained `compatibility.html`, machine-readable `compatibility.json` and a `coverage.png` preview. The [Orbit 07 example](../webgpu/sample/material-lab.ts) exercises groups, alpha testing, a projected label, clearcoat and an animated probe. Run `node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --out out/orbit --analyze-frame 24` to try it. [Tide Garden](../webgpu/sample/tide-garden.ts) exercises animated vertices, transparency and effects. See the [material guide](../docs/HYBRID-MATERIALS.zh-CN.md) for a walkthrough.
+
+[Spectral Bloom](../webgpu/sample/spectral-bloom.ts) combines a procedural TSL surface and vertex weave, a moving mask, colored glass and four local media. Run `node cli/threert.ts build webgpu/sample/spectral-bloom.ts --renderer hybrid --out out/bloom --quality balanced --ray-sampling sobol --render-scale 1`. In the app, press 3 to inspect the reflected flower and 4 for a tour.
+
+[Nightline 04](../webgpu/sample/nightline.ts) uses a stock `RenderPipeline` with `pass`, bloom, a second attachment and `await view.compileAsync(renderer)`. Build it with `node cli/threert.ts build webgpu/sample/nightline.ts --renderer hybrid --quality balanced --reflection-samples 4 --ray-sampling sobol --render-scale 1 --out out/nightline --analyze-frames 4`. Use 1–3 for the cameras, 4 for the tour, N for normals, L for cabin lights, Space to pause and F6 to compare raster with hybrid lighting.
+
+For games that hitch when materials first enter a view, add `--prewarm` to the build. It submits eligible node materials with zero vertices at the start of each real camera view. This adds startup work. Compare `firstUs`, tail frame times and synchronous node builds with `node tools/profile-hybrid-cpu.ts --app out/bloom --warmup 40 --frames 224`. See [eligibility and opt-out](../webgpu/HYBRID.md#program-sharing-and-startup).
+
+For another project, use `--project ../my-game --entry src/main.ts --assets assets`. The default output is `.threert/desktop` inside the project. This adapter targets a single native canvas, direct WebGPURenderer draws, eligible post-processing views and either on-demand or continuous rendering. Run `npm run check:hybrid -- --app <output-directory> --window` from the repository to inspect the actual application and its fallbacks. See the [desktop guide](../webgpu/HYBRID.md) for prerequisites, optional reconstruction providers and the supported browser APIs.
+
+## Android and iOS
 
 The ThreeRT app on a handheld is a player: it subscribes to catalogs and opens the games they list. `threert` packages
 **one** game as its own app instead. The app has the game's name, icon, id and version, and it opens straight into

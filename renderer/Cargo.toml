@@ -9,6 +9,9 @@ license = "MIT"
 voxel-core = { path = "voxel-core" }
 physics-core = { path = "physics-core" }
 wgpu = "31"
+threert-gpu = { path = "../gpu/crates/core" }
+threert-reconstruction = { path = "../gpu/crates/reconstruction" }
+threert-rt-scene = { path = "../gpu/crates/rt-scene" }
 # The kernel's variants (gpu.rs `kernel_wgsl`): WESL's conditional translation, by wesl-rs (WESL's compiler in Rust).
 wesl = { version = "0.6", features = ["naga-ext"] }
 bytemuck = { version = "1", features = ["derive"] }
@@ -42,7 +45,6 @@ canvas2d-core = { package = "threert-canvas2d-core", path = "../runtime/crates/c
 physics-core = { path = "physics-core", features = ["parallel"] }
 pollster = "0.4"
 winit = "0.30"
-oidn = { version = "2.5", optional = true }
 # Scene runtime of the render node (game bundles run in the renderer process, src/script.rs).
 rquickjs = "0.12"
 # Files on the host channel are base64 (docs/RUNTIME.md "Files"): the script runtime's codec (src/script.rs) and the
@@ -67,18 +69,12 @@ cpal = { version = "0.17", optional = true }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libloading = { version = "0.8", optional = true }
 
-# DLSS Super Resolution (Vulkan). This wgpu 31 release is not published on crates.io.
-[target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))'.dependencies]
-dlss_wgpu = { git = "https://github.com/bevyengine/dlss_wgpu.git", rev = "23a49d236017212a7ebdca2df915c61d4518e3e2", optional = true }
-uuid = { version = "1", optional = true }
-
 # The performance cores' count (src/physics.rs: the physics' threads).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
 # build.rs reads shaders/live.wgsl's bindings with the compiler wgpu uses (its version: 31), when the crate is built.
 [build-dependencies]
-cc = "1"
 naga = { version = "31", features = ["wgsl-in"] }
 
 # src/merged.rs's tests read the generated shaders with the compiler wgpu uses: they are valid, and no stage binds more
@@ -109,9 +105,9 @@ net = ["dep:tungstenite", "assets"]
 # cache/ for any app that holds a GameSession; docs/RUNTIME.md "Assets"): ureq on rustls. On with `net`.
 assets = ["dep:ureq", "dep:rustls"]
 # Intel Open Image Denoise (needs OIDN_DIR at build time and the shared libs at runtime).
-oidn = ["dep:oidn"]
+oidn = ["threert-reconstruction/oidn"]
 # NVIDIA DLSS Super Resolution (needs DLSS_SDK and VULKAN_SDK at build time).
-dlss = ["dep:dlss_wgpu", "dep:uuid"]
+dlss = ["threert-reconstruction/dlss"]
 
 [profile.release]
 opt-level = 3

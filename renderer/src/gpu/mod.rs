@@ -11,6 +11,7 @@ mod checked;
 mod compiler;
 mod effects;
 mod textures_blas;
+use threert_rt_scene::{BuildMode, MeshUsage, RayScene, TriangleBuffers, TriangleMesh, UpdatePolicy};
 #[cfg(test)]
 mod tests;
 
@@ -47,9 +48,6 @@ pub struct PagesEdit {
     pub view: Option<wgpu::TextureView>,
 }
 
-#[cfg(dlss)]
-pub(crate) type DlssSdk = std::sync::Arc<std::sync::Mutex<dlss_wgpu::DlssSdk>>;
-
 /// Execution tier selected from the adapter's capabilities (`Gpu::tier`; `GpuOptions::tier` / `THREERT_TIER`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PipelineTier {
@@ -80,8 +78,7 @@ impl PipelineTier {
 }
 
 pub struct Gpu {
-    pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
+    pub context: threert_reconstruction::Context,
     /// GPU timestamp queries are available (used for adaptive samples per frame in the viewer).
     pub timestamps: bool,
     /// Runtime pipeline tier (`Native` vs `WebCompat`).
@@ -90,14 +87,6 @@ pub struct Gpu {
     pub subgroups: bool,
     /// Per-stage storage-buffer limit granted to this device.
     pub max_stage_storage_buffers: u32,
-    #[cfg(dlss)]
-    pub(crate) dlss_sdk: Option<DlssSdk>,
-    /// NGX reported DLSS Ray Reconstruction on this device (with `dlss_sdk`).
-    #[cfg(dlss)]
-    pub(crate) dlss_rr: bool,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    pub adapter_info: wgpu::AdapterInfo,
     /// The kernel reads its seven typed tables from the tables' buffer whole, not from views of their sections
     /// (`GpuOptions::table_views`; merged.rs `TABLE_VIEWS`).
     pub whole_tables: bool,
@@ -107,8 +96,6 @@ pub struct Gpu {
     /// for others (`set_approx`).
     pub approx: u32,
     approx_default: u32,
-    /// Compiled pipelines kept between runs (`GpuOptions::pipeline_cache`), where the backend has such a cache.
-    pipeline_cache: Option<crate::pipeline_cache::PipelineCache>,
     /// What this device's compiler is asked of a kernel with a scene's functions before the device is.
     compiler: DeviceCompiler,
     /// Kernel source (hardware or software traversal spliced in); scenes with material functions get their own module.
@@ -309,47 +296,26 @@ pub struct PendingProc {
 pub struct TopBuild {
     /// Instances (hardware traversal's TLAS instances, software traversal's units) moved, came or went.
     pub instances: bool,
-    /// Instanced meshes' BLASes: new meshes, a skinned model's new pose. (Software traversal: their trees are written
-    /// by then; the top tree is made over their bounds.)
+    /// New or edited meshes take priority over same-commit pose changes.
     pub meshes: Vec<u32>,
+    /// Poses of models whose triangle order is unchanged.
+    pub poses: Vec<u32>,
     /// Procedural BLASes an edit made.
     pub procs: Vec<PendingProc>,
 }
 
 impl TopBuild {
     pub fn any(&self) -> bool {
-        self.instances || !self.meshes.is_empty() || !self.procs.is_empty()
+        self.instances || !self.meshes.is_empty() || !self.poses.is_empty() || !self.procs.is_empty()
     }
 }
 
 /// The build entries of instanced meshes' BLASes over their pool triangles as they are now.
 fn mesh_entries<'a>(accel: &'a Accel, meshes: &[u32]) -> Vec<wgpu::BlasBuildEntry<'a>> {
-    meshes
-        .iter()
-        .map(|&m| {
-            let (parts, sizes) = &accel.mesh_geo[m as usize];
-            debug_assert!(!accel.packed[m as usize], "a compacted BLAS is not built again (mesh {m}): `Gpu::renew_mesh`");
-            wgpu::BlasBuildEntry {
-                blas: &accel.meshes[m as usize],
-                geometry: wgpu::BlasGeometries::TriangleGeometries(
-                    sizes
-                        .iter()
-                        .zip(parts)
-                        .map(|(size, &(first, _))| wgpu::BlasTriangleGeometry {
-                            size,
-                            vertex_buffer: &accel.vertices,
-                            first_vertex: accel.mesh_verts[m as usize].0,
-                            vertex_stride: VERTEX_STRIDE,
-                            index_buffer: Some(&accel.indices),
-                            first_index: Some(accel.index_first + first * 3),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
-                        })
-                        .collect(),
-                ),
-            }
-        })
-        .collect()
+    meshes.iter().map(|&m| accel.meshes[m as usize].entry(TriangleBuffers {
+        vertices: &accel.vertices, first_vertex: accel.mesh_verts[m as usize].0,
+        vertex_stride: VERTEX_STRIDE, indices: Some(&accel.indices), first_index: accel.index_first,
+    })).collect()
 }
 
 /// The acceleration structure's binding in the scene's group (trace_hw.wgsl `acc`): the last, after every buffer.
@@ -867,24 +833,9 @@ fn stamp() {
 }
 ";
 
-/// Reopen the selected Vulkan adapter with NGX's instance and device extensions. Keep the original adapter
-/// available for fallback, and never replace a non-Vulkan adapter (e.g. when WGPU_BACKEND requests DX12).
-#[cfg(dlss)]
-async fn open_dlss(
-    info: &wgpu::AdapterInfo, desc: &wgpu::DeviceDescriptor<'_>,
-) -> Result<(wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue, DlssSdk, bool)> {
-    const PROJECT: uuid::Uuid = uuid::uuid!("7e2053f1-3c7a-4d3c-9a60-d28593bcfdb7");
-    let mut support = dlss_wgpu::FeatureSupport::default();
-    let instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    let instance = dlss_wgpu::create_instance(PROJECT, &instance_desc, &mut support)?;
-    anyhow::ensure!(support.super_resolution_supported, "missing NGX Vulkan instance extensions");
-    let adapter = instance.enumerate_adapters(wgpu::Backends::VULKAN).await.into_iter()
-        .find(|adapter| adapter.get_info() == *info)
-        .ok_or_else(|| anyhow!("the selected Vulkan adapter is unavailable in the NGX instance"))?;
-    let (device, queue) = dlss_wgpu::request_device(PROJECT, &adapter, desc, &mut support, Some(desc.required_limits.clone()))?;
-    anyhow::ensure!(support.super_resolution_supported, "missing NGX Vulkan device extensions");
-    let sdk = dlss_wgpu::DlssSdk::new(PROJECT, device.clone())?;
-    Ok((instance, adapter, device, queue, sdk, support.ray_reconstruction_supported))
+impl std::ops::Deref for Gpu {
+    type Target = threert_gpu::GpuContext;
+    fn deref(&self) -> &Self::Target { &self.context }
 }
 
 impl Gpu {
@@ -908,13 +859,11 @@ impl Gpu {
     /// `new_async`, with a host's own options instead of the environment's.
     pub async fn new_async_with(options: GpuOptions) -> Result<Gpu> {
         let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        let mut desc = threert_gpu::instance_descriptor();
         desc.backends = backends;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None, ..Default::default() })
-            .await
-            .map_err(|e| anyhow!("no GPU adapter: {e}"))?;
+        let merged = cfg!(target_arch = "wasm32") || std::env::var("THREERT_MERGED").is_ok_and(|v| v == "1");
+        let (instance, adapter) = threert_gpu::select_adapter(desc, wgpu::PowerPreference::HighPerformance, !merged)
+            .await.map_err(|e| anyhow!("no GPU adapter: {e}"))?;
         let adapter_info = adapter.get_info();
         let al = adapter.limits();
         // The defaults, lowered where the adapter cannot meet them (the iOS Simulator's GPU allows 15 inter-stage
@@ -928,7 +877,6 @@ impl Gpu {
         // THREERT_MERGED=1, on software traversal (what a browser has) and the device held to the same eight (a
         // layout with more does not validate).
         let force_web = options.tier == Some(PipelineTier::WebCompat);
-        let merged = cfg!(target_arch = "wasm32") || std::env::var("THREERT_MERGED").is_ok_and(|v| v == "1");
         limits.max_storage_buffers_per_shader_stage = if merged { crate::merged::STORAGE_BUFFERS } else { al.max_storage_buffers_per_shader_stage.min(31) };
         let max_stage_storage_buffers = limits.max_storage_buffers_per_shader_stage;
         // Storage + uniform buffers and acceleration structures together (the translucency pass binds 24 storage
@@ -938,7 +886,7 @@ impl Gpu {
         limits.max_blas_geometry_count = al.max_blas_geometry_count;
         limits.max_blas_primitive_count = al.max_blas_primitive_count;
         limits.max_tlas_instance_count = al.max_tlas_instance_count;
-        let hwrt = !merged && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && std::env::var("THREERT_HWRT").map(|v| v != "0").unwrap_or(true);
+        let hwrt = !merged && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && threert_gpu::rays_allowed();
         let tier = if !force_web && hwrt && !merged && max_stage_storage_buffers >= 16 {
             PipelineTier::Native
         } else {
@@ -963,40 +911,10 @@ impl Gpu {
         // Compiled pipelines kept between runs, where a host gave a directory and the backend has a cache.
         let cache_feature = options.pipeline_cache.as_ref().and_then(|_| crate::pipeline_cache::PipelineCache::feature(&adapter, &adapter_info));
         features |= cache_feature.unwrap_or(wgpu::Features::empty());
-        let device_desc = wgpu::DeviceDescriptor {
-            label: Some("threert"),
-            required_features: features,
-            required_limits: limits,
-            // Ray queries are still flagged experimental in wgpu 31.
-            experimental_features: if hwrt { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
-            ..Default::default()
-        };
-        #[cfg(dlss)]
-        let (instance, adapter, device, queue, dlss_sdk, dlss_rr) = {
-            let dlss = if adapter_info.backend == wgpu::Backend::Vulkan && adapter_info.vendor == 0x10de
-                && std::env::var("THREERT_DLSS").is_ok_and(|v| v == "1")
-            {
-                match open_dlss(&adapter_info, &device_desc).await {
-                    Ok(opened) => Some(opened),
-                    Err(err) => {
-                        eprintln!("DLSS unavailable: {err:#}");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            match dlss {
-                Some((instance, adapter, device, queue, sdk, rr)) => (instance, adapter, device, queue, Some(sdk), rr),
-                None => {
-                    let (device, queue) = adapter.request_device(&device_desc).await?;
-                    (instance, adapter, device, queue, None, false)
-                }
-            }
-        };
-        #[cfg(not(dlss))]
-        let (device, queue) = adapter.request_device(&device_desc).await?;
-        let pipeline_cache = cache_feature.and_then(|_| crate::pipeline_cache::PipelineCache::open(&device, options.pipeline_cache.as_ref()?, &adapter_info));
+        let device_desc = threert_gpu::device_descriptor("threert", features, limits, wgpu::MemoryHints::default());
+        let context = threert_reconstruction::Context::request(instance, adapter, device_desc,
+            wgpu::Features::empty(), options.pipeline_cache.as_deref()).await?;
+        let device = &context.device;
         let whole_tables = !merged && !options.table_views_on(merged, cfg!(target_os = "android"));
         let switches = options.kernel;
         let approx = options.approx.unwrap_or(A_LIVE) & A_LIVE;
@@ -1036,14 +954,11 @@ impl Gpu {
         } else {
             (None, None, None, None)
         };
-        let compiler = DeviceCompiler { features: device.features(), downlevel: adapter.get_downlevel_capabilities().flags };
+        let compiler = DeviceCompiler { features: device.features(), downlevel: context.adapter.get_downlevel_capabilities().flags };
         Ok(Gpu {
-            #[cfg(dlss)]
-            dlss_sdk,
-            #[cfg(dlss)]
-            dlss_rr,
             compiler,
-            instance, adapter, timestamps, tier, subgroups, max_stage_storage_buffers, device, queue, adapter_info, whole_tables, switches, approx, approx_default: approx, pipeline_cache, source: std::sync::Arc::new(src), module, merged, modules: Default::default(), pipeline_layout: pl, pipelines: Default::default(), warming: Default::default(), layout, live_layout, no_live, no_live_bufs, no_grid_view, grid_layout, fill: Default::default(), weigh: Default::default(), hwrt, pages: Default::default(), streams: Default::default(), tl_layout, tl_pipeline_layout, tl_live_layout, no_live_tl, tl_pipelines: Default::default(), kernel_passes: Default::default(), proc_cache: Default::default(), proc_blases: Default::default(),
+            context,
+            timestamps, tier, subgroups, max_stage_storage_buffers, whole_tables, switches, approx, approx_default: approx, source: std::sync::Arc::new(src), module, merged, modules: Default::default(), pipeline_layout: pl, pipelines: Default::default(), warming: Default::default(), layout, live_layout, no_live, no_live_bufs, no_grid_view, grid_layout, fill: Default::default(), weigh: Default::default(), hwrt, pages: Default::default(), streams: Default::default(), tl_layout, tl_pipeline_layout, tl_live_layout, no_live_tl, tl_pipelines: Default::default(), kernel_passes: Default::default(), proc_cache: Default::default(), proc_blases: Default::default(),
         })
     }
 
@@ -1058,12 +973,7 @@ impl Gpu {
     }
 
     /// Whether this device successfully initialized NGX with DLSS Super Resolution support.
-    pub fn dlss_supported(&self) -> bool {
-        #[cfg(dlss)]
-        { self.dlss_sdk.is_some() }
-        #[cfg(not(dlss))]
-        { false }
-    }
+    pub fn dlss_supported(&self) -> bool { self.context.dlss_supported() }
 
     /// Whether this device's kernel buffers have the loop guard's count (`guard_room`; always in the merged layout).
     pub fn guard_room(&self) -> bool {
@@ -1072,16 +982,14 @@ impl Gpu {
 
     /// The pipeline cache for the descriptor of a pipeline about to be made (None: nothing is kept between runs).
     pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
-        self.pipeline_cache.as_ref().map(|c| c.for_pipeline())
+        self.context.cache()
     }
 
     /// The pipelines made since the last call, to the cache's file (pipeline_cache.rs: nothing when none was made, or
     /// the cache already had them). The renderer calls it after it compiles a kernel variant, a scene's passes and
     /// the live passes; a host that makes pipelines of its own with `cache` calls it after them.
     pub fn save_pipeline_cache(&self) {
-        if let Some(c) = &self.pipeline_cache {
-            c.save();
-        }
+        self.context.save_pipeline_cache();
     }
 
     /// The approximations of the live views made on this device from now on (`A_*`; None: the options').
@@ -1329,7 +1237,7 @@ impl Gpu {
             // (The indices' first word in the words' heap.)
             let index_first = (words.at(Stream::Indices) / 4) as u32;
             // (Room for one at least: a scene of the sky alone.)
-            let t = d.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: (scene.instances.len() + scene.procs.len() + room.records).max(1) as u32, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+            let t = RayScene::new(d, (scene.instances.len() + scene.procs.len() + room.records).max(1) as u32, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE);
             // Per mesh: its geometries, one a section (`InstMesh::parts`): first triangle, count.
             let mesh_parts: Vec<Vec<(u32, u32)>> = scene.meshes.iter().map(|m| m.parts(&scene.sections).into_iter().map(|(at, count)| (m.first + at, count)).collect()).collect();
             // (A translucent particle system's is not flagged opaque: the translucency pass asks for every hit.)
@@ -1361,18 +1269,23 @@ impl Gpu {
                 .collect();
             // A mesh that does not deform is built once, traced fast, and compacted when it is built (below): a build
             // allocates a structure's worst case. Deforming meshes (posed skinned models', particle systems') are
-            // rebuilt every new pose: built fast rather than traced fast, and left as built.
+            // left uncompacted. Only a model's fixed-topology pose can be refitted.
+            let policy = UpdatePolicy::for_device(d);
+            let posed: std::collections::HashSet<u32> = scene.retained.skinned.iter()
+                .filter(|job| job.function.is_none()).map(|job| job.mesh).collect();
             let compacting = std::env::var("THREERT_BLAS_COMPACT").map(|v| v != "0").unwrap_or(true);
             let still = |k: usize| compacting && !scene.meshes[k].deforms && scene.meshes[k].count > 0;
-            let meshes: Vec<wgpu::Blas> = mesh_sizes
-                .iter()
-                .enumerate()
-                .map(|(k, s)| {
-                    let flags = if scene.meshes[k].deforms { wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD } else { wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE };
-                    let flags = if still(k) { flags | wgpu::AccelerationStructureFlags::ALLOW_COMPACTION } else { flags };
-                    d.create_blas(&wgpu::CreateBlasDescriptor { label: None, flags, update_mode: wgpu::AccelerationStructureUpdateMode::Build }, wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: s.clone() })
-                })
-                .collect();
+            let meshes: Vec<TriangleMesh> = mesh_sizes.into_iter().zip(&mesh_parts).enumerate().map(|(k, (sizes, parts))| {
+                let usage = if still(k) {
+                    MeshUsage::Compactable
+                } else if scene.meshes[k].deforms {
+                    if posed.contains(&(k as u32)) { policy.deforming() } else { MeshUsage::Dynamic }
+                } else {
+                    MeshUsage::Static
+                };
+                let sections = parts.iter().zip(sizes).map(|(&(first, _), size)| (first * 3, size)).collect();
+                TriangleMesh::new(d, sections, usage)
+            }).collect();
             // What the triangle BLASes' builds allocate (Metal's own sizes; each instanced mesh once): what a deforming
             // mesh's and an edit's hold. A compacted one keeps a part of it, which wgpu does not tell: half in a city
             // and a street, four fifths in one mesh of six million triangles (docs/RUNTIME.md "The scene's triangles").
@@ -1414,15 +1327,14 @@ impl Gpu {
             timings.push(("proc_blas_mb".into(), kept.values().map(|(_, b)| *b).sum::<u64>() as f64 / (1 << 20) as f64));
             *built = kept;
             drop(built);
-            let mesh_geo: Vec<(Vec<(u32, u32)>, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = mesh_parts.into_iter().zip(mesh_sizes).collect();
-            let mut a = Accel { tlas: t, vertices: b_vertices.clone(), indices: words.buffer.clone(), index_first, mesh_verts: ix.meshes.clone(), packed: vec![false; meshes.len()], meshes, mesh_geo, blas_per_tri };
+            let mut a = Accel { tlas: t, policy, vertices: b_vertices.clone(), indices: words.buffer.clone(), index_first, mesh_verts: ix.meshes.clone(), meshes, blas_per_tri };
             // The BLASes' builds (the meshes', then the new procedural ones'), in batches of at most BLAS_BATCH_TRIS
             // triangles (a BLAS larger alone), each submitted and waited for: wgpu-core gives one build a single scratch
             // buffer for all its BLASes, the sum of theirs, and on a GPU of 8 GB a city's (a few thousand meshes) did not
             // fit beside the scene. A batch's still meshes are compacted before the next is built (each a copy into a
             // structure of the size its build reported; the one it was built in is freed), so what is held at once is
             // the compacted ones and one batch as built.
-            let tris: Vec<u64> = a.mesh_geo.iter().map(|(parts, _)| parts.iter().map(|p| p.1 as u64).sum()).chain(proc_new.iter().map(|p| p.2.primitive_count as u64)).collect();
+            let tris: Vec<u64> = a.meshes.iter().map(TriangleMesh::triangles).chain(proc_new.iter().map(|p| p.2.primitive_count as u64)).collect();
             let n = a.meshes.len();
             let mut start = 0;
             while start < tris.len() {
@@ -1444,39 +1356,32 @@ impl Gpu {
                 // (The size a structure compacts to is read back when its build is done: the wait hands it over.)
                 let packed: Vec<usize> = batch.iter().map(|&k| k as usize).filter(|&k| still(k)).collect();
                 for &k in &packed {
-                    a.meshes[k].prepare_compaction_async(|_| {});
+                    a.meshes[k].handle().prepare_compaction_async(|_| {});
                 }
                 self.device.poll(wgpu::PollType::wait_indefinitely())?;
                 for k in packed {
-                    if a.meshes[k].ready_for_compaction() {
-                        a.meshes[k] = self.queue.compact_blas(&a.meshes[k]);
-                        a.packed[k] = true;
-                    }
+                    a.meshes[k].compact_if_ready(&self.queue);
                 }
                 start = end;
             }
             // The last compacted copies are done before the TLAS is built over them: they are the queue's own writes,
             // which go with whatever is submitted next, and on Metal a TLAS built in another submit than a BLAS it
             // references, before that one is done, can see it unbuilt (`build_top`).
-            if a.packed.contains(&true) {
+            if a.meshes.iter().any(TriangleMesh::compacted) {
                 self.queue.submit([]);
                 self.device.poll(wgpu::PollType::wait_indefinitely())?;
             }
             // The instances, of the BLASes as they are now, and the TLAS over them.
             for (k, inst) in scene.instances.iter().enumerate() {
-                let w = inst.world;
-                let row = |r: usize| [w.x_axis[r], w.y_axis[r], w.z_axis[r], w.w_axis[r]];
-                let [r0, r1, r2] = [row(0), row(1), row(2)];
-                let xf = [r0[0], r0[1], r0[2], r0[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3]];
-                a.tlas[k] = Some(wgpu::TlasInstance::new(&a.meshes[inst.mesh as usize], xf, k as u32, instance_mask(inst.cast_shadow, inst.hidden), 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+                a.tlas.place(k, a.meshes[inst.mesh as usize].handle(), tlas_rows(inst.world), k as u32, instance_mask(inst.cast_shadow, inst.hidden));
             }
             for (j, p) in scene.procs.iter().enumerate() {
                 let record = (scene.gpu_instances.len() + j) as u32;
                 let k = scene.proc_layout.as_ref().map_or(j, |l| l.blob_of[j]);
-                a.tlas[proc_base + j] = Some(wgpu::TlasInstance::new(&geo_blas[k], tlas_rows(p.world), record, instance_mask(p.cast_shadow, p.hidden), 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+                a.tlas.place(proc_base + j, &geo_blas[k], tlas_rows(p.world), record, instance_mask(p.cast_shadow, p.hidden));
             }
             let mut enc = d.create_command_encoder(&Default::default());
-            enc.build_acceleration_structures(std::iter::empty::<&wgpu::BlasBuildEntry>(), [&a.tlas]);
+            a.tlas.encode(&mut enc, &[]);
             self.queue.submit([enc.finish()]);
             self.device.poll(wgpu::PollType::wait_indefinitely())?;
             accel = Some(a);
@@ -1495,7 +1400,7 @@ impl Gpu {
             Some(a) if !layered.is_empty() => {
                 let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("translucent"), max_instances: layered.len() as u32, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
                 for (k, &(mesh, record)) in layered.iter().enumerate() {
-                    tlas[k] = Some(wgpu::TlasInstance::new(&a.meshes[mesh as usize], [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], record, 0xff, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+                    tlas[k] = Some(wgpu::TlasInstance::new(a.meshes[mesh as usize].handle(), [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], record, 0xff, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
                 }
                 let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("translucent params"), size: 48, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
                 let points = d.create_buffer(&wgpu::BufferDescriptor { label: Some("volume points"), size: VOLUME_TRAIN_CAP as u64 * 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
@@ -1523,7 +1428,7 @@ impl Gpu {
                 let sm = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("stamp"), source: wgpu::ShaderSource::Wgsl(STAMP_WGSL.into()) });
                 let sp = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("stamp"), layout: None, module: &sm, entry_point: Some("stamp"), compilation_options: Default::default(), cache: self.cache() });
                 // The stamps depend on what is rebuilt last: the translucent TLAS when there is one.
-                let stl = translucent.as_ref().map_or(&a.tlas, |t| &t.tlas);
+                let stl = translucent.as_ref().map_or(a.tlas.handle(), |t| &t.tlas);
                 let sbg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("stamp"), layout: &sp.get_bind_group_layout(0), entries: &[e(0, &b_vertices), wgpu::BindGroupEntry { binding: 1, resource: stl.as_binding() }] });
                 let stamp = (sp, sbg);
                 let systems: Vec<ParticleSystemGpu> = scene

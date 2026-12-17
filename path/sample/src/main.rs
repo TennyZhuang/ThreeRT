@@ -355,6 +355,7 @@ fn setup_realm(o: &Opts) -> Result<jsc::Context, i32> {
     native.set(c, "sys", sys);
     install_sys(c, sys);
     canvas2d::install(c, native);
+    #[cfg(not(windows))]
     net::install(c, native);
     path_host::install(c, native);
     c.global().set(

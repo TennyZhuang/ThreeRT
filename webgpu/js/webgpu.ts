@@ -7,6 +7,7 @@
 //   (opcodes below mirror webgpu/src/cmd.rs); `finish()` is the only native call of an
 //   encoder. Render bundles are streams spliced into the pass by `executeBundles`.
 // * Creation dictionaries are passed as JSON with GPU objects replaced by their ids.
+import { RayUpdates } from "./ray-updates.ts";
 import { Event, EventTarget } from "../../runtime/js/core/events.ts";
 import { surfaces, type CanvasHost } from "../../runtime/js/shared/surfaces.ts";
 
@@ -125,12 +126,70 @@ export class GPUObjectBase {
 const lower = (_k: string, v: any) => (v instanceof GPUObjectBase ? v._id : v);
 const toJSON = (d: any) => JSON.stringify(d ?? {}, lower);
 
+/** Native extension. Each geometry borrows the page actual draw buffers. */
+class GPURayScene extends GPUObjectBase {
+  private updates = new RayUpdates();
+  get hasOidn(): boolean { return !!N.denoiseHdr; }
+  get library(): string { return N.rayLibrary; }
+  readonly profileHybrid = N.profileHybrid;
+  prepareReconstruction(mode: string, iw: number, ih: number, w: number, h: number) {
+    return JSON.parse(N.prepareReconstruction(this._id, mode, iw, ih, w, h));
+  }
+  reconstruct(color: GPUTexture, output: GPUTexture, depth: GPUTexture, normals: GPUTexture,
+      velocity: GPUTexture | undefined, movement: GPUBuffer | undefined, specular: GPUTexture | undefined, camera: Float32Array) {
+    return JSON.parse(N.reconstruct(this._id, color._id, output._id, depth._id, normals._id,
+      velocity?._id ?? 0, movement?._id ?? 0, specular?._id ?? 0, camera));
+  }
+  denoiseHdr(color: GPUTexture, exposure: number) { return !!N.denoiseHdr?.(color._id, exposure); }
+  get version() { return this.updates.version; }
+  get changes() { return this.updates.changes; }
+  get blasRefits() { return this.updates.refits; }
+  get blasCount() { return N.rayRefit ? this.updates.live : undefined; }
+  get tlasRefit() { return this.updates.topRefit; }
+
+  constructor() {
+    super(N.createRayScene(), "ThreeRT scene", false);
+    registry?.register(this, this._id, this);
+  }
+
+  begin() {
+    N.profileScene?.(true);
+    this.updates.begin();
+  }
+
+  get supportsSections(): boolean { return !!N.raySections; }
+  retain(slot: number) { this.updates.retain(slot); }
+
+  add(key: number, position: GPUBuffer, vertices: number, positionVersion: number,
+      index: GPUBuffer | null, indices: number, indexSize: number, indexVersion: number,
+      mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming = false) {
+    return this.updates.add(key, position._id, vertices, positionVersion,
+      index?._id ?? 0, indices, indexSize, indexVersion, mask, world, sections, deforming && !!N.rayRefit);
+  }
+
+  build(): number {
+    const result = this.updates.build((words, used, sections) =>
+      N.buildRayScene(this._id, words, used, sections, sections?.length ?? 0, N.rayRefit));
+    N.profileScene?.(false);
+    return result;
+  }
+
+  destroy() {
+    if (!this._id) return;
+    registry?.unregister(this);
+    N.release([this._id], 1);
+    this._id = 0;
+  }
+}
+
 // -------------------------------------------------------------------------------------- async completion
 
-const waiting = new Map<number, (status: number) => void>();
+type PipelineResult = [number, string | null, ("internal" | "validation")?];
+type Completion = number | PipelineResult;
+const waiting = new Map<number, (status: Completion) => void>();
 let polling = false;
 
-function wait(token: number, cb: (status: number) => void) {
+function wait(token: number, cb: (status: Completion) => void) {
   waiting.set(token, cb);
   if (!polling) { polling = true; g.setTimeout(pollTick, 0); }
 }
@@ -694,6 +753,8 @@ class GPUAdapterInfo {
 }
 
 export class GPUDevice extends EventTarget {
+  /** Present only when the host enabled hardware ray queries. */
+  declare readonly createRayScene?: () => GPURayScene;
   readonly features: GPUSupportedFeatures;
   readonly limits: GPUSupportedLimits;
   readonly adapterInfo: GPUAdapterInfo;
@@ -705,6 +766,7 @@ export class GPUDevice extends EventTarget {
   /** @internal */ constructor(features: GPUSupportedFeatures, limits: GPUSupportedLimits, info: GPUAdapterInfo) {
     super();
     this.features = features; this.limits = limits; this.adapterInfo = info;
+    if (N.createRayScene) this.createRayScene = () => new GPURayScene();
     this.lost = new Promise((r) => (this._lost = r));
     devices.add(this);
   }
@@ -759,16 +821,31 @@ export class GPUDevice extends EventTarget {
   /** @internal */ _create(fn: string, desc: any): number {
     try { return N[fn](toJSON(desc)); } catch (e) { throw new TypeError(String((e as any)?.message ?? e)); }
   }
-  /** @internal */ _async(fn: string, desc: any, C: any) {
-    return new Promise((resolve, reject) => {
-      const finish = (id: number, err: string | null) => {
-        if (err !== null) reject(new GPUPipelineError(err, { reason: "validation" }));
-        else resolve(new C(id, desc.label));
-      };
-      let r: any;
-      try { r = N[fn](toJSON(desc), finish); } catch (e) { reject(new TypeError(String((e as any)?.message ?? e))); return; }
-      if (r !== null && r !== undefined) finish(r[0], r[1]);
-    });
+  /** @internal */ async _async(fn: string, desc: any, C: any) {
+    const label = desc?.label;
+    let request: number | PipelineResult;
+    try {
+      const spec = toJSON(desc);
+      // An updated JS-only bundle may still run in an older host.
+      if (N.queuePipeline) {
+        request = N.queuePipeline(spec, fn === "createComputePipelineAsync" ? 1 : 0);
+      } else {
+        // Older hosts either invoke a callback or return [id, error] directly.
+        request = await new Promise<PipelineResult>(resolve => {
+          const result = N[fn](spec, (id: number, error: string | null) => resolve([id, error]));
+          if (result != null) resolve(result);
+        });
+      }
+    } catch (e) {
+      throw new TypeError(String((e as Error)?.message ?? e));
+    }
+    const [id, error, reason] = typeof request === "number"
+      ? await new Promise<PipelineResult>((resolve,reject) => wait(request, result => {
+        if (typeof result === "number") reject(new Error("Unexpected WebGPU pipeline response"));
+        else resolve(result);
+      })) : request;
+    if (error !== null) throw new GPUPipelineError(error, { reason: reason ?? "validation" });
+    return new C(id, label);
   }
 }
 
@@ -846,13 +923,36 @@ export class GPUCanvasContext {
 }
 
 /** The window canvas: renders into the host's frame texture (webgpu `set_window_target`). */
-export class WindowGpuCanvas {
+export class WindowGpuCanvas extends EventTarget implements CanvasHost {
+  id = "";
+  private windowSurface: boolean;
+  private _contextType?: string;
+  private attributes = new Map<string, string>();
+  /** @internal */ _onResize: CanvasHost["_onResize"] = null;
+  /** @internal */ _setSurface() {}
   style: Record<string, string> = {};
   /** @internal */ _cid = 0;
   /** @internal */ _w = -1;
   /** @internal */ _h = -1;
   /** @internal */ _ctx: GPUCanvasContext | null = null;
   /** @internal */ _context: any = null;
+  /** Document-created canvases start detached. A renderer can adopt one
+   * before it gets a context, leaving scratch canvases independent. */
+  constructor(windowSurface = true) {
+    super();
+    this.windowSurface = windowSurface;
+    if (!windowSurface) { this._w = 300; this._h = 150; }
+  }
+  /** @internal */ _attachWindow() {
+    if (this.windowSurface) return;
+    if (this._context) throw new Error("Cannot present a canvas that already has an offscreen context");
+    this.windowSurface = true;
+    N.canvasResize(this._id(), this._w, this._h);
+  }
+  private resize() {
+    if (this.windowSurface) N.canvasResize(this._id(), this._w, this._h);
+    else this._onResize?.(this._w, this._h);
+  }
   /** @internal */ _id() {
     if (!this._cid) this._cid = N.windowCanvas();
     return this._cid;
@@ -866,33 +966,45 @@ export class WindowGpuCanvas {
     N.canvasResize(this._id(), this._w, this._h);
   }
   get width() { this._init(); return this._w; }
-  set width(v: number) { this._init(); this._w = Math.max(0, v >>> 0); N.canvasResize(this._id(), this._w, this._h); }
+  set width(v: number) { this._init(); this._w = Math.max(0, v >>> 0); this.resize(); }
   get height() { this._init(); return this._h; }
-  set height(v: number) { this._init(); this._h = Math.max(0, v >>> 0); N.canvasResize(this._id(), this._w, this._h); }
-  get clientWidth() { const i = N.windowInfo(); return i[2] || g.innerWidth || this.width / (g.devicePixelRatio || 1); }
-  get clientHeight() { const i = N.windowInfo(); return i[3] || g.innerHeight || this.height / (g.devicePixelRatio || 1); }
+  set height(v: number) { this._init(); this._h = Math.max(0, v >>> 0); this.resize(); }
+  get clientWidth() { if (!this.windowSurface) return this.width; const i = N.windowInfo(); return i[2] || g.innerWidth || this.width / (g.devicePixelRatio || 1); }
+  get clientHeight() { if (!this.windowSurface) return this.height; const i = N.windowInfo(); return i[3] || g.innerHeight || this.height / (g.devicePixelRatio || 1); }
   get offsetWidth() { return this.clientWidth; }
   get offsetHeight() { return this.clientHeight; }
-  get isConnected() { return true; }
+  get isConnected() { return this.windowSurface; }
   getBoundingClientRect() {
     const w = this.clientWidth, h = this.clientHeight;
     return { x: 0, y: 0, left: 0, top: 0, width: w, height: h, right: w, bottom: h, toJSON() { return this; } };
   }
-  getContext(type: string) {
+  getContext(type: string, attrs?: unknown) {
+    if (!this.windowSurface) {
+      if (this._context) return this._contextType === type ? this._context : null;
+      const factory = surfaces.contextFactories.get(type);
+      if (!factory) return null;
+      this._contextType = type;
+      return this._context = factory(this, attrs);
+    }
     if (type !== "webgpu") return null;
     if (!this._ctx) { this._init(); this._ctx = new GPUCanvasContext(this, this._id(), false); this._context = this._ctx; }
     return this._ctx;
   }
-  addEventListener() {}
-  removeEventListener() {}
-  dispatchEvent() { return true; }
-  setAttribute() {}
-  getAttribute() { return null; }
-  removeAttribute() {}
-  hasAttribute() { return false; }
+  get ownerDocument() { return g.document; }
+  getRootNode() { return this.ownerDocument; }
+  override _eventParent() { return g.document instanceof EventTarget ? g.document : null; }
+  setAttribute(name: string, value: string) {
+    if (name === "id") this.id = String(value);
+    else this.attributes.set(name, String(value));
+  }
+  getAttribute(name: string) { return name === "id" ? this.id || null : this.attributes.get(name) ?? null; }
+  removeAttribute(name: string) { if (name === "id") this.id = ""; else this.attributes.delete(name); }
+  hasAttribute(name: string) { return this.getAttribute(name) !== null; }
   focus() {}
-  setPointerCapture() {}
-  releasePointerCapture() {}
+  private captured = new Set<number>();
+  setPointerCapture(pointerId: number) { this.captured.add(pointerId); }
+  hasPointerCapture(pointerId: number) { return this.captured.has(pointerId); }
+  releasePointerCapture(pointerId: number) { this.captured.delete(pointerId); }
   toDataURL(type?: string, quality?: number) { return surfaces.toDataURL ? surfaces.toDataURL(this as any, type, quality) : "data:,"; }
 }
 

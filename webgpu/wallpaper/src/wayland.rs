@@ -182,7 +182,7 @@ impl WaylandWallpaper {
         let surface = unsafe {
             instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle,
+                    raw_display_handle: Some(raw_display_handle),
                     raw_window_handle,
                 })
                 .map_err(|e| format!("create_surface: {e}"))?
@@ -220,6 +220,7 @@ impl WaylandWallpaper {
 
         let config = wgpu::SurfaceConfiguration {
             usage: cfg_usage,
+            color_space: wgpu::wgt::SurfaceColorSpace::Auto,
             format,
             width: phys_w,
             height: phys_h,

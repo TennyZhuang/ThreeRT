@@ -281,8 +281,8 @@ impl Program {
         });
         let pipe_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
             label,
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let ((pipe, double_pipe), error) = webgpu::gpu::capture(|| {
             let module = d.create_shader_module(ShaderModuleDescriptor {
@@ -299,17 +299,17 @@ impl Program {
                         entry_point: Some("vs"),
                         compilation_options: Default::default(),
                         buffers: &[
-                            VertexBufferLayout {
+                            Some(VertexBufferLayout {
                                 array_stride: 20,
                                 step_mode: VertexStepMode::Vertex,
                                 attributes: &vertex_attr_array![0=>Float32x3,1=>Snorm8x4,2=>Unorm8x4],
-                            },
-                            VertexBufferLayout {
+                            }),
+                            Some(VertexBufferLayout {
                                 array_stride: (STRIDE * 4) as u64,
                                 step_mode: VertexStepMode::Instance,
                                 attributes: &vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,
                                            7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
-                            },
+                            }),
                         ],
                     },
                     primitive: PrimitiveState {
@@ -318,8 +318,8 @@ impl Program {
                     },
                     depth_stencil: Some(DepthStencilState {
                         format: TextureFormat::Depth24Plus,
-                        depth_write_enabled: true,
-                        depth_compare: CompareFunction::LessEqual,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(CompareFunction::LessEqual),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -334,7 +334,7 @@ impl Program {
                             write_mask: ColorWrites::ALL,
                         })],
                     }),
-                    multiview: None,
+                    multiview_mask: None,
                 })
             };
             (make(Some(Face::Back)), make(None))

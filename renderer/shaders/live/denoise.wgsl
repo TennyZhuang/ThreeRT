@@ -825,9 +825,9 @@ fn stemporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (tr_r > 0.0 && abs(tr_r - t) < 0.05 * t) { dn = max(dn, length(normalize(sample_px[q + 1u].normal.xyz + vec3<f32>(1e-6)) - n)); }
                     if (tu_u > 0.0 && abs(tu_u - t) < 0.05 * t) { dn = max(dn, length(normalize(sample_px[q + iw].normal.xyz + vec3<f32>(1e-6)) - n)); }
                     let curv = dn / step_w;
-                    virt_d = dist / (1.0 + 2.0 * curv * dist / max(abs(dot(n, -dir)), 0.12));
+                    virt_d = virtual_distance(dist, curv, dot(n, -dir));
                 }
-                let ppv = prev_pixel(p + dir * virt_d + 2.0 * dot(moved, n) * n);
+                let ppv = prev_pixel(virtual_image(p, dir, virt_d, n, moved));
                 if (ppv.z > 0.0) {
                     par = length((ppv.xy - pps.xy) * k);
                     if (known && par >= SPEC_PAR_MIN && rough < SPEC_VIRT_ROUGH) { hv = spec_history(ppv, n, t, rough, true); }

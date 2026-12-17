@@ -10,6 +10,10 @@ pub(super) const RECORDS: &str = include_str!("../../shaders/records.wgsl");
 /// (pathtrace.wgsl first: a module's imports and directives come before its declarations.)
 pub(super) const KERNEL_MAIN_SOURCE: &str = concat!(
     include_str!("../../shaders/kernel/bindings.wgsl"),
+    include_str!("../../../gpu/shaders/material.wgsl"),
+    include_str!("../../../gpu/shaders/brdf.wgsl"),
+    include_str!("../../../gpu/shaders/sampling.wgsl"),
+    include_str!("../../../gpu/shaders/sequence.wgsl"),
     include_str!("../../shaders/kernel/geometry_surface.wgsl"),
     include_str!("../../shaders/kernel/bsdf_lighting.wgsl"),
     include_str!("../../shaders/kernel/media_live_io.wgsl"),

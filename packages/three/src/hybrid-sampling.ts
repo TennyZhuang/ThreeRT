@@ -1,0 +1,90 @@
+import { record as count, type SamplingCounters } from "./hybrid-counters.ts";
+
+// The fixed mode is the original deterministic disk sampler. Sobol keeps
+// the same budgets. Adaptive treats those budgets as per-effect ceilings.
+export type RaySampling = "fixed" | "sobol" | "adaptive";
+
+export function checkRaySampling(value: RaySampling = "fixed") {
+  if (value !== "fixed" && value !== "sobol" && value !== "adaptive") {
+    throw new RangeError("raySampling must be fixed, sobol or adaptive");
+  }
+  return value;
+}
+
+// Keep probe atomics out of all production shaders, including adaptive.
+export function samplingWGSL(mode: RaySampling, probe: boolean) {
+  const adaptive = mode === "adaptive";
+  const record = (name: keyof SamplingCounters, value: string) =>
+    probe ? count(name, value) : "";
+  return {
+    adaptive,
+    declarations: (mode === "fixed" ? fixedSequence : progressiveSequence) + (adaptive ? adaptiveWGSL : ""),
+    budgets: `
+    let limits = vec3u(u32(params.sampling.z), u32(params.bounce.x), u32(params.bounce.y));
+    ${adaptive ? `let motion = textureLoad(velocity,pixel,0);
+    let flags = u32(motion.w);
+    let counts = sampleCountsFor(limits, flags);` : "let counts = limits;"}
+    ${record("receivers","1u")}
+    ${adaptive ? record("cold","select(0u,1u,motion.z < 2.0)") : ""}
+    ${record("aoRays","counts.x")}
+    ${record("aoLimit","limits.x")}
+    ${record("diffuseRays","counts.y")}
+    ${record("diffuseLimit","limits.y")}
+    ${record("reflectionSamples","counts.z")}
+    ${record("reflectionLimit","limits.z")}
+    ${record("singleReflection","select(0u,1u,counts.z == 1u)")}
+    ${record("fullReflection","select(0u,1u,counts.z > 0u && counts.z == limits.z)")}`,
+    shadow: `let ceiling = select(u32(params.sampling.y), 1u, radius == 0.0);
+  let count = ${adaptive ? "shadowCount(ceiling, flags, lightIndex)" : "ceiling"};
+  ${record("shadowRays","count")}
+  ${record("shadowLimit","ceiling")}`,
+  };
+}
+
+const fixedSequence = /* wgsl */ `
+fn disk(i: u32, count: u32, phase: f32, cell: vec2u, stream: u32) -> vec2f {
+  let radius = sqrt((f32(i) + 0.5) / f32(count));
+  let angle = phase + f32(i) * 2.39996323;
+  return radius * vec2f(cos(angle), sin(angle));
+}
+fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
+  return vec2f((f32(i)+0.5)/f32(count), phase/6.2831853 + f32(i)*0.381966);
+}
+`;
+
+// Two-dimensional temporal jitter of a stratified disk. Adding spatial
+// rotations spreads the sample phases within the reconstruction footprint.
+// The sequence advances even when the per-cell sample count changes.
+const progressiveSequence = /* wgsl */ `
+fn progressivePoint(i: u32, count: u32, cell: vec2u, stream: u32) -> vec2f {
+  let shift = sobol_pair(u32(params.radii.w), hash_hp(stream * 0x9e3779b9u));
+  let p = vec2f(cell);
+  let offsets = fract(52.982 * fract(vec2f(dot(p,vec2f(0.00583715,-0.06711056)), dot(p,vec2f(0.06711056,0.00583715)))));
+  let sample = fract(shift + offsets);
+  return vec2f((f32(i) + sample.x) / f32(count), sample.y + f32(i)*0.381966);
+}
+fn disk(i: u32, count: u32, phase: f32, cell: vec2u, stream: u32) -> vec2f {
+  let pair = progressivePoint(i, count, cell, stream);
+  let angle = pair.y * (-2.0 * PI);
+  return sqrt(pair.x) * vec2f(cos(angle), sin(angle));
+}
+fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
+  return progressivePoint(i,count,cell,5u);
+}
+`;
+
+// History is classified in the existing reprojection dispatch. All eight
+// bits of the control word fit exactly in velocity.w (binary16).
+const adaptiveWGSL = /* wgsl */ `
+fn shadowCount(limit: u32, flags: u32, light: u32) -> u32 {
+  return select(min(limit, 1u), limit, (flags & (1u << light)) != 0u);
+}
+fn sampleCountsFor(limit: vec3u, flags: u32) -> vec3u {
+  let ao = select(min(limit.x, 2u), limit.x, (flags & 8u) != 0u);
+  let base = select(1u, 2u, (flags & 128u) != 0u);
+  let diffuse = select(min(limit.y, base), limit.y, (flags & 16u) != 0u);
+  let spec = select(select(min(limit.z, 1u), min(limit.z, 2u), (flags & 32u) != 0u),
+    limit.z, (flags & 64u) != 0u);
+  return vec3u(ao, diffuse, spec);
+}
+`;

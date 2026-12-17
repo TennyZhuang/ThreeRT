@@ -20,7 +20,7 @@ use crate::{
     timing::RenderProfile,
 };
 
-/// Match the JS stream bound and wgpu 25 HAL's descriptor slot capacities.
+/// Match the JS stream bound and the HAL's descriptor slot capacities.
 /// Lower device-specific limits are still validated by wgpu.
 const BATCH_LIMIT: usize = 1 << 20;
 const GROUP_LIMIT: usize = 8;

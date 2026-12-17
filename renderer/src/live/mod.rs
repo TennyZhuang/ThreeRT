@@ -54,11 +54,11 @@ mod edits;
 mod frame;
 mod frame_gen;
 #[cfg(dlss)]
-mod dlss;
+use threert_reconstruction::dlss;
 mod fsr;
 mod layout;
 #[cfg(metalfx)]
-mod metalfx;
+use threert_reconstruction::metalfx;
 mod load;
 mod post_fx;
 mod reconstruction;

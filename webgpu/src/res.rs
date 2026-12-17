@@ -53,6 +53,11 @@ pub struct ShaderRes {
     pub module: wgpu::ShaderModule,
 }
 
+pub struct ComputeRes {
+    pub pipeline: wgpu::ComputePipeline,
+    pub label: Option<String>,
+}
+
 pub struct QuerySetRes {
     pub set: wgpu::QuerySet,
     pub ty: wgpu::QueryType,
@@ -60,6 +65,8 @@ pub struct QuerySetRes {
 }
 
 pub enum Res {
+    #[cfg(feature = "ray-query")]
+    RayScene(Box<crate::ray::Scene>),
     Buffer(BufferRes),
     Texture(TextureRes),
     View(ViewRes),
@@ -69,7 +76,7 @@ pub enum Res {
     BindGroup(wgpu::BindGroup),
     Shader(ShaderRes),
     RenderPipeline(wgpu::RenderPipeline),
-    ComputePipeline(wgpu::ComputePipeline),
+    ComputePipeline(ComputeRes),
     QuerySet(QuerySetRes),
     /// `None` once submitted (a command buffer can be submitted once) or when encoding failed
     /// the recorded command stream, replayed into the frame's encoder at submit (`None`: invalid or submitted)
@@ -79,6 +86,8 @@ pub enum Res {
 impl Res {
     pub fn kind(&self) -> &'static str {
         match self {
+            #[cfg(feature = "ray-query")]
+            Res::RayScene(_) => "GPURayScene",
             Res::Buffer(_) => "GPUBuffer",
             Res::Texture(_) => "GPUTexture",
             Res::View(_) => "GPUTextureView",
@@ -144,7 +153,7 @@ impl Slab {
         }
         let index = self.slots.len() as u32;
         if index > INDEX_MASK {
-            // 4M live objects: the page leaks; hand out the "none" id (uses fail validation)
+            // Exhausted live + retired slots. Return the reserved invalid id.
             self.live -= 1;
             return 0;
         }
@@ -196,11 +205,11 @@ impl Slab {
         let res = slot.res.take();
         #[cfg(feature = "native-raster")]
         { slot.raster = None; }
-        // A retained renderer may hold a numeric ID much longer than a JS
-        // object. Retire exhausted slots on that path instead of aliasing a
-        // stale packet after 1,024 reuses. Reset frees all page-local slots.
-        if !cfg!(feature = "native-raster") || slot.generation != GEN_MASK {
-            slot.generation = (slot.generation + 1) & GEN_MASK;
+        // A retained draw or a delayed JS finalizer for a presented canvas
+        // view can outlive all 1,024 generations. Never let the stale handle
+        // release a new resource. Reset frees retired slots with the page.
+        if slot.generation < GEN_MASK {
+            slot.generation += 1;
             self.free.push(index);
         }
         self.live -= 1;
@@ -222,7 +231,11 @@ impl Slab {
     getter!(bind_group, BindGroup, wgpu::BindGroup);
     getter!(shader, Shader, ShaderRes);
     getter!(render_pipeline, RenderPipeline, wgpu::RenderPipeline);
-    getter!(compute_pipeline, ComputePipeline, wgpu::ComputePipeline);
+    getter!(compute_resource, ComputePipeline, ComputeRes);
+
+    pub fn compute_pipeline(&self, id: u32) -> Result<&wgpu::ComputePipeline, String> {
+        Ok(&self.compute_resource(id)?.pipeline)
+    }
     getter!(query_set, QuerySet, QuerySetRes);
 
     pub fn buffer_mut(&mut self, id: u32) -> Result<&mut BufferRes, String> {
@@ -241,6 +254,21 @@ mod tests {
     // need no device.
     fn cb() -> Res {
         Res::CommandBuffer(None)
+    }
+
+    #[test]
+    fn delayed_finalizer_cannot_release_a_new_generation() {
+        let mut s = Slab::default();
+        let expired = s.insert(cb());
+        let mut id = expired;
+        for _ in 0..=GEN_MASK {
+            assert!(s.remove(id).is_some());
+            id = s.insert(cb());
+        }
+        assert_ne!(expired & INDEX_MASK, id & INDEX_MASK);
+        assert!(s.remove(expired).is_none());
+        assert!(s.get(id).is_some());
+        assert_eq!(s.live, 1);
     }
 
     #[test]

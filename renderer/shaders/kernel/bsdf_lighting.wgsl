@@ -82,29 +82,6 @@ struct Lobes {
 const DELTA_ROUGHNESS: f32 = 0.025;
 const GLASS_DELTA: f32 = 0.05; // roughness (RTXPT 0.04, Falcor 0.08)
 
-// Unpolarised Fresnel reflectance: `c` the cosine on the incident side, `eta` = n(far) / n(incident); 1 at total
-// internal reflection (Walter eq. 22).
-fn fresnel_dielectric(c: f32, eta: f32) -> f32 {
-    let g2 = eta * eta - 1.0 + c * c;
-    if (g2 <= 0.0) { return 1.0; }
-    let g = sqrt(g2);
-    let a = (g - c) / (g + c);
-    let b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
-    return 0.5 * a * a * (1.0 + b * b);
-}
-
-// Thin-walled Air->Glass->Air slab reflectance with infinite internal inter-reflections: R = 2 F / (1 + F).
-fn fresnel_dielectric_thin(c: f32, ior: f32) -> f32 {
-    let f = fresnel_dielectric(c, ior);
-    return (2.0 * f) / (1.0 + f);
-}
-
-// Smith's Lambda (GGX) at |cosine| c: g1 = 1 / (1 + Lambda).
-fn lambda_ggx(a2: f32, c: f32) -> f32 {
-    let c2 = c * c;
-    return 0.5 * (sqrt(1.0 + a2 * (1.0 - c2) / max(c2, 1e-8)) - 1.0);
-}
-
 // The glass energy table (lib.rs `glass_energy_lut`, `GLASS_E`): R + T of the interface at GLASS_E_MU nodes over
 // sqrt(cos), GLASS_E_ROUGH over the roughness, GLASS_E_IOR over sqrt((ior - 1) / (ior + 1)) up to GLASS_E_ZMAX
 // (ior 3); entering, then leaving.
@@ -251,37 +228,6 @@ fn lobes(s: Surface, nov: f32) -> Lobes {
     return l;
 }
 
-// The microfacet terms of the specular lobes (a2 = alpha^2, alpha = roughness^2: Burley 2012).
-// The GGX (Trowbridge-Reitz) distribution of microfacet normals: Walter et al., "Microfacet Models for Refraction
-// through Rough Surfaces", EGSR 2007, eq. 33, written over cos(theta_h): a2 / (pi ((n.h)^2 (a2 - 1) + 1)^2), the
-// denominator arranged as in Lagarde & de Rousiers 2014, Listing 2 (`D_GGX`). (In f32 a mirror's a2, 1.6e-7 at the
-// roughness floor of 0.02, is a few steps of n.h below 1: light samples see such a lobe coarsely whatever the
-// arrangement; BSDF samples divide by the same D.)
-fn d_ggx(a2: f32, noh: f32) -> f32 {
-    let d = (noh * a2 - noh) * noh + 1.0;
-    return a2 / (PI * d * d);
-}
-
-// The visibility V = G2 / (4 n.v n.l) of the height-correlated Smith masking-shadowing for GGX (Heitz, "Understanding
-// the Masking-Shadowing Function in Microfacet-Based BRDFs", JCGT 2014: G2 = 1 / (1 + Lambda(v) + Lambda(l)), which is
-// V = 0.5 / (n.l sqrt(a2 + (1 - a2) (n.v)^2) + n.v sqrt(a2 + (1 - a2) (n.l)^2))), with each square root
-// sqrt(a2 + (1 - a2) c^2) replaced by alpha + (1 - alpha) c, exact at c = 0, c = 1, alpha = 0 and alpha = 1: the
-// denominator becomes a blend of 2 n.l n.v and n.l + n.v by alpha (Hammon, "PBR Diffuse Lighting for GGX+Smith
-// Microsurfaces", GDC 2017; Filament, `V_SmithGGXCorrelated_Fast`, Apache-2.0,
-// https://github.com/google/filament/blob/main/shaders/src/surface_brdf.fs). No square root over the directions; the
-// one here turns the lobes' a2 back into alpha. (lib.rs `specular_albedo` and `glass_energy` integrate this form.)
-fn vis_smith_joint_approx(a2: f32, nov: f32, nol: f32) -> f32 {
-    return 0.5 / max(mix(2.0 * nol * nov, nol + nov, sqrt(a2)), 1e-7);
-}
-
-// Fresnel reflectance by Schlick's approximation ("An Inexpensive BRDF Model for Physically-based Rendering", 1994)
-// with a reflectance at grazing incidence: f0 + (f90 - f0) (1 - v.h)^5.
-fn f_schlick(f0: vec3<f32>, f90: vec3<f32>, voh: f32) -> vec3<f32> {
-    let c = 1.0 - voh;
-    let c2 = c * c;
-    return f0 + (f90 - f0) * (c2 * c2 * c);
-}
-
 // BSDF * NoL with the specular lobe scaled (per-light specular scale)
 fn eval_bsdf_k(s: Surface, lb: Lobes, v: vec3<f32>, l: vec3<f32>, k: f32) -> vec3<f32> {
     let nol = dot(s.n, l);
@@ -305,7 +251,7 @@ fn eval_bsdf_k(s: Surface, lb: Lobes, v: vec3<f32>, l: vec3<f32>, k: f32) -> vec
     var diff = lb.diffuse * (1.0 / PI) * lb.kd;
     if (has(F_COAT) && lb.coat > 0.0) {
         let ca2 = lb.coat_alpha * lb.coat_alpha;
-        let coat = d_ggx(ca2, noh) * vis_smith_joint_approx(ca2, nov, nol) * f_schlick(vec3<f32>(0.04), vec3<f32>(1.0), voh).x * lb.coat * k;
+        let coat = clearcoat_ggx(ca2, noh, nov, nol, voh) * lb.coat * k;
         diff *= 1.0 - lb.e_coat;
         spec = spec * (1.0 - lb.e_coat) + vec3<f32>(coat);
     }
@@ -372,33 +318,6 @@ fn light_mis(pdf_l: f32, s: Surface, lb: Lobes, v: vec3<f32>, l: vec3<f32>) -> f
     return 1.0 - see * (1.0 - w);
 }
 
-fn basis(n: vec3<f32>) -> mat3x3<f32> {
-    let sgn = select(-1.0, 1.0, n.z >= 0.0);
-    let a = -1.0 / (sgn + n.z);
-    let b = n.x * n.y * a;
-    let t = vec3<f32>(1.0 + sgn * n.x * n.x * a, sgn * b, -sgn * n.x);
-    let bt = vec3<f32>(b, sgn + n.y * n.y * a, -n.y);
-    return mat3x3<f32>(t, bt, n);
-}
-
-// Heitz 2018 VNDF sampling (isotropic), returns world-space half vector.
-fn sample_vndf(v: vec3<f32>, tbn: mat3x3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
-    let vl = transpose(tbn) * v;
-    let vh = normalize(vec3<f32>(alpha * vl.x, alpha * vl.y, vl.z));
-    let lensq = vh.x * vh.x + vh.y * vh.y;
-    let t1 = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(lensq), lensq > 0.0);
-    let t2 = cross(vh, t1);
-    let r = sqrt(u1);
-    let phi = 2.0 * PI * u2;
-    let p1 = r * cos(phi);
-    var p2 = r * sin(phi);
-    let s = 0.5 * (1.0 + vh.z);
-    p2 = (1.0 - s) * sqrt(1.0 - p1 * p1) + s * p2;
-    let nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * vh;
-    let hl = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
-    return tbn * hl;
-}
-
 // A direction by the BSDF's lobes (`pdf_bsdf` its density; which lobe: sampled_spec, sampled_trans). The zero vector:
 // no sample (every value and density of it is 0).
 fn sample_bsdf(s: Surface, lb: Lobes, v: vec3<f32>) -> vec3<f32> {
@@ -452,12 +371,6 @@ fn sample_bsdf(s: Surface, lb: Lobes, v: vec3<f32>) -> vec3<f32> {
 
 // ------------------------------------------------------------------------------------------------
 // Environment
-
-fn env_uv(d: vec3<f32>) -> vec2<f32> {
-    let u = atan2(d.x, -d.z) / (2.0 * PI) + 0.5;
-    let v = acos(clamp(d.y, -1.0, 1.0)) / PI;
-    return vec2<f32>(u, v);
-}
 
 fn env_radiance(d: vec3<f32>) -> vec3<f32> {
     if (P.env.x < 0.5) { return P.sky_color.rgb; }

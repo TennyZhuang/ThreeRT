@@ -4,7 +4,8 @@ use super::*;
 
 /// Hardware acceleration structures: a BLAS a mesh, one TLAS over their instances and the procedural objects'.
 pub struct Accel {
-    pub tlas: wgpu::Tlas,
+    pub tlas: RayScene,
+    pub(super) policy: UpdatePolicy,
     /// What the BLASes are built from: the vertices (`Uploaded::vertices`: a record's first 12 bytes its position) and
     /// the triangles' indices (the words' heap, from word `index_first` on). Handles of the scene's buffers as they
     /// are now (`Gpu::rebind_scene` takes them again when one grew).
@@ -14,12 +15,7 @@ pub struct Accel {
     /// By mesh: its first vertex and how many (`indexed::Indexed::meshes`).
     pub mesh_verts: Vec<(u32, u32)>,
     /// One per instanced mesh (model space), referenced by the TLAS's model instances.
-    pub(super) meshes: Vec<wgpu::Blas>,
-    /// By mesh: its BLAS is a compacted one (`Gpu::upload`: of a mesh that does not deform). wgpu builds no compacted
-    /// structure again: an edit that rewrites the mesh where it is takes a new one first (`Gpu::renew_mesh`).
-    pub(super) packed: Vec<bool>,
-    /// Per mesh: its (first pool triangle, count) geometries and their sizes (`mesh_entries`).
-    pub(super) mesh_geo: Vec<(Vec<(u32, u32)>, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)>,
+    pub(super) meshes: Vec<TriangleMesh>,
     /// The build's triangle BLAS bytes per triangle (Metal's sizes): edits' memory estimates (live/mod.rs `room_stats`).
     pub blas_per_tri: f64,
 }
@@ -34,7 +30,7 @@ pub enum Top<'a> {
 impl Accel {
     /// Whether mesh `k`'s BLAS is a compacted one.
     pub fn packed(&self, k: u32) -> bool {
-        self.packed[k as usize]
+        self.meshes[k as usize].compacted()
     }
 }
 
@@ -55,7 +51,7 @@ impl<'a> Top<'a> {
     /// No instance at `slot`.
     pub fn clear(&mut self, slot: usize) {
         match self {
-            Top::Hw(a) => a.tlas[slot] = None,
+            Top::Hw(a) => a.tlas.remove(slot),
             Top::Sw(u) => u.set(slot, None),
         }
     }
@@ -64,7 +60,7 @@ impl<'a> Top<'a> {
     /// tree's: units.rs `Unit`.)
     pub fn place(&mut self, slot: usize, k: u32, world: glam::Mat4, cast_shadow: bool, hidden: bool) {
         match self {
-            Top::Hw(a) => a.tlas[slot] = Some(wgpu::TlasInstance::new(&a.meshes[k as usize], tlas_rows(world), slot as u32, instance_mask(cast_shadow, hidden), 0, wgpu::AccelerationStructureInstanceFlags::empty())),
+            Top::Hw(a) => a.tlas.place(slot, a.meshes[k as usize].handle(), tlas_rows(world), slot as u32, instance_mask(cast_shadow, hidden)),
             Top::Sw(u) => u.set(slot, u.unit(k, world, hidden)),
         }
     }
@@ -73,7 +69,7 @@ impl<'a> Top<'a> {
     /// procedural objects by their records (`trace_procs`), and its edits of them rebuild the scene.
     pub fn place_blas(&mut self, slot: usize, blas: &wgpu::Blas, world: glam::Mat4, mask: u8) {
         if let Top::Hw(a) = self {
-            a.tlas[slot] = Some(wgpu::TlasInstance::new(blas, tlas_rows(world), slot as u32, mask, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+            a.tlas.place(slot, blas, tlas_rows(world), slot as u32, mask);
         }
     }
 
@@ -91,12 +87,7 @@ impl<'a> Top<'a> {
     pub fn moved(&mut self, slot: usize, world: glam::Mat4, shown: Option<(bool, bool)>) {
         match self {
             Top::Hw(a) => {
-                if let Some(t) = a.tlas[slot].as_mut() {
-                    t.transform = tlas_rows(world);
-                    if let Some((cast_shadow, hidden)) = shown {
-                        t.mask = instance_mask(cast_shadow, hidden);
-                    }
-                }
+                a.tlas.update(slot, tlas_rows(world), shown.map(|(cast, hidden)| instance_mask(cast, hidden)));
             }
             Top::Sw(u) => u.moved(slot, world, shown.map(|(_, hidden)| hidden)),
         }
@@ -396,21 +387,12 @@ impl Gpu {
 
     /// The TLAS again with room for `max` instances, its instances as they are (built with the edit's next build).
     pub fn grow_tlas(&self, accel: &mut Accel, max: usize) {
-        let mut t = self.device.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: max as u32, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
-        for (i, inst) in accel.tlas.get().iter().enumerate() {
-            if let Some(inst) = inst {
-                t[i] = Some(inst.clone());
-            }
-        }
-        accel.tlas = t;
+        accel.tlas.grow(&self.device, max as u32);
     }
 
     /// Mesh `k` (one an edit no longer draws) made again over `count` triangles from `first`: a new BLAS in its slot.
     pub fn set_mesh(&self, accel: &mut Accel, k: u32, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section]) {
-        let (blas, geo) = self.mesh_blas_for(first, mesh, sections);
-        accel.meshes[k as usize] = blas;
-        accel.packed[k as usize] = false;
-        accel.mesh_geo[k as usize] = geo;
+        accel.meshes[k as usize] = self.mesh_blas_for(first, mesh, sections, accel.policy);
         accel.mesh_verts[k as usize] = (mesh.vfirst, mesh.vcount);
     }
 
@@ -419,13 +401,10 @@ impl Gpu {
     /// rewritten once is rewritten again). The TLAS instances of the mesh are to be placed again (`Top::place`):
     /// they hold the BLAS they were placed with.
     pub fn renew_mesh(&self, accel: &mut Accel, k: u32) {
-        if std::mem::take(&mut accel.packed[k as usize]) {
-            let sizes = accel.mesh_geo[k as usize].1.clone();
-            accel.meshes[k as usize] = self.device.create_blas(&wgpu::CreateBlasDescriptor { label: Some("edit mesh"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD, update_mode: wgpu::AccelerationStructureUpdateMode::Build }, wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes });
-        }
+        accel.meshes[k as usize].prepare_edit(&self.device);
     }
 
-    pub(super) fn mesh_blas_for(&self, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section]) -> (wgpu::Blas, (Vec<(u32, u32)>, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)) {
+    pub(super) fn mesh_blas_for(&self, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section], policy: UpdatePolicy) -> TriangleMesh {
         let parts: Vec<(u32, u32)> = mesh.parts(sections).into_iter().map(|(at, count)| (first as u32 + at, count)).collect();
         let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = parts
             .iter()
@@ -437,8 +416,8 @@ impl Gpu {
                 flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
             })
             .collect();
-        let blas = self.device.create_blas(&wgpu::CreateBlasDescriptor { label: Some("edit mesh"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD, update_mode: wgpu::AccelerationStructureUpdateMode::Build }, wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() });
-        (blas, (parts, sizes))
+        let parts = parts.into_iter().zip(sizes).map(|((first, _), size)| (first * 3, size)).collect();
+        TriangleMesh::new(&self.device, parts, if mesh.deforms { policy.deforming() } else { MeshUsage::Dynamic })
     }
 
     /// A new instanced mesh over `count` triangles from GPU-order index `first` (in the edit room; live/edits.rs
@@ -446,17 +425,14 @@ impl Gpu {
     pub fn add_mesh(&self, accel: &mut Accel, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section]) -> u32 {
         // Built fast rather than traced fast (edits come every frame under destruction; the batches of pieces are rebuilt
         // every frame): `mesh_blas_for`.
-        let (blas, geo) = self.mesh_blas_for(first, mesh, sections);
-        accel.meshes.push(blas);
-        accel.packed.push(false);
-        accel.mesh_geo.push(geo);
+        accel.meshes.push(self.mesh_blas_for(first, mesh, sections, accel.policy));
         accel.mesh_verts.push((mesh.vfirst, mesh.vcount));
         accel.meshes.len() as u32 - 1
     }
 
     /// Instanced mesh `k`'s BLAS (a TLAS instance of it).
     pub fn mesh_blas(accel: &Accel, k: u32) -> &wgpu::Blas {
-        &accel.meshes[k as usize]
+        accel.meshes[k as usize].handle()
     }
 
     /// The AABB BLAS of a procedural geometry's boxes (live/edits.rs `edit_geometry`): the one kept by its hash, the
@@ -516,10 +492,21 @@ impl Gpu {
                 let mut meshes = b.meshes;
                 meshes.sort_unstable();
                 meshes.dedup();
+                let full = meshes.len();
+                let mut poses = b.poses;
+                poses.sort_unstable();
+                poses.dedup();
+                poses.retain(|k| meshes.binary_search(k).is_err());
+                meshes.extend(poses);
                 let mut entries = mesh_entries(accel, &meshes);
                 entries.extend(b.procs.iter().map(|p| wgpu::BlasBuildEntry { blas: &p.blas, geometry: wgpu::BlasGeometries::AabbGeometries(vec![wgpu::BlasAabbGeometry { size: &p.size, stride: 24, aabb_buffer: &p.boxes, primitive_offset: 0 }]) }));
                 let mut e = self.device.create_command_encoder(&Default::default());
-                e.build_acceleration_structures(entries.iter(), [&accel.tlas]);
+                // New or edited meshes, scripts, procedural geometry and the
+                // shared TLAS build even in a mixed batch with refittable poses.
+                let modes = std::iter::repeat_n(BuildMode::Build, full)
+                    .chain(meshes[full..].iter().map(|&m| accel.meshes[m as usize].position_mode()))
+                    .chain(std::iter::repeat(BuildMode::Build));
+                accel.tlas.encode_with_modes(&mut e, entries.iter().zip(modes), BuildMode::Build);
                 self.queue.submit([e.finish()]);
                 drop(entries);
                 // Built: kept for reuse (a commit that falls back never builds, and a BLAS never built must not be).

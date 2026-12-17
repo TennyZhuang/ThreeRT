@@ -1,0 +1,112 @@
+// Build-time replacement for the named WebGPURenderer export in an --entry
+// bundle. The normal Three.js build, the app's files and the renderer
+// prototype are untouched. Only presentation sources and explicit opt-ins enter the RT pass.
+import { WebGPURenderer as Base, QuadMesh, Scene, type Camera, type Object3D } from "three/webgpu";
+import { type HybridCompileOptions, compileHybridView, createHybridPass, MaterialWarmup, HybridViews, renderRasterView, retainShadowSources } from "@threert/three/hybrid";
+import { lightingOptions, prewarm } from "./lighting.ts";
+import { bindWindow, unbindWindow, sys } from "./platform.ts";
+import { CoverageTimeline } from "./timeline.ts";
+export * from "three/webgpu";
+
+let timeline: CoverageTimeline | undefined;
+
+export class WebGPURenderer extends Base {
+  private readonly views = new HybridViews();
+  private pass?: ReturnType<typeof createHybridPass>;
+  private quality?: number;
+  private raySampling?: string;
+  private reflectionMode?: string;
+  private readonly warmup = prewarm ? new MaterialWarmup() : undefined;
+  private drawing = false;
+  private released = false;
+  private readonly releaseSources = retainShadowSources(this);
+  private skipped = false;
+  private analyzing: "off" | "report" | "coverage" = "off";
+  private reasons = new Set<string | null>();
+
+  constructor(parameters: ConstructorParameters<typeof Base>[0] = {}) {
+    if (parameters.forceWebGL) throw new Error("The native entry requires WebGPURenderer with WebGPU");
+    super({ ...parameters, canvas: bindWindow(parameters.canvas) });
+    sys.profileRenderer?.(this);
+  }
+
+  private changed() {
+    return this.quality !== sys.balanced || this.raySampling !== sys.raySampling || this.reflectionMode !== sys.reflectionMode;
+  }
+
+  private ensurePass() {
+    const changed = this.changed();
+    if (!this.pass || changed) {
+      this.pass?.dispose();
+      this.quality = sys.balanced;
+      this.raySampling = sys.raySampling;
+      this.reflectionMode = sys.reflectionMode;
+      this.pass = createHybridPass(this, lightingOptions());
+      this.analyzing = "off";
+    }
+    return this.pass;
+  }
+
+  override compileAsync(scene: Object3D, camera: Camera, ...options: HybridCompileOptions) {
+    const args: Parameters<Base["compileAsync"]> = [scene,camera,...options];
+    return compileHybridView(this,args,()=>super.compileAsync(...args),()=>
+      !this.drawing && !this.released && sys.mode !== "raster" && sys.mode !== "maps" ? this.ensurePass() : undefined);
+  }
+
+  override render(scene: Object3D, camera: Camera) {
+    if (this.drawing || !this.initialized) return super.render(scene,camera);
+    if (scene instanceof QuadMesh) return this.views.present(this,scene,()=>super.render(scene,camera));
+    if (!(scene instanceof Scene)) return super.render(scene,camera);
+    const auxiliary = !this.views.scene(this.getRenderTarget(),scene,camera);
+    if (auxiliary && !this.warmup) return super.render(scene,camera);
+    this.drawing = true;
+    const maps = this.shadowMap.enabled;
+    try {
+      const { mode } = sys;
+      if (auxiliary) {
+        renderRasterView(this, () => super.render(scene,camera),this.warmup,scene,camera);
+      } else if (mode === "raster" || mode === "maps") {
+        // The game keeps moving with tracing disabled. The old guides and
+        // the reconstruction provider no longer describe the previous frame.
+        this.skipped = true;
+        if (mode === "maps") this.shadowMap.enabled = true;
+        renderRasterView(this, () => super.render(scene, camera),this.warmup,scene,camera,true);
+      } else {
+        const analyze = !!sys.analyze && (sys.frameIndex ?? 0) === sys.frames - 1;
+        const changed = this.changed();
+        const pass = this.ensurePass();
+        if (this.skipped) pass.resetHistory();
+        const watch = !!sys.analyze && !!sys.analyzeAll;
+        const diagnostic = analyze ? "coverage" : watch ? "report" : "off";
+        if (this.analyzing !== diagnostic) {
+          pass.setDiagnostics(diagnostic);
+          this.analyzing = diagnostic;
+        }
+        pass.render(scene, camera);
+        if (watch && pass.diagnostics) {
+          timeline ??= new CoverageTimeline();
+          timeline.add((sys.frameIndex ?? 0)+1, scene.id, camera.id, pass.diagnostics);
+          if (analyze) console.log("threeRT-timeline", JSON.stringify(timeline.result()));
+        }
+        if (analyze) console.log("threeRT-coverage", JSON.stringify(pass.diagnostics));
+        if (this.skipped || changed || sys.frameIndex === sys.frames - 1 || !this.reasons.has(pass.stats.rasterReason)) {
+          this.reasons.add(pass.stats.rasterReason);
+          console.log("entry", JSON.stringify(pass.stats));
+        }
+        this.skipped = false;
+      }
+    } finally {
+      this.shadowMap.enabled = maps;
+      this.drawing = false;
+    }
+  }
+
+  override dispose() {
+    this.released = true;
+    this.releaseSources();
+    this.pass?.dispose();
+    this.pass = undefined;
+    unbindWindow(this.domElement);
+    return super.dispose();
+  }
+}

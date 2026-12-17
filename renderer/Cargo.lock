@@ -3542,6 +3542,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "threert-gpu"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "wgpu",
+]
+
+[[package]]
+name = "threert-reconstruction"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "dlss_wgpu",
+ "oidn",
+ "threert-gpu",
+ "uuid",
+ "wgpu",
+]
+
+[[package]]
 name = "threert-render"
 version = "0.1.0"
 dependencies = [
@@ -3549,9 +3570,7 @@ dependencies = [
  "base64 0.23.1",
  "bevy_mikktspace",
  "bytemuck",
- "cc",
  "cpal",
- "dlss_wgpu",
  "glam 0.30.10",
  "gltf",
  "half",
@@ -3559,7 +3578,6 @@ dependencies = [
  "libc",
  "libloading",
  "naga",
- "oidn",
  "physics-core",
  "pollster",
  "rayon",
@@ -3570,14 +3588,23 @@ dependencies = [
  "sha2",
  "symphonia",
  "threert-canvas2d-core",
+ "threert-gpu",
+ "threert-reconstruction",
+ "threert-rt-scene",
  "tungstenite",
  "ureq",
- "uuid",
  "voxel-core",
  "web-time",
  "wesl",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "threert-rt-scene"
+version = "0.1.0"
+dependencies = [
+ "wgpu",
 ]
 
 [[package]]

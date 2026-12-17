@@ -1594,7 +1594,7 @@ mod atmosphere_tests {
         let sums: Vec<[f64; 3]> = (0..chunks)
             .into_par_iter()
             .map(|chunk| {
-                let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((chunk as u64 + 1) * 0xD1B5_4A32_D192_ED03));
+                let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (chunk as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
                 let mut sum = [0.0f64; 3];
                 for (c, sum) in sum.iter_mut().enumerate() {
                     // The largest extinction anywhere above the ground: every component at its densest.

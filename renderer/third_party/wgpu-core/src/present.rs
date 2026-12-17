@@ -347,12 +347,18 @@ impl Surface {
     ) -> Result<Status, SurfaceError> {
         profiling::scope!("Surface::present");
 
-        let presentation = self.presentation.lock();
-        let present = match presentation.as_ref() {
+        let mut presentation = self.presentation.lock();
+        let present = match presentation.as_mut() {
             Some(present) => present,
             None => return Err(SurfaceError::NotConfigured),
         };
 
+        // ThreeRT Android: the host retires a lost device and its surface.
+        // Release the outstanding acquisition without calling into the HAL.
+        if cfg!(target_os = "android") && !present.device.is_valid() {
+            drop(present.acquired_texture.take());
+            return Ok(Status::Lost);
+        }
         present.device.check_is_valid()?;
         let queue = present
             .device
@@ -471,7 +477,12 @@ impl Queue {
                 hal::SurfaceError::Occluded => Ok(Status::Occluded),
                 hal::SurfaceError::Lost => Ok(Status::Lost),
                 hal::SurfaceError::Device(err) => {
-                    Err(SurfaceError::from(device.handle_hal_error(err)))
+                    let error = device.handle_hal_error(err);
+                    if cfg!(target_os = "android") && !device.is_valid() {
+                        Ok(Status::Lost)
+                    } else {
+                        Err(SurfaceError::from(error))
+                    }
                 }
                 hal::SurfaceError::Outdated => Ok(Status::Outdated),
                 hal::SurfaceError::Other(msg) => {
@@ -505,6 +516,12 @@ impl Surface {
 
         let device = &present.device;
 
+        // Dropping an unpresented image during Android device retirement
+        // must also free the acquisition. Ignore no errors on a valid device.
+        if cfg!(target_os = "android") && !device.is_valid() {
+            drop(present.acquired_texture.take());
+            return Ok(());
+        }
         device.check_is_valid()?;
 
         let texture = present

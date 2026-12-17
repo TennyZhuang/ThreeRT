@@ -96,24 +96,7 @@ fn monotonic_ns() -> i64 {
 }
 
 fn enable_gpu_timer(profile_passes: bool) -> bool {
-    // wgpu 25 advertises timestamp features on Vulkan even if the queue has
-    // timestampValidBits == 0. Inspect only the selected family's capabilities.
-    // SAFETY: wgpu owns all handles and keeps them alive during this read-only
-    // callback. Neither the handles nor a borrowed reference escape.
-    let bits = unsafe {
-        webgpu::device().as_hal::<wgpu::hal::api::Vulkan, _, _>(|device| {
-            let device = device?;
-            let instance = device.shared_instance().raw_instance();
-            let queues =
-                instance.get_physical_device_queue_family_properties(device.raw_physical_device());
-            Some(
-                queues
-                    .get(device.queue_family_index() as usize)?
-                    .timestamp_valid_bits,
-            )
-        })
-    }
-    .unwrap_or(0);
+    let bits = webgpu::timing::vulkan_timestamp_bits();
     let enabled = webgpu::timing::enable_with_passes(bits, profile_passes);
     log::info!(
         "GPU timestamps {enabled}, {bits} valid bits, {} ns/tick",
@@ -246,9 +229,7 @@ impl Page {
         let gpu_timing = profile_passes || config["gpuTiming"].as_bool().unwrap_or(false);
         trace::stage("runtime");
         let guest = Guest::new(view, surface.format(), config, runtime, &ui, &pak)?;
-        let timed = webgpu::device()
-            .features()
-            .contains(wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING);
+        let timed = crate::surface::display_timing();
         let _ = crate::post(serde_json::json!({"type":"presentation","timed":timed}).to_string());
         let zero = monotonic_ns() - (rt::page_now() * 1e6) as i64;
         let timer = gpu_timing && enable_gpu_timer(profile_passes);

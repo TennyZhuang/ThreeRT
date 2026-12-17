@@ -226,17 +226,8 @@ const NEAR_MIRROR: f32 = 0.2;
 
 // ------------------------------------------------------------------------------------------------ reflection resolve
 
-// The specular lobe's distribution and visibility terms, as pathtrace.wgsl has them (`d_ggx`,
-// `vis_smith_joint_approx`: GGX of Walter et al. 2007; the height-correlated Smith visibility of Heitz 2014 in Hammon's
-// square-root-free form, GDC 2017), for the reflection resolve's weights.
-fn d_ggx(a2: f32, noh: f32) -> f32 {
-    let d = (noh * a2 - noh) * noh + 1.0;
-    return a2 / (3.14159265 * d * d);
-}
-
-fn vis_smith(a2: f32, nov: f32, nol: f32) -> f32 {
-    return 0.5 / max(mix(2.0 * nol * nov, nol + nov, sqrt(a2)), 1e-7);
-}
+// Used by the common GGX functions in gpu/shaders/brdf.wgsl.
+const PI: f32 = 3.14159265;
 
 fn oct_dec(u: u32) -> vec3<f32> {
     return oct_dec_f(unpack2x16snorm(u));
@@ -424,12 +415,12 @@ fn refl(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // Re-aim at j's hit from this surface point (contact reflections).
                     let pjp = sample_pos(q.x, q.y);
                     let xj = L.cur.pos.xyz + ray_dir(L.cur, pjp.x, pjp.y) * tj;
-                    l = normalize(xj + l * st - x);
+                    l = reflection_direction(x, xj, l, st);
                 }
                 let nol = dot(n, l);
                 if (nol <= 0.0) { continue; }
                 let h = normalize(v + l);
-                let w = d_ggx(a2, max(dot(n, h), 0.0)) * vis_smith(a2, nov, nol) * nol / rj.w;
+                let w = reflection_weight(a2, nov, nol, dot(n, h), rj.w);
                 if (!(w > 0.0) || non_finite(rj.rgb)) { continue; }
                 sum += rj.rgb * w;
                 wsum += w;

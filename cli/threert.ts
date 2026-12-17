@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// threert: make, run and package one three.js game as an Android and an iOS app.
+// threert: make, run and package three.js games for mobile and desktop.
 //
 //   threert init <dir> [--name "My Game"] [--id com.example.mygame]
 //   threert dev android|ios          the game from a dev server, reloaded on save
@@ -14,16 +14,38 @@ import { relative, resolve } from "node:path";
 import { loadManifest } from "./src/manifest.ts";
 import { bundle } from "./src/bundle.ts";
 
-const HELP = `threert: package one three.js game as an Android and an iOS app
+const HELP = `threert: package a three.js game for mobile or desktop
 
   threert init <dir> [--name "My Game"] [--id com.example.mygame]
   threert dev android|ios        run the game from a dev server and reload it on save
   threert run android|ios        build, install and launch the standalone app
   threert build android|ios      build an installable app (.apk, or .app for the iOS simulator)
+  threert build [app.ts] --renderer hybrid [--analyze]   build a native desktop WebGPURenderer game
   threert bundle                 bundle the game's script and stage its files
   threert doctor                 check this machine's tools for each platform
 
 Options
+  --entry <file>     desktop entry inside the project (default: threert.json or the built-in demos)
+  --assets <dir>     package a folder of offline assets from this project
+  --out <dir>        destination for the build
+  --ray-sampling <name>     fixed, sobol, adaptive
+  --reflection-samples <n>  Maximum samples per ray cell (0 to 64)
+  --bounces <n>             Specular segments (1 to 4)
+  --transparent-layers <n>  Ordered surface layers (1 to 16)
+  --transmission-crossings <n>  Refraction and internal reflection events (1 to 16)
+  --effects <name>   marked (default), world
+  --reflection-mode <name>  hardware, screen-first, hit-reuse
+  --quality <name>   performance, balanced, quality, ultra
+  --upscaler <name>  auto, off, fsr, dlss, metalfx
+  --denoiser <name>  auto, off, spatial, temporal, oidn, dlss-rr, metalfx-denoised
+  --render-scale <n> internal resolution scale, 1/3 to 1
+  --prewarm          prepare node materials during the first draw of each view
+  --with-dlss        build with the NVIDIA SDK
+  --with-oidn        build with Open Image Denoise
+  --analyze          run the hybrid entry and save a coverage image, HTML and JSON
+  --analyze-frame <n>  inspect a particular frame (1-based, implies --analyze)
+  --analyze-frames <n>  track compatibility changes from frame 1 through n
+  --js-only          bundle JavaScript without building the desktop host
   --project <dir>    the game project (default: current folder)
   --release          optimized native code and a minified script, no dev server
   --device <id>      adb serial, or simulator UDID or name (default: the only one connected / booted)
@@ -39,9 +61,10 @@ export function parseArgs(argv: string[]): Args {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg.startsWith("--")) { _.push(arg); continue; }
-    const [key, inline] = arg.slice(2).split("=", 2);
+    const [key, inline] = arg.slice(2).split(/=(.*)/s, 2);
     if (inline !== undefined) flags.set(key, inline);
-    else if (["project", "device", "port", "name", "id", "out", "identity", "profile"].includes(key) && argv[i + 1] !== undefined) flags.set(key, argv[++i]);
+    else if (["project", "device", "port", "name", "id", "out", "identity", "profile", "renderer", "entry", "assets",
+      "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"].includes(key) && argv[i + 1] && !argv[i + 1].startsWith("--")) flags.set(key, argv[++i]);
     else flags.set(key, true);
   }
   return { _, flags };
@@ -68,6 +91,10 @@ async function main(argv: string[]) {
       return;
     }
     case "build": case "run": case "dev": {
+      if (args.flags.has("renderer") || platform === "desktop") {
+        const { buildDesktop } = await import("./src/desktop.ts");
+        return buildDesktop(args);
+      }
       if (platform !== "android" && platform !== "ios") throw new Error(`threert ${command} android|ios`);
       const target = platform === "android" ? await import("./src/android.ts") : await import("./src/ios.ts");
       const m = loadManifest(project);

@@ -71,11 +71,85 @@ fn invalid(c: Ctx, msg: String) -> NativeResult {
     Ok(id_val(c, 0))
 }
 
+#[cfg(feature = "ray-query")]
+fn install_reconstruction(c: Ctx, o: Value) {
+    use crate::reconstruction;
+    o.set(c, "prepareReconstruction", c.function(|c, _, a| {
+        let g = gpu()?;
+        let id = u(c,a,0);
+        let method = string(c,a,1);
+        let size = std::array::from_fn(|i| u(c,a,i+2));
+        let status = with(|st| reconstruction::prepare(g.as_ref(), &mut st.slab, id, &method, size))?;
+        Ok(c.str(&status))
+    }));
+    o.set(c, "reconstruct", c.function(|c, _, a| {
+        let g = gpu()?;
+        let textures = std::array::from_fn(|i| u(c,a,i));
+        let data = ids(c, arg(a,8), 35);
+        let status = with(|st| reconstruction::encode(g.as_ref(), st, textures, &data))?;
+        Ok(c.str(&status))
+    }));
+    #[cfg(feature = "oidn")]
+    o.set(c, "denoiseHdr", c.function(|c, _, a| {
+        let g = gpu()?;
+        let id = u(c,a,0);
+        let exposure = num(c,a,1) as f32;
+        let ok = with(|st| reconstruction::denoise(g.as_ref(), st, id, exposure))?;
+        Ok(c.num(if ok { 1.0 } else { 0.0 }))
+    }));
+}
+
 pub fn install(c: Ctx, native: Value) {
     let o = c.object();
     native.set(c, "gpu", o);
     #[cfg(feature = "native-raster")]
     o.set(c, "raster", c.num(1.));
+    #[cfg(feature = "ray-query")]
+    if gpu::get().is_some_and(|g| g.device.features().contains(crate::ray::FEATURES)) {
+        o.set(c, "rayLibrary", c.str(crate::ray::SHADER_LIBRARY));
+        o.set(c, "raySections", c.num(1.0));
+        o.set(c, "rayRefit", c.num(1.0));
+        install_reconstruction(c, o);
+        o.set(c, "createRayScene", c.function(|c, _, _| {
+            let scene = crate::ray::Scene::new(&gpu()?.device);
+            Ok(id_val(c, with(|st| st.slab.insert(Res::RayScene(Box::new(scene))))))
+        }));
+        o.set(c, "buildRayScene", c.function(|c, _, a| {
+            let start = STATE.with(|s| s.borrow().stats.bridge.is_some().then(Instant::now));
+            let g = gpu()?;
+            let id = u(c, a, 0);
+            let n = u(c, a, 2) as usize;
+            crate::ray::validate_len(n)?;
+            let words = ids(c, arg(a, 1), n);
+            if words.len() != n {
+                return Err("buildRayScene: truncated instance data".into());
+            }
+            let len = u(c, a, 4) as usize;
+            if len > (1 << 24) { return Err("buildRayScene: section data too large".into()); }
+            let sections = if len != 0 { ids(c, arg(a, 3), len) } else { Vec::new() };
+            if sections.len() != len {
+                return Err("buildRayScene: truncated section data".into());
+            }
+            let built = with(|st| {
+                let Some(start) = start else { return crate::ray::build(g, st, id, words, sections) };
+                let read = start.elapsed().as_nanos() as u64;
+                let writes = st.stats.write_ns;
+                let result = crate::ray::build(g, st, id, words, sections);
+                if let Some(b) = &mut st.stats.bridge {
+                    b.ray_bytes += (n + len) as u64 * 4;
+                    b.ray_section_bytes += len as u64 * 4;
+                    b.ray_read_ns += read;
+                    b.ray_work_ns += start.elapsed().as_nanos() as u64 - read;
+                    b.ray_staging_ns += st.stats.write_ns - writes;
+                }
+                result
+            })?;
+            let commands = c.num(built.commands as f64);
+            Ok(if u(c, a, 5) != 0 {
+                c.array(&[commands, c.num(built.refits as f64), c.num(built.live as f64), c.bool(built.top_refit)])
+            } else { commands })
+        }));
+    }
     let fns: &[(&str, F)] = &[
         ("info", info),
         ("preferredFormat", preferred_format),
@@ -96,6 +170,7 @@ pub fn install(c: Ctx, native: Value) {
         ("createPipelineLayout", create_pipeline_layout),
         ("createBindGroup", create_bind_group),
         ("createRenderPipeline", create_render_pipeline),
+        ("queuePipeline", queue_pipeline),
         ("createRenderPipelineAsync", create_render_pipeline_async),
         ("createComputePipeline", create_compute_pipeline),
         ("createComputePipelineAsync", create_compute_pipeline_async),
@@ -175,7 +250,7 @@ fn info(c: Ctx, _a: &[Value]) -> NativeResult {
         "maxBufferSize": l.max_buffer_size,
         "maxVertexAttributes": l.max_vertex_attributes,
         "maxVertexBufferArrayStride": l.max_vertex_buffer_array_stride,
-        "maxInterStageShaderVariables": l.max_inter_stage_shader_components / 4,
+        "maxInterStageShaderVariables": l.max_inter_stage_shader_variables,
         "maxColorAttachments": l.max_color_attachments,
         "maxColorAttachmentBytesPerSample": l.max_color_attachment_bytes_per_sample,
         "maxComputeWorkgroupStorageSize": l.max_compute_workgroup_storage_size,
@@ -184,6 +259,8 @@ fn info(c: Ctx, _a: &[Value]) -> NativeResult {
         "maxComputeWorkgroupSizeY": l.max_compute_workgroup_size_y,
         "maxComputeWorkgroupSizeZ": l.max_compute_workgroup_size_z,
         "maxComputeWorkgroupsPerDimension": l.max_compute_workgroups_per_dimension,
+        "maxBlasGeometryCount": l.max_blas_geometry_count,
+        "maxBlasPrimitiveCount": l.max_blas_primitive_count,
     });
     let out = serde_json::json!({
         "features": g.js_features,
@@ -211,7 +288,15 @@ fn preferred_format(c: Ctx, _a: &[Value]) -> NativeResult {
 fn create_buffer(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let size = u64a(c, a, 0);
-    let usage = wgpu::BufferUsages::from_bits_retain(u(c, a, 1));
+    let usage = wgpu::BufferUsages::from(wgpu::wgt::BufferUsagesWebGPU::from_bits_retain(u(c, a, 1)));
+    #[cfg(feature = "ray-query")]
+    let usage = if usage.intersects(wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX)
+        && g.device.features().contains(crate::ray::FEATURES)
+    {
+        usage | wgpu::BufferUsages::BLAS_INPUT
+    } else {
+        usage
+    };
     let mapped = args::truthy(c, arg(a, 2));
     if mapped && size % 4 != 0 {
         return Err("RangeError: mappedAtCreation buffers need a size that is a multiple of 4".into());
@@ -303,15 +388,25 @@ fn map_async(c: Ctx, a: &[Value]) -> NativeResult {
 }
 
 /// poll() → [token, status, token, status, …] (status 0 ok, 1 failed) or null. Settles the
-/// map state of buffers whose mapAsync completed.
+/// map state of buffers whose mapAsync completed. A pipeline status is a
+/// tuple [pipeline id, error | null, reason] consumed only by new adapters.
 fn poll(c: Ctx, _a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let _ = g.device.poll(wgpu::PollType::Poll);
     let events = crate::events(std::mem::take);
-    if events.is_empty() {
-        return Ok(args::null(c));
-    }
+    let mut out = Vec::with_capacity(events.len() * 2);
     with(|st| {
+        if let Some(compiler) = &st.compiler {
+            for done in compiler.take() {
+                st.stats.async_pipelines += 1;
+                st.stats.async_pipeline_ns += done.elapsed_ns;
+                out.push(args::num_val(c, done.token));
+                out.push(match done.result {
+                    Ok(p) => c.array(&[id_val(c, st.slab.insert(p.resource())), c.null()]),
+                    Err((msg, reason)) => c.array(&[id_val(c, 0), c.str(&msg), c.str(reason)]),
+                });
+            }
+        }
         for &(tok, status, id) in &events {
             if id == 0 {
                 continue;
@@ -328,12 +423,11 @@ fn poll(c: Ctx, _a: &[Value]) -> NativeResult {
             }
         }
     });
-    let mut out = Vec::with_capacity(events.len() * 2);
     for (t, s, _) in events {
         out.push(args::num_val(c, t));
         out.push(args::int_val(c, s as i32));
     }
-    Ok(c.array(&out))
+    Ok(if out.is_empty() { c.null() } else { c.array(&out) })
 }
 
 fn work_done(c: Ctx, _a: &[Value]) -> NativeResult {
@@ -364,7 +458,7 @@ fn get_mapped_range(c: Ctx, a: &[Value]) -> NativeResult {
         if end == off || b.destroyed {
             return Ok(vec![0; (end - off) as usize]);
         }
-        Ok(b.buf.slice(off..end).get_mapped_range().to_vec())
+        Ok(b.buf.slice(off..end).get_mapped_range().map_err(|e| format!("OperationError: {e}"))?.to_vec())
     })?;
     Ok(c.typed_array(TypedArrayType::Uint8, bytes.len(), &bytes))
 }
@@ -400,7 +494,10 @@ fn unmap(c: Ctx, a: &[Value]) -> NativeResult {
                         if data.is_empty() || *off < b.map_range.start || end > b.map_range.end {
                             continue;
                         }
-                        b.buf.slice(*off..end).get_mapped_range_mut().copy_from_slice(data);
+                        match b.buf.slice(*off..end).get_mapped_range_mut() {
+                            Ok(mut range) => range.copy_from_slice(data),
+                            Err(e) => gpu::validation(format!("unmap: {e}")),
+                        }
                     }
                 }
                 b.map = MapState::Unmapped;
@@ -464,7 +561,12 @@ fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
         }
         st.stats.writes += 1;
         st.stats.write_bytes += size as u64;
-        st.stats.write_ns += t0.elapsed().as_nanos() as u64;
+        let elapsed = t0.elapsed().as_nanos() as u64;
+        st.stats.write_ns += elapsed;
+        #[cfg(feature = "ray-query")]
+        if let Some(b) = &mut st.stats.bridge {
+            b.write_capture_ns += elapsed;
+        }
     });
     Ok(args::undef(c))
 }
@@ -509,10 +611,10 @@ fn create_view(c: Ctx, a: &[Value]) -> NativeResult {
     let r = with(|st| -> Result<u32, String> {
         let t = st.slab.texture(tex)?;
         let view = t.tex.create_view(&spec.desc());
-        let retire = st.retire_views && t.canvas;
+        let canvas = t.canvas;
         let format = spec.format.unwrap_or(t.format);
         let id = st.slab.insert(Res::View(ViewRes { view, texture: tex, base_mip: spec.base_mip, format }));
-        if retire {
+        if canvas {
             if let Some(Some(cv)) = st.canvases.get_mut(st.window_canvas as usize) {
                 if cv.current == tex && cv.owned.is_none() {
                     cv.direct_views.push(id);
@@ -546,17 +648,17 @@ fn create_shader_module(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let code = string(c, a, 0);
     let label = if is_missing(c, a, 1) { None } else { Some(string(c, a, 1)) };
-    g.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mut module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: label.as_deref(), source: wgpu::ShaderSource::Wgsl(code.as_str().into()) });
-    if let Some(e) = pollster::block_on(g.device.pop_error_scope()) {
-        // naga 25 rejects abstract-typed expressions outside constant expressions, which Tint
-        // concretises (three.js folds e.g. `smoothstep(0.1, 0.9, 1.0)` into such a call): retry with
-        // every float literal made f32; any other error goes to the page as it would in a browser.
-        let msg = e.to_string();
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        // wgpu 31 reports detailed shader diagnostics through the module.
+        let info = pollster::block_on(module.get_compilation_info());
+        let msg = info.messages.iter().map(|m| m.message.as_str()).collect::<Vec<_>>().join("\n");
         if msg.contains("Abstract types may only appear in constant expressions") {
             module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: label.as_deref(), source: wgpu::ShaderSource::Wgsl(concrete_float_literals(&code).into()) });
         } else {
-            crate::gpu::sink_wgpu(e);
+            if msg.is_empty() { crate::gpu::sink_wgpu(e); }
+            else { gpu::validation(format!("{e}\n{msg}")); }
         }
     }
     Ok(id_val(c, with(|st| st.slab.insert(Res::Shader(ShaderRes { module })))))
@@ -666,15 +768,8 @@ fn create_pipeline_layout(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let ids = desc::pipeline_layout(&json(c, a, 0)?)?;
     let r = with(|st| -> Result<u32, String> {
-        let empty = if ids.iter().any(|i| i.is_none()) { Some(g.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] })) } else { None };
-        let mut layouts = Vec::with_capacity(ids.len());
-        for id in &ids {
-            layouts.push(match id {
-                Some(id) => st.slab.bind_group_layout(*id)?,
-                None => empty.as_ref().unwrap(),
-            });
-        }
-        let l = g.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &layouts, push_constant_ranges: &[] });
+        let layouts = ids.iter().map(|id| id.map(|id| st.slab.bind_group_layout(id)).transpose()).collect::<Result<Vec<_>, _>>()?;
+        let l = g.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &layouts, immediate_size: 0 });
         Ok(st.slab.insert(Res::PipelineLayout(l)))
     });
     match r {
@@ -701,7 +796,7 @@ fn render_pipeline(c: Ctx, a: &[Value]) -> Result<Result<u32, String>, String> {
     let begin = Instant::now();
     let spec = desc::render_pipeline(&json(c, a, 0)?)?;
     Ok(with(|st| -> Result<u32, String> {
-        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref())?;
+        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref().or_else(|| g.cache()))?;
         st.stats.pipelines += 1;
         st.stats.pipeline_ns += begin.elapsed().as_nanos() as u64;
         Ok(st.slab.insert(Res::RenderPipeline(p)))
@@ -713,10 +808,10 @@ fn compute_pipeline(c: Ctx, a: &[Value]) -> Result<Result<u32, String>, String> 
     let begin = Instant::now();
     let spec = desc::compute_pipeline(&json(c, a, 0)?)?;
     Ok(with(|st| -> Result<u32, String> {
-        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref())?;
+        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref().or_else(|| g.cache()))?;
         st.stats.pipelines += 1;
         st.stats.pipeline_ns += begin.elapsed().as_nanos() as u64;
-        Ok(st.slab.insert(Res::ComputePipeline(p)))
+        Ok(st.slab.insert(Res::ComputePipeline(crate::res::ComputeRes { pipeline: p, label: spec.label })))
     }))
 }
 
@@ -745,89 +840,38 @@ fn async_result(c: Ctx, r: (Result<Result<u32, String>, String>, Option<String>)
     Ok(c.array(&[id_val(c, id), err.map(|e| c.str(&e)).unwrap_or_else(|| c.null())]))
 }
 
+/// Resolve resource IDs on the page and send owned inputs to the compiler.
+fn queue_pipeline(c: Ctx, a: &[Value]) -> NativeResult {
+    use crate::pipelines::{Compiler, Spec};
+    let g = gpu()?;
+    let j = json(c, a, 0)?;
+    let spec = if u(c, a, 1) == 1 {
+        Spec::Compute(desc::compute_pipeline(&j)?)
+    } else {
+        Spec::Render(desc::render_pipeline(&j)?)
+    };
+    let tok = token();
+    with(|st| {
+        if st.compiler.is_none() {
+            match Compiler::new(g.device.clone()) {
+                Ok(worker) => st.compiler = Some(worker),
+                Err(error) => return Ok(c.array(&[id_val(c, 0), c.str(&error.to_string()), c.str("internal")])),
+            }
+        }
+        let cache = st.pipeline_cache.as_ref().or_else(|| g.cache());
+        match st.compiler.as_ref().unwrap().enqueue(tok, spec, &st.slab, cache) {
+            Ok(()) => Ok(args::num_val(c, tok)),
+            Err(error) => Ok(c.array(&[id_val(c, 0), c.str(&error), c.str("validation")])),
+        }
+    })
+}
+
+/// Older bundles accept immediate [id, error] results from both async factories.
 fn create_render_pipeline_async(c: Ctx, a: &[Value]) -> NativeResult {
-    if let (Some(page_ctx), Some(&cb)) = (rt::ctx(), a.get(1))
-        && cb.is_function(c)
-    {
-        let g = gpu()?;
-        let (prep, err) = gpu::capture(|| -> Result<Result<desc::PreparedRenderPipeline, String>, String> {
-            let spec = desc::render_pipeline(&json(c, a, 0)?)?;
-            Ok(with(|st| spec.prepare(&g.device, &st.slab, st.pipeline_cache.as_ref())))
-        });
-        let prep = match prep? {
-            Ok(p) if err.is_none() => p,
-            Ok(_) => return Ok(c.array(&[id_val(c, 0), c.str(err.as_deref().unwrap_or("pipeline error"))])),
-            Err(e) => return Ok(c.array(&[id_val(c, 0), c.str(&e)])),
-        };
-        let cb = jsc::Persistent::new(page_ctx, cb);
-        rt::spawn(
-            move || {
-                let begin = Instant::now();
-                let (pipeline, err) = gpu::capture(|| prep.compile());
-                (pipeline, err, begin.elapsed().as_nanos() as u64)
-            },
-            move |c, (pipeline, err, elapsed_ns)| {
-                let args = match err {
-                    Some(msg) => [id_val(c, 0), c.str(&msg)],
-                    None => {
-                        let id = with(|st| {
-                            st.stats.pipelines += 1;
-                            st.stats.pipeline_ns += elapsed_ns;
-                            st.slab.insert(Res::RenderPipeline(pipeline))
-                        });
-                        [id_val(c, id), c.null()]
-                    }
-                };
-                if let Err(e) = c.call(cb.get(), None, &args) {
-                    rt::report("createRenderPipelineAsync", &e);
-                }
-            },
-        );
-        return Ok(c.null());
-    }
     async_result(c, gpu::capture(|| render_pipeline(c, a)))
 }
 
 fn create_compute_pipeline_async(c: Ctx, a: &[Value]) -> NativeResult {
-    if let (Some(page_ctx), Some(&cb)) = (rt::ctx(), a.get(1))
-        && cb.is_function(c)
-    {
-        let g = gpu()?;
-        let (prep, err) = gpu::capture(|| -> Result<Result<desc::PreparedComputePipeline, String>, String> {
-            let spec = desc::compute_pipeline(&json(c, a, 0)?)?;
-            Ok(with(|st| spec.prepare(&g.device, &st.slab, st.pipeline_cache.as_ref())))
-        });
-        let prep = match prep? {
-            Ok(p) if err.is_none() => p,
-            Ok(_) => return Ok(c.array(&[id_val(c, 0), c.str(err.as_deref().unwrap_or("pipeline error"))])),
-            Err(e) => return Ok(c.array(&[id_val(c, 0), c.str(&e)])),
-        };
-        let cb = jsc::Persistent::new(page_ctx, cb);
-        rt::spawn(
-            move || {
-                let begin = Instant::now();
-                let (pipeline, err) = gpu::capture(|| prep.compile());
-                (pipeline, err, begin.elapsed().as_nanos() as u64)
-            },
-            move |c, (pipeline, err, elapsed_ns)| {
-                let args = match err {
-                    Some(msg) => [id_val(c, 0), c.str(&msg)],
-                    None => {
-                        let id = with(|st| {
-                            st.stats.pipelines += 1;
-                            st.stats.pipeline_ns += elapsed_ns;
-                            st.slab.insert(Res::ComputePipeline(pipeline))
-                        });
-                        [id_val(c, id), c.null()]
-                    }
-                };
-                if let Err(e) = c.call(cb.get(), None, &args) {
-                    rt::report("createComputePipelineAsync", &e);
-                }
-            },
-        );
-        return Ok(c.null());
-    }
     async_result(c, gpu::capture(|| compute_pipeline(c, a)))
 }
 
@@ -836,7 +880,7 @@ fn get_bind_group_layout(c: Ctx, a: &[Value]) -> NativeResult {
     let r = with(|st| -> Result<u32, String> {
         let l = match st.slab.get(id) {
             Some(Res::RenderPipeline(p)) => p.get_bind_group_layout(index),
-            Some(Res::ComputePipeline(p)) => p.get_bind_group_layout(index),
+            Some(Res::ComputePipeline(p)) => p.pipeline.get_bind_group_layout(index),
             _ => return Err(format!("invalid pipeline id {id}")),
         };
         Ok(st.slab.insert(Res::BindGroupLayout(l)))
@@ -920,6 +964,10 @@ fn finish(c: Ctx, a: &[Value]) -> NativeResult {
         let mut words = if st.tuned { std::mem::take(&mut st.command_words) } else { Vec::new() };
         words.extend_from_slice(src);
         st.stats.finish_ns += t0.elapsed().as_nanos() as u64;
+        #[cfg(feature = "ray-query")]
+        if let Some(b) = &mut st.stats.bridge {
+            b.command_bytes += n as u64 * 4;
+        }
         st.slab.insert(Res::CommandBuffer(Some(words)))
     });
     Ok(id_val(c, id))
@@ -947,6 +995,13 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
     let t0 = Instant::now();
     let list = ids(c, arg(a, 0), u(c, a, 1) as usize);
     with(|st| {
+        #[cfg(feature = "ray-query")]
+        let read = st.stats.bridge.as_mut().map(|b| {
+            let read = t0.elapsed().as_nanos() as u64;
+            b.submit_bytes += list.len() as u64 * 4;
+            b.submit_read_ns += read;
+            read
+        });
         let mut streams = Vec::with_capacity(list.len());
         let mut bad = None;
         for id in &list {
@@ -978,7 +1033,7 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
         // its command buffers in an encoder of their own: an invalid one is dropped (and its error
         // reported), so it cannot fail the frame's other command buffers in the batched submit
         let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        g.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let State { slab, canvases, stats, finished, timer, history, .. } = st;
         let mut counts = cmd::Counts::default();
         let checkpoint = timer.as_ref().map_or(0, crate::timing::Timer::checkpoint);
@@ -991,7 +1046,7 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
             }
         }
         let cb = enc.finish();
-        let invalid = pollster::block_on(g.device.pop_error_scope());
+        let invalid = pollster::block_on(scope.pop());
         if decoded.is_err() || invalid.is_some() {
             if let Some(timer) = timer {
                 timer.rollback(checkpoint);
@@ -1018,6 +1073,10 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
         stats.submit_ns += (t0.elapsed().as_nanos() as u64).saturating_sub(stats.write_ns - write_before);
         if crate::submit_mode() == crate::SubmitMode::Each {
             flush_writes_now(st, g.as_ref());
+        }
+        #[cfg(feature = "ray-query")]
+        if let (Some(read), Some(b)) = (read, &mut st.stats.bridge) {
+            b.submit_work_ns += t0.elapsed().as_nanos() as u64 - read;
         }
     });
     Ok(args::undef(c))
@@ -1356,6 +1415,7 @@ fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
         "calls": s.calls, "finishMs": s.finish_ns as f64 / 1e6, "submitMs": s.submit_ns as f64 / 1e6, "writeMs": s.write_ns as f64 / 1e6,
         "writes": s.writes, "writeBytes": s.write_bytes, "passes": s.passes, "draws": s.draws, "submits": s.submits, "liveObjects": live,
         "pipelines": s.pipelines, "pipelineMs": s.pipeline_ns as f64 / 1e6,
+        "asyncPipelines": s.async_pipelines, "asyncPipelineMs": s.async_pipeline_ns as f64 / 1e6,
     });
     #[cfg(feature = "native-raster")]
     let j = {

@@ -1,0 +1,118 @@
+import * as THREE from "three/webgpu";
+import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
+import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
+import { sourceGraph } from "./hybrid-source.ts";
+import type { MotionTable } from "./hybrid-temporal.ts";
+
+type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
+
+// Store a delta rather than a world position to preserve precision away
+// from the origin. Only direct shadow queries sample the second attachment.
+const shadowOrigins = mrt({output,shadowDelta:vec4(0)});
+const vertexMotion = mrt({output,vertexDelta:vec4(0)});
+const both = mrt({output,shadowDelta:vec4(0),vertexDelta:vec4(0)});
+export function normalMRT(origins:boolean, motion:boolean) {
+  return origins ? motion ? both : shadowOrigins : motion ? vertexMotion : null;
+}
+export function normalTarget(origins = false, motion = false) {
+  const target = new THREE.RenderTarget(1,1,{
+    type:THREE.HalfFloatType, count:1+Number(origins)+Number(motion),
+    depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType),
+    minFilter:THREE.NearestFilter, magFilter:THREE.NearestFilter,
+  });
+  target.texture.name = "output";
+  if (origins) target.textures[1].name = "shadowDelta";
+  if (motion) target.textures[1+Number(origins)].name = "vertexDelta";
+  return target;
+}
+
+// Shared by side and shading for ordinary draws. A group needs the source
+// material's own motion index. For cutouts use Three's normal diffuse/alpha
+// setup, then replace only outputNode. fragmentNode would bypass discard.
+export class NormalMaterials {
+  private readonly entries = new Map<number|string, Entry>();
+  private frame = 0;
+  private origins = false;
+  private attachments = false;
+
+  begin(origins = false, motion = false) { this.frame++; this.origins = origins; this.attachments = origins || motion; }
+
+  get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">) {
+    const mat = source as THREE.MeshStandardMaterial;
+    const flat = !!mat.flatShading || !geometry.hasAttribute("normal");
+    const cutout = hasCutout(mat) || discards;
+    const origin = this.origins ? (source as Surface).receivedShadowPositionNode ?? null : null;
+    const variant = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (this.attachments ? 24 : 0) +
+      (grouped || cutout || origin ? 48 * (mat.id + 1) : 0);
+    const key = delta ? variant+":"+delta.id : variant;
+    let entry = this.entries.get(key);
+    if (!entry) {
+      const normal = new THREE.MeshBasicNodeMaterial({ side: mat.side, fog: false, toneMapped: false });
+      Object.assign(normal, { flatShading: flat });
+      const group = grouped ? mat : undefined;
+      const width = uniform(1).onObjectUpdate(({ object }) => {
+        const m = group ?? (object as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        return (m as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
+          (m as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial ? -1 : m.roughness ?? 1;
+      });
+      const n = flat ? normalWorldGeometry : negateOnBackSide(normalWorldGeometry);
+      const data = motion ? motion.pack(n, group) : vec4(n, width);
+      if (delta) normal.mrtNode = mrt({vertexDelta:vec4(delta,1)});
+      if (cutout || this.attachments) normal.outputNode = data;
+      else normal.fragmentNode = data;
+      this.entries.set(key, entry = { frame: this.frame, material: normal });
+    }
+    entry.frame = this.frame;
+    const normal = entry.material;
+    if ((entry.origin ?? null) !== origin) {
+      entry.origin = origin;
+      const outputs = origin ? mrt({shadowDelta:vec4(vec3(sourceGraph(source,origin) as THREE.Node<"vec3">).sub(positionWorld),1)}) : null;
+      const velocity = delta ? mrt({vertexDelta:vec4(delta,1)}) : null;
+      normal.mrtNode = velocity && outputs ? outputs.merge(velocity) : velocity ?? outputs;
+      normal.needsUpdate = true;
+    }
+    if (cutout) {
+      if (normal.alphaHash !== mat.alphaHash || normal.alphaToCoverage !== mat.alphaToCoverage ||
+          normal.wireframe !== !!mat.wireframe) {
+        normal.alphaHash = mat.alphaHash;
+        normal.alphaToCoverage = mat.alphaToCoverage;
+        normal.wireframe = !!mat.wireframe;
+        normal.needsUpdate = true;
+      }
+      if (normal.map !== mat.map || normal.alphaMap !== mat.alphaMap || normal.vertexColors !== mat.vertexColors) {
+        normal.map = mat.map;
+        normal.alphaMap = mat.alphaMap;
+        normal.vertexColors = mat.vertexColors;
+        normal.needsUpdate = true;
+      }
+      for (const slot of ["alphaTestNode","maskNode","colorNode","opacityNode"] as const) {
+        // A custom fragment replaces the entire diffuse flow. Evaluate
+        // just that graph in the override so its control flow still runs.
+        const graph = source as Surface;
+        const value = graph.fragmentNode && discards ? (slot === "colorNode" ? graph.fragmentNode : null) : graph[slot];
+        const node = sourceGraph(source,value ?? null);
+        if (normal[slot] !== node) {
+          Object.assign(normal,{[slot]:node});
+          normal.needsUpdate = true;
+        }
+      }
+      normal.alphaTest = mat.alphaTest;
+      normal.opacity = mat.opacity;
+    }
+    return normal;
+  }
+
+  end() {
+    for (const [key, entry] of this.entries) {
+      if ((typeof key === "string" || key >= 48) && this.frame - entry.frame > 1) {
+        entry.material.dispose();
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  dispose() {
+    for (const entry of this.entries.values()) entry.material.dispose();
+    this.entries.clear();
+  }
+}

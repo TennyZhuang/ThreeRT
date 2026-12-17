@@ -1,0 +1,1232 @@
+// After node tools/build.ts --renderer hybrid. No golden images: compare
+// draws on the same device, including one with camera-invisible casters.
+import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { build } from "esbuild";
+import { PNG } from "pngjs";
+import { bundleHybridEntry } from "./hybrid-entry.ts";
+import { verifyRefit, type Frame as RefitFrame } from "./refit-checks.ts";
+
+const root = join(import.meta.dirname, "..");
+const requireDLSS = process.argv.includes("--require-dlss");
+const requireOIDN = process.argv.includes("--require-oidn");
+const vendor = process.argv.includes("--vendor") || requireDLSS || requireOIDN;
+function option(name: string) {
+  const i = process.argv.indexOf(name);
+  if (i < 0) return;
+  const value = process.argv[i + 1];
+  if (!value || value.startsWith("--")) throw new Error(name + " needs a value");
+  return value;
+}
+const application = option("--app");
+const folder = application ?? option("--out");
+const out = folder ? resolve(folder) : join(root, vendor ? "out/hybrid-vendor" : "out/hybrid");
+const bin = join(out, "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
+if (!existsSync(bin)) throw new Error("Run node tools/build.ts --renderer hybrid first");
+// Inspect an arbitrary packaged game without loading a demo, modifying
+// its source or assuming a particular scene, material, or simulation clock.
+if (application) {
+  const frames = Number(option("--frames") ?? 1);
+  assert.ok(Number.isSafeInteger(frames) && frames > 0, "Expected --frames N with N > 0");
+  const size = option("--size") ?? "1280x720";
+  assert.match(size, /^[1-9]\d*x[1-9]\d*(?:@[\d.]+)?$/);
+  const dest = resolve(option("--out") ?? join(out, "validation"));
+  mkdirSync(dest, { recursive: true });
+  const inspect = (name: string, hw: boolean, ...mode: string[]) => {
+    const shot = join(dest, name + ".png");
+    const log = run(["--frames", String(frames), "--shot", shot, ...mode], hw);
+    const image = PNG.sync.read(readFileSync(shot));
+    const calls = statsFrom(log);
+    const traced = calls.filter(s => s.active).length > 0;
+    if (!hw || mode.includes("raster")) assert.ok(!traced, "Unexpected tracing in " + name);
+    return { width: image.width, height: image.height, traced, calls };
+  };
+  const automatic = inspect("automatic", true);
+  const raster = inspect("raster", true, "--mode", "raster");
+  const fallback = inspect("fallback", false);
+  const window = process.argv.includes("--window");
+  if (window) {
+    const log = run(["--window-bench", "--frames", String(frames)], true);
+    assert.equal(JSON.parse(log.match(/\[present-us\] (\[[^\n]+\])/)![1]).length, frames);
+  }
+  const report = join(dest, "report.json");
+  writeFileSync(report, JSON.stringify({ size, frames, window, automatic, raster, fallback }, null, 2));
+  console.log("[hybrid] Application report " + report);
+  if (!automatic.traced) console.warn("[hybrid] No traced view observed. Check rasterReason and the chosen main view.");
+  if (process.argv.includes("--require-rt")) assert.ok(automatic.traced, "Expected an active traced view");
+  if (requireDLSS) assert.ok(automatic.calls.some(s => ["dlss", "dlss-rr"].includes(s.upscaler)));
+  if (requireOIDN) assert.ok(automatic.calls.some(s => s.denoiser === "oidn"));
+  process.exit(0);
+}
+for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],["--reflection-samples"],
+                                    ["--transparent-layers","0"],["--transparent-layers","17"],["--transmission-crossings","2.5"],["--bounces","5"],
+                                    ["--reflection-samples","-1"],["--reflection-samples","1.5"],["--reflection-samples","65"]]) {
+  const invalid = spawnSync(bin,["--frames","1",flag,...value],{cwd:root,encoding:"utf8",timeout:10_000,windowsHide:true});
+  assert.equal(invalid.status,1);
+  assert.ok(invalid.stderr.includes("expected " + flag), invalid.stderr);
+}
+const script = join(out, "test.js");
+const file = (name: string) => join(out, "test", name + ".png");
+const names = ["first", "converged", "reference", "panned", "displaced", "reset", "resizedHistory", "raster", "hybrid", "unchanged", "disabled", "scissor", "shadows", "ao", "rotated",
+  "edited", "ground", "skinned", "stillSkin", "bent", "morphed", "outside", "moved", "transparent", "resized", "disposed", "fallbackReference", "fallback"];
+const bounceNames = ["mapped", "offset", "nodeMirror", "dimmed", "transmitted", "diffuse", "bare", "invisible",
+  "mirror", "reordered", "environment", "envReflection", "restored", "retinted", "reused", "balanced", "balancedMoved", "balancedEdited"];
+mkdirSync(join(out, "test"), { recursive: true });
+for (const name of [...names, ...bounceNames, "circuit", "repeat", "single", "double", "gallery", "auto", "original", "autoOff", "autoFallback"]) if (existsSync(file(name))) unlinkSync(file(name));
+await build({
+  entryPoints: [join(root, "webgpu/sample/hybrid-test.ts")],
+  define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out, "test")) },
+  format: "iife", target: "es2022", bundle: true, outfile: script,
+});
+
+function run(extra: string[], hw: boolean, env: NodeJS.ProcessEnv = {}) {
+  const res = spawnSync(bin, ["--size", application ? option("--size") ?? "1280x720" : "641x401", "--timeout", "100", ...extra], {
+    cwd: root, encoding: "utf8", timeout: 120_000, windowsHide: true, env: { ...process.env, ...env, THREERT_HWRT: hw ? "1" : "0" },
+  });
+  const log = res.stdout + res.stderr;
+  if (res.error) throw res.error;
+  assert.equal(res.status, 0, log);
+  assert.doesNotMatch(log, /\[error\]|uncaptured|validation error|device lost/i);
+  console.log(log.split("\n")[0]);
+  return log;
+}
+
+function statsFrom(log: string) {
+  return [...log.matchAll(/\[log\] (?:entry|hybrid) (\{[^\n]+\})/g)].map(m => JSON.parse(m[1]));
+}
+
+function readings(log: string) {
+  const values = statsFrom(log);
+  assert.ok(values.length, "No render statistics in " + log);
+  return values;
+}
+
+function compare(a: string, b: string, same = false) {
+  const x = PNG.sync.read(readFileSync(file(a)));
+  const y = PNG.sync.read(readFileSync(file(b)));
+  assert.equal(x.width, y.width);
+  assert.equal(x.height, y.height);
+  let changed = 0;
+  for (let i = 0; i < x.data.length; i += 4) {
+    const delta = Math.max(...[0, 1, 2].map(c => Math.abs(x.data[i + c] - y.data[i + c])));
+    if (delta > 2) changed++;
+  }
+  if (same) assert.ok(x.data.equals(y.data), a + " differs from " + b);
+  else assert.ok(changed > 500, a + " has no meaningful difference from " + b);
+  console.log(`[hybrid] ${a} / ${b}: ${changed} pixels differ by >2 levels`);
+}
+
+// The normal WebGPURenderer entry can be packaged without editing the loop.
+// Disabled and unavailable must both match the independently bundled entry.
+const entry = join(root, "webgpu/sample/scene.ts");
+const original = join(out, "test/original.js");
+const adapted = join(out, "test/auto.js");
+await build({ entryPoints: [entry], format: "iife", target: "es2022", bundle: true, outfile: original });
+writeFileSync(adapted, await bundleHybridEntry(entry));
+run(["--script", original, "--shot", file("original")], false);
+run(["--script", adapted, "--frames", "4", "--shot", file("autoFallback")], false);
+run(["--script", adapted, "--frames", "4", "--mode", "raster", "--shot", file("autoOff")], true);
+compare("original", "autoFallback", true);
+compare("original", "autoOff", true);
+// Independent entries do not import this host, the demonstration scenes,
+// or any renderer extensions. Test actual frame boundaries and fallback.
+const [still, canvas] = await Promise.all(["still", "canvas"].map(async name => {
+  const output = join(out, "test", name + ".js");
+  const source = join(root, "webgpu/tests/entries", name + ".ts");
+  writeFileSync(output, await bundleHybridEntry(source));
+  return output;
+}));
+const one = run(["--script", still, "--shot", file("still")], true);
+assert.match(one, /frames=1 elapsed=/);
+const image = PNG.sync.read(readFileSync(file("still")));
+assert.equal(image.width, 641);
+assert.equal(image.height, 401);
+assert.ok(image.data[4 * (200 * image.width + 320)] > image.data[0] + 40, "blank on-demand image");
+const multi = ["--script", canvas, "--frames", "4"];
+const sequence = join(out, "test", "sequence");
+mkdirSync(sequence, { recursive: true });
+for (let i = 0; i <= 4; i++) {
+  const path = join(sequence, String(i).padStart(5, "0") + ".png");
+  if (existsSync(path)) unlinkSync(path);
+}
+const multiple = run([...multi, "--shot", file("canvas"), "--sequence", sequence], true);
+assert.deepEqual([...multiple.matchAll(/canvas frame (\d+)/g)].map(m => +m[1]), [1,2,3,4]);
+assert.match(multiple, /frames=4 elapsed=/);
+for (let i = 0; i < 4; i++) assert.ok(existsSync(join(sequence, String(i).padStart(5, "0") + ".png")));
+assert.ok(!existsSync(join(sequence, "00004.png")));
+assert.deepEqual(readFileSync(join(sequence, "00003.png")), readFileSync(file("canvas")));
+if (multiple.includes("hardware ray queries: true")) {
+  const frames = readings(multiple);
+  assert.ok(frames.some(f => f.active && f.sampledTextures === 1));
+  assert.ok(frames.some(f => f.rasterReason === "scissor"));
+}
+const off = run([...multi, "--shot", file("canvasUnavailable")], false);
+assert.match(off, /"rasterReason":"ray-query-unavailable"/);
+run([...multi, "--mode", "raster", "--shot", file("canvasOff")], true);
+compare("canvasUnavailable", "canvasOff", true);
+
+const log = run(["--script", script], true);
+if (!log.includes("hardware ray queries: true")) {
+  compare("fallbackReference", "fallback", true);
+  if (process.argv.includes("--require-rt") || requireDLSS || requireOIDN) throw new Error("No hardware ray queries");
+  console.log("[hybrid] Fallback only. GPU assertions skipped.");
+} else {
+  const coverage = join(out, "test/material-coverage.js");
+  writeFileSync(coverage, await bundleHybridEntry(join(root, "webgpu/tests/entries/material-coverage.ts"),
+    { defaults: { quality: "performance" } }));
+  const reportLog = run(["--script",coverage,"--analyze","--analyze-all","--mode","hybrid","--frames","3",
+    "--shot",file("material-coverage")],true);
+  const reports = Array.from(reportLog.matchAll(/^\[log\] threeRT-coverage (\{[^\n]+\})/gm));
+  assert.equal(reports.length, 1);
+  const report = JSON.parse(reports[0][1]);
+  assert.deepEqual(report.counts, { full: 1, partial: 1, risk: 1, raster: 1, overlay: 1 });
+  assert.equal(report.stats.blasBuilds, 0, "analysis discarded the warmed acceleration structures");
+  assert.ok(report.draws[0].compiled.includes("positionNode"));
+  assert.ok(report.draws[1].compiled.includes("roughnessNode"));
+  assert.equal(report.draws[1].issues[0].slot, "emissiveNode");
+  assert.equal(report.draws[3].issues[0].reason, "positionNode");
+  const timeline = JSON.parse(reportLog.match(/^\[log\] threeRT-timeline (\{[^\n]+\})/m)![1]);
+  assert.equal(timeline.frames.length,3);
+  const flash = timeline.findings.find((f: {draw: {object: string}}) => f.draw.object === "Transient");
+  assert.deepEqual([flash.first,flash.last,flash.frames],[2,2,1]);
+  const coverageImage = PNG.sync.read(readFileSync(file("material-coverage")));
+  for (const [i, expected] of [[39,217,135],[255,218,65],[255,139,41],[239,51,77],[57,148,255]].entries()) {
+    const at = (200*641 + 64 + i*128)*4;
+    assert.ok(expected.every((x, c) => Math.abs(x - coverageImage.data[at+c]) <= 2), "coverage color " + i);
+  }
+  const noRT = run(["--script",coverage,"--analyze","--mode","hybrid","--frames","2"],false);
+  assert.match(noRT, /threeRT-coverage .*"rasterReason":"ray-query-unavailable"/);
+  async function analyzeSamples(name:string) {
+    const script = join(out,"test/"+name+".js");
+    writeFileSync(script,await bundleHybridEntry(join(root,"webgpu/tests/entries/"+name+".ts"),
+      { defaults:{quality:"balanced",effects:"world",reflectionSamples:1} }));
+    const log = run(["--script",script,"--analyze","--mode","hybrid","--frames","2"],true);
+    return JSON.parse(log.match(/^\[log\] threeRT-coverage (\{[^\n]+\})/m)![1]);
+  }
+  const inventory = await analyzeSamples("material-catalog");
+  const draws = inventory.draws.filter((d:{object:string})=>d.object!=="floor");
+  assert.equal(draws.length,29);
+  assert.equal(new Set(draws.map((d:{materialType:string})=>d.materialType)).size,29);
+  assert.equal(draws.filter((d:{coverage:string})=>d.coverage==="full").length,15);
+  assert.equal(draws.filter((d:{coverage:string})=>d.coverage==="partial").length,14);
+  assert.equal(inventory.stats.skippedMeshes,0);
+  const parameters = await analyzeSamples("material-parameters");
+  assert.deepEqual(parameters.counts,{full:21,partial:9,raster:0,risk:3,overlay:0});
+  const risks = parameters.draws.filter((d:{coverage:string})=>d.coverage==="risk");
+  assert.deepEqual(risks.map((d:{object:string})=>d.object).sort(),
+    ["NodeMaterial screenUV","custom depthNode","standard screen UV"]);
+
+  const deformTest = join(out, "test/deformation.js");
+  await build({
+    entryPoints: [join(root, "webgpu/sample/deformation-test.ts")],
+    define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out,"test")) },
+    format: "iife", target: "es2022", bundle: true, outfile: deformTest,
+  });
+  assert.match(run(["--script",deformTest],true),/deformation checks passed/);
+  for (const effect of ["reflection","shadow","diffuse"]) {
+    const name = "deform-"+effect;
+    compare(name,name+"-rest");
+    compare(name+"-same",name+"-rest",true);
+    compare(name,name+"-again",true);
+    compare(name,name+"-baked",true);
+  }
+  compare("deform-height-before","deform-height-static",true);
+  compare("deform-height-before","deform-height-offset");
+  compare("deform-height-offset","deform-height");
+  compare("deform-height","deform-height-baked",true);
+  compare("deform-height-texel","deform-height-baked",true);
+  compare("deform-height-texel","deform-height-texel-steady",true);
+  compare("deform-receiver","deform-receiver-baked",true);
+  compare("deform-extra","deform-extra-baked",true);
+  compare("deform-height-flat","deform-height-relief");
+  compare("deform-height-relief","deform-height-relief-baked",true);
+  const fold = PNG.sync.read(readFileSync(file("deform-height-fold")));
+  const baked = PNG.sync.read(readFileSync(file("deform-height-fold-baked")));
+  let foldError = 0;
+  for (let i=0;i<fold.data.length;i++) foldError += Math.abs(fold.data[i]-baked.data[i]);
+  assert.ok(foldError/fold.data.length < 0.08,"coplanar fold mismatch");
+  const layerTest = join(out, "test/layers.js");
+  await build({
+    entryPoints: [join(root, "webgpu/sample/layers-test.ts")],
+    define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out,"test")) },
+    format: "iife", target: "es2022", bundle: true, outfile: layerTest,
+  });
+  assert.match(run(["--script",layerTest],true),/layer checks passed/);
+  // Check a patch in the mirror (also in the two-light footprint). This
+  // excludes the camera pass, silhouette, and specular highlights.
+  for (const [cases,ref] of [
+    ["red order node","red"],["green","green"],["add","add"],["four empty","four"],
+    ["clear ignored node-clear backface","clear"],["sprite points","spark"],
+    ["sprite-ui sprite-screen moved","blue"],["shadow","shadow"],["shadow-one","shadow-one"],
+    ["half","half"],["half-one","half-one"]
+  ]) {
+    const expected = PNG.sync.read(readFileSync(file("layer-"+ref+"-ref")));
+    for (const label of cases.split(" ")) {
+      const actual = PNG.sync.read(readFileSync(file("layer-"+label)));
+      let delta = 0, peak = 0;
+      for (let y = 268; y < 292; y++) for (let x = 300; x < 340; x++) {
+        for (let c = 0; c < 3; c++) {
+          const i = (y*actual.width+x)*4+c;
+          const error = Math.abs(actual.data[i]-expected.data[i]);
+          delta += error;
+          peak = Math.max(peak,error);
+        }
+      }
+      const mean = delta/(24*40*3);
+      const half = label.startsWith("half");
+      assert.ok(mean <= (half ? 4 : 1) && peak <= (half ? 12 : 3), label+" mean "+mean+" peak "+peak);
+    }
+  }
+  compare("layer-red","layer-green");
+  compare("layer-sprite","layer-sprite-ui");
+  compare("layer-shadow","layer-shadow-one");
+  async function runFixture(name: string, pass: RegExp) {
+    const script = join(out, "test/" + name + ".js");
+    await build({
+      entryPoints: [join(root, "webgpu/sample/"+name+"-test.ts")],
+      define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out,"test")) },
+      format: "iife", target: "es2022", bundle: true, outfile: script,
+    });
+    assert.match(run(["--script",script],true),pass);
+  }
+  function equivalent(a: string, b: string) {
+    const x = PNG.sync.read(readFileSync(file(a))), y = PNG.sync.read(readFileSync(file(b)));
+    assert.deepEqual([x.width,x.height],[y.width,y.height]);
+    let peak = 0, total = 0;
+    for (let i=0;i<x.data.length;i++) {
+      const d = Math.abs(x.data[i]-y.data[i]);
+      peak = Math.max(peak,d);
+      total += d;
+    }
+    assert.ok(peak <= 2 && total/x.data.length < 0.01,a+" vs "+b+" peak "+peak+" sum "+total);
+  }
+  // A real application MRT on the right. Verify both the desired change
+  // to the beauty output and isolation of the untouched attachment.
+  function split(a:string,b:string,left:boolean,right:boolean) {
+    const x=PNG.sync.read(readFileSync(file(a))),y=PNG.sync.read(readFileSync(file(b)));
+    assert.deepEqual([x.width,x.height],[y.width,y.height]);
+    const edits=[0,0];
+    for(let i=0;i<x.data.length;i+=4) {
+      const side=(i/4)%x.width < Math.floor(x.width/2) ? 0 : 1;
+      if([0,1,2].some(k=>Math.abs(x.data[i+k]-y.data[i+k])>2)) edits[side]++;
+    }
+    for(const [side,changed] of [left,right].entries()) {
+      assert.ok(changed ? edits[side]>500 : edits[side]===0,a+" / "+b+" left,right "+edits);
+    }
+  }
+  await runFixture("pipeline-api",/pipeline API checks passed true/);
+  await runFixture("compile-api",/compile API checks passed/);
+  equivalent("compile-first","compile-cold");
+  equivalent("compile-return","compile-cold");
+  equivalent("compile-manual","compile-cold");
+  await runFixture("pass-node",/pass node checks passed/);
+  split("pass-reference","pass-traced",true,false);
+  split("pass-mirror","pass-mrt-mirror",false,true);
+  split("pass-mrt-dark","pass-mrt-mirror",true,false);
+  equivalent("pass-traced","pass-steady");
+  equivalent("pass-manual-first","pass-optout");
+  equivalent("pass-manual-next","pass-automatic");
+  compare("pass-automatic","pass-optout");
+  const outputEntry=join(out,"test/pass-output.js");
+  writeFileSync(outputEntry,await bundleHybridEntry(join(root,"webgpu/tests/entries/pass-output.ts"),
+    {defaults:{quality:"balanced",reflectionSamples:1}}));
+  const inspectOutput = (name:string,hw:boolean,mode:string,...options:string[]) =>
+    run(["--script",outputEntry,"--frames","2","--mode",mode,"--shot",file("entry-"+name),...options],hw);
+  const viaPass=readings(inspectOutput("auto",true,"hybrid"));
+  if (process.argv.includes("--window") || process.argv.includes("--dx12")) {
+    const delayed=run(["--window-bench","--frames","2","--script",outputEntry],true);
+    assert.match(delayed,/two presentations in 12 callbacks/);
+    assert.match(delayed,/\[present-us\] \[\d+, \d+\]/);
+    assert.equal(readings(delayed)[0].pipelineSource,"compileAsync");
+  }
+  assert.ok(viaPass[0].pipelineSource==="compileAsync" && viaPass.every(s=>s.active && s.instances===2));
+  // A single-color upscaler may not replace the game's multi-attachment target.
+  const preserved=readings(inspectOutput("mrt-upscale",true,"hybrid","--upscaler","fsr","--render-scale","0.67"));
+  for (const state of preserved) assert.partialDeepStrictEqual(state,{
+    active:true, upscaler:"off", reconstructionFallback:"multiple-render-targets", renderWidth:641, renderHeight:401,
+  });
+  equivalent("entry-auto","entry-mrt-upscale");
+  // Both shortcuts can read resolved HDR from PassNode without redirecting
+  // its depth or its second output. This emitter is outside the main view.
+  for (const mode of ["hit-reuse", "screen-first"]) {
+    const calls = readings(inspectOutput(mode,true,"hybrid","--reflection-mode",mode));
+    assert.partialDeepStrictEqual(calls[0],{active:true,reflectionHistory:false,reflectionHistoryReason:"history-reset"});
+    assert.partialDeepStrictEqual(calls.at(-1),{active:true,reflectionHistory:true,reflectionHistoryReason:null,
+      reflectionMode:mode,reconstructionFallback:null});
+    equivalent("entry-auto","entry-"+mode);
+  }
+  inspectOutput("fallback",false,"hybrid");
+  inspectOutput("raster",true,"raster");
+  split("entry-auto","entry-raster",true,false);
+  equivalent("entry-fallback","entry-raster");
+  await runFixture("shadow-api",/shadow API checks passed/);
+  for (const name of ["cast","steady","cast-world","sample"]) equivalent("shadow-right","shadow-"+name);
+  for (const name of ["cast-edited","sample-edited"]) equivalent("shadow-left","shadow-"+name);
+  for (const name of ["cancel","reset"]) equivalent("shadow-base","shadow-"+name);
+  for (const name of ["left","right","tint","bypass"]) compare("shadow-base","shadow-"+name);
+  equivalent("shadow-bypass","shadow-lit");
+  equivalent("shadow-mirror-plain","shadow-mirror-shifted");
+  const sampleRGB=(name:string,x=.5)=>{
+    const p=PNG.sync.read(readFileSync(file(name)));
+    const pos=4*(Math.floor(p.height/2)*p.width+Math.floor(p.width*x));
+    return [...p.data.subarray(pos,pos+3)];
+  };
+  // Temporal filtering softens the boundary. Check both sides of the offset
+  // shadow while the receiver exports its world origin and motion together.
+  for (const x of [.15,.30,.5,.7]) {
+    assert.deepEqual(sampleRGB("shadow-motion",x),sampleRGB("shadow-left",x),
+      "moving receiver lost its shadow origin at x="+x);
+  }
+  assert.deepEqual(sampleRGB("shadow-tint"),[0,0,0],"renderer hook replaced ray shadow");
+  assert.ok(sampleRGB("shadow-tint",.15)[1]<100,"renderer hook was ignored");
+  for(const [suffix,channels] of Object.entries({
+    red:[1,0,0],green:[0,1,0],blue:[0,0,1],both:[0,1,1],empty:[0,0,0],
+    "backdrop-half":[1,1,0],"backdrop-red":[1,0,0],
+  })) {
+    const rgb=sampleRGB("shadow-lights-"+suffix);
+    assert.ok(channels.every((on,k)=>on?rgb[k]>150:rgb[k]<8),suffix+" "+rgb);
+  }
+  equivalent("shadow-lights-red","shadow-lights-static");
+  equivalent("shadow-lights-blue","shadow-lights-hooks");
+  equivalent("shadow-lights-green","shadow-lights-backdrop-zero");
+  await runFixture("vfx",/vfx checks passed/);
+  {
+    const image=(state:string,view:string)=>PNG.sync.read(readFileSync(file("vfx-"+state+"-"+view)));
+    for(const state of ["still","move","gpu","updated","mesh","short","rain","copies","nonindexed","blend","range","points","line","dash"]) {
+      equivalent("vfx-"+state+"-direct","vfx-"+state+"-camera");
+      const a=image(state,"direct"),b=image(state,"mirror");
+      if (state==="points") {
+        // Two native one-pixel points, explicitly enlarged for the ray
+        // query. Index 1 is outside drawRange and must stay black.
+        for(const [x,channel] of [[160,0],[320,-1],[480,2]]) {
+          for(const t of [a,b]) {
+            const i=4*(184*t.width+x);
+            for(let c=0;c<3;c++) assert.ok(c===channel ? t.data[i+c]>230 : t.data[i+c]<5,"point "+x);
+          }
+        }
+        continue;
+      }
+      let signal=0,total=0,bad=0;
+      for(let i=0;i<a.data.length;i+=4) {
+        const delta=Math.max(...[0,1,2].map(c=>Math.abs(a.data[i+c]-b.data[i+c])));
+        if (Math.max(a.data[i],a.data[i+1],a.data[i+2])>45) signal++;
+        if (delta>24) bad++;
+        total+=delta;
+      }
+      // A glossy mirror has a Fresnel response and some edge jitter.
+      // A centered dot or a missing quadrant cannot pass this comparison.
+      assert.ok(signal>15000 && bad<2000 && total/(a.width*a.height)<3.6,state+" "+signal+" "+bad+" "+total);
+    }
+    for (const [x,y] of [["still","move"],["gpu","updated"],["mesh","short"],["copies","nonindexed"],["line","dash"]]) {
+      const a=image(x,"mirror"),b=image(y,"mirror");
+      let changed=0;
+      for(let i=0;i<a.data.length;i+=4) {
+        if ([0,1,2].some(c=>Math.abs(a.data[i+c]-b.data[i+c])>35)) changed++;
+      }
+      assert.ok(changed>15000,"unchanged particle reflection "+x+" "+changed);
+    }
+  }
+  await runFixture("vfx-soft",/soft particle checks passed/);
+  {
+    const blue=["far","middle","edge","contrast","hidden","short","large"].map(state=>{
+      const image=PNG.sync.read(readFileSync(file("vfx-soft-"+state)));
+      const reds=image.data.filter((x,i)=>i%4===0 && x>200).length;
+      assert.ok(state==="hidden" || state==="short" ? reds===0 : reds>8000,"random instances "+state);
+      return image.data[4*(image.width*200+320)+2];
+    });
+    const [far,middle,edge,contrast,hidden,short,large]=blue;
+    assert.ok(short===0 && Math.abs(large-middle)<10,"world-scale soft particle "+blue);
+    assert.ok(far>230 && middle>155 && middle<210 && edge<35 && contrast>70 && contrast<125 && hidden===0,"depth fade "+blue);
+  }
+  await runFixture("vfx-volume",/volume graph checks passed/);
+  equivalent("vfx-volume-dark","vfx-volume-empty");
+  equivalent("vfx-volume-unlit","vfx-volume-skip");
+  equivalent("vfx-volume-behind","vfx-volume-behind-reversed");
+  equivalent("vfx-volume-overlap","vfx-volume-overlap-reversed");
+  equivalent("vfx-volume-dark","vfx-volume-blocked");
+  equivalent("vfx-volume-lit","vfx-volume-clear-path");
+  equivalent("vfx-volume-jitter","vfx-volume-lit");
+  {
+    const lit=PNG.sync.read(readFileSync(file("vfx-volume-lit")));
+    const cut=PNG.sync.read(readFileSync(file("vfx-volume-slice")));
+    const skip=PNG.sync.read(readFileSync(file("vfx-volume-skip")));
+    const dark=PNG.sync.read(readFileSync(file("vfx-volume-dark")));
+    const hot=4*(200*lit.width+480), cold=4*(200*lit.width+130)+2;
+    const local=PNG.sync.read(readFileSync(file("vfx-volume-local")));
+    const shadow=PNG.sync.read(readFileSync(file("vfx-volume-shadow-path")));
+    const right=4*(200*lit.width+200)+2;
+    assert.ok(lit.data[cold]-shadow.data[cold]>120 &&
+      Math.abs(shadow.data[right]-lit.data[right])<=2 && shadow.data[hot]===lit.data[hot],
+      "an edge-on caster must attenuate only the occluded volume samples");
+    const [far,inside,near]=["behind","overlap","ahead"].map(s=>
+      PNG.sync.read(readFileSync(file("vfx-volume-"+s))).data[cold-2]);
+    assert.ok(far+5<inside && inside+5<near,"incorrect attenuation between bounded volume graphs");
+    assert.ok(Math.abs(local.data[cold]-lit.data[cold])<4 && local.data[hot]===lit.data[hot],
+      "lightsNode selects a point light outside the scene");
+    // A point light still contributes a primary specular highlight without the volume.
+    assert.ok(lit.data[cold]>dark.data[cold]+100 && skip.data[cold]===dark.data[cold],
+      "scatter lit / skipped / dark "+[lit.data[cold],skip.data[cold],dark.data[cold]]);
+    assert.ok(lit.data[hot]>160 && skip.data[hot]===lit.data[hot],"independent volume emission");
+    assert.ok(cut.data[hot]>20 && cut.data[hot]<lit.data[hot]/2);
+  }
+  await runFixture("vfx-fields",/3D texture checks passed/);
+  equivalent("vfx-fields-green","vfx-fields-back");
+  equivalent("vfx-fields-empty","vfx-fields-pending");
+  equivalent("vfx-fields-green","vfx-fields-restore");
+  {
+    const rgb=(name:string,x:number,y=200)=>{
+      const p=PNG.sync.read(readFileSync(file("vfx-fields-"+name)));
+      const start=4*(p.width*y+x);
+      return [p.data[start],p.data[start+1],p.data[start+2]] as number[];
+    };
+    const r=rgb("green",160);
+    assert.ok(r[0]>175 && r[0]<210 && r[1]+r[2]===0,"one half of the 3D field is occupied");
+    assert.deepEqual(rgb("ready",160),r);
+    const a=rgb("green",480), b=rgb("red",480);
+    const swapped=rgb("swap",480);
+    assert.ok(swapped[0]+swapped[1]===0 && swapped[2]>230,"texture3D uniform swap");
+    assert.ok(a[0]===0 && a[1]>230 && b[0]>230 && b[1]===0 && a[2]===b[2],"3D storage updates");
+    assert.ok(rgb("one",480,134)[2]-rgb("one",480,266)[2]>150,"volume Y gradient");
+    assert.deepEqual(rgb("one",480),a);
+    assert.deepEqual(rgb("one",160),[0,0,0]);
+    assert.deepEqual(rgb("empty",480),[0,0,0]);
+  }
+  await runFixture("hit-lighting",/hit lighting checks passed/);
+  {
+    const pick=(name:string)=>{
+      const p=PNG.sync.read(readFileSync(file("hit-light-"+name)));
+      return (x:number,y=100)=>{
+        const start=4*(y*p.width+x);
+        return [...p.data.subarray(start,start+3)];
+      };
+    };
+    equivalent("hit-light-holes","hit-light-restored");
+    const holes=pick("holes"), raw=pick("raw"), moved=pick("moved"), clipped=pick("prepass");
+    for(const [i,x] of [106,320,534].entries()){
+      for(const dx of [-58,0,58]) for(const y of [140,205,260]){
+        const original=raw(640-x-dx,y);
+        assert.ok(holes(x+dx,y).every((v,k)=>Math.abs(v-original[k])<8),"discard at "+[x+dx,y]);
+      }
+      assert.ok(holes(x,205)[i]>245 && moved(x,205)[i]===0 && moved(x-58,205)[i]>245,"animated discard");
+      assert.ok(clipped(x,140)[i]>245 && clipped(x,205)[i]===0,"normal-pass discard");
+    }
+    const lit=pick("lit"), gain=pick("gain"), area=pick("area");
+    const direct=pick("direct"), narrow=pick("narrow"), back=pick("back");
+    for(const x of [106,320,534]) for(const y of [100,300]){
+      const ref=direct(640-x,y);
+      assert.ok(lit(x,y).every((v,k)=>Math.abs(v-ref[k])<9),"direct versus mirrored light at "+[x,y]);
+    }
+    assert.ok(lit(106)[0]-lit(158,120)[0]>35,"post-lighting UVs");
+    assert.ok(gain(106)[2]-lit(106)[2]>90 && gain(320)[2]-lit(320)[2]>80,"lit and unlit output gains");
+    assert.ok(gain(534)[0]-lit(534)[0]>110 && lit(534)[2]-gain(534)[2]>100,"post-lighting alpha");
+    assert.deepEqual(area(106),[0,0,0]);
+    assert.deepEqual(area(320),gain(320));
+    assert.deepEqual(area(106,300),gain(106,300));
+    assert.deepEqual(area(534,300),[0,0,0]);
+    for(const x of [106,320]){
+      assert.ok(area(x,300)[0]-narrow(x,300)[0]>85 && narrow(x,300)[0]>20,"rectangle size");
+      assert.deepEqual(back(x,300),[0,0,0]);
+    }
+  }
+  await runFixture("path-budget",/path budget checks passed/);
+  {
+    const pick=(name:string,right:boolean)=>{
+      const p=PNG.sync.read(readFileSync(file("budget-"+name)));
+      const i=4*(Math.floor(p.width*(right ? .75 : .25))+Math.floor(p.height/2)*p.width);
+      return [...p.data.subarray(i,i+3)];
+    };
+    equivalent("budget-6-6","budget-12-12");
+    assert.deepEqual(pick("1-2",true),pick("6-2",true));
+    assert.deepEqual(pick("6-2",false),pick("6-6",false));
+    assert.deepEqual(pick("1-6",true),pick("6-6",true));
+    assert.ok(pick("6-6",false)[0]-pick("1-2",false)[0]>70,"missing layers");
+    const blue=pick("6-2",true)[2];
+    assert.ok(blue>160 && blue-pick("6-6",true)[2]>35,"refraction limit lost background or attenuation");
+  }
+  await runFixture("vertex-stack",/vertex stack checks passed/);
+  for (const prefix of ["stack-","stack-instanced-","stack-morph-","stack-groups-"]) {
+    for (let i=0;i<(prefix==="stack-" ? 2 : 3);i++) {
+      equivalent(prefix+"raw"+i,prefix+"camera"+i);
+      const reflected=PNG.sync.read(readFileSync(file(prefix+"mirror"+i)));
+      const baked=PNG.sync.read(readFileSync(file(prefix+"baked"+i)));
+      assert.deepEqual([reflected.width,reflected.height],[baked.width,baked.height]);
+      // Allow a few pixels exactly on a triangle edge. Morph and skin
+      // transforms use JS doubles on the reference and f32 on the device.
+      let changed=0;
+      for(let k=0;k<reflected.data.length;k+=4) {
+        if ([0,1,2].some(c=>Math.abs(reflected.data[k+c]-baked.data[k+c])>2)) changed++;
+      }
+      assert.ok(changed<12,prefix+i+" vs baked "+changed);
+    }
+    compare(prefix+"mirror0",prefix+"mirror1");
+  }
+  await runFixture("skin-motion",/skin motion checks passed/);
+  for (let i=0;i<3;i++) equivalent("skin-mirror"+i,"skin-baked"+i);
+  compare("skin-mirror0","skin-mirror1");
+  if (log.includes("(Vulkan)")) {
+    // Same camera, rays and poses, including off-screen actors, restarts,
+    // simultaneous hide/show and same-size index edits.
+    const script = join(out,"test/refit.js");
+    let reference: RefitFrame[] = [];
+    for (const mode of ["build","blas","all"]) {
+      const shots=join(out,"test","refit-"+mode);
+      mkdirSync(shots,{recursive:true});
+      const settings={count:10,frames:76,scenario:"events",shots};
+      await build({entryPoints:[join(root,"webgpu/sample/refit-test.ts")],outfile:script,bundle:true,
+        format:"iife",target:"es2022",define:{__THREERT_REFIT__:JSON.stringify(settings)}});
+      const result=run(["--script",script,"--fps","1000"],true,{THREERT_RT_UPDATE:mode});
+      const samples:RefitFrame[]=JSON.parse(result.match(/\[log\] refit (\[.*\])/)![1]);
+      verifyRefit("events",samples,mode,10);
+      if(mode==="build") { reference=samples; continue; }
+      assert.deepEqual(samples.map(s=>[s.i,s.triangles,s.vertices]),reference.map(s=>[s.i,s.triangles,s.vertices]));
+      for(const {i} of samples) {
+        const a=PNG.sync.read(readFileSync(file("refit-build/"+i)));
+        const b=PNG.sync.read(readFileSync(file("refit-"+mode+"/"+i)));
+        assert.deepEqual([a.width,a.height],[b.width,b.height]);
+        let changed=0;
+        for(let j=0;j<a.data.length;j+=4) {
+          if(Math.max(...[0,1,2].map(k=>Math.abs(a.data[j+k]-b.data[j+k])))>2) changed++;
+        }
+        assert.ok(changed<12,"refit "+mode+" frame "+i+" changed "+changed+" pixels");
+      }
+    }
+    compare("refit-build/0","refit-build/17");
+    compare("refit-all/46","refit-all/53");
+  }
+  await runFixture("animated-surface",/animated surface checks passed/);
+  for (const kind of ["shared","copies","absolute","single","resize"]) {
+    const prefix="animated-"+kind+"-";
+    for(let i=0;i<3;i++) {
+      if (kind==="shared" || kind==="copies") equivalent(prefix+"raw"+i,prefix+"camera"+i);
+      equivalent(prefix+"camera"+i,prefix+"reference"+i);
+      equivalent(prefix+"mirror"+i,prefix+"baked"+i);
+    }
+    compare(prefix+"mirror0",prefix+"mirror1");
+  }
+  await runFixture("material-compat",/material compatibility checks passed/);
+  {
+    equivalent("compat-surface","compat-steady");
+    equivalent("compat-surface","compat-custom-restored");
+    compare("compat-surface","compat-normal-blend");
+    equivalent("compat-edited","compat-gpu-wire");
+    equivalent("compat-edited","compat-nonindexed-wire");
+    const view = (name:string) => PNG.sync.read(readFileSync(file("compat-"+name)));
+    const pixel = (p: PNG, x:number, y=0) => {
+      const at = 4*(Math.floor((x/9+.5)*p.width) + Math.floor((.5-y/6)*p.height)*p.width);
+      return [...p.data.subarray(at,at+3)];
+    };
+    const coverage = (p: PNG, x:number) => {
+      let total=0, hit=0;
+      for (let y=0;y<p.height;y++) for (let i=0;i<p.width;i++) {
+        if (Math.abs((i/p.width-.5)*9-x)>=1.1 || Math.abs((.5-y/p.height)*6-1.5)>=1.1) continue;
+        total++;
+        if (p.data[4*(y*p.width+i)]>128) hit++;
+      }
+      return hit/total;
+    };
+    const surface=view("surface"), edited=view("edited"), direct=view("direct");
+    assert.ok(Math.abs(coverage(surface,-3)-.34)<.035 && Math.abs(coverage(edited,-3)-.72)<.035,"alpha hash coverage");
+    // Similar total coverage can hide dotted lines. Six grid cells
+    // require seven continuous horizontal edges, including both borders.
+    let rows=0;
+    for(let y=0;y<surface.height/2;y++){
+      let count=0;
+      for(let x=231;x<=409;x++) if(surface.data[4*(y*surface.width+x)]>128) count++;
+      if(count>=175) rows++;
+    }
+    assert.ok(rows>=7,"dotted or missing wire boundaries "+rows);
+    const wire=coverage(surface,0);
+    assert.ok(wire>.04 && wire<.2 && Math.abs(wire-coverage(direct,0))<.04,"wire edges "+wire);
+    assert.ok(coverage(surface,3)<.001 && coverage(edited,3)>.999,"alpha-to-coverage threshold");
+    for (const x of [-3,0,3]) {
+      const expected=pixel(direct,-x,-1.5), actual=pixel(surface,x,-1.5);
+      assert.ok(actual.every((c,i)=>Math.abs(c-expected[i])<9),"custom blend "+x+" "+actual+" vs "+expected);
+    }
+    for (const [name,left] of [["shared",true],["swapped",false]] as const) {
+      const raw=view(name+"-direct"), reflected=view(name);
+      for (const x of [-2,0,1,3]) {
+        const expected=pixel(raw,-x);
+        assert.ok(pixel(reflected,x).every((c,i)=>Math.abs(c-expected[i])<9),"shared material "+name+" "+x);
+      }
+      assert.ok(Math.max(...pixel(reflected,left?-2:1))<5 && Math.min(...pixel(reflected,left?1:-2))>235,"shadow mask "+name);
+      assert.ok(pixel(reflected,left?0:3)[left?0:1]>235,"per-instance reference "+name);
+    }
+    const faded=view("faded"), disabled=view("disabled");
+    assert.ok(pixel(faded,1).every(c=>c>172 && c<195) && pixel(faded,3)[2]>235,"shadow opacity and edited reference");
+    assert.ok(Math.min(...pixel(disabled,1))>235,"disabled shadow receiver");
+  }
+  await runFixture("material-models",/material model checks passed/);
+  {
+    const delta=(a:number[],b:number[])=>Math.max(...a.map((v,c)=>Math.abs(v-b[c])));
+    const panels=(state:string,count:number)=>{
+      const base="models-"+state;
+      equivalent(base+"-direct",base+"-camera");
+      const colors=(mirror:boolean)=>{
+        const p=PNG.sync.read(readFileSync(file(base+(mirror?"-mirror":"-direct"))));
+        return Array.from({length:9},(_,i)=>{
+          // Turning the camera around reverses the columns.
+          const x=Math.floor(((mirror?i%3:2-i%3)+.5)*p.width/3);
+          const y=Math.floor((Math.floor(i/3)+.5)*p.height/3);
+          const k=4*(x+y*p.width);
+          return [...p.data.subarray(k,k+3)];
+        });
+      };
+      const direct=colors(false),mirror=colors(true);
+      // Allow for mirror reflectance and a small primary specular term.
+      for(let i=0;i<count;i++) assert.ok(delta(direct[i],mirror[i])<=8,
+        base+" panel "+i+" direct "+direct[i]+" reflected "+mirror[i]);
+      return mirror;
+    };
+    const red=panels("red",9),blue=panels("blue",9);
+    for(let i=0;i<9;i++) assert.ok(delta(red[i],blue[i])>40,"stale model input on panel "+i);
+    const before=panels("front",6),edited=panels("edited",6),back=panels("back",6);
+    for(const i of [0,3,4]) assert.ok(delta(before[i],edited[i])>40,"map transform or shininess "+i);
+    assert.ok(delta(edited[2],back[2])>30,"missing signed toon gradient");
+    assert.ok(edited[5][0]<20 && back[5][0]>160,"missing SSS back light");
+    for (const colors of [before,edited,back]) {
+      assert.ok(delta(colors[7],[128,128,255])<10,"normal material must encode its view normal independently of lighting "+colors[7]);
+    }
+    assert.ok(Math.max(...before[6])<20 && before[8][1]>200,"screen-dependent fallback or ray override");
+    const three=panels("three",9),four=panels("four",9);
+    panels("restore",9);
+    equivalent("models-three-mirror","models-restore-mirror");
+    assert.ok(three[0][2]<5 && four[0][2]>125,"fourth scene light ignored on secondary hits");
+    assert.ok(Math.max(...four[1])<5 && four[2][1]>125 && four[2][2]<5,"scene list replaced a local override");
+  }
+  await runFixture("prewarm",/prewarm checks passed/);
+  for (const prefix of ["warm-on-","warm-off-"]) {
+    equivalent(prefix+"first","warm-off-first");
+    equivalent(prefix+"steady","warm-off-first");
+    equivalent(prefix+"edit","warm-off-edit");
+    equivalent(prefix+"order","warm-off-edit");
+  }
+  compare("warm-on-first","warm-on-edit");
+  await runFixture("physical",/physical checks passed/);
+  equivalent("physical-constant","physical-node");
+  equivalent("physical-constant","physical-mapped");
+  equivalent("physical-detail","physical-detail-node");
+  equivalent("physical-relief","physical-relief-uv1");
+  equivalent("physical-relief","physical-relief-both");
+  equivalent("physical-baked-tint","physical-instance-tint");
+  const plainFinish = PNG.sync.read(readFileSync(file("physical-flat")));
+  const finish = PNG.sync.read(readFileSync(file("physical-constant")));
+  // An equality check on two black images is meaningless. Require a
+  // visible change in each lobe's own region when its controls are removed.
+  const changes = Array<number>(8).fill(0);
+  for (let y=0;y<finish.height;y++) for (let x=0;x<finish.width;x++) {
+    const at = 4*(y*finish.width+x);
+    const id = Math.floor(4*x/finish.width)+4*Math.floor(2*y/finish.height);
+    if ([0,1,2].some(c=>Math.abs(finish.data[at+c]-plainFinish.data[at+c])>2)) changes[id]++;
+  }
+  assert.ok(changes.every(n=>n>100),"physical lobe changes "+JSON.stringify(changes));
+  await runFixture("node-coverage",/node coverage checks passed/);
+  for (const mode of ["reflection","camera","shadow"]) {
+    const prefix = "cut-"+mode+"-";
+    const baked = PNG.sync.read(readFileSync(file(prefix+"baked")));
+    for (const label of ["mask","alpha"]) {
+      const hit = PNG.sync.read(readFileSync(file(prefix+label)));
+      let different = 0;
+      for (let i=0;i<hit.data.length;i+=4) {
+        if ([0,1,2].some(c=>Math.abs(hit.data[i+c]-baked.data[i+c])>2)) different++;
+      }
+      // At a threshold through a pixel center rasterization and a ray
+      // need not include exactly the same edge.
+      assert.ok(different <= hit.height,prefix+label+" edge error "+different);
+    }
+    compare(prefix+"mask",prefix+"edited");
+    equivalent(prefix+"ink",prefix+"ink-reference");
+    if (mode==="shadow") {
+      for (const suffix of ["only","inverse","stencil"]) equivalent(prefix+"mask",prefix+suffix);
+      const [r,g,b]=sampleRGB(prefix+"red",.7);
+      assert.ok(r>170 && g<15 && b<15,"wrong castShadowNode tint "+[r,g,b]);
+    } else {
+      for(const suffix of ["only","stencil","red"]) equivalent(prefix+"whole",prefix+suffix);
+      compare(prefix+"mask",prefix+"inverse");
+    }
+    if (mode !== "camera") equivalent(prefix+"sheet",prefix+"sheet-baked");
+  }
+  await runFixture("volume",/volume checks passed/);
+  for (const label of ["box","clipped","linear","exp","split","box-split"]) {
+    equivalent("volume-"+label,"volume-reference");
+  }
+  for(const label of ["near","far","overlap","coincident"]) {
+    const shot="volume-"+label;
+    equivalent(shot,shot+"-reorder");
+    equivalent(shot,shot+"-baked");
+    equivalent(shot+"-camera",shot+"-camera-baked");
+  }
+  equivalent("volume-glass","volume-glass-baked");
+  equivalent("volume-fog-glass","volume-fog-baked");
+  equivalent("volume-glass-hidden","volume-empty");
+  compare("volume-glass-alpha","volume-glass-hidden");
+  compare("volume-mono","volume-dispersion");
+  for (const [a,b] of [["volume-camera","volume-reference"],["volume-sphere-camera","volume-sphere"]]) {
+    const x = PNG.sync.read(readFileSync(file(a))), y = PNG.sync.read(readFileSync(file(b)));
+    // The camera path is outside the mirror's Fresnel response. A small
+    // brightness difference and subpixel sphere rim shifts are expected.
+    let err = 0;
+    for (let i=0;i<x.data.length;i++) err += Math.abs(x.data[i]-y.data[i]);
+    assert.ok(err < x.data.length*1.8,a+" camera vs reflected volume");
+  }
+  await runFixture("attributes",/attribute checks passed/);
+  equivalent("attribute-inputs","attribute-baked");
+  equivalent("attribute-inputs","attribute-steady");
+  equivalent("attribute-dynamic","attribute-reference");
+  compare("attribute-inputs","attribute-dynamic");
+  const materialTest = join(out, "test/materials.js");
+  await build({
+    entryPoints: [join(root, "webgpu/sample/materials-test.ts")],
+    define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out,"test")) },
+    format: "iife", target: "es2022", bundle: true, outfile: materialTest,
+  });
+  const materialLog = run(["--script", materialTest], true);
+  assert.match(materialLog, /material checks passed/);
+  for (const name of ["mirror", "shadow", "ambient", "diffuse", "nonindexed"]) {
+    // Mask filtering and subpixel coverage can move a silhouette slightly.
+    // Compare against physically trimmed meshes, including the lower half.
+    const a = PNG.sync.read(readFileSync(file("material-" + name)));
+    const b = PNG.sync.read(readFileSync(file("material-" + name + "-split")));
+    assert.equal(a.data.length, b.data.length);
+    let changed = 0, sum = 0;
+    for (let i = 0; i < a.data.length; i += 4) {
+      const gap = Math.max(...[0,1,2].map(c => Math.abs(a.data[i+c] - b.data[i+c])));
+      sum += gap;
+      changed += Number(gap > 2);
+    }
+    console.log("[hybrid] material vs split", name, changed, sum * 4 / a.data.length);
+    assert.ok(changed < a.width * a.height * 0.005 && sum < a.width * a.height * 0.2, name);
+  }
+  compare("material-before", "material-restored", true);
+  compare("material-before", "material-faded");
+  compare("material-before", "material-clipped");
+  const colorAt = (name: string, y: number, x = 320) => {
+    const { width, data } = PNG.sync.read(readFileSync(file("material-" + name)));
+    const start = (width*y + x) * 4;
+    return Array.from(data.subarray(start, start + 3) as Uint8Array);
+  };
+  const faces = [[1,0,0],[0,1,1],[0,1,0],[1,0,1],[0,0,1],[1,1,0],[1,0,1],[0,1,0]];
+  for (const [i, expected] of faces.entries()) {
+    const name = i < 6 ? "cube"+i : i === 6 ? "mip" : "probe-update";
+    // Upper pixel goes through Three, lower pixel through the hardware hit.
+    for (const y of [150,273]) assert.deepEqual(colorAt(name,y).map(x => Number(x>150)), expected, name);
+  }
+  assert.ok(colorAt("coated",273)[1] > colorAt("bare",273)[1] + 70);
+  assert.deepEqual(colorAt("coated",273), colorAt("screen",273));
+  assert.notDeepEqual(colorAt("coated",150), colorAt("screen",150));
+  const label = (name: string, x: number) => colorAt(name,273,x);
+  assert.ok(label("label",270)[0] > 200 && label("label",370)[2] > 200);
+  assert.ok(label("blend",370).every(c => c > 120 && c < 210));
+  assert.ok(label("separated",370)[0] > 200 && colorAt("separated",150,370)[0] < 10);
+  assert.ok(label("moved",270)[2] > 200 && label("moved",370)[0] > 200);
+  assert.ok(label("over",270)[2] < 10 && label("under",270)[2] > 200);
+
+  const reflectionTest = join(out, "test/reflections.js");
+  const cases = ["cold","warm","tinted","cyan","outside","hidden","vertex","scroll"];
+  const variants = ["hardware","screen-first","hit-reuse"];
+  for (const mode of variants) for (const name of cases) {
+    const path = file(mode + "-" + name);
+    if (existsSync(path)) unlinkSync(path);
+  }
+  await build({
+    entryPoints: [join(root, "webgpu/sample/reflections-test.ts")],
+    define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out,"test")) },
+    format: "iife", target: "es2022", bundle: true, outfile: reflectionTest,
+  });
+  assert.match(run(["--script", reflectionTest], true), /reflection checks passed/);
+  // Unlit constant colors should be identical even on the frame that the
+  // source changes or leaves the frustum. Interior hits are asserted on GPU.
+  for (const mode of variants.slice(1)) for (const name of cases) {
+    compare(mode + "-" + name, "hardware-" + name, true);
+  }
+  compare("hardware-outside", "hardware-hidden");
+  compare("hardware-warm", "hardware-cyan");
+  compare("hardware-vertex", "hardware-scroll");
+
+  function reflectionError(a: PNG, b: PNG, green = true) {
+    assert.equal(a.width, b.width);
+    assert.equal(a.height, b.height);
+    let sum = 0, count = 0;
+    for (let y = 20; y < a.height - 20; y++) for (let x = 20; x < a.width - 20; x++) {
+      const i = 4 * (y * a.width + x);
+      sum += Math.max(Math.abs(a.data[i] - b.data[i]), green ? Math.abs(a.data[i+1] - b.data[i+1]) : 0,
+        Math.abs(a.data[i+2] - b.data[i+2]));
+      count++;
+    }
+    return sum / count;
+  }
+  await runFixture("pose-history",/pose history checks passed/);
+  for (const kind of ["bone","morph","instance"]) for (let i=0;i<6;i++) {
+    const a=PNG.sync.read(readFileSync(file("pose-"+kind+i)));
+    const b=PNG.sync.read(readFileSync(file("pose-rigid"+i)));
+    let peak=0;
+    for(let k=0;k<a.data.length;k++) peak=Math.max(peak,Math.abs(a.data[k]-b.data[k]));
+    // Rounding a half-float motion vector can address an adjacent gradient
+    // texel. A bright silhouette or a repeated offset after stopping cannot.
+    assert.ok(peak<=8 && reflectionError(a,b)<.02,"deformed reprojection "+kind+i+" peak "+peak);
+    if (i===2 || i===3) equivalent("pose-"+kind+i,"pose-rigid"+i);
+  }
+  await runFixture("history-motion",/reflection motion checks passed/);
+  for (const method of ["sobol","adaptive"]) {
+    const image=(name:string)=>PNG.sync.read(readFileSync(file(`motion-${method}-${name}`)));
+    const error=(a:PNG,b:PNG)=>reflectionError(a,b,false);
+    const reference=image("reference");
+    const cold=error(image("cold"),reference), edit=error(image("edit"),reference);
+    const stable=error(image("still"),image("steady"));
+    console.log("[hybrid] reflected animation",method,{cold,edit,stable});
+    assert.ok(cold>0 && edit<cold*1.5 && stable<cold*.3,"stale reflection or loss of temporal stability");
+  }
+  await runFixture("history-reprojection", /mirror reprojection checks passed/);
+  compare("reproject-ref-1", "reproject-ref-4");
+  for (const method of ["sobol", "adaptive"]) for (const scale of ["full", "half"]) {
+    const load = (name: string) => PNG.sync.read(readFileSync(file("reproject-" + name)));
+    const frame = (i: number | string) => load(`${method}-${scale}-${i}`);
+    // Balance subpixel stability against over-blurring and trails when
+    // moving the camera, replacing the occluder and revealing the poster.
+    const moving = [1, 4, 7].map(i => reflectionError(frame(i), load("ref-" + i)));
+    const stable = reflectionError(frame(-1), frame(0));
+    const reset = reflectionError(frame("reset"), load("ref-7"));
+    console.log("[hybrid] moving mirror", method, scale, { moving, stable, reset });
+    assert.ok(reset > 0 && stable < 5 && Math.max(...moving) < reset * 1.3 &&
+      moving.reduce((sum, v) => sum + v) / moving.length < (scale === "full" ? 23 : 32),
+      "mirror reprojection lost detail, ghosted or became unstable");
+  }
+  const samplingTest = join(out, "test/sampling.js");
+  for (const name of ["cold", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
+      "glossy-0","glossy-1","glossy-12","glossy-13","glossy-reference","glossy-dark","glossy-off"]) {
+    const path = file("sampling-" + name);
+    if (existsSync(path)) unlinkSync(path);
+  }
+  await build({
+    entryPoints: [join(root, "webgpu/sample/sampling-test.ts")],
+    define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out, "test")) },
+    format: "iife", target: "es2022", bundle: true, outfile: samplingTest,
+  });
+  assert.match(run(["--script", samplingTest], true), /sampling checks passed/);
+  compare("sampling-cold", "sampling-reset", true);
+  // A bright box leaves the frustum but still reflects in the floor.
+  // On deletion, even a very dim lingering outline is a regression.
+  function lit(name: string, threshold: number) {
+    const { data, width, height } = PNG.sync.read(readFileSync(file("sampling-" + name)));
+    const counts = [0, 0];
+    for (let i = 0; i < data.length; i += 4) {
+      if (Math.max(data[i], data[i+1], data[i+2]) > threshold) counts[+(i >= 2 * width * height)]++;
+    }
+    return counts;
+  }
+  const warm = lit("warm", 80), outside = lit("outside", 80);
+  assert.ok(warm[0] > 1000 && warm[1] > 1000 && !outside[0] && outside[1] > 1000, "off-screen mirror");
+  assert.deepEqual(lit("gone", 2), [0, 0], "ghost on mirror after deletion");
+  const mirror = PNG.sync.read(readFileSync(file("sampling-outside")));
+  let orange = 0;
+  for (let i = 0; i < mirror.data.length; i += 4) {
+    const [r, g, b] = mirror.data.subarray(i, i + 3);
+    if (r > 80 && r > g + 45 && g > b + 8) orange++;
+  }
+  assert.ok(orange > 900, "offscreen hit lost vertex colour");
+  for (const name of ["packed-green","packed-blue","direct-blue","node-blue"]) {
+    const {data} = PNG.sync.read(readFileSync(file("sampling-" + name)));
+    const c = name.endsWith("blue") ? 2 : 1;
+    let matched = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i+c] > 80 && data[i+c] > Math.max(data[i],data[i+3-c]) + 45) matched++;
+    }
+    assert.ok(matched > 900, name + " lost reflected texture");
+  }
+
+  // The box is above the frustum. Measure its orange reflection in the
+  // lower half of the image using the same GPU for the 64-sample reference.
+  const glossy = (n: number | string) => PNG.sync.read(readFileSync(file("sampling-glossy-" + n)));
+  type Image = ReturnType<typeof glossy>;
+  const redError = (a: Image, b: Image) => {
+    let sum = 0;
+    const start = Math.floor(a.height / 2) * a.width;
+    for (let i=start * 4; i<a.data.length; i+=4) sum += Math.abs(a.data[i] - b.data[i]);
+    return sum / (a.width * a.height - start);
+  };
+  const coldGloss = glossy(0), warmGloss = glossy(13), referenceGloss = glossy("reference");
+  const initial = redError(coldGloss,glossy(1)), settled = redError(glossy(12),warmGloss);
+  const noisy = redError(coldGloss,referenceGloss), filtered = redError(warmGloss,referenceGloss);
+  console.log("[hybrid] glossy temporal change",initial,settled,"reference error",noisy,filtered);
+  assert.ok(initial > 1 && settled < initial * 0.5, "rough reflection did not stabilize");
+  assert.ok(noisy > 1 && filtered < noisy * 0.75, "lost energy or detail in rough reflection");
+  for (const name of ["glossy-dark","glossy-off"]) {
+    assert.deepEqual(lit(name,2),[0,0],"residual light after source went dark");
+  }
+
+  const partial = PNG.sync.read(readFileSync(file("sampling-partial-orange")));
+  let tinted = 0;
+  for (let i = 0; i < partial.data.length; i += 4) {
+    const [r,g,b] = partial.data.subarray(i,i+3);
+    if (r > 80 && r > g + 45 && g > b + 8) tinted++;
+  }
+  assert.ok(tinted > 900, "unsupported pixel-space slot altered the remaining TSL channels");
+
+  const views = join(out, "test/hdr-views.js");
+  writeFileSync(views, await bundleHybridEntry(join(root, "webgpu/tests/entries/hdr-views.ts"),
+    { defaults: { quality: "performance" } }));
+  const logViews = run(["--script", views, "--frames", "7", "--shot", file("hdr-views")], true);
+  assert.ok(readings(logViews).every(f => f.active && f.renderWidth === 320 && f.renderHeight === 200),
+    "only the flagged full-size HDR view should be traced");
+  const viewRaster = run(["--script", views, "--frames", "7", "--mode", "raster"], true);
+  const viewFallback = run(["--script", views, "--frames", "7"], false);
+  for (const log of [logViews, viewRaster, viewFallback]) {
+    const allocations = [...log.matchAll(/view buffers (\d+) (\d+)/g)].map(m => +m[2]);
+    assert.equal(allocations.length, 7, log);
+    assert.ok(allocations[0] > 0 && allocations.slice(-3).every(v => v === 0),
+      "switching between mirror and main view recreated buffers: " + allocations);
+  }
+
+
+  // The same Three.js application runs once with an overridden transform
+  // getter (always recompute) and once with ordinary cached instances.
+  const history = await bundleHybridEntry(join(root, "webgpu/tests/entries/instance-history.ts"),
+    { defaults: { quality: "balanced" } });
+  const frames = 23;
+  const baseline: Buffer[] = [];
+  for (const readThrough of [true, false]) {
+    const mode = readThrough ? "rescan" : "tracked";
+    const dir = join(out, "test", mode);
+    mkdirSync(dir, { recursive: true });
+    const paths = Array.from({ length: frames }, (_, i) => join(dir, String(i).padStart(5, "0") + ".png"));
+    for (const p of paths) if (existsSync(p)) unlinkSync(p);
+    const source = dir + ".js";
+    writeFileSync(source, `globalThis.readThrough=${readThrough};\n` + history);
+    const samples = readings(run(["--script", source, "--frames", String(frames), "--sequence", dir], true));
+    assert.ok(samples.every(f => f.active));
+    assert.equal(samples.at(-1)!.reusedInstances, readThrough ? 0 : 5);
+    for (const [i, path] of paths.entries()) {
+      const data = PNG.sync.read(readFileSync(path)).data;
+      if (readThrough) baseline.push(data);
+      else assert.ok(data.equals(baseline[i]), "retained instance mismatch at frame " + i);
+    }
+  }
+  console.log("[hybrid] Retained and recomputed instance images match for", frames, "frames");
+  assert.match(run(["--script", adapted, "--frames", "4", "--shot", file("auto")], true), /entry .*"active":true/);
+  compare("original", "auto");
+  run(["--script", script], false);
+  for (const name of names) assert.ok(existsSync(file(name)), "missing shot " + name);
+  compare("raster", "disabled", true);
+  compare("raster", "scissor", true);
+  compare("raster", "fallback", true);
+  compare("hybrid", "unchanged", true);
+  compare("first", "reset", true);
+  compare("first", "panned");
+  compare("panned", "displaced");
+  const ref = PNG.sync.read(readFileSync(file("reference"))).data;
+  const rmse = (name: string) => {
+    const pix = PNG.sync.read(readFileSync(file(name))).data;
+    let error = 0;
+    for (let i = 0; i < pix.length; i++) if (i % 4 !== 3) error += (pix[i] - ref[i]) ** 2;
+    return Math.sqrt(error / (pix.length * 0.75));
+  };
+  const first = rmse("first"), converged = rmse("converged");
+  console.log("[hybrid] visibility RMSE vs 96 samples, 2 samples x 1/12 frames", { first, converged });
+  assert.ok(converged < first * 0.85, "temporal filter did not reduce visibility error");
+  compare("raster", "shadows");
+  compare("raster", "ao");
+  compare("hybrid", "shadows");
+  compare("hybrid", "rotated");
+  compare("rotated", "edited");
+  compare("ground", "skinned");
+  compare("skinned", "stillSkin", true);
+  compare("ground", "bent", true);
+  compare("bent", "morphed");
+  compare("ground", "outside");
+  compare("ground", "moved", true);
+  compare("ground", "transparent", true);
+  compare("resized", "disposed");
+  for (const name of bounceNames) assert.ok(existsSync(file(name)), "missing shot " + name);
+  compare("raster", "diffuse");
+  compare("bare", "invisible", true);
+  compare("invisible", "mirror");
+  compare("mirror", "reordered", true);
+  compare("environment", "envReflection");
+  compare("mirror", "restored", true);
+  compare("mirror", "retinted");
+  compare("bare", "reused", true);
+  compare("mapped", "offset");
+  compare("mapped", "nodeMirror", true);
+  compare("nodeMirror", "dimmed");
+  compare("nodeMirror", "transmitted");
+  compare("raster", "balanced");
+  compare("balanced", "balancedMoved");
+  compare("balancedMoved", "balancedEdited");
+  // Exercise the HDR render target, bloom, desktop GLB decode, indexed
+  // instancing, and reflection of one mirror in another.
+  function capture(scene: string, name: string, ...args: string[]) {
+    if (existsSync(file(name))) unlinkSync(file(name));
+    const render = run(["--scene", scene, "--shot", file(name), ...args], true);
+    const stats = readings(render).at(-1);
+    assert.partialDeepStrictEqual(stats, {
+      active: true, bounce: true, skippedMeshes: 0, normalUploadBytes: 0, rasterReason: null,
+    });
+    const image = PNG.sync.read(readFileSync(file(name)));
+    assert.ok(image.data.some((v, i) => i % 4 !== 3 && v > 175), name + " looks blank");
+    return stats;
+  }
+  capture("circuit", "circuit");
+  capture("circuit", "repeat", "--ray-sampling", "fixed");
+  compare("circuit", "repeat", true);
+  capture("gallery", "gallery");
+  assert.equal(capture("orrery", "orrery").sampledTextures, 2);
+  capture("kaleido", "single", "--bounces", "1");
+  capture("kaleido", "double", "--bounces", "2");
+  compare("single", "double");
+
+  // Both probes can be enabled with the largest binding layout. Reading
+  // them must not change the image or the requested cap.
+  const traced = ["--scene","orrery","--balanced","--frames","6","--ray-sampling","adaptive",
+    "--reflection-samples","3","--reflection-mode","screen-first","--at","0","--duration","0.1"];
+  run([...traced,"--shot",file("uncounted")],true);
+  const diagnostic = run([...traced,"--sampling-counters","--reflection-counters","--shot",file("counted")],true);
+  compare("counted","uncounted",true);
+  const budgets = [...diagnostic.matchAll(/\[log\] sampling-counters (\{.*\})/g)].map(m=>JSON.parse(m[1]));
+  const queries = [...diagnostic.matchAll(/\[log\] reflection-counters (\{.*\})/g)].map(m=>JSON.parse(m[1]));
+  assert.equal(budgets.length,6);
+  assert.equal(queries.length,6);
+  for (const [i,b] of budgets.entries()) {
+    assert.equal(b.reflectionLimit,b.receivers*3);
+    assert.ok(b.reflectionLimit >= b.reflectionSamples && b.reflectionSamples >= queries[i].rays && queries[i].rays > 0);
+  }
+
+  // Test a regular application with top-level await and a standard GLTFLoader.
+  // Its three textures, two morphed meshes and original code travel unchanged.
+  const project = join(out, "test/project");
+  const main = join(project, "src/main.ts");
+  const assets = join(project, "assets");
+  mkdirSync(join(project, "src", "maps"), { recursive: true });
+  mkdirSync(assets, { recursive: true });
+  const nested = join(project, "src", "maps", "test.ts");
+  writeFileSync(nested, [
+    'import { TextureLoader } from "three/webgpu";',
+    'const name: string = "../../assets/Texture%20map.png?version=1";',
+    'const url = new URL(name, import.meta.url);',
+    'const map = await new TextureLoader().loadAsync(url.href);',
+    'if (map.image.naturalWidth !== 5 || map.image.naturalHeight !== 3 || !map.image.complete) throw new Error("TextureLoader failed");',
+    'map.dispose();',
+    'console.log("local texture decoded");',
+  ].join("\n"));
+  const png = new PNG({ width: 5, height: 3 });
+  png.data.fill(230);
+  writeFileSync(join(assets, "Texture map.png"), PNG.sync.write(png));
+  writeFileSync(main, 'import "./maps/test.ts";\n' + readFileSync(join(root, "webgpu/sample/loader-test.ts"), "utf8"));
+  copyFileSync(join(root, "showcase/museum/assets/horse_statue_01_1k.glb"), join(assets, "Horse sculpture.glb"));
+  const cli = spawnSync(process.execPath, [join(root, "cli/threert.ts"), "build", "--renderer", "hybrid",
+    "--project", project, "--assets", "assets", "--entry", "src/main.ts", "--quality", "balanced",
+    "--upscaler", "fsr", "--reflection-mode", "hit-reuse", "--ray-sampling", "adaptive",
+    "--reflection-samples", "3", "--render-scale", "0.75", "--js-only"], { encoding: "utf8", cwd: root });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  const app = join(project, ".threert/desktop/sample.js");
+  const loaded = run(["--script", app, "--frames", "4", "--shot", file("model")], true);
+  assert.match(loaded, /local texture decoded/);
+  assert.partialDeepStrictEqual(readings(loaded).at(-1), {
+    instances: 2, skippedMeshes: 0, sampledTextures: 3, preparedVertexBytes: 0, blasBuilds: 0,
+    raySampling: "adaptive", reflectionMode: "hit-reuse", reflectionHistory: true,
+    instanceUpdates: 0, tlasBuilt: false, upscaler: "fsr", renderWidth: 481, renderHeight: 301,
+  });
+  const native = run(["--script", app, "--frames", "4", "--upscaler", "off",
+    "--reflection-mode", "screen-first", "--ray-sampling", "sobol", "--shot", file("nativeModel")], true);
+  assert.partialDeepStrictEqual(readings(native).at(-1), { raySampling: "sobol", reflectionMode: "screen-first", reflectionHistory: true,
+    upscaler: "off", renderWidth: 641, renderHeight: 401 });
+  compare("nativeModel", "model");
+  if (process.argv.includes("--window")) {
+    const changed = run(["--window-test", "--script", app], true);
+    assert.match(changed, /orbit changed/);
+    assert.match(changed, /viewport changed/);
+    assert.match(changed, /"rayWidth":241,"rayHeight":151/);
+    assert.match(changed, /"rayWidth":481,"rayHeight":301/);
+    // The window test disables and resumes tracing before the first F7
+    // change. Both first frames at the initial scale must start fresh.
+    const draws = readings(changed);
+    assert.deepEqual(new Set(draws.map(x => x.reflectionMode)), new Set(variants));
+    assert.deepEqual(new Set(draws.map(x => x.raySampling)), new Set(["fixed", "sobol", "adaptive"]));
+    assert.deepEqual(draws.slice(0, 2).map(r => [r.rayWidth, r.historyFrames]), [[241, 1], [241, 1]]);
+    assert.match(changed, /presented 18 application frames/);
+  }
+
+  const sr = ["--quality", "balanced", "--render-scale", "0.6666666666666666", "--frames", "8"];
+  const fsr = capture("studio", "fsr", ...sr, "--upscaler", "fsr");
+  assert.partialDeepStrictEqual(fsr, { upscaler: "fsr", reconstructionFallback: null, renderWidth: 428, renderHeight: 268 });
+  if (process.platform !== "darwin") {
+    const fallback = capture("studio", "fallbackSR", ...sr, "--upscaler", "metalfx");
+    assert.equal(fallback.upscaler, "fsr");
+    assert.ok(fallback.reconstructionFallback);
+    compare("fsr", "fallbackSR", true);
+  }
+  if (requireDLSS) {
+    assert.partialDeepStrictEqual(capture("studio", "dlss", ...sr, "--upscaler", "dlss", "--denoiser", "off"),
+      { upscaler: "dlss", reconstructionFallback: null, denoiser: "off" });
+    assert.partialDeepStrictEqual(capture("studio", "dlaa", "--quality", "ultra", "--upscaler", "dlss"),
+      { upscaler: "dlss", reconstructionFallback: null, renderWidth: 641, renderHeight: 401 });
+    assert.partialDeepStrictEqual(capture("studio", "dlssAdaptive", ...sr, "--upscaler", "dlss",
+      "--denoiser", "temporal", "--ray-sampling", "adaptive"), { upscaler: "dlss", raySampling: "adaptive" });
+    assert.partialDeepStrictEqual(capture("studio", "rr", ...sr, "--denoiser", "dlss-rr", "--ray-sampling", "adaptive"),
+      { raySampling: "sobol", upscaler: "dlss-rr", reconstructionFallback: null, denoiser: "dlss-rr" });
+    for (const mode of variants.slice(1)) {
+      assert.partialDeepStrictEqual(capture("studio","rr-"+mode,...sr,"--reflection-mode",mode,
+        "--bounces","2","--denoiser","dlss-rr"), {
+        reflectionMode: mode, reflectionHistory: true, upscaler: "dlss-rr", reconstructionFallback: null,
+      });
+    }
+    compare("fsr", "dlss");
+    compare("dlss", "rr");
+  } else if (!vendor) {
+    const fallback = capture("studio", "rrFallback", ...sr, "--denoiser", "dlss-rr");
+    assert.partialDeepStrictEqual(fallback, { upscaler: "fsr", denoiser: "temporal" });
+    assert.ok(fallback.reconstructionFallback);
+    compare("fsr", "rrFallback", true);
+    assert.partialDeepStrictEqual(capture("studio","rrFallbackAdaptive",...sr,
+      "--denoiser","dlss-rr","--ray-sampling","adaptive"),
+      { upscaler:"fsr", denoiser:"temporal", raySampling:"adaptive" });
+  }
+  if (requireOIDN) {
+    assert.partialDeepStrictEqual(capture("studio","oidn-hit","--reflection-mode","hit-reuse","--denoiser","oidn"),
+      { reflectionMode: "hit-reuse", reflectionHistory: true, denoiser: "oidn", reconstructionFallback: null });
+    assert.partialDeepStrictEqual(capture("studio", "oidn", "--denoiser", "oidn", "--ray-sampling", "adaptive"),
+      { raySampling: "sobol", reconstructionFallback: null, denoiser: "oidn" });
+  } else if (!vendor) {
+    assert.match(capture("studio", "offlineFallback", "--denoiser", "oidn").reconstructionFallback, /OIDN is unavailable/);
+  }
+}
+const checkDx12 = process.argv.includes("--dx12");
+if (process.argv.includes("--window") || checkDx12) {
+  for (const hw of [true, false]) {
+    assert.match(run(["--window-test"], hw), /presented 18 frames.*all five scenes/);
+  }
+  const once = run(["--window-bench", "--frames", "1", "--script", still], true);
+  assert.match(once, /\[present-us\] \[\d+\]/);
+  const events = run(["--window-test", "--script", canvas], true);
+  assert.match(events, /canvas pointer true/);
+  assert.match(events, /presented 18 application frames/);
+  assert.equal([...events.matchAll(/canvas frame \d+/g)].length, 18);
+  const app = await bundleHybridEntry(join(root, "webgpu/sample/circuit-app.ts"));
+  const input = `for (const type of ["keydown","keyup"]) {
+    window.addEventListener(type, e => console.log("entry key", type, e.code));
+  }
+  for (const type of ["pointerdown","pointermove","pointerup","wheel"]) {
+    window.addEventListener(type, e => console.log("entry mouse", type, e.clientX, e.buttons, e.deltaY || 0));
+  }\n`;
+  writeFileSync(adapted, input + app);
+  const preview = run(["--window-test", "--script", adapted], true);
+  assert.match(preview, /entry key keydown KeyW/);
+  assert.match(preview, /entry key keyup KeyW/);
+  assert.match(preview, /entry mouse pointerdown 60 1/);
+  assert.match(preview, /entry mouse pointermove 85 1/);
+  assert.match(preview, /entry mouse pointerup 85 0/);
+  assert.match(preview, /entry mouse wheel 85 0 -100/);
+  assert.match(preview, /presented 18 application frames/);
+  const intervals = run(["--window-bench", "--frames", "8", "--script", adapted], true);
+  assert.match(intervals, /\[swapchain\] 641x401 \w+ drain_us=\d+/);
+  const samples: number[] = JSON.parse(intervals.match(/\[present-us\] (\[[^\n]+\])/)![1]);
+  assert.equal(samples.length, 8);
+  assert.ok(samples.every(x => x > 0));
+  if (checkDx12) {
+    // Resize after presenting direct canvas views. DXGI rejects a resize
+    // if a JS wrapper still holds an old swapchain buffer until the next GC.
+    const resized = run(["--window-test", "--script", adapted], true, { WGPU_BACKEND: "dx12" });
+    assert.match(resized, /\(Dx12\), hardware ray queries: false/);
+    assert.match(resized, /presented 18 application frames/);
+  }
+}

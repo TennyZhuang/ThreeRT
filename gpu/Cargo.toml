@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/rt-scene", "crates/reconstruction"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+wgpu = "31"
+
+[patch.crates-io]
+wgpu = { path = "../renderer/third_party/wgpu" }
+wgpu-core = { path = "../renderer/third_party/wgpu-core" }
+wgpu-hal = { path = "../renderer/third_party/wgpu-hal" }

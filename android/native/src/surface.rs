@@ -1,7 +1,7 @@
 //! The swapchain is held only while the Java Surface is available. The GPU and
 //! JS realm live across resizes. Never allocate a texture or synchronize CPU/GPU
 //! merely because Java delivered a Choreographer callback.
-use crate::{Guest, Viewport};
+use crate::{Guest, Viewport, acquire::Acquisition};
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -44,7 +44,6 @@ pub enum DisplayMode {
     Prefetch,
 }
 
-type Acquisition = Result<wgpu::SurfaceTexture, wgpu::SurfaceError>;
 type DisplayQueue = crate::present::Presenter<(wgpu::SurfaceTexture, bool), Option<Acquisition>>;
 
 struct Swapchain {
@@ -57,8 +56,17 @@ struct Swapchain {
     logical: [u32; 2],
     config: wgpu::SurfaceConfiguration,
     current: Option<wgpu::SurfaceTexture>,
+    reconfigure_next: bool,
     acquire_time: Duration,
     error: Option<String>,
+}
+
+/// wgpu 31 enables VK_GOOGLE_display_timing when available. Check the
+/// actual Vulkan device before setting an absolute presentation timestamp.
+pub(crate) fn display_timing() -> bool {
+    // SAFETY: only the extension names are inspected while the guard is alive.
+    unsafe { webgpu::device().as_hal::<wgpu::hal::api::Vulkan>() }
+        .is_some_and(|dev| dev.enabled_device_extensions().contains(&ash::google::display_timing::NAME))
 }
 
 fn configure(
@@ -93,35 +101,39 @@ impl Swapchain {
 
     fn retire(&mut self) -> Result<(), String> {
         let ahead = self.reclaim()?;
-        let frame = self.current.take().or_else(|| ahead?.ok());
+        let frame = self.current.take().or_else(|| ahead?.ok().map(|frame| frame.image));
         if let Some(image) = frame
             && !webgpu::gpu::is_lost()
         {
-            image.present();
+            webgpu::queue().present(image);
         }
         Ok(())
     }
 
-    fn next(&mut self) -> Result<wgpu::Texture, String> {
+    fn next(&mut self) -> Result<Option<wgpu::Texture>, String> {
         check_device()?;
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
         if let Some(frame) = &self.current {
-            return Ok(frame.texture.clone());
+            return Ok(Some(frame.texture.clone()));
         }
         let begin = Instant::now();
         let mut ahead = self.reclaim()?;
         check_device()?;
         let mut config_error = None;
         let got = crate::acquire::frame(
+            &mut self.reconfigure_next,
             |reconfigure| {
                 if reconfigure && let Err(error) = configure(&self.surface, &self.config) {
                     // HAL can have retired the old swapchain on failure.
                     // Never try to acquire from an unconfigured surface.
                     config_error = Some(error);
-                    return Err(wgpu::SurfaceError::Other);
+                    return Err(crate::acquire::SurfaceError::Validation);
                 }
                 ahead
                     .take()
-                    .unwrap_or_else(|| self.surface.get_current_texture())
+                    .unwrap_or_else(|| crate::acquire::next(&self.surface))
             },
             webgpu::gpu::is_lost,
         );
@@ -132,9 +144,10 @@ impl Swapchain {
             self.error = Some(error.clone());
             error
         })?;
+        let Some(frame) = frame else { return Ok(None) };
         let texture = frame.texture.clone();
         self.current = Some(frame);
-        Ok(texture)
+        Ok(Some(texture))
     }
 }
 
@@ -167,7 +180,6 @@ impl VulkanWindow {
     ) -> Result<Self, String> {
         let gpu = webgpu::init(&webgpu::GpuOptions {
             extra_features: wgpu::Features::PIPELINE_CACHE
-                | wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING
                 | wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
             ..Default::default()
@@ -208,9 +220,10 @@ impl VulkanWindow {
         let surface = Arc::new(surface);
         let worker = if display != DisplayMode::Direct {
             let producer = surface.clone();
+            let present_queue = gpu.queue.clone();
             crate::present::Presenter::new(move |(frame, ahead): (wgpu::SurfaceTexture, bool)| {
-                frame.present();
-                (ahead && !webgpu::gpu::is_lost()).then(|| producer.get_current_texture())
+                present_queue.present(frame);
+                (ahead && !webgpu::gpu::is_lost()).then(|| crate::acquire::next(&producer))
             })
             .map_err(|e| log::warn!("Synchronous display: {e}"))
             .ok()
@@ -225,6 +238,7 @@ impl VulkanWindow {
             logical,
             config,
             current: None,
+            reconfigure_next: false,
             acquire_time: Duration::ZERO,
             error: None,
         }));
@@ -243,10 +257,9 @@ impl VulkanWindow {
         // SAFETY: read-only capability query on the same instance, adapter
         // and surface used by configure. Neither handle escapes its callback.
         let caps = unsafe {
-            webgpu::adapter().as_hal::<Vulkan, _, _>(|adapter| {
-                let adapter = adapter?;
-                s.surface
-                    .as_hal::<Vulkan, _, _>(|surface| adapter.surface_capabilities(surface?))
+            webgpu::adapter().as_hal::<Vulkan>().and_then(|adapter| {
+                let surface = s.surface.as_hal::<Vulkan>()?;
+                adapter.surface_capabilities(&surface)
             })
         };
         let range = caps.as_ref().map(|c| &c.maximum_frame_latency);
@@ -255,7 +268,7 @@ impl VulkanWindow {
                 "action":action,"configureNs":elapsed.as_nanos() as u64,
                 "width":config.width,"height":config.height,"format":format!("{:?}",config.format),
                 "copySrc":config.usage.contains(wgpu::TextureUsages::COPY_SRC),
-                "displayTiming":webgpu::device().features().contains(wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING),
+                "displayTiming":display_timing(),
                 "present":format!("{:?}",config.present_mode),"display":format!("{:?}",s.display),
                 "modes":caps.as_ref().map(|c| c.present_modes.iter().map(|m|format!("{m:?}")).collect::<Vec<_>>()),
                 "frameLatency":desired,"minLatency":range.map(|r|*r.start()),
@@ -270,7 +283,7 @@ impl VulkanWindow {
         let surface = self.0.borrow();
         let [w, h] = surface.logical;
         let config = &surface.config;
-        webgpu::set_window_surface(
+        webgpu::set_optional_window_surface(
             (config.width, config.height),
             (w as f64, h as f64),
             config.format,
@@ -325,6 +338,7 @@ impl VulkanWindow {
             let mut s = self.0.borrow_mut();
             configure(&s.surface, &next)?;
             s.config = next;
+            s.reconfigure_next = false;
         }
         self.bind();
         Ok(self)
@@ -351,11 +365,17 @@ impl VulkanWindow {
         if let Some(error) = surface.error.take() {
             return Err(error);
         }
+        // An occluded canvas drew to its owned texture. Do not acquire again for the overlay.
+        if out.drew && surface.current.is_none() {
+            return Ok((false, false));
+        }
         let ui = guest.presentation(out.drew);
         let has_ui = ui.is_some();
         if let Some(ui) = ui {
             crate::trace::stage("ui.present");
-            let texture = surface.next()?;
+            let Some(texture) = surface.next()? else {
+                return Ok((false, false));
+            };
             let view = texture.create_view(&Default::default());
             ui.present(
                 &view,
@@ -372,35 +392,30 @@ impl VulkanWindow {
         crate::trace::stage("surface.present");
         if presentation_ns > 0
             && surface.config.present_mode == wgpu::PresentMode::Fifo
-            && webgpu::device()
-                .features()
-                .contains(wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING)
+            && display_timing()
         {
             // SAFETY: The acquired image belongs to this live, configured
             // Vulkan surface. Only its owner thread configures or presents
             // it. No borrowed handle leaves this callback.
-            unsafe {
-                surface
-                    .surface
-                    .as_hal::<wgpu::hal::api::Vulkan, _, _>(|raw| {
-                        if let Some(raw) = raw {
-                            raw.set_next_present_time(ash::vk::PresentTimeGOOGLE {
-                                present_id: frame_id,
-                                desired_present_time: presentation_ns as u64,
-                            });
-                        }
-                    });
+            if let Some(raw) = unsafe { surface.surface.as_hal::<wgpu::hal::api::Vulkan>() } {
+                raw.set_next_present_time(ash::vk::PresentTimeGOOGLE {
+                    present_id: frame_id,
+                    desired_present_time: presentation_ns as u64,
+                });
             }
         }
         if let Some(worker) = &mut surface.worker {
-            let ahead =
-                surface.display == DisplayMode::Prefetch && out.drew && presentation_ns == 0;
+            // A prefetched image would still be live when the owner reconfigures.
+            let ahead = surface.display == DisplayMode::Prefetch
+                && !surface.reconfigure_next
+                && out.drew
+                && presentation_ns == 0;
             if let Err((image, _)) = worker.handoff((frame, ahead)) {
-                image.present();
+                webgpu::queue().present(image);
                 return Err("Display worker could not accept the image".into());
             }
         } else {
-            frame.present();
+            webgpu::queue().present(frame);
         }
         Ok((out.drew || has_ui, out.blitted))
     }

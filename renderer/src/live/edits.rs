@@ -2383,9 +2383,7 @@ impl LiveCore {
             (o[0], o[1], o[2]) = (pivot.x, pivot.y, pivot.z);
             scene::set_object_space(&mut self.sc.tables.objects, p.object as usize * st, st, w);
             if let Some(accel) = self.sc.up.accel.as_mut() {
-                if let Some(t) = accel.tlas[i].as_mut() {
-                    t.transform = gpu::tlas_rows(w);
-                }
+                accel.tlas.update(i, gpu::tlas_rows(w), None);
             }
             self.inst_moving.push(i as u32);
         }
@@ -2601,7 +2599,7 @@ impl LiveCore {
         for (g, a) in jobs {
             let sk = &mut self.sc.tables.retained.skinned[g as usize];
             sk.animation = a;
-            build.meshes.push(sk.mesh);
+            build.poses.push(sk.mesh);
         }
         // (Software traversal: the trees where they lie, and the units' bounds for the top tree.)
         for (mesh, root, nodes, (lo, hi)) in trees {

@@ -48,7 +48,7 @@ pub mod texpack;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view;
 pub mod physics;
-pub mod pipeline_cache;
+pub use threert_gpu::pipeline_cache;
 pub mod voxel;
 pub mod world;
 
@@ -64,6 +64,11 @@ pub fn default_presets_dir() -> PathBuf {
         if p.join("cinematic.json").exists() {
             return p;
         }
+    }
+    // Unit tests also run with CARGO_TARGET_DIR outside the checkout.
+    #[cfg(test)]
+    if let Some(root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        return root.join("presets");
     }
     PathBuf::from("presets")
 }

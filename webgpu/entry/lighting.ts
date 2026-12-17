@@ -1,0 +1,50 @@
+// Translate native build and command-line flags using the public quality profiles.
+import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@threert/three/hybrid";
+
+export type LightingFlags = Pick<RayTracingOptions, "prewarm" | "effects" | "quality" | "raySampling" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
+declare const __THREERT_HYBRID_OPTIONS__: LightingFlags;
+declare const __native: { sys: LightingFlags & {
+  mode: string; balanced: number; live: number; interactive: number; samplingCounters?: number; reflectionCounters?: number; bounces?: 1 | 2 | 3 | 4;
+} };
+
+const defaults = typeof __THREERT_HYBRID_OPTIONS__ === "undefined" ? {} : __THREERT_HYBRID_OPTIONS__;
+
+export const prewarm = !!defaults.prewarm;
+
+// Communicate the preset to the window before the first frame. Subsequent
+// Q/F7 changes replace that scale in either direction.
+export function initializeRayScale() {
+  const sys = __native.sys;
+  const quality = sys.quality ?? defaults.quality;
+  sys.raySampling ??= defaults.raySampling ?? "fixed";
+  sys.reflectionMode ??= defaults.reflectionMode ?? "hardware";
+  if (sys.interactive && quality && rayTracingOptions({ quality }).rayScale === 0.5) sys.balanced = 1;
+}
+
+export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadius" | "aoRadius">, bounces: 1 | 2 = 1): HybridOptions {
+  const sys = __native.sys;
+  const quality = sys.quality ?? defaults.quality;
+  const mode = sys.mode;
+  const live = !!sys.live;
+  const full = mode === "hybrid" || (sys.interactive && (mode === "raster" || mode === "maps"));
+  const preset = rayTracingOptions({ quality: quality ?? (live ? "balanced" : "ultra") });
+  return {
+    ...preset, prewarm, effects: defaults.effects,
+    raySampling: sys.raySampling ?? defaults.raySampling,
+    samplingCounters: !!sys.samplingCounters,
+    reflectionMode: sys.reflectionMode ?? defaults.reflectionMode,
+    reflectionCounters: !!sys.reflectionCounters,
+    denoiser: sys.denoiser ?? defaults.denoiser ?? (quality || live || sys.raySampling === "adaptive" ? "temporal" : "spatial"),
+    upscaler: sys.upscaler ?? defaults.upscaler ?? "off",
+    renderScale: sys.renderScale ?? defaults.renderScale ?? (quality ? preset.renderScale : 2/3),
+    rayScale: sys.balanced ? 0.5 : sys.interactive || !quality ? 1 : preset.rayScale,
+    lightRadius: defaultsForView?.lightRadius, aoRadius: defaultsForView?.aoRadius,
+    shadows: !!full || mode === "shadows" || mode === "visibility",
+    aoSamples: full || mode === "ao" || mode === "visibility" ? preset.aoSamples : 0,
+    diffuseSamples: full || mode === "indirect" ? preset.diffuseSamples : 0,
+    reflectionSamples: full || mode === "reflection" ? sys.reflectionSamples ?? defaults.reflectionSamples ?? preset.reflectionSamples : 0,
+    reflectionBounces: sys.bounces ?? defaults.reflectionBounces ?? (quality ? preset.reflectionBounces : bounces),
+    maxTransparentLayers: sys.maxTransparentLayers ?? defaults.maxTransparentLayers ?? preset.maxTransparentLayers,
+    maxTransmissionCrossings: sys.maxTransmissionCrossings ?? defaults.maxTransmissionCrossings ?? preset.maxTransmissionCrossings,
+  };
+}

@@ -36,6 +36,7 @@ fn main() -> Result<(), String> {
     }
     let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: None,
         size: extent,
         mip_level_count: 1,
@@ -64,8 +65,8 @@ fn main() -> Result<(), String> {
     );
     queue.submit([encoder.finish()]);
     buf.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("map snapshot"));
-    device.poll(wgpu::PollType::Wait).map_err(|e| format!("{e:?}"))?;
-    let pixels: Vec<u8> = buf.slice(..).get_mapped_range().chunks(pitch as usize).flat_map(|row| row[..w as usize * 4].iter().copied()).collect();
+    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("{e:?}"))?;
+    let pixels: Vec<u8> = buf.slice(..).get_mapped_range().unwrap().chunks(pitch as usize).flat_map(|row| row[..w as usize * 4].iter().copied()).collect();
     buf.unmap();
     assert!(pixels.chunks_exact(4).filter(|&p| p != &pixels[..4]).count() > pixels.len() / 80, "empty snapshot");
     host.advance()?;

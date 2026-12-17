@@ -5,7 +5,7 @@ use jsc::{Ctx, Value};
 use pocket_host::{HostConfig, UiHost};
 use std::cell::{Cell, RefCell};
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod acquire;
 #[cfg(any(target_os = "android", test))]
 mod present;

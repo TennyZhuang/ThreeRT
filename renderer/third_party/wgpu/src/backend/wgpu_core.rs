@@ -2411,7 +2411,20 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
         blas: &mut dyn Iterator<Item = &'a crate::BlasBuildEntry<'a>>,
         tlas: &mut dyn Iterator<Item = &'a crate::Tlas>,
     ) {
-        let blas = blas.map(|e: &crate::BlasBuildEntry<'_>| {
+        use crate::AccelerationStructureBuildMode::Build;
+        self.build_acceleration_structures_with_modes(
+            &mut blas.map(|e| (e, Build)),
+            &mut tlas.map(|e| (e, Build)),
+        )
+    }
+
+    fn build_acceleration_structures_with_modes<'a>(
+        &self,
+        blas: &mut dyn Iterator<Item = (&'a crate::BlasBuildEntry<'a>, crate::AccelerationStructureBuildMode)>,
+        tlas: &mut dyn Iterator<Item = (&'a crate::Tlas, crate::AccelerationStructureBuildMode)>,
+    ) {
+        use crate::AccelerationStructureBuildMode::Update;
+        let blas = blas.map(|(e, mode)| {
             let geometries = match e.geometry {
                 crate::BlasGeometries::TriangleGeometries(ref triangle_geometries) => {
                     let iter = triangle_geometries.iter().map(|tg| {
@@ -2448,13 +2461,14 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
             wgc::ray_tracing::BlasBuildEntry {
                 blas: e.blas.inner.as_core().wgpu_blas.clone(),
                 geometries,
+                update: mode == Update,
             }
         });
 
-        let tlas = tlas.into_iter().map(|e| {
+        let tlas = tlas.map(|(e, mode)| {
             // ThreeRT patch: the instances changed since the last build, range after range of `total` (wgpu-core keeps
             // the rest where its last build put them).
-            let ranges = e.take_dirty();
+            let (upload, ranges) = e.take_dirty();
             let instances = ranges
                 .clone()
                 .into_iter()
@@ -2478,6 +2492,8 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
                 lowest_unmodified: e.lowest_unmodified,
                 ranges,
                 total: e.instances.len() as u32,
+                upload,
+                update: mode == Update,
             }
         });
 

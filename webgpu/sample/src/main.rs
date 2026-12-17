@@ -6,11 +6,23 @@
 //!   threert-webgpu-sample --runtime <runtime.js> --script <scene.js>
 //!                         [--size 800x600@2] [--timeout 30] [--fps 60]
 //!                         [--format bgra8unorm|rgba8unorm] [--shot <out.png>]
+//!   threert-hybrid [--window | --shot <out.png>] [--scene circuit|gallery|kaleido|studio|orrery]
+//!                  [--mode raster|maps|shadows|ao|visibility|reflection|indirect|hybrid]
+//!                  [--quality performance|balanced|quality|ultra] [--render-scale <1/3..1>]
+//!                  [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--sampling-counters]
+//!                  [--reflection-mode hardware|screen-first|hit-reuse] [--reflection-counters]
+//!                  [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser off|spatial|temporal|dlss-rr|metalfx-denoised|oidn]
+//!                  [--live | --balanced] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--polished] [--bench | --window-bench] [--frames 180] [--gpu-profile | --cpu-profile]
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use jsc::{Ctx, Value};
 use threert_webgpu as webgpu;
+
+#[cfg(feature = "hybrid")]
+mod window;
+#[cfg(feature = "hybrid")]
+mod cpu;
 
 thread_local! {
     static WAKE_AT: Cell<f64> = const { Cell::new(f64::INFINITY) };
@@ -30,20 +42,34 @@ struct Opts {
     fps: f64,
     format: wgpu::TextureFormat,
     shot: Option<String>,
+    #[cfg(feature = "hybrid")]
+    demo: window::Demo,
 }
 
 fn opts() -> Opts {
     let args: Vec<String> = std::env::args().collect();
     let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1)).cloned();
-    let size = get("--size").unwrap_or_else(|| "800x600@2".into());
+    let size = get("--size").unwrap_or_else(|| if cfg!(feature = "hybrid") { "1280x800@1" } else { "800x600@2" }.into());
+    #[cfg(feature = "hybrid")]
+    let bundle = |name: &str| {
+        let adjacent = std::env::current_exe().unwrap().with_file_name(name);
+        if adjacent.is_file() { adjacent.to_string_lossy().into_owned() } else { format!("out/hybrid/{name}") }
+    };
+    #[cfg(not(feature = "hybrid"))]
+    let bundle = |name: &str| format!("out/webgpu/{name}");
     let (wh, dpr) = size.split_once('@').unwrap_or((&size, "1"));
     let (w, h) = wh.split_once('x').unwrap_or(("800", "600"));
+    let dpr = dpr.parse::<f64>().unwrap_or(1.0);
+    if !dpr.is_finite() || dpr <= 0.0 {
+        eprintln!("--size requires a finite positive pixel ratio");
+        std::process::exit(1);
+    }
     Opts {
-        runtime: get("--runtime").unwrap_or_else(|| "out/webgpu/runtime.js".into()),
-        script: get("--script").unwrap_or_else(|| "out/webgpu/sample.js".into()),
+        runtime: get("--runtime").unwrap_or_else(|| bundle("runtime.js")),
+        script: get("--script").unwrap_or_else(|| bundle("sample.js")),
         width: w.parse().unwrap_or(800),
         height: h.parse().unwrap_or(600),
-        dpr: dpr.parse().unwrap_or(1.0),
+        dpr,
         timeout: get("--timeout").and_then(|s| s.parse().ok()).unwrap_or(30.0),
         fps: get("--fps").and_then(|s| s.parse().ok()).unwrap_or(60.0),
         format: match get("--format").as_deref() {
@@ -51,11 +77,20 @@ fn opts() -> Opts {
             _ => wgpu::TextureFormat::Bgra8Unorm,
         },
         shot: get("--shot"),
+        #[cfg(feature = "hybrid")]
+        demo: window::Demo::parse(&args, get),
     }
 }
 
 fn install_sys(c: Ctx, sys: Value) {
     let def = |name: &str, f: Value| sys.set(c, name, f);
+    #[cfg(feature = "hybrid")]
+    if std::env::args().any(|arg| arg == "--analyze-all") {
+        def("analyzeAll", c.num(1.0));
+    }
+    if std::env::args().any(|arg| arg == "--analyze") {
+        def("analyze", c.num(1.0));
+    }
     def("now", c.function(|c, _, _| Ok(c.num(rt::page_now()))));
     def("wakeAt", c.function(|c, _, a| {
         let t = a.first().map(|v| v.to_num(c)).unwrap_or(f64::INFINITY);
@@ -100,7 +135,8 @@ fn install_sys(c: Ctx, sys: Value) {
     def("locale", c.function(|c, _, _| Ok(c.str("en-US"))));
     def("storageGet", c.function(|c, _, _| Ok(c.null())));
     def("storageSet", c.function(|c, _, _| Ok(c.undefined())));
-    def("resource", c.function(|c, _, _| Ok(c.null())));
+    // Do not advertise a placeholder resource API. Applications that detect
+    // its absence can load packaged URLs through the standard fetch path.
     for name in ["navigate", "shell", "closeWindow"] {
         def(name, c.function(|c, _, _| Ok(c.undefined())));
     }
@@ -149,9 +185,30 @@ fn write_shot(off: &webgpu::Offscreen, path: &str, opaque: bool, w: u32, h: u32)
 fn main() {
     let o = opts();
     let (pw, ph) = ((o.width as f64 * o.dpr).round() as u32, (o.height as f64 * o.dpr).round() as u32);
-    if let Err(e) = webgpu::init(&webgpu::GpuOptions::default()) {
+    let gpu_options = webgpu::GpuOptions {
+        // The hybrid view retains several HDR and temporal images. Prefer
+        // smaller allocation blocks for this host, including on resize.
+        #[cfg(feature = "hybrid")]
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        #[cfg(feature = "hybrid")]
+        extra_features: (match std::env::var("THREERT_HWRT").as_deref() {
+            Ok("0") => wgpu::Features::empty(),
+            _ => webgpu::ray::FEATURES,
+        }) | if o.demo.profile {
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        } else { wgpu::Features::empty() },
+        ..Default::default()
+    };
+    if let Err(e) = webgpu::init(&gpu_options) {
         eprintln!("[threert-webgpu-sample] GPU unavailable: {e}");
         std::process::exit(2);
+    }
+    #[cfg(feature = "hybrid")]
+    {
+        let info = webgpu::adapter().get_info();
+        let features = webgpu::device().features();
+        eprintln!("[hybrid] {} ({:?}), hardware ray queries: {}", info.name, info.backend,
+            features.contains(webgpu::ray::FEATURES));
     }
     let runtime = std::fs::read_to_string(&o.runtime).unwrap_or_else(|e| panic!("read {}: {e}", o.runtime));
     let script = std::fs::read_to_string(&o.script).unwrap_or_else(|e| panic!("read {}: {e}", o.script));
@@ -164,8 +221,17 @@ fn main() {
     let sys = c.object();
     native.set(c, "sys", sys);
     install_sys(c, sys);
+    #[cfg(feature = "hybrid")]
+    {
+        o.demo.install(c, sys);
+        window::install_assets(c, sys, &o.script);
+    }
     canvas2d::install(c, native);
     webgpu::install(c, native);
+    #[cfg(feature = "hybrid")]
+    if o.demo.cpu_profile {
+        cpu::install(c);
+    }
     c.global().set(
         c,
         "__boot",
@@ -177,7 +243,15 @@ fn main() {
 
     let off = webgpu::Offscreen::new(pw, ph, o.format);
     let (lw, lh) = (o.width as f64, o.height as f64);
+    #[cfg(feature = "hybrid")]
+    let interactive = o.demo.window;
+    #[cfg(not(feature = "hybrid"))]
+    let interactive = false;
     let mut last_opaque = true;
+    // A native frame can contain multiple scene draws, auxiliary targets, or
+    // just a post-processing quad. Count acquired canvas images, not calls
+    // to a particular three.js method.
+    let drawn = Cell::new(0u32);
     let mut shot_written = false;
 
     let mut turn = |f: &mut dyn FnMut()| -> webgpu::WindowFrame {
@@ -186,15 +260,28 @@ fn main() {
         let fr = webgpu::end_window_frame();
         if fr.drew {
             last_opaque = fr.opaque;
+            #[cfg(feature = "hybrid")]
+            if let Some(dir) = &o.demo.sequence {
+                if sys.get(c, "userEntry").to_i32(c) == 1 {
+                    let path = format!("{dir}/{:05}.png", drawn.get());
+                    if !write_shot(&off, &path, last_opaque, pw, ph) {
+                        EXIT.with(|e| e.set(Some(1)));
+                    }
+                }
+            }
+            drawn.set(drawn.get() + 1);
         }
         if let Some(path) = SHOT.with(|s| s.borrow_mut().take()) {
             shot_written = write_shot(&off, &path, last_opaque, pw, ph);
+            if !shot_written {
+                EXIT.with(|e| e.set(Some(1)));
+            }
         }
         fr
     };
 
     let mut eval_failed = false;
-    turn(&mut || {
+    let mut boot = || {
         if let Err(e) = c.eval(&runtime, &o.runtime) {
             eprintln!("[js] runtime: {e}");
             eval_failed = true;
@@ -205,21 +292,47 @@ fn main() {
                 eval_failed = true;
             }
         }
-    });
+    };
+    // Until a surface is ready, retain a synchronous first draw on the
+    // canvas. Present it when the native window opens.
+    if interactive { boot(); } else { turn(&mut boot); }
     if eval_failed {
         rt::reset_page();
         drop(cx);
         std::process::exit(1);
     }
 
+    #[cfg(feature = "hybrid")]
+    if o.demo.window {
+        let code = window::run(&o, c, sys);
+        webgpu::clear_window_target();
+        rt::reset_page();
+        drop(cx);
+        std::process::exit(code);
+    }
+
+    #[cfg(feature = "hybrid")]
+    let frame_limit = (sys.get(c, "userEntry").to_i32(c) == 1).then_some(o.demo.entry_frames);
+    #[cfg(not(feature = "hybrid"))]
+    let frame_limit: Option<u32> = None;
     let start = Instant::now();
     let frame_ms = 1000.0 / o.fps.max(1.0);
     let mut next_frame = rt::page_now();
     let mut frames = 0u32;
+    #[cfg(feature = "hybrid")]
+    let mut costs = Vec::new();
+    #[cfg(feature = "hybrid")]
+    if o.demo.profile && !webgpu::timing::enable_with_passes(webgpu::timing::vulkan_timestamp_bits(), true) {
+        eprintln!("[hybrid] GPU profiling requires a Vulkan queue with timestamp support");
+        std::process::exit(2);
+    }
 
     let code = loop {
         if let Some(code) = EXIT.with(|e| e.get()) {
             break code;
+        }
+        if frame_limit.is_some_and(|n| drawn.get() >= n) {
+            break 0;
         }
         if start.elapsed().as_secs_f64() > o.timeout {
             eprintln!("[threert-webgpu-sample] timeout after {}s", o.timeout);
@@ -229,14 +342,71 @@ fn main() {
         let now = rt::page_now();
         if WAKE_AT.with(|w| w.get()) <= now + 0.5 {
             WAKE_AT.with(|w| w.set(f64::INFINITY));
-            turn(&mut || call_rt(c, "timers", now));
+            let timed = turn(&mut || call_rt(c, "timers", now));
+            if frame_limit.is_some() && timed.drew { continue; }
         }
         if WANT_FRAME.with(|w| w.get()) && now >= next_frame {
             WANT_FRAME.with(|w| w.set(false));
             next_frame = (next_frame + frame_ms).max(now);
-            turn(&mut || call_rt(c, "frame", now));
+            if frame_limit.is_some() {
+                sys.set(c, "frameIndex", c.num(drawn.get() as f64));
+            }
+            #[cfg(feature = "hybrid")]
+            if o.demo.profile {
+                // Start a fresh frame before arming the queue timer. Its
+                // partial-frame guard rejects a non-zero submission count.
+                webgpu::take_stats();
+                webgpu::timing::request(i64::from(frames));
+            }
+            #[cfg(feature = "hybrid")]
+            if o.demo.cpu_profile {
+                cpu::begin(c, sys);
+            }
+            #[cfg(feature = "hybrid")]
+            let first_pipelines = (o.demo.bench && frames == 0).then(webgpu::stats);
+            #[cfg(feature = "hybrid")]
+            let frame_start = Instant::now();
+            #[cfg(feature = "hybrid")]
+            let mut callback = Duration::ZERO;
+            let frame = turn(&mut || {
+                #[cfg(feature = "hybrid")]
+                let started = o.demo.cpu_profile.then(Instant::now);
+                call_rt(c, "frame", now);
+                #[cfg(feature = "hybrid")]
+                if let Some(start) = started { callback = start.elapsed(); }
+            });
+            #[cfg(feature = "hybrid")]
+            let cpu_end = o.demo.cpu_profile.then(|| frame_start.elapsed());
+            if frame_limit.is_some() && !frame.drew { webgpu::poll(); continue; }
             frames += 1;
             webgpu::wait_idle();
+            #[cfg(feature = "hybrid")]
+            if o.demo.bench {
+                let elapsed = frame_start.elapsed();
+                costs.push(elapsed.as_micros());
+                if let Some(before) = first_pipelines {
+                    // Includes descriptor decoding and synchronous driver work.
+                    // Asynchronous work deferred until submission is separate.
+                    let after = webgpu::stats();
+                    eprintln!(
+                        "[first-pipelines] count={} create_us={}",
+                        after.pipelines.saturating_sub(before.pipelines),
+                        after.pipeline_ns.saturating_sub(before.pipeline_ns) / 1000,
+                    );
+                }
+                if let Some(cpu_end) = cpu_end {
+                    cpu::sample(c, sys, frames - 1, callback, cpu_end, elapsed);
+                }
+                if o.demo.profile {
+                    if let Some(sample) = webgpu::timing::take_with_passes() {
+                        eprintln!("[gpu-profile] {}", sample.as_json());
+                    }
+                }
+            }
+            continue;
+        }
+        if frame_limit.is_some() && webgpu::pending_window_frame() && !WANT_FRAME.with(|w| w.get()) {
+            turn(&mut || {});
             continue;
         }
         webgpu::poll();
@@ -247,11 +417,18 @@ fn main() {
         }
     };
 
+    #[cfg(feature = "hybrid")]
+    if o.demo.bench {
+        eprintln!("[frame-us] {costs:?}");
+    }
     if let Some(out) = &o.shot {
         if !shot_written {
-            write_shot(&off, out, last_opaque, pw, ph);
+            if !write_shot(&off, out, last_opaque, pw, ph) {
+                std::process::exit(1);
+            }
         }
     }
+    let frames = if frame_limit.is_some() { drawn.get() } else { frames };
     eprintln!(
         "[threert-webgpu-sample] frames={} elapsed={:.1}ms",
         frames,

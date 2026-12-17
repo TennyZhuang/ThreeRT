@@ -36,7 +36,7 @@
 //      own shader functions give for the same colours; a material's `toneMapped: false`.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { PNG } from "pngjs";
 
@@ -161,7 +161,8 @@ function inspectPng(path: string, expectedW: number, expectedH: number) {
 const args = new Set(process.argv.slice(2));
 mkdirSync(outDir, { recursive: true });
 
-const bin = join(root, "path", "target", "release", "threert-path-sample");
+const bin = process.platform === "win32" ? join(outDir, "threert-path-sample.exe") :
+  join(resolve(root, "path", process.env.CARGO_TARGET_DIR ?? "target"), "release", "threert-path-sample");
 const rt = join(outDir, "runtime.js");
 const sampleJs = join(outDir, "sample.js");
 

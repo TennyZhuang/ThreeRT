@@ -17,8 +17,12 @@ const IN_FLIGHT: u8 = 1;
 const READY: u8 = 2;
 const ERROR: u8 = 3;
 const RESOLVE_READY: u8 = 4;
-const MAX_PASSES: usize = 40;
-const MAX_BATCHES: usize = 16;
+// Material edits can force an early submit per changed binding. Keep
+// ordinary queue timing small and reserve more pairs only in pass profiles.
+const MAX_PASSES: usize = 512;
+fn batch_limit(profile_passes: bool) -> usize {
+    if profile_passes { 256 } else { 16 }
+}
 
 pub(crate) struct Timer {
     queries: wgpu::QuerySet,
@@ -49,11 +53,19 @@ pub struct Sample {
     pub stats: crate::Stats,
 }
 
+impl Sample {
+    pub fn as_json(&self) -> Json {
+        json!({ "frame": self.token, "ns": self.ns, "batches": self.batches, "passes": self.passes })
+    }
+}
+
 /// Created only when detailed profiling was requested and a sample is armed.
 /// Data here must not keep an acquired swapchain texture alive after present.
 pub struct RenderProfile {
     queries: wgpu::QuerySet,
     begin: u32,
+    pub(crate) kind: &'static str,
+    pub(crate) labels: Vec<String>,
     pub(crate) colors: Vec<Json>,
     pub(crate) depth: Json,
     pub(crate) draws: u32,
@@ -62,6 +74,14 @@ pub struct RenderProfile {
 }
 
 impl RenderProfile {
+    pub(crate) fn compute_timestamps(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(self.begin),
+            end_of_pass_write_index: Some(self.begin + 1),
+        }
+    }
+
     pub(crate) fn timestamps(&self) -> wgpu::RenderPassTimestampWrites<'_> {
         wgpu::RenderPassTimestampWrites {
             query_set: &self.queries,
@@ -107,8 +127,12 @@ pub fn enable(valid_bits: u32) -> bool {
     enable_with_passes(valid_bits, false)
 }
 
+pub fn vulkan_timestamp_bits() -> u32 {
+    crate::gpu().map_or(0, |g| threert_gpu::vulkan_timestamp_bits(&g.device))
+}
+
 /// Optional diagnostic mode. Adds a pair of timestamps to the first forty
-/// render passes with no page-specified timestamp writes on sampled frames.
+/// render, compute or acceleration passes without page-specified timestamps.
 pub fn enable_with_passes(valid_bits: u32, profile_passes: bool) -> bool {
     let timer = crate::gpu().and_then(|g| Timer::new(g.as_ref(), valid_bits, profile_passes));
     let supported = timer.is_some();
@@ -146,7 +170,7 @@ pub fn take_with_passes() -> Option<Sample> {
 
 impl Timer {
     fn new(g: &Gpu, bits: u32, profile_passes: bool) -> Option<Self> {
-        // wgpu 25's standalone Metal markers can leave a *previous* sample
+        // Standalone Metal markers have left a previous sample
         // in the result buffer. Keep pass timestamps on Metal but suppress
         // queue totals there, even when the adapter advertises the feature.
         let features = g.device.features();
@@ -163,7 +187,7 @@ impl Timer {
             return None;
         }
         let label = Some("ThreeRT GPU timing");
-        let count = 2 * (MAX_BATCHES + if profile_passes { MAX_PASSES } else { 0 }) as u32;
+        let count = 2 * (batch_limit(profile_passes) + if profile_passes { MAX_PASSES } else { 0 }) as u32;
         let (resources, error) = crate::gpu::capture(|| {
             let queries = g.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label,
@@ -213,6 +237,8 @@ impl Timer {
         (self.armed && self.profile_passes && self.passes.len() < MAX_PASSES).then(|| RenderProfile {
             queries: self.queries.clone(),
             begin: self.query_count(),
+            kind: "render",
+            labels: Vec::new(),
             colors: Vec::new(),
             depth: Json::Null,
             draws: 0,
@@ -223,6 +249,25 @@ impl Timer {
 
     pub(crate) fn finish_profile(&mut self, pass: RenderProfile) {
         self.passes.push(pass);
+    }
+
+    #[cfg(feature = "ray-query")]
+    pub(crate) fn profiling_encoder(&self) -> bool {
+        self.armed && self.profile_passes && self.queue_markers && self.passes.len() + 2 <= MAX_PASSES
+    }
+
+    #[cfg(feature = "ray-query")]
+    pub(crate) fn encoder_interval(&mut self, encoder: &mut wgpu::CommandEncoder, kind: &'static str,
+                                   f: impl FnOnce(&mut wgpu::CommandEncoder)) {
+        if let Some(mut pass) = self.profile().filter(|_| self.queue_markers) {
+            pass.kind = kind;
+            encoder.write_timestamp(&pass.queries, pass.begin);
+            f(encoder);
+            encoder.write_timestamp(&pass.queries, pass.begin + 1);
+            self.finish_profile(pass);
+        } else {
+            f(encoder);
+        }
     }
 
     pub(crate) fn checkpoint(&self) -> usize {
@@ -249,7 +294,7 @@ impl Timer {
         }
         let mut tail = None;
         if !batch.is_empty() {
-            if self.batches.len() == MAX_BATCHES {
+            if self.batches.len() == batch_limit(self.profile_passes) {
                 // Keep the allocation and profiler overhead bounded. Never
                 // report a partial queue interval as the full frame.
                 self.overflow = true;
@@ -329,7 +374,7 @@ impl Timer {
         }
         let batches = self.batches.len();
         let (ns, passes) = {
-            let bytes = self.read.slice(..).get_mapped_range();
+            let bytes = self.read.slice(..).get_mapped_range().ok()?;
             let tick = |i: u32| {
                 let start = 8 * i as usize;
                 u64::from_ne_bytes(bytes[start..start + 8].try_into().unwrap())
@@ -340,6 +385,7 @@ impl Timer {
                 .drain(..)
                 .map(|p| {
                     json!({
+                        "kind": p.kind, "labels": p.labels,
                         "ns": elapsed(p.begin), "draws": p.draws, "vertices": p.vertices,
                         "indirect": p.indirect, "colors": p.colors, "depth": p.depth
                     })

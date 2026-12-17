@@ -20,13 +20,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(metalfx)");
     if os == "macos" || os == "ios" {
         println!("cargo:rustc-cfg=metalfx");
-        println!("cargo:rerun-if-changed=src/live/metalfx.m");
-        cc::Build::new().file("src/live/metalfx.m").flag("-fobjc-arc").compile("threert_metalfx");
-        println!("cargo:rustc-link-lib=framework=Foundation");
-        println!("cargo:rustc-link-lib=framework=Metal");
+        // The shared reconstruction crate compiles and links the Metal bridge.
     }
     let files = [
         "shaders/records.wgsl",
+        "../gpu/shaders/brdf.wgsl",
+        "../gpu/shaders/reflection.wgsl",
         "shaders/live/common_refl.wgsl",
         "shaders/live/denoise.wgsl",
         "shaders/live/compose_upscale.wgsl",

@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>反射对照实验 · ThreeRT</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1015;--fg:#f5f6f7;--sub:#a3afbf;--line:#2c3542;--a:#69e4d6;--b:#ffb373;--c:#bdaaff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 "Segoe UI","Microsoft Yahei UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1540px,94%);margin:auto;padding:18px 0 72px}
+header,.row,.toolbar,nav,.key,.line,.splitTitle{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:0 0 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{font-weight:680;letter-spacing:.02em;font-size:20px;display:flex;align-items:center;gap:10px}
+.brand b{color:var(--a)}
+.mark{width:34px;height:30px}
+.mono,header small,.tag{font:12px/1.5 "Cascadia Mono",Consolas,monospace;letter-spacing:.035em;color:var(--sub)}
+header small{font-size:13px}
+header a,footer a{color:var(--fg);text-decoration:none}
+a:hover{color:var(--a)}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(26px,3.3vw,54px);letter-spacing:-.045em;line-height:1.22}
+h2{font-size:clamp(24px,2.2vw,36px);letter-spacing:-.02em;line-height:1.4}
+h3{font-size:15px}
+.lead{padding:30px 0 22px;justify-content:flex-start;gap:5%;align-items:center}
+.lead p{max-width:690px;flex:1;color:#d1d8e1;font-size:clamp(14px,1.16vw,18px)}
+.tag{color:var(--a);font-size:13px;letter-spacing:.08em}
+button{appearance:none;color:#bcc5d1;background:none;border:0;padding:8px 13px;border-radius:6px;font:inherit;cursor:pointer;white-space:nowrap}
+button:hover{color:#fff;background:#28323f}
+button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--a);outline-offset:3px}
+nav,.toolbar{flex-wrap:wrap}
+.controls{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;background:#151d27;border:1px solid #27303c;border-radius:10px;padding:3px}
+.controls button[aria-pressed=true],button.solid{background:#e2e9f0;color:#0b151d;font-weight:600}
+[data-mode="screen-first"][aria-pressed=true]{background:var(--b)!important}
+[data-mode="hit-reuse"][aria-pressed=true]{background:var(--c)!important}
+nav button, .toolbar button{padding:6px 14px}
+#scenes button{font-weight:550}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(312px,25%);gap:clamp(17px,1.9vw,32px);margin-top:17px;align-items:start}
+#stage,.pair figure{border:1px solid var(--line);border-radius:12px;overflow:hidden;position:relative;background:#05070a}
+#stage{aspect-ratio:16/9;touch-action:pan-y;user-select:none;cursor:ew-resize}
+#stage img,#stage canvas,.pair img{display:block;object-fit:cover;width:100%;height:100%}
+#stage img,#stage canvas{position:absolute;inset:0;pointer-events:none}
+#stage [hidden],[hidden]{display:none!important}
+#stage:fullscreen{background:#05070a;width:100%;height:100%}
+#stage:fullscreen img,#stage:fullscreen canvas{object-fit:contain}
+#stage.zoomed img,#stage.zoomed canvas{transform-origin:var(--focus,50% 70%);transform:scale(2.4)}
+#layer{position:absolute;inset:0;clip-path:inset(0 0 0 var(--seam,50%))}
+#bar{position:absolute;left:var(--seam,50%);width:2px;top:0;bottom:0;transform:translateX(-1px);background:white;box-shadow:0 0 8px #0008;pointer-events:none}
+#bar span{position:absolute;top:49%;left:1px;transform:translate(-50%,-50%);background:white;color:#12191e;width:34px;height:34px;text-align:center;border-radius:50%;font:700 22px/32px "Segoe UI",sans-serif}
+.badge{position:absolute;top:3%;left:2%;padding:4px 11px;color:white;border:1px solid #fff4;border-radius:6px;background:#080b0fcb;font-size:13px;pointer-events:none}
+.badge.right{right:2%;left:auto;color:var(--active,var(--b))}
+#legend{position:absolute;bottom:3%;left:2%;padding:4px 10px;background:#0a0f17ce;border-radius:4px}
+#legend i{width:104px;height:9px;vertical-align:middle;margin:0 6px;border-radius:2px;display:inline-block;background:linear-gradient(90deg,#060b11,#1a638f,#55e7da,#ffb369,#fff5d1)}
+.toolrow{display:flex;gap:12px;align-items:center;padding:10px 2px 0;color:var(--sub);font-size:13px}
+.toolrow input{flex:1;min-width:70px}
+input[type=range]{accent-color:var(--a);width:100%;margin:0;cursor:pointer}
+.toolrow button{border:1px solid var(--line);padding:5px 10px}
+.toolrow button[aria-pressed=true]{border-color:var(--a);color:var(--a)}
+small,.sub,.note,figcaption{color:var(--sub);font-size:13px}
+aside{border-top:1px solid var(--line)}
+.metric{border-bottom:1px solid var(--line);padding:clamp(13px,1.35vw,24px) 0}
+.metric strong{font-size:clamp(27px,2.5vw,42px);line-height:1.2;letter-spacing:-.04em;font-weight:600}
+.metric strong small{font-size:16px;color:inherit;margin-left:4px;font-weight:500}
+.metric .sub{margin-top:6px}
+#saved{color:var(--active)}
+.key{align-items:baseline;flex-wrap:wrap}
+.key span{font-size:14px;color:#d0d8df}
+.line{font-size:13px;margin-top:8px;gap:9px}
+.line .name{width:68px;color:#c4cbd2}
+.line .track{height:7px;background:#27313d;border-radius:2px;flex:1}
+.track i{display:block;height:100%;border-radius:2px;background:var(--active)}
+#hwbar{background:var(--a)}
+.line b{font:14px "Cascadia Mono",Consolas,monospace}
+#path{margin-top:13px;color:#c9d6e2;line-height:1.75}
+section{margin-top:48px;border-top:1px solid var(--line);padding-top:21px;scroll-margin-top:8px}
+.splitTitle{margin:7px 0 18px;flex-wrap:wrap;align-items:end}
+.tableWrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;color:#d5dee8;text-align:right;font-size:14px}
+td,th{padding:11px 13px;border-bottom:1px solid var(--line)}
+th{font-weight:500;color:var(--sub);font-size:13px}
+th:first-child,td:first-child{text-align:left}
+td strong{color:var(--a)}
+td button{color:#fff;padding:5px 9px}
+tr.active{background:#1a2530}
+tr.active button{color:var(--a)}
+.note{margin-top:13px;max-width:1150px;line-height:1.85}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pair img{aspect-ratio:16/9;height:auto}
+figcaption{background:#151b24;display:flex;justify-content:space-between;gap:6px;align-items:center;padding:10px 14px;flex-wrap:wrap}
+figcaption b{color:#fff;font-size:14px}
+.pose{margin-top:16px;display:flex;gap:16px;align-items:center}
+.pose input{min-width:75px;flex:1;accent-color:var(--b)}
+#height{min-width:42px;text-align:right}
+#positionNote{margin-top:10px}
+#hideRing{border:1px solid var(--line)}
+#hideRing[aria-pressed=true]{color:var(--b);border-color:var(--b)}
+details{margin-top:30px;border-top:1px solid var(--line);padding:20px 0}
+summary{cursor:pointer;font-size:17px;font-weight:600}
+ul{padding-left:1.35em;max-width:1120px;color:#bbc8d5}
+li+li{margin-top:8px}
+code{font-family:Consolas,monospace;color:var(--a)}
+footer{border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:1080px){
+ .hero{display:block}
+ aside{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:18px}
+ #path{grid-column:1/-1;margin-top:0}
+ .key{display:block}.key span{display:block;margin-bottom:8px}
+ .line .name{width:54px}
+ .lead{align-items:start;flex-direction:column;gap:13px}
+ .lead p{max-width:none}
+}
+@media(max-width:740px){
+ main{width:92%;padding-top:10px}body{font-size:14px}
+ header{gap:6px}header small{display:none}
+ .brand{font-size:17px}.mark{width:26px}
+ .lead{padding:21px 0 14px}
+ nav,.toolbar{gap:8px}
+ nav button,.toolbar button{padding:6px 9px}
+ .controls{gap:1px}
+ .badge,#legend{font-size:11px;padding:3px 6px}
+ #bar span{width:27px;height:27px;font-size:17px;line-height:25px}
+ .toolrow{gap:7px;flex-wrap:wrap}
+ .toolrow span{display:none}
+ aside{grid-template-columns:repeat(2,1fr);gap:10px 18px}
+ .metric{padding:10px 0}.metric:nth-child(3){grid-column:1/-1}
+ .metric:nth-child(3) .key{display:flex;align-items:center}
+ .key span{font-size:13px}
+ .line .name{width:53px;font-size:12px}
+ .line b{font-size:12px}
+ section{margin-top:32px}
+ .pair{grid-template-columns:1fr;gap:10px}
+ .pose{flex-wrap:wrap;gap:7px}
+ .pose .controls{order:3;width:100%;justify-content:space-around}
+ .pose button{padding:6px 10px}
+ th,td{padding:8px}
+ .mono{font-size:11px}
+}
+</style>
+<main id="top">
+  <header>
+    <div class="brand"><svg class="mark" viewBox="0 0 36 30" fill="none" aria-hidden="true"><path d="M2 4L17 24L32 4" stroke="#69e4d6" stroke-width="3"/><path d="M20 4H32V16M2 26H34" stroke="#eff5ff" stroke-width="2.5"/></svg>ThreeRT <b> / </b> 反射实验</div>
+    <small id="device"></small>
+    <div class="row"><a href="#results">性能表</a><a href="#outside">画外倒影</a><a href="#method">测量方法</a></div>
+  </header>
+  <div class="row lead"><h1>一面镜子，三条路径</h1><p id="finding"></p></div>
+  <nav aria-label="同帧对照">
+    <div class="controls" id="scenes">
+      <button data-scene="circuit">霓虹赛道</button><button data-scene="gallery">瓷马画廊</button>
+      <button data-scene="kaleido">万花筒</button><button data-scene="orrery">星轨仪</button>
+    </div>
+    <div class="controls" id="modes"><button data-mode="screen-first">屏幕优先</button><button data-mode="hit-reuse">命中复用</button></div>
+  </nav>
+  <div class="hero">
+    <div>
+      <div id="stage" role="group" aria-label="左右拖动分界线比较同一帧">
+        <img id="base" alt="硬件光追基准图" draggable="false">
+        <div id="layer"><img id="other" alt="待比较的反射图" draggable="false"></div>
+        <div id="bar"><span>↔</span></div>
+        <canvas id="diff" width="1920" height="1080" aria-label="与硬件光追的逐像素最大通道差" hidden></canvas>
+        <div class="badge" id="left">硬件光追</div><div class="badge right" id="right"></div>
+        <span id="legend" hidden>0<i></i>32+ 级</span>
+      </div>
+      <div class="toolrow">
+        <span>左右拖动</span><input type="range" min="0" max="1000" value="500" id="seam" aria-label="硬件光追所占宽度">
+        <button aria-pressed="false" id="heat">差异图</button>
+        <button aria-pressed="false" id="zoom">局部放大</button><button id="full">全屏</button>
+      </div>
+      <p class="note" id="caption"></p>
+    </div>
+    <aside aria-live="polite">
+      <div class="metric">
+        <div class="key"><span id="rateName"></span><strong id="saved"></strong></div>
+        <p id="absolute" class="sub"></p>
+      </div>
+      <div class="metric">
+        <div class="key"><span>GPU 帧耗变化</span><strong id="delta"></strong></div>
+        <div class="line"><span class="name">硬件光追</span><div class="track"><i id="hwbar"></i></div><b id="t0"></b></div>
+        <div class="line"><span class="name" id="lineName"></span><div class="track"><i id="modbar"></i></div><b id="t1"></b></div>
+        <p class="sub" id="detail"></p>
+      </div>
+      <div class="metric">
+        <div class="key"><span>画面平均绝对误差</span><strong id="mae"></strong></div>
+        <p id="over" class="sub"></p>
+      </div>
+      <p id="path"></p>
+    </aside>
+  </div>
+  <section id="results">
+    <div class="tag">01 / PERFORMANCE</div>
+    <div class="splitTitle"><h2>省下的工作，能换回多少时间？</h2>
+      <div class="controls" id="metrics">
+        <button data-metric="gpu">GPU 帧耗</button><button data-metric="frame">整帧耗时</button>
+        <button data-metric="trace">光追计算</button>
+      </div>
+    </div>
+    <div class="tableWrap">
+      <table aria-label="三种反射模式的耗时与工作量">
+        <thead><tr><th>场景</th><th>硬件光追</th><th>屏幕优先</th><th>命中复用</th><th>少做首段求交</th><th>少做首次着色</th></tr></thead>
+        <tbody id="table"></tbody>
+      </table>
+    </div>
+    <p class="note" id="measure"></p>
+    <p class="note">最后两列的分母不同。屏幕优先按有效首段反射射线计，命中复用按首次命中几何的反射射线计。这里的工作量变化只涵盖镜面反射的第一段。阴影、环境遮蔽、漫反射和更深的光路仍保留原有处理。</p>
+  </section>
+  <section id="outside">
+    <div class="tag">02 / VISIBILITY</div>
+    <div class="splitTitle">
+      <h2>橙环出画，倒影还在吗？</h2>
+      <div class="controls" id="ringModes">
+        <button data-ring="rt">硬件光追</button><button data-ring="screen-first">屏幕优先</button><button data-ring="hit-reuse">命中复用</button>
+      </div>
+    </div>
+    <div class="pair">
+      <figure>
+        <img alt="只用当前屏幕可见信息的倒影" id="ssr">
+        <figcaption><b>Three.js 当前帧 SSR</b><span id="ssrCount"></span></figcaption>
+      </figure>
+      <figure>
+        <img alt="ThreeRT 反射，在屏幕数据不足时仍能查询完整场景" id="hybrid">
+        <figcaption><b id="ringName"></b><span id="hybridCount"></span></figcaption>
+      </figure>
+    </div>
+    <div class="pose">
+      <button class="solid" id="play">播放</button>
+      <input id="heightInput" type="range" min="0" max="40" value="40" aria-label="橙环位置">
+      <output for="heightInput" id="height" class="mono"></output>
+      <div class="controls">
+        <button data-pose="inside">画面内</button><button data-pose="edge">跨过上沿</button><button data-pose="outside">画面外</button>
+      </div>
+      <button id="hideRing" aria-pressed="false">隐藏橙环</button>
+    </div>
+    <p id="positionNote" aria-live="polite"></p>
+    <p class="note">固定镜头，让橙环逐步升高。每幅图与本算法隐藏橙环时的画面比较，统计下半幅里受到影响的橙色像素。主相机关闭反射后，橙环造成的变化降至零时，才判定它完全出画。这个实验检验倒影能否保留，两种渲染结果的亮度不必相同。</p>
+  </section>
+  <details id="method" open>
+    <summary>测试条件与适用范围</summary>
+    <ul>
+      <li id="setup"></li>
+      <li id="methodology"></li>
+      <li>画质以同帧硬件结果为参照。平均绝对误差按原始 8 位 RGB 通道计算。差异图按每个像素最大的通道差着色，亮色标出局部变化。硬件结果本身也包含采样噪声与材质简化。</li>
+      <li>屏幕优先可能误认遮挡关系。命中复用保留真实交点，但相机方向的旧颜色可能与当前反射方向不同。强高光、细小物体、玻璃和快速变化的光照尤其需要检查。验证失败会继续走硬件路径。</li>
+      <li>橙环实验使用 1280 × 720 画面、每像素 48 次硬件基准反射采样，不参与上方计时。橙色像素须满足红色通道比另外两通道至少高 41 级，且与隐藏橙环时相比至少一个通道相差 3 级。</li>
+    </ul>
+  </details>
+  <footer class="row"><span class="mono">ThreeRT · WebGPURenderer r187 · wgpu 31</span><a href="#top">回到顶部 ↑</a></footer>
+</main>
+<script>
+"use strict";
+const {timings,quality,images,rings,stillIndex} = __DATA__;
+const $ = id=>document.getElementById(id);
+const label = {hardware:"硬件光追",rt:"硬件光追","screen-first":"屏幕优先","hit-reuse":"命中复用"};
+const names = {circuit:"霓虹赛道",gallery:"瓷马画廊",kaleido:"万花筒",orrery:"星轨仪"};
+const fmt = (number,digits=2)=>number.toFixed(digits);
+const pct = fraction=>fmt(100*fraction,1)+"%";
+const rate = c=>c.mode==="screen-first" ? c.counts.screenHits/c.counts.rays : c.counts.reusedHits/c.counts.hardwareHits;
+const stamp = (scene,mode)=>timings.results.find(d=>d.scene===scene && d.mode===mode);
+const pressed = (key,value)=>document.querySelectorAll("[data-"+key+"]").forEach(e=>e.setAttribute("aria-pressed",e.dataset[key]===value));
+const onSelect = (key,action)=>document.querySelectorAll("[data-"+key+"]").forEach(e=>e.onclick=()=>action(e.dataset[key]));
+let scene="circuit", mode="screen-first", metric="gpu", ring="screen-first";
+let heat=false, zoom=false, token=0, cached="", dragging=false;
+const stage=$("stage"), seam=$("seam");
+$("device").textContent=timings.adapter.replace("NVIDIA GeForce ","")+"   /   1080p";
+const hwWins=timings.scenes.filter(s=>timings.modes.slice(1).every(m=>stamp(s,m).gpu.p50>=stamp(s,"hardware").gpu.p50)).length;
+$("finding").textContent=hwWins===timings.scenes.length ?
+  "这台显卡上，四个场景的 GPU 帧耗中位数都以直接硬件光追最低。拖动分界线，查看两种复用方式节省的工作和留下的画面差异。" :
+  "比较相同镜头下的三种反射路径。拖动分界线检查局部变化，下方表格可以切换不同计时范围。";
+$("setup").textContent=`${timings.adapter}。1920 × 1080 输出，960 × 540 光追网格，平衡档，每个采样点最多 ${timings.reflectionSamples} 条反射射线，单段反射，时域降噪，关闭超分辨率。以固定 60 Hz 推进模拟。`;
+$("methodology").textContent=`每轮预热 ${timings.warmup} 帧，测量 ${timings.measured} 帧，轮换顺序各测 ${timings.trials} 轮。每格汇总 ${timings.measured*timings.trials} 帧。硬件计数、GPU 时间戳和逐帧等待 GPU 的整帧测试分开运行。画质统计使用同一时段的原始 PNG。`;
+function table(){
+  pressed("metric",metric);
+  $("table").replaceChildren();
+  for(const s of timings.scenes){
+    const trio=timings.modes.map(m=>stamp(s,m));
+    const best=Math.min(...trio.map(r=>r[metric].p50));
+    const row=document.createElement("tr");
+    row.className=s===scene?"active":"";
+    const btn=document.createElement("button");
+    btn.textContent=names[s]+" ↗";
+    btn.onclick=()=>{ change(s,mode); $("scenes").scrollIntoView({block:"start"}); };
+    row.insertCell().append(btn);
+    for(const r of trio){
+      const sample=r[metric];
+      const cell=document.createElement(sample.p50===best?"strong":"span");
+      cell.textContent=fmt(sample.p50)+" / "+fmt(sample.p95);
+      row.insertCell().append(cell);
+    }
+    for(const c of trio.slice(1))row.insertCell().textContent=pct(rate(c));
+    $("table").append(row);
+  }
+  const text={gpu:"GPU 时间戳覆盖首个命令到最后一个命令之间的区间。",frame:"离屏逐帧等待 GPU 完成，包含 CPU 和驱动耗时。窗口呈现时的帧率可能不同。",trace:"只计主光追计算，包括阴影、AO、漫反射与镜面反射。准备深度、重投影和滤波另计。"};
+  $("measure").textContent="每格显示中位数 / 第 95 百分位，单位毫秒。绿色标出每个场景最低的中位数。"+text[metric];
+}
+function paintHeat(){
+  const k=scene+mode;
+  if(cached===k)return;
+  const canvas=$("diff");
+  const ctx=canvas.getContext("2d",{willReadFrequently:true});
+  const w=canvas.width,h=canvas.height;
+  function pixels(el){ctx.drawImage(el,0,0);return ctx.getImageData(0,0,w,h)}
+  const a=pixels($("base")).data, out=pixels($("other")), b=out.data;
+  const ramp=[[6,11,17],[26,99,143],[85,231,218],[255,179,105],[255,245,209]];
+  for(let i=0;i<a.length;i+=4){
+    const d=Math.min(32,Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2])));
+    const j=Math.min(3,Math.floor(d/8)), t=d/8-j;
+    for(let c=0;c<3;c++)b[i+c]=ramp[j][c]*(1-t)+ramp[j+1][c]*t;
+  }
+  ctx.putImageData(out,0,0);cached=k;
+}
+function split(){
+  const n=Number(seam.value)/10;
+  stage.style.setProperty("--seam",n+"%");
+  $("bar").hidden=heat||n===0||n===100;
+  $("left").hidden=!heat && n<18;
+  $("left").textContent=heat?"最大通道差":"硬件光追";
+  $("right").hidden=!heat && n>82;
+  $("right").textContent=label[mode];
+  seam.setAttribute("aria-valuetext",fmt(n,1)+"% 硬件光追");
+}
+let ready=false;
+function display(){
+  if(heat && ready)paintHeat();
+  $("layer").hidden=heat;
+  $("diff").hidden=$("legend").hidden=!heat||!ready;
+  $("heat").setAttribute("aria-pressed",heat);
+  $("zoom").setAttribute("aria-pressed",zoom);
+  seam.disabled=heat;
+  stage.style.cursor=heat?(zoom?"move":"default"):"ew-resize";
+  stage.classList.toggle("zoomed",zoom);
+  split();
+}
+function change(s,m){
+  scene=s;mode=m;ring=m;
+  const screen=m==="screen-first";
+  const base=stamp(s,"hardware"),other=stamp(s,mode);
+  const error=quality.find(r=>r.scene===s && r.mode===m);
+  const a=base.gpu.p50,b=other.gpu.p50,delta=b-a;
+  const counts=other.counts;
+  document.documentElement.style.setProperty("--active",screen?"var(--b)":"var(--c)");
+  pressed("mode",m);pressed("scene",s);
+  $("rateName").textContent=screen?"省下首段硬件查询":"省下首次命中着色";
+  $("saved").textContent=pct(rate(other));
+  const saved=(screen?counts.screenHits:counts.reusedHits)/timings.measured;
+  $("absolute").textContent="每帧平均少做 "+Math.round(saved).toLocaleString("zh-CN")+(screen?" 次求交":" 次着色");
+  $("delta").innerHTML=(delta>0?"+":"")+fmt(delta)+'<small>ms</small>';
+  $("lineName").textContent=label[mode];
+  $("hwbar").style.width=a/Math.max(a,b)*100+"%";
+  $("modbar").style.width=b/Math.max(a,b)*100+"%";
+  $("t0").textContent=fmt(a)+" ms";$("t1").textContent=fmt(b)+" ms";
+  const slower=other.pairedGpuDeltas.filter(x=>x>0).length;
+  $("detail").textContent=`${timings.trials} 轮里有 ${slower} 轮的 GPU 中位耗时高于硬件基线。`;
+  $("mae").innerHTML=fmt(error.mae)+'<small> / 255</small>';
+  $("over").textContent=`连续 ${timings.measured} 帧中，平均 ${fmt(error.over16)}% 的像素至少有一个通道相差超过 16 级。`;
+  $("caption").textContent=`${names[s]} · 第 ${stillIndex+1} 帧 · 1920 × 1080 原图。此帧平均误差 ${fmt(error.last.mae)} 级。放大后移动指针可查看细节。`;
+  $("path").textContent=screen?
+    "先在当前深度图中搜索交点。找到可信的屏内表面，就读取上一帧颜色。无法确认时，从原点重新发射硬件光线。":
+    "硬件求交确定遮挡关系。交点落在当前视野内，并通过物体身份、法线和深度校验时，复用上一帧颜色。";
+  $("base").src=images[s+"-hardware"];
+  $("other").src=images[s+"-"+m];
+  ready=false;
+  const request=++token;
+  Promise.all([$("base").decode(),$("other").decode()]).then(()=>{
+    if(request===token){ready=true;display()}
+  }).catch(e=>{if(request===token)throw e});
+  display();table();setRing();
+}
+function pointer(e){
+  const box=stage.getBoundingClientRect();
+  const x=Math.max(0,Math.min(1,(e.clientX-box.left)/box.width));
+  const y=Math.max(0,Math.min(1,(e.clientY-box.top)/box.height));
+  if(zoom && (!dragging || heat || e.pointerType==="touch"))stage.style.setProperty("--focus",x*100+"% "+y*100+"%");
+  if(!heat && dragging){seam.value=Math.round(x*1000);split()}
+}
+stage.onpointerdown=e=>{
+  if(!e.isPrimary||e.button!==0)return;
+  dragging=true;stage.setPointerCapture(e.pointerId);pointer(e);
+};
+stage.onpointermove=pointer;
+stage.onlostpointercapture=()=>{dragging=false};
+stage.onpointercancel=stage.onpointerup=()=>{dragging=false};
+seam.oninput=split;
+$("heat").onclick=()=>{heat=!heat;display()};
+$("zoom").onclick=()=>{zoom=!zoom;stage.style.removeProperty("--focus");display()};
+$("full").hidden=!stage.requestFullscreen;
+$("full").onclick=()=>stage.requestFullscreen();
+onSelect("scene",s=>change(s,mode));
+onSelect("mode",m=>change(scene,m));
+onSelect("metric",m=>{metric=m;table()});
+const heightInput=$("heightInput");
+const positions=rings.positions;
+heightInput.max=positions.length-1;
+heightInput.value=heightInput.max;
+let hidden=false, interval=0;
+function setRing(){
+  const [pose,y]=positions[Number(heightInput.value)];
+  const p=hidden?"hidden":pose;
+  const pixels=k=>hidden?0:rings.comparisons[pose+"-"+k].warm;
+  const colorCount=k=>pixels(k).toLocaleString("zh-CN")+" 个橙色像素";
+  $("height").textContent=fmt(y);
+  $("ssr").src=images[p+"-ssr"];
+  $("hybrid").src=images[p+"-"+ring];
+  $("ssrCount").textContent=colorCount("ssr");
+  $("hybridCount").textContent=colorCount(ring);
+  $("ringName").textContent="ThreeRT · "+label[ring];
+  $("hideRing").setAttribute("aria-pressed",hidden);
+  $("hideRing").textContent=hidden?"显示橙环":"隐藏橙环";
+  pressed("ring",ring);pressed("pose",hidden?"":pose);
+  const outside=!rings.comparisons[pose+"-base"].changed;
+  $("positionNote").textContent=hidden?"橙环已经从场景中移除，比较两侧剩余的蓝环。":outside?
+    "橙环已完全离开主相机画面。只用当前屏幕时，橙色倒影消失。右侧保留了来自画面外的反射。":
+    "橙环仍有部分或全部可见。继续升高它，观察橙色倒影的变化。";
+}
+function stop(){
+  clearInterval(interval);interval=0;
+  $("play").textContent="播放";
+}
+$("play").onclick=()=>{
+  if(interval){stop();return}
+  hidden=false;
+  if(heightInput.value===heightInput.max)heightInput.value=0;
+  setRing();$("play").textContent="暂停";
+  interval=setInterval(()=>{
+    heightInput.value=Number(heightInput.value)+1;setRing();
+    if(heightInput.value===heightInput.max)stop();
+  },120);
+};
+heightInput.oninput=()=>{stop();hidden=false;setRing()};
+onSelect("pose",p=>{stop();hidden=false;heightInput.value=positions.findIndex(([n])=>n===p);setRing()});
+onSelect("ring",m=>{ring=m;setRing()});
+$("hideRing").onclick=()=>{stop();hidden=!hidden;setRing()};
+change(scene,mode);
+</script>
+</html>

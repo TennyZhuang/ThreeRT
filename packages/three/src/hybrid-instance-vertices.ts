@@ -1,0 +1,154 @@
+import * as T from "three/webgpu";
+import { validMorphTargets } from "./hybrid-pose.ts";
+import { divisor, writeAttribute } from "./hybrid-attributes.ts";
+import type { HybridAttribute } from "./types.ts";
+
+type Attribute = NonNullable<HybridAttribute["source"]>;
+const raw = (a: Attribute) => a instanceof T.InterleavedBufferAttribute ? a.data : a;
+
+// setMorphAt stores one leading base influence followed by N weights.
+// The ray dispatch consumes the original targets in both coordinate modes.
+export function instanceMorphIssue(o:T.InstancedMesh) {
+  const t=o.morphTexture;
+  if (!t) return;
+  const g=o.geometry, image=t.image;
+  const count=g.morphAttributes.position?.length ?? 0;
+  if (!validMorphTargets(g,count) ||
+      !t.isDataTexture || t.format!==T.RedFormat || t.type!==T.FloatType || t.flipY ||
+      !(image?.data instanceof Float32Array) || image.width!==1+count || image.height<o.count ||
+      image.data.length<image.width*o.count || !Number.isInteger(o.count) || o.count<1 || o.count>o.instanceMatrix.count) return "instanced-morph";
+}
+
+// positionNode runs *after* instance placement. A wave in positionLocal can
+// therefore change the shape of every copy independently. Keep one vertex
+// dispatch and one BLAS, with sections identifying the copy at a ray hit.
+// Static instancing without a vertex graph still shares its prototype BLAS.
+export class InstanceVertices {
+  readonly count: number;
+  readonly width: number;
+  readonly buffer: GPUBuffer;
+  readonly stride: number;
+  index?: T.BufferAttribute;
+  private readonly stamp: unknown[] = [];
+  private sourceIndex?: T.BufferAttribute;
+  private sourceVersion?: number;
+  private readonly columns: Float32Array<ArrayBuffer>;
+  private weightVersion?: number;
+  private textureVersion?: number;
+  private sections?: Uint32Array;
+  private pattern?: Uint32Array;
+  private range = 0;
+
+  constructor(device: GPUDevice, count: number, width: number) {
+    this.count = count;
+    this.width = width;
+    this.stride = 16+4*width;
+    this.columns = new Float32Array(width ? count*this.stride : 0);
+    this.buffer = device.createBuffer({size: count*this.stride*4, usage: GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+  }
+
+  update(device: GPUDevice, o: T.InstancedMesh, g: T.BufferGeometry, extra: Attribute[]) {
+    const m=o.instanceMatrix;
+    const morph=o.morphTexture;
+    const stamp: unknown[]=[m,m.version,morph,morph?.source,morph?.image.data];
+    let changed=m.usage===T.DynamicDrawUsage;
+    for (const a of extra) {
+      const column=raw(a);
+      stamp.push(a,column.version,divisor(a,true));
+      changed ||= column.usage===T.DynamicDrawUsage;
+    }
+    let bytes=0;
+    if (changed || stamp.length!==this.stamp.length || stamp.some((v,i)=>v!==this.stamp[i])) {
+      if (!extra.length && !morph) {
+        device.queue.writeBuffer(this.buffer,0,m.array as Float32Array<ArrayBuffer>,0,this.count*16);
+      } else {
+        for (let i=0;i<this.count;i++) {
+          const base=i*this.stride;
+          this.columns.set(m.array.subarray(i*16,i*16+16),base);
+          if (morph) {
+            const {data,width}=morph.image;
+            this.columns.set((data as Float32Array).subarray(i*width+1,(i+1)*width),base+16+4*extra.length);
+          }
+          for (let j=0;j<extra.length;j++) {
+            const a=extra[j];
+            writeAttribute(this.columns,base+16+4*j,a,Math.floor(i/divisor(a,true)));
+          }
+        }
+        device.queue.writeBuffer(this.buffer,0,this.columns);
+      }
+      this.stamp.splice(0,this.stamp.length,...stamp);
+      bytes=this.count*this.stride*4;
+    } else if (morph && (this.weightVersion!==morph.version || this.textureVersion!==morph.source.version)) {
+      // setMorphAt has no dirty range. Compare only the weight columns,
+      // skipping redundant needsUpdate and retaining unrelated transforms.
+      const {width,data} = morph.image;
+      let first=this.columns.length, end=0;
+      for (let i=0;i<this.count;i++) {
+        const offset=i*this.stride+16+4*extra.length;
+        for (let j=0;j<width-1;j++) {
+          const value=data![i*width+j+1];
+          if (value===this.columns[offset+j]) continue;
+          this.columns[offset+j]=value;
+          first=Math.min(first,offset+j);
+          end=offset+j+1;
+        }
+      }
+      if (end>first) {
+        device.queue.writeBuffer(this.buffer,first*4,this.columns,first,end-first);
+        bytes=(end-first)*4;
+      }
+    }
+    this.weightVersion=morph?.version;
+    this.textureVersion=morph?.source.version;
+    // Topology is immutable across animation frames. Rebase indices once
+    // per topology edit so each section can use the same vertex buffer.
+    const index=g.index;
+    if (!index) {
+      this.index?.dispose();
+      this.index=this.sourceIndex=undefined;
+    } else if (index!==this.sourceIndex || index.version!==this.sourceVersion ||
+        index.usage===T.DynamicDrawUsage || this.index?.count!==index.count*this.count) {
+      const vertices=g.getAttribute("position").count;
+      if (this.index?.count!==index.count*this.count) {
+        this.index?.dispose();
+        this.index=new T.BufferAttribute(new Uint32Array(index.count*this.count),1);
+      }
+      for(let i=0;i<this.count;i++) for(let k=0;k<index.count;k++)
+        this.index.array[i*index.count+k]=index.array[k]+i*vertices;
+      this.index.needsUpdate=true;
+      this.sourceIndex=index;
+      this.sourceVersion=index.version;
+    }
+    return bytes;
+  }
+
+  packet(length: number, sections?: Uint32Array) {
+    const sample = sections ?? new Uint32Array([0,length,0]);
+    if (this.sections && this.range===length && this.pattern?.length===sample.length &&
+        this.pattern.every((v,i)=>v===sample[i])) return this.sections;
+    const out=new Uint32Array(sample.length*this.count);
+    for(let i=0;i<this.count;i++) {
+      const start=i*sample.length;
+      out.set(sample,start);
+      for(let j=0;j<sample.length;j+=3) out[start+j]+=length*i;
+    }
+    this.range=length;
+    this.pattern=sample.slice();
+    return this.sections=out;
+  }
+
+  dispose() {
+    this.buffer.destroy();
+    this.index?.dispose();
+  }
+}
+
+// This matches Three's per-instance normal transformation for rotation and
+// non-uniform scale. The object-to-world transform is applied at the hit.
+export const instanceNormalWGSL = /* wgsl */ `
+fn placedNormal(m: mat4x4f, n: vec3f) -> vec3f {
+  let basis = mat3x3f(m[0].xyz,m[1].xyz,m[2].xyz);
+  let squares = vec3f(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2]));
+  return basis * (n / max(squares,vec3f(1e-20)));
+}
+`;

@@ -1,6 +1,13 @@
 # wgpu-hal 31.0.1, patched for ThreeRT
 
-This is `wgpu-hal 31.0.1` from crates.io (MIT OR Apache-2.0, licenses beside this file) with one addition:
+This is `wgpu-hal 31.0.1` from crates.io (MIT OR Apache-2.0, licenses beside this file) with local changes.
+
+Acceleration structure updates incorporate the Metal refit and DX12 flag changes from
+[gfx-rs/wgpu PR 11078](https://github.com/gfx-rs/wgpu/pull/11078) at
+`b7aab93a1e613505b0e18eb57cd4714fadd4e08e`, MIT OR Apache-2.0.
+The Vulkan HAL already supports update commands. See [the port notes](../wgpu-core/PATCH.md#in-place-acceleration-structure-updates).
+
+The presentation patch adds
 **hardware display-compositor timed presentation (`Surface::supports_timed_present` and `Queue::present_after`)**, paired
 with `third_party/wgpu-core` and `third_party/wgpu` through `[patch.crates-io]` in `renderer/Cargo.toml`.
 

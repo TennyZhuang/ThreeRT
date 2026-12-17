@@ -1,0 +1,130 @@
+// Adaptive feedback lives in existing temporal textures. The motion pass
+// writes an exact integer to velocity.w. The diffuse RGB signal has a spare
+// alpha channel for two 5-bit RMS residuals (at most 1023 in binary16).
+export const classifyHistory = (bounce: boolean) => /* wgsl */ `
+fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32) -> u32 {
+  // The mask includes light intensity / AO strength. Recover occlusion
+  // before testing the two flat ends of each visibility distribution.
+  let mask = textureLoad(previousMask,q,0);
+  var flags = 0u;
+  for (var i = 0u; i < u32(params.sampling.x); i++) {
+    let occlusion = (1.0 - mask[i]) / max(params.intensities[i].w, 1e-4);
+    if (occlusion > 0.025 && occlusion < 0.975) { flags |= 1u << i; }
+  }
+  let ao = (1.0 - mask.w) / max(params.settings.y,1e-4);
+  if (ao > 0.08 && ao < 0.92) { flags |= 8u; }
+  ${bounce ? `let residual = u32(textureLoad(previousDiffuse,q,0).a);
+  let diffuse = f32(residual & 31u) / 31.0;
+  let specular = f32(residual >> 5u) / 31.0;
+  if (diffuse * (1.0-saturate(info.w)) > 0.36) { flags |= 16u; }
+  if (info.w < 0.92) { flags |= 128u; }
+  // A mirror's lobe has very little directional variance. Glossy surfaces
+  // can show a fast-moving light even when their own motion is zero.
+  let rough = saturate(info.y);
+  let grazing = 1.0 - saturate(facing);
+  let contribution = (1.0-rough) * mix(max(0.1,info.w),1.0,grazing*grazing);
+  if (rough > 0.025) {
+    let risk = specular * (0.65 + contribution) + min(speed * 0.015,0.19);
+    if (risk > 0.08 || contribution > 0.16) { flags |= 32u; }
+    if (risk > 0.34) { flags |= 64u; }
+  }` : ""}
+  return flags;
+}
+`;
+
+export const reflectionHistory = /* wgsl */ `
+// Error relative to the last estimate before neighbourhood clamping. Keep
+// negative environment corrections. A small dark-region floor avoids
+// allocating extra samples to imperceptible changes near black.
+fn residual2(current: vec3f, previous: vec3f) -> f32 {
+  let weights = vec3f(0.2126,0.7152,0.0722);
+  let magnitude = dot(max(abs(current),abs(previous)),weights);
+  let e = saturate(dot(abs(current-previous),weights) / (0.06 + magnitude));
+  return e*e;
+}
+fn encodeResidual(p: vec2i, q: vec2i, specQ: vec2i, age: f32) -> f32 {
+  if (age < 2.0) { return 1023.0; }
+  let old = textureLoad(previousDiffuse,q,0);
+  let packed = u32(old.w);
+  let rms = vec2f(f32(packed & 31u),f32(packed >> 5u)) / 31.0;
+  let e = vec2f(residual2(textureLoad(diffuseIn,p,0).rgb, old.rgb),
+    residual2(textureLoad(specularIn,p,0).rgb, textureLoad(previousSpecular,specQ,0).rgb));
+  let value = vec2u(round(31.0 * sqrt(mix(rms*rms, e, max(0.25,1.0/(age-1.0))))));
+  return f32(value.x | (value.y << 5u));
+}
+
+// Approximate a local mirror only when the old receiver is still visible
+// on the same surface. Curvature shortens the virtual image distance.
+// Motion of the reflected object itself still needs neighbourhood clamping.
+fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> vec3f {
+  let fallback = vec3f(vec2f(q), min(weight,mix(0.96,0.28,saturate(speed / 4.0))));
+  if (weight <= 0.0 || params.bounce.y == 0.0) { return fallback; }
+  let attr = textureLoad(normals,p,0);
+  let row = movement[rowId(attr)];
+  let rough = row.info.y;
+  if (rough < 0.0 || rough > 0.20) { return fallback; }
+  let dist = textureLoad(specularIn,p,0).a;
+  // A clear miss on a mirror must not leave a former hit on screen. On a
+  // broad lobe individual misses are common even for a static reflector.
+  if (dist <= 0.0 && rough < 0.04) { return vec3f(vec2f(q),0.0); }
+  if (!(dist > 0.0 && dist < 65504.0)) { return fallback; }
+  let n = decodeOct(attr.xy);
+  let visible = unproject(p,size,textureLoad(depth,p,0));
+  let dir = normalize(visible.xyz * params.eye.w - params.eye.xyz);
+  let pose = previousPose(p,visible.xyz);
+  let prev = vec3f(dot(row.x,pose),dot(row.y,pose),dot(row.z,pose));
+  let pixel = 2.0 * abs(visible.w) * length(params.worldFromClip[0].xyz) / f32(size.x);
+  let right = textureLoad(normals,min(p+vec2i(1,0),vec2i(size)-1),0);
+  let down = textureLoad(normals,min(p+vec2i(0,1),vec2i(size)-1),0);
+  if (rowId(right) != rowId(attr) || rowId(down) != rowId(attr)) { return fallback; }
+  let curvature = max(length(decodeOct(right.xy)-n),length(decodeOct(down.xy)-n)) / max(pixel,1e-6);
+  let virtualDist = virtual_distance(dist,curvature,dot(n,-dir));
+  let image = virtual_image(visible.xyz,dir,virtualDist,n,prev-visible.xyz);
+  let clip = params.prevClipFromWorld * vec4f(image,1.0);
+  if (clip.w <= 0.0) { return fallback; }
+  let coord = (clip.xy / clip.w * vec2f(0.5,-0.5) + 0.5) * vec2f(size);
+  let parallax = length(coord - (vec2f(q)+0.5));
+  if (parallax < 0.05) { return fallback; }
+  let candidate = vec2i(floor(coord));
+  if (any(candidate < vec2i(0)) || any(candidate >= vec2i(size))) { return fallback; }
+  let guide = textureLoad(oldGuide,candidate,0);
+  if (guide.z != u32(row.info.x) || dot(n,decodeOct(unpack2x16snorm(guide.y))) < 0.96) { return fallback; }
+  let uv = (vec2f(candidate)+0.5) / vec2f(size);
+  let old = params.prevWorldFromClip * vec4f(uv*vec2f(2,-2)+vec2f(-1,1),bitcast<f32>(guide.x),1.0);
+  if (abs(dot(old.xyz/old.w-prev,n)) > max(0.0005, pixel * 2.0)) { return fallback; }
+  let prevDist = textureLoad(previousSpecular,candidate,0).a;
+  if (abs(prevDist-dist) > max(0.2*dist,pixel*4.0)) { return fallback; }
+  // The mirror itself can move several pixels while the reflected object
+  // hardly moves. Limit history using motion of the validated virtual image.
+  let shift = length(coord - (vec2f(p)+0.5));
+  return vec3f(coord-0.5, min(weight,mix(0.96,0.28,saturate(shift/6.0))));
+}
+
+// Repeatedly rounding subpixel image motion biases a pan in one direction.
+// Renormalize around the validated texel. A neighbouring receiver or a
+// discontinuity in reflected distance must not bleed into this pixel.
+fn previousReflection(coord: vec2f, q: vec2i, centre: vec4f) -> vec4f {
+  let d = coord-vec2f(q);
+  if (all(abs(d)<vec2f(0.01))) { return centre; }
+  let axis = vec2i(sign(d));
+  let f = abs(d);
+  let origin = textureLoad(oldGuide,q,0);
+  let normal = decodeOct(unpack2x16snorm(origin.y));
+  let end = vec2i(textureDimensions(previousSpecular))-1;
+  var total = (1.0-f.x)*(1.0-f.y);
+  var sum = centre*total;
+  for (var i=1u; i<4u; i++) {
+    let offset = vec2i(i32(i&1u),i32(i>>1u));
+    let k = q + axis*offset;
+    let w = select(1.0-f,f,offset!=vec2i(0));
+    if (w.x*w.y <= 0.0 || any(k<vec2i(0)) || any(k>end)) { continue; }
+    let sample = textureLoad(previousSpecular,k,0);
+    let guide = textureLoad(oldGuide,k,0);
+    if (guide.z!=origin.z || dot(normal,decodeOct(unpack2x16snorm(guide.y)))<0.96 ||
+        abs(sample.a-centre.a)>0.2*centre.a) { continue; }
+    sum += sample*w.x*w.y;
+    total += w.x*w.y;
+  }
+  return sum/total;
+}
+`;

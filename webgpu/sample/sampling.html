@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ThreeRT · 自适应光追实测</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0f14;--panel:#121820;--muted:#9caec0;--line:#293441;--mint:#83efd3;--sand:#ffbd83;--text:#f0f6fb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+body:before{content:"";display:block;height:3px;background:linear-gradient(90deg,#54d9b7 0 28%,#4074bf 52%,#3d3154 85%,#ad6250)}
+main{width:min(1520px,94%);margin:auto;padding-bottom:32px}
+header,.line,nav,.tools,.identity,.track,.picks,.pick,.switch{display:flex;align-items:center;gap:10px}
+header,.line,.tools,.track,.picks{justify-content:space-between}
+header{padding:19px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:6px}
+.identity{font-size:19px;letter-spacing:.1px;font-weight:700}
+.identity svg{width:29px;height:29px;fill:var(--mint)}
+.identity span{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:2px;padding-left:12px;border-left:1px solid var(--line)}
+.device,.note,p,summary small,.axis{font-size:13px;color:var(--muted)}
+.device{display:flex;gap:9px;align-items:center}
+.device:before{content:"";height:7px;width:7px;background:var(--mint);border-radius:50%}
+.intro{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;padding:26px 0 21px}
+h1,h2,h3,p{margin:0}
+h1{font-weight:610;font-size:clamp(28px,3vw,42px);line-height:1.18;letter-spacing:-1px}
+.intro p{margin-top:8px;font-size:14px}
+h2{font-size:20px;font-weight:600}
+h3{font-size:16px;font-weight:600}
+button,select{font:inherit;font-size:14px;letter-spacing:0;color:var(--text);padding:7px 12px;cursor:pointer;background:#19232e;border:1px solid #304052;border-radius:8px;max-width:100%}
+button:hover,select:hover{border-color:#8295ac}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--sand);outline-offset:3px}
+button[aria-pressed=true]{color:#0b2627;background:var(--mint);border-color:var(--mint);font-weight:630}
+nav{padding:4px;border-radius:11px;background:var(--panel);border:1px solid var(--line);gap:2px}
+nav button{flex:1;white-space:nowrap;background:transparent;border:1px solid transparent;color:#c7d4df}
+.grid{display:grid;grid-template-columns:minmax(0,2.45fr) minmax(305px,1fr);gap:16px}
+section,aside,.viewer,details{background:var(--panel);border:1px solid var(--line);border-radius:15px;min-width:0}
+.viewer{display:flex;flex-direction:column;overflow:hidden}
+.tools,.picks{padding:13px 16px;flex-wrap:wrap}
+.tools{padding:12px 16px}
+.switch{gap:6px;flex-wrap:wrap}
+.switch button{font-size:13px;padding:5px 10px}
+.pick{min-width:0;gap:8px}
+.pick span,.tag{font-size:13px;font-weight:650}
+.pick:first-child span,.warm{color:var(--sand)}
+.pick:last-child span,.cool{color:var(--mint)}
+.stage{margin:auto 0;background:#05070a;position:relative;aspect-ratio:16/9;overflow:hidden;isolation:isolate;--split:50%;user-select:none}
+.stage img,.stage canvas{position:absolute;width:100%;height:100%;inset:0;object-fit:contain;pointer-events:none}
+#left{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#scrub{appearance:none;opacity:0;position:absolute;z-index:4;width:100%;height:100%;margin:0;cursor:ew-resize;touch-action:none}
+#scrub::-webkit-slider-thumb{appearance:none;width:1px;height:50px}
+#scrub::-moz-range-thumb{width:1px;height:50px}
+.divider{position:absolute;pointer-events:none;top:0;bottom:0;left:var(--split);width:2px;transform:translateX(-1px);background:#f6fbff;box-shadow:0 0 10px #0a101a}
+.divider:after{content:"‹  ›";width:36px;height:36px;display:grid;place-items:center;font-size:21px;font-weight:800;background:white;color:#102129;border-radius:50%;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);box-shadow:0 3px 15px #0006}
+.stage:focus-within .divider:after{background:var(--sand)}
+.tag{position:absolute;pointer-events:none;left:12px;top:12px;padding:5px 9px;background:#090e15df;backdrop-filter:blur(10px);border-radius:7px}
+#tagB{left:auto;right:12px}
+#tagDiff{display:none;color:white}
+.stage.diff #tagDiff{display:block}
+.stage.diff .divider,.stage.diff #scrub,.stage.diff #tagA,.stage.diff #tagB{display:none}
+.viewer:fullscreen{width:100%;height:100%;border:0;border-radius:0;background:#060910}
+.viewer:fullscreen .stage{flex:none;width:min(100%,calc((100vh - 135px)*16/9));margin:auto}
+aside{padding:22px;display:flex;flex-direction:column;justify-content:space-between;gap:20px}
+.caption{font-weight:600;color:var(--mint);font-size:12px;letter-spacing:1px}
+.hero{font-size:clamp(32px,3.2vw,48px);letter-spacing:-1.4px;line-height:1.24;font-weight:570;margin:6px 0}
+.hero small{letter-spacing:0;font-size:17px;color:var(--muted)}
+.status{display:inline-flex;font-size:13px;border-radius:5px;padding:3px 7px;background:#1d3835;color:var(--mint)}
+.status.cost{background:#402a20;color:var(--sand)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-block:1px solid var(--line);padding:15px 0}
+.pair b{font-size:21px;font-weight:570;display:block}
+.pair span{font-size:12px;color:var(--muted)}
+.rays{margin-top:12px}
+.track{font-size:13px;color:#d1dce6;margin-bottom:7px}
+.track b{color:var(--mint);font-weight:550}
+.bar{width:100%;background:#2c3844;overflow:hidden;height:6px;border-radius:6px;margin-bottom:13px}
+.bar i{display:block;background:var(--mint);height:100%;border-radius:6px}
+#rayNote{font-size:12px}
+section,details{padding:21px 22px;margin-top:16px}
+.line{flex-wrap:wrap;margin-bottom:14px}
+.tablewrap{overflow:auto}
+table{border-collapse:collapse;width:100%;min-width:800px;font-size:14px}
+th,td{text-align:right;padding:11px 13px;white-space:nowrap;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--muted);font-weight:500}
+th:first-child,td:first-child{text-align:left}
+td:first-child{font-weight:550}
+tr.accent td{background:#12322f;color:var(--mint)}
+tbody tr:last-child td{border-bottom:0}
+section>p{margin-top:13px}
+details{font-size:14px}
+summary{cursor:pointer;font-weight:600}
+details p{margin:12px 0 0;line-height:1.9}
+details b{color:#dbe8f1}
+footer{text-align:center;padding:22px 2px 0;color:var(--muted);font-size:12px;letter-spacing:.6px}
+@media(max-width:1100px){aside{padding:17px;gap:14px}.grid{gap:12px}select{padding:6px}.tools,.picks{padding:11px}.pair{padding:11px 0}}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.intro{gap:15px}aside{display:grid;grid-template-columns:1fr 1.5fr;gap:12px 26px}aside>div:last-child{grid-row:1/3;grid-column:2}.pair{align-self:end;border-bottom:0}.tools{padding:12px 16px}}
+@media(max-width:640px){body{font-size:14px}main{width:94%}header{display:grid;padding:14px 0}.intro{padding:18px 0 14px}.intro p{font-size:12px}nav{width:100%}nav button{font-size:13px;padding:6px 2px}.grid{gap:10px}.picks{gap:6px;padding:10px;flex-wrap:nowrap}.pick{flex:1;gap:5px}.pick select{min-width:0;max-width:100%;width:100%;font-size:12px}.picks>.axis{display:none}.tools{padding:10px;justify-content:center}.tools .note{font-size:12px;width:100%;text-align:center}.tag{font-size:11px;top:7px;left:7px;padding:4px 6px}#tagB{right:7px}.divider:after{width:27px;height:27px;font-size:16px}aside{display:flex;gap:14px}.pair{align-self:stretch;padding:11px 0;border-bottom:1px solid var(--line)}section,details{padding:15px;margin-top:10px}.switch{gap:4px}.device{font-size:11px}.line{gap:10px}.line select{font-size:13px}h2{font-size:18px}.identity span{font-size:10px}.viewer:fullscreen .stage{width:min(100%,calc((100vh - 154px)*16/9))}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="identity"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="m18 1 16 9-5 3-11-6-11 6-5-3zM2 13l13 7v15L2 27zm5 8v3l3 2v-3zM18 22l16-9v5l-11 7v3l11-7v6l-16 9z"/></svg>ThreeRT<span>HYBRID RENDERER</span></div>
+    <div class="device" id="device"></div>
+  </header>
+  <div class="intro">
+    <div><h1>自适应光追实测</h1><p>同一时刻的原生渲染画面　·　1920 × 1080　·　硬件光线查询　·　单次反射</p></div>
+    <nav id="scenes" aria-label="场景"></nav>
+  </div>
+  <div class="grid">
+    <div class="viewer" id="viewer">
+      <div class="picks">
+        <label class="pick"><span>A</span><select aria-label="左侧画面" id="a"></select></label>
+        <span class="axis">左右对照</span>
+        <label class="pick"><span>B</span><select aria-label="右侧画面" id="b"></select></label>
+      </div>
+      <div id="stage" class="stage">
+        <img id="right" alt="右侧渲染结果"><img id="left" alt="左侧渲染结果">
+        <canvas hidden id="delta" width="1920" height="1080"></canvas>
+        <div class="tag warm" id="tagA"></div><div class="tag cool" id="tagB"></div>
+        <div class="tag" id="tagDiff">逐通道绝对差 × 4</div>
+        <div class="divider"></div>
+        <input type="range" min="0" max="100" value="50" id="scrub" aria-label="两张画面的分界位置">
+      </div>
+      <div class="tools">
+        <span id="hint" class="note">拖动分界线，查看反射边缘和暗部细节</span>
+        <div class="switch">
+          <button id="swap">互换</button>
+          <button id="diff" aria-pressed="false">差异 × 4</button>
+          <button id="full">全屏</button>
+        </div>
+      </div>
+    </div>
+    <aside aria-live="polite">
+      <div>
+        <div class="caption" id="caption"></div>
+        <div class="hero"><span id="ms"></span> <small>ms</small></div>
+        <span class="status" id="saving"></span>
+      </div>
+      <div class="pair">
+        <div><span>固定 4 · GPU 中位数</span><b id="base"></b></div>
+        <div><span>自适应 · GPU P95</span><b id="tail"></b></div>
+      </div>
+      <div>
+        <h3>自适应实际采样量</h3>
+        <p>占各项预算上限的比例</p>
+        <div class="rays" id="bars"></div>
+        <p id="rayNote"></p>
+      </div>
+    </aside>
+  </div>
+  <section>
+    <div class="line">
+      <h2 id="title"></h2>
+      <label class="pick note">误差参考
+        <select id="ref">
+          <option value="fixed-64">全分辨率 64 · 无历史</option>
+          <option value="sobol-48">半分辨率 48 · 有历史</option>
+        </select>
+      </label>
+    </div>
+    <div class="tablewrap" tabindex="0" aria-label="分档数据，可横向滚动">
+      <table>
+        <thead><tr><th>反射采样</th><th>GPU 中位</th><th>GPU P95</th><th>追踪</th><th>串行整帧</th><th>平均误差</th><th>大误差像素</th><th>帧间残差</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p id="trials"></p>
+    <p>计时单位为毫秒。误差按 8 位 RGB 计算，数值越低越接近所选参考。大误差像素指至少一个通道相差超过 16 级。帧间残差比较相邻帧的变化，包含噪声、拖影与细节差异。</p>
+  </section>
+  <details>
+    <summary>采样策略、对照条件与读数方法</summary>
+    <p><b>固定与自适应</b>　固定 1、2、4 仅改变反射样本数。Sobol 4 使用二维渐进序列，保持固定 4 的预算。自适应沿用该序列，按每个受光点的可见性、材质、运动与历史误差分配阴影、环境遮蔽、漫反射和反射样本。切镜或历史失效时恢复上限。</p>
+    <p><b>光线数量</b>　除高采样参考外，光追网格均为 960 × 540。每个有效采样点最多分配 6 个软阴影样本（每盏正面光源）、8 个环境遮蔽样本、3 个间接漫反射样本和 4 个反射样本。色条显示调度量，不包含后续命中点的光照查询。硬件反射次数另按通过半球测试的方向统计。</p>
+    <p><b>时间测量</b>　每个场景按 60 Hz 时间轴回放，预热 30 帧，统计后续 90 帧。采样计数、GPU 时间戳、串行整帧和截图各自在独立进程采集。P95 表示 95% 的样本耗时在此值以内。串行整帧含脚本、提交及 GPU 等待，不能直接换算为窗口帧率。</p>
+    <p><b>画质参考</b>　主参考在 1920 × 1080 网格上固定采样 64 次反射，仅做空间滤波。第二参考使用与实测相同的半分辨率网格和时间累积，使用 Sobol 48。两者都提高到 16 个软阴影、24 个环境遮蔽、12 个间接漫反射样本，仍有采样误差。两张画面的差异图不代表任意一侧的绝对误差。</p>
+    <p><b>本机复现</b>　在配套 Windows 演示中，数字键 1–5 切换场景，F9 切换三种采样策略，P 暂停，空格切换光栅与混合渲染。页面展示每组最后一个参与测量的完整帧，原始图像无损嵌入，可离线使用。</p>
+  </details>
+  <footer>ThreeRT　/　Three.js WebGPURenderer　/　wgpu 31</footer>
+</main>
+<script>
+"use strict";
+const {timings:t,quality,images,stillIndex}=__DATA__;
+const el=id=>document.getElementById(id);
+const titles={circuit:"霓虹赛道",gallery:"瓷马画廊",kaleido:"万花筒",orrery:"星轨仪"};
+const labels={"fixed-1":"固定 1","fixed-2":"固定 2","fixed-4":"固定 4","adaptive-4":"自适应 ≤ 4","sobol-4":"Sobol 4","sobol-48":"参考 48 · 有历史","fixed-64":"参考 64 · 无历史"};
+const time=n=>n.toFixed(3);
+const percent=n=>(100*n).toFixed(1)+"%";
+const button={};
+let scene=t.scenes[0], difference=false, serial=0;
+const at=mode=>t.results.find(s=>s.mode===mode&&s.scene===scene);
+const pick=id=>el(id).value;
+el("device").textContent=t.adapter;
+for(const s of t.scenes){
+  const b=document.createElement("button");
+  b.textContent=titles[s];
+  b.onclick=()=>{scene=s;update()};
+  el("scenes").append(b);
+  button[s]=b;
+}
+for(const id of ["a","b"]){
+  const select=el(id);
+  for(const key of [...t.modes,"fixed-64","sobol-48"]) select.add(new Option(labels[key],key));
+  select.value=id==="a"?"fixed-4":"adaptive-4";
+  select.onchange=show;
+}
+function scrub(){
+  const value=Number(pick("scrub"));
+  el("stage").style.setProperty("--split",value+"%");
+  el("tagA").hidden=value<22;
+  el("tagB").hidden=value>78;
+}
+function diffMap(){
+  const ctx=el("delta").getContext("2d",{willReadFrequently:true});
+  const data=id=>{ctx.drawImage(el(id),0,0);return ctx.getImageData(0,0,1920,1080)};
+  const a=data("left"),b=data("right");
+  for(let i=0;i<a.data.length;i+=4)for(let k=i;k<i+3;k++)a.data[k]=4*Math.abs(a.data[k]-b.data[k]);
+  ctx.putImageData(a,0,0);
+}
+async function show(){
+  const token=++serial;
+  const a=pick("a"),b=pick("b");
+  for (const [id,key] of [["left",a],["right",b]]){
+    const name=scene+"-"+key;
+    if(el(id).dataset.key!==name){
+      el(id).src=images[name];
+      el(id).dataset.key=name;
+    }
+    el(id).alt=titles[scene]+" · "+labels[key];
+  }
+  el("stage").classList.toggle("diff",difference);
+  el("diff").setAttribute("aria-pressed",String(difference));
+  el("tagA").textContent="A　"+labels[a];
+  el("tagB").textContent="B　"+labels[b];
+  el("hint").textContent=difference?"亮处表示两张图差异较大":"拖动分界线，查看反射边缘和暗部细节";
+  el("delta").hidden=true;
+  el("stage").setAttribute("aria-busy","true");
+  try{
+    await Promise.all([el("left").decode(),el("right").decode()]);
+    if(token!==serial)return;
+    if(difference){diffMap();el("delta").hidden=false}
+  }catch(e){
+    if(token===serial)el("hint").textContent="图片解码失败，请用新版浏览器重新打开";
+  }finally{
+    if(token===serial)el("stage").setAttribute("aria-busy","false");
+  }
+}
+function table(){
+  const ref=pick("ref");
+  const rows=el("rows");
+  rows.replaceChildren();
+  for(const m of t.modes){
+    const v=at(m);
+    const e=quality.find(s=>s.reference===ref&&s.scene===scene&&s.mode===m);
+    const row=rows.insertRow();
+    if(m==="adaptive-4")row.className="accent";
+    for(const field of [labels[m],time(v.gpu.p50),time(v.gpu.p95),time(v.trace.p50),time(v.frame.p50),time(e.mae),e.over16.toFixed(2)+"%",time(e.change)]){
+      row.insertCell().textContent=field;
+    }
+  }
+}
+function update(){
+  for (const s of t.scenes)button[s].setAttribute("aria-pressed",String(s===scene));
+  const base=at("fixed-4"), test=at("adaptive-4"), c=test.counts;
+  el("title").textContent=titles[scene]+" · 耗时与误差";
+  el("caption").textContent=titles[scene]+"　/　自适应 GPU 中位耗时";
+  el("ms").textContent=time(test.gpu.p50);
+  el("base").textContent=time(base.gpu.p50)+" ms";
+  el("tail").textContent=time(test.gpu.p95)+" ms";
+  const saving=1-test.gpu.p50/base.gpu.p50;
+  el("saving").textContent="较固定 4 "+(saving>=0?"节省 ":"增加 ")+percent(Math.abs(saving));
+  el("saving").classList.toggle("cost",saving<0);
+  const budget=[["直接阴影",c.shadowRays,c.shadowLimit],["环境遮蔽",c.aoRays,c.aoLimit],["漫反射间接光",c.diffuseRays,c.diffuseLimit],["镜面与粗糙反射",c.reflectionSamples,c.reflectionLimit]];
+  el("bars").innerHTML=budget.map(([name,n,limit])=>{
+    const value=limit?percent(n/limit):"—";
+    return `<div class="track"> <span>${name}</span><b>${value}</b></div><div class="bar"><i style="width:${limit?value:"0"}"></i></div>`;
+  }).join("");
+  const k=1-c.hardwareQueries/base.counts.hardwareQueries;
+  el("rayNote").textContent=`每个受光点平均调度 ${(c.reflectionSamples/c.receivers).toFixed(2)} 个反射样本，首段硬件反射查询比固定 4 减少 ${percent(k)}。`;
+  const faster=values=>values.filter(n=>n<0).length;
+  el("trials").textContent=`${t.orders.length} 轮配对测量中，自适应的 GPU 中位耗时有 ${faster(test.deltaGpu)} 轮低于固定 4，串行整帧有 ${faster(test.deltaFrame)} 轮更快。表内时间合并各轮样本，误差覆盖 ${t.measured} 个连续帧。`;
+  table();show();
+}
+el("scrub").oninput=scrub;
+el("diff").onclick=()=>{difference=!difference;show()};
+el("swap").onclick=()=>{const a=pick("a");el("a").value=pick("b");el("b").value=a;show()};
+el("ref").onchange=table;
+el("full").hidden=!document.fullscreenEnabled;
+el("full").onclick=async()=>{
+  try {if(document.fullscreenElement)await document.exitFullscreen();else await el("viewer").requestFullscreen()}
+  catch {el("hint").textContent="当前浏览器无法进入全屏"}
+};
+document.onfullscreenchange=()=>{el("full").textContent=document.fullscreenElement?"退出全屏":"全屏"};
+scrub();update();
+</script>
+</body>
+</html>

@@ -5,7 +5,6 @@ import { nativeThree } from './tools/three-plugin.ts';
 import { readSources } from './catalog/sources.ts';
 import { entriesLock, readPlan } from './tools/plan-cache.ts';
 import { manifestToCatalogGame, type ThreeRTManifest } from './catalog/manifest.ts';
-import { androidWgpuConfig } from './native/wgpu.ts';
 import { validateInput } from './catalog/capabilities.ts';
 import { mkdirSync, cpSync, readFileSync, writeFileSync, copyFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -113,7 +112,7 @@ writeFileSync(join(assets,'catalog.json'),JSON.stringify(catalog));
 }
 if (flags.has('--js-only')) process.exit(0);
 if (!flags.has('--reuse-native')) {
-  exec('cargo','--config',androidWgpuConfig(),'build','--locked','--profile',profile,'--manifest-path',join(root,'native/Cargo.toml'),'--target','aarch64-linux-android');
+  exec('cargo','build','--locked','--profile',profile,'--manifest-path',join(root,'native/Cargo.toml'),'--target','aarch64-linux-android');
 }
 const libs=fresh('lib/arm64-v8a');
 copyFileSync(join(jsc,'libjsc.so'),join(libs,'libjsc.so'));

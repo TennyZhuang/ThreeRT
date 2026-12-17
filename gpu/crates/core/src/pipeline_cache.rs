@@ -41,7 +41,8 @@ pub fn seal(data: &[u8]) -> Vec<u8> {
 pub fn unseal(file: &[u8]) -> Option<&[u8]> {
     let (head, data) = file.split_at_checked(HEADER)?;
     let len = u64::from_le_bytes(head[8..16].try_into().ok()?);
-    (&head[..8] == MAGIC && len == data.len() as u64 && head[16..] == Sha256::digest(data)[..]).then_some(data)
+    (&head[..8] == MAGIC && len == data.len() as u64 && head[16..] == Sha256::digest(data)[..])
+        .then_some(data)
 }
 
 /// The cache file's name for an adapter (None: its backend has no pipeline cache).
@@ -56,7 +57,11 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.{}.tmp", std::process::id(), SAVES.fetch_add(1, Ordering::Relaxed)));
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = path.with_file_name(name);
     let done = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
     if done.is_err() {
@@ -67,11 +72,23 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Removes the saves' own files beside `path` that a stopped process left (`STALE`).
 fn sweep(path: &Path) {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
-        let ours = e.file_name().to_str().is_some_and(|n| n.starts_with(name) && n.ends_with(".tmp"));
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE);
+        let ours = e
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(name) && n.ends_with(".tmp"));
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STALE);
         if ours && old {
             let _ = std::fs::remove_file(e.path());
         }
@@ -100,19 +117,35 @@ pub struct PipelineCache {
 impl PipelineCache {
     /// The feature the device must be made with for `open`, if the adapter has a cache to keep in `dir`.
     pub fn feature(adapter: &wgpu::Adapter, info: &wgpu::AdapterInfo) -> Option<wgpu::Features> {
-        (adapter.features().contains(wgpu::Features::PIPELINE_CACHE) && file_name(info).is_some()).then_some(wgpu::Features::PIPELINE_CACHE)
+        (adapter.features().contains(wgpu::Features::PIPELINE_CACHE) && file_name(info).is_some())
+            .then_some(wgpu::Features::PIPELINE_CACHE)
     }
 
     /// The cache of `device` (made with `feature`), filled from its file in `dir` when that holds this adapter's data.
-    pub fn open(device: &wgpu::Device, dir: &Path, info: &wgpu::AdapterInfo) -> Option<PipelineCache> {
+    pub fn open(
+        device: &wgpu::Device,
+        dir: &Path,
+        info: &wgpu::AdapterInfo,
+    ) -> Option<PipelineCache> {
         let path = dir.join(file_name(info)?);
         sweep(&path);
         let data = load(&path);
         // Safety: `data` is what `get_data` returned for an adapter of this key (the file's name), whole (`unseal`);
         // wgpu checks its own header against this adapter and driver, and with `fallback` starts empty otherwise.
-        let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("threert"), data: data.as_deref(), fallback: true }) };
+        let cache = unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("threert"),
+                data: data.as_deref(),
+                fallback: true,
+            })
+        };
         let saved = data.map_or([0; 32], |d| Sha256::digest(&d).into());
-        Some(PipelineCache { cache, path, dirty: AtomicBool::new(false), saved: std::sync::Mutex::new(saved) })
+        Some(PipelineCache {
+            cache,
+            path,
+            dirty: AtomicBool::new(false),
+            saved: std::sync::Mutex::new(saved),
+        })
     }
 
     /// The cache, for the descriptor of a pipeline about to be made (the next `save` writes it).
@@ -127,7 +160,9 @@ impl PipelineCache {
         if !self.dirty.swap(false, Ordering::Relaxed) {
             return;
         }
-        let Some(data) = self.cache.get_data() else { return };
+        let Some(data) = self.cache.get_data() else {
+            return;
+        };
         let hash: [u8; 32] = Sha256::digest(&data).into();
         let mut saved = self.saved.lock().unwrap();
         if *saved != hash && write_whole(&self.path, &seal(&data)).is_ok() {
@@ -141,7 +176,10 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("threert-pipeline-cache-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "threert-pipeline-cache-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -173,15 +211,28 @@ mod tests {
     /// backend without a pipeline cache has none.
     #[test]
     fn the_file_is_named_for_the_adapter() {
-        let mut adreno = wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan);
+        let mut adreno =
+            wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan);
         (adreno.vendor, adreno.device) = (0x5143, 0x43050a01);
         let name = file_name(&adreno).unwrap();
-        assert_eq!(name, format!("{}.bin", wgpu::util::pipeline_cache_key(&adreno).unwrap()));
-        assert!(name.contains(&0x5143.to_string()) && name.contains(&0x43050a01u32.to_string()), "{name}");
+        assert_eq!(
+            name,
+            format!("{}.bin", wgpu::util::pipeline_cache_key(&adreno).unwrap())
+        );
+        assert!(
+            name.contains(&0x5143.to_string()) && name.contains(&0x43050a01u32.to_string()),
+            "{name}"
+        );
         let mut other = adreno.clone();
         other.device += 1;
         assert_ne!(file_name(&other), Some(name));
-        assert_eq!(file_name(&wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Metal)), None);
+        assert_eq!(
+            file_name(&wgpu::AdapterInfo::new(
+                wgpu::DeviceType::IntegratedGpu,
+                wgpu::Backend::Metal
+            )),
+            None
+        );
     }
 
     /// Saves from several threads at once (as two processes would: each under a name of its own, renamed over the
@@ -204,12 +255,20 @@ mod tests {
             }
             for _ in 0..200 {
                 let file = std::fs::read(&path).unwrap();
-                assert!(unseal(&file).is_some(), "a reader saw a file that is not whole ({} bytes)", file.len());
+                assert!(
+                    unseal(&file).is_some(),
+                    "a reader saw a file that is not whole ({} bytes)",
+                    file.len()
+                );
             }
         });
         let last = load(&path).expect("a whole file");
         assert!(blobs.contains(&last));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the saves' own files are gone");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "the saves' own files are gone"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -226,7 +285,12 @@ mod tests {
         std::fs::write(&young, b"half").unwrap();
         std::fs::write(&old, b"half").unwrap();
         let long_ago = std::time::SystemTime::now() - 2 * STALE;
-        std::fs::File::options().write(true).open(&old).unwrap().set_modified(long_ago).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
         sweep(&path);
         assert!(young.exists() && !old.exists() && path.exists());
         // Cut short on disk (a copy that failed, a full disk): no file.

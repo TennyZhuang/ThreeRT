@@ -197,7 +197,7 @@ pub fn encode_into(enc: &mut wgpu::CommandEncoder, slab: &Slab, words: &[u32], h
         counts.commands += 1;
         match r.u()? {
             op::BEGIN_RENDER_PASS => render_pass(&mut enc, slab, &mut r, hooks, counts)?,
-            op::BEGIN_COMPUTE_PASS => compute_pass(&mut enc, slab, &mut r, counts)?,
+            op::BEGIN_COMPUTE_PASS => compute_pass(&mut enc, slab, &mut r, counts, hooks)?,
             op::COPY_B2B => {
                 let src = slab.buffer(r.u()?)?;
                 let so = r.u()? as u64;
@@ -296,7 +296,7 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
         if let Some(p) = profile.as_mut() {
             p.colors.push(crate::timing::attachment(slab, v, Some(&ops), resolve_target.is_some()));
         }
-        colors.push(Some(wgpu::RenderPassColorAttachment { view: &v.view, resolve_target, ops }));
+        colors.push(Some(wgpu::RenderPassColorAttachment { depth_slice: None, view: &v.view, resolve_target, ops }));
     }
     let depth_stencil_attachment = if r.u()? != 0 {
         let v = slab.view(r.u()?)?;
@@ -321,7 +321,7 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
         profile = None; // Never replace timestamps requested by the application.
     }
     let timestamp_writes = timestamp_writes.or_else(|| profile.as_ref().map(|p| p.timestamps()));
-    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &colors, depth_stencil_attachment, timestamp_writes, occlusion_query_set });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &colors, depth_stencil_attachment, timestamp_writes, occlusion_query_set, multiview_mask: None });
     let initial_draws = counts.draws;
     loop {
         counts.commands += 1;
@@ -411,19 +411,32 @@ fn render_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, hook
     }
 }
 
-fn compute_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, counts: &mut Counts) -> Result<(), String> {
+fn compute_pass(enc: &mut wgpu::CommandEncoder, slab: &Slab, r: &mut Reader, counts: &mut Counts, hooks: &mut dyn Hooks) -> Result<(), String> {
     counts.passes += 1;
     let timestamp_writes = timestamp_set(slab, r)?.map(|(query_set, b, e)| wgpu::ComputePassTimestampWrites {
         query_set,
         beginning_of_pass_write_index: b,
         end_of_pass_write_index: e,
     });
+    let mut profile = if timestamp_writes.is_none() { hooks.profile() } else { None };
+    if let Some(p) = profile.as_mut() { p.kind = "compute"; }
+    let timestamp_writes = timestamp_writes.or_else(|| profile.as_ref().map(|p| p.compute_timestamps()));
     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes });
     loop {
         counts.commands += 1;
         match r.u()? {
-            op::END_PASS => return Ok(()),
-            op::SET_PIPELINE => pass.set_pipeline(slab.compute_pipeline(r.u()?)?),
+            op::END_PASS => {
+                drop(pass);
+                if let Some(p) = profile { hooks.finish_profile(p); }
+                return Ok(());
+            }
+            op::SET_PIPELINE => {
+                let pipeline = slab.compute_resource(r.u()?)?;
+                if let (Some(p), Some(label)) = (&mut profile, &pipeline.label) {
+                    if p.labels.len() < 8 { p.labels.push(label.chars().take(80).collect()); }
+                }
+                pass.set_pipeline(&pipeline.pipeline);
+            }
             op::SET_BIND_GROUP => {
                 let index = r.u()?;
                 let id = r.u()?;

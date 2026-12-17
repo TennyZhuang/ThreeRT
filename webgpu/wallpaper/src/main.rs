@@ -505,8 +505,13 @@ fn main() {
                 if w.state.resized {
                     w.reconfigure(&gpu.device, output_scale * current_render_scale(battery));
                 }
-                match w.surface.get_current_texture() {
-                    Ok(surface_tex) => {
+                let acquired = w.surface.get_current_texture();
+                // Reconfigure on the next turn, after releasing the current image.
+                if matches!(&acquired, wgpu::CurrentSurfaceTexture::Suboptimal(_)) {
+                    w.state.resized = true;
+                }
+                match acquired {
+                    wgpu::CurrentSurfaceTexture::Success(surface_tex) | wgpu::CurrentSurfaceTexture::Suboptimal(surface_tex) => {
                         let f0 = Instant::now();
                         let (lw, lh) = w.logical_size();
                         webgpu::set_window_target(&surface_tex.texture, lw as f64, lh as f64);
@@ -518,7 +523,7 @@ fn main() {
                                     shot_written = write_shot_tex(&surface_tex.texture, path, fr.opaque);
                                 }
                             }
-                            surface_tex.present();
+                            gpu.queue.present(surface_tex);
                             frame_cpu_ms.push(f0.elapsed().as_secs_f64() * 1000.0);
                             frames += 1;
                             if fr.blitted {
@@ -540,6 +545,7 @@ fn main() {
                                 let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                                     label: Some("wallpaper-idle-clear"),
                                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        depth_slice: None,
                                         view: &view,
                                         resolve_target: None,
                                         ops: wgpu::Operations {
@@ -551,25 +557,21 @@ fn main() {
                                 });
                             }
                             gpu.queue.submit([enc.finish()]);
-                            surface_tex.present();
+                            gpu.queue.present(surface_tex);
                         }
                     }
-                    Err(e @ (wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated)) => {
+                    e @ (wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated) => {
                         eprintln!("[threert-wallpaper] surface {e:?}, reconfiguring...");
                         WANT_FRAME.with(|wf| wf.set(true));
                         w.state.resized = true;
                         w.reconfigure(&gpu.device, output_scale * current_render_scale(battery));
                     }
-                    Err(wgpu::SurfaceError::Timeout) => {
+                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                         WANT_FRAME.with(|wf| wf.set(true));
                         std::thread::sleep(Duration::from_millis(8));
                     }
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        eprintln!("[threert-wallpaper] surface OOM");
-                        break 1;
-                    }
-                    Err(wgpu::SurfaceError::Other) => {
-                        eprintln!("[threert-wallpaper] surface Other error");
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        eprintln!("[threert-wallpaper] surface validation error");
                         WANT_FRAME.with(|wf| wf.set(true));
                     }
                 }

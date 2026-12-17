@@ -3623,8 +3623,9 @@ pub struct Blas {
     pub(crate) size_info: hal::AccelerationStructureBuildSizes,
     pub(crate) sizes: wgt::BlasGeometrySizeDescriptors,
     pub(crate) flags: wgt::AccelerationStructureFlags,
-    pub(crate) update_mode: wgt::AccelerationStructureUpdateMode,
     pub(crate) built_index: RwLock<Option<NonZeroU64>>,
+    /// Inputs of the last submitted build, if it can be the source of an update.
+    pub(crate) last_build: Mutex<Option<crate::ray_tracing::BlasBuildSignature>>,
     pub(crate) handle: u64,
     /// The `label` from the descriptor used to create the resource.
     pub(crate) label: String,
@@ -3671,6 +3672,11 @@ impl RawResourceAccess for Blas {
 }
 
 impl Blas {
+    /// Native size requirements at creation, for profiling.
+    pub fn build_sizes(&self) -> hal::AccelerationStructureBuildSizes {
+        self.size_info
+    }
+
     pub(crate) fn state(&self) -> Result<&BlasState, InvalidResourceError> {
         match &self.state {
             ResourceState::Valid(state) => Ok(state),
@@ -3694,8 +3700,8 @@ impl Blas {
                 descriptors: Vec::new(),
             },
             flags: desc.flags,
-            update_mode: desc.update_mode,
             built_index: RwLock::new(rank::BLAS_BUILT_INDEX, None),
+            last_build: Mutex::new(rank::BLAS_LAST_BUILD, None),
             handle: 0,
             label: desc.label.to_string(),
             tracking_data: TrackingData::new(device.tracker_indices.blas_s.clone()),
@@ -3861,6 +3867,20 @@ pub(crate) struct TlasState {
     pub(crate) instance_buffer: Box<dyn hal::DynBuffer>,
 }
 
+/// A sparse upload can only patch the table that it was recorded against.
+/// Recordings may be dropped, submitted out of order, or made on cloned handles.
+#[derive(Debug, Default)]
+pub(crate) struct TlasHistory {
+    recorded: u64,
+    pub submitted: Option<TlasSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TlasSnapshot {
+    pub upload: u64,
+    pub layout_revision: u64,
+}
+
 #[derive(Debug)]
 pub struct Tlas {
     pub(crate) state: ResourceState<TlasState>,
@@ -3868,8 +3888,8 @@ pub struct Tlas {
     pub(crate) size_info: hal::AccelerationStructureBuildSizes,
     pub(crate) max_instance_count: u32,
     pub(crate) flags: wgt::AccelerationStructureFlags,
-    pub(crate) update_mode: wgt::AccelerationStructureUpdateMode,
     pub(crate) built_index: RwLock<Option<NonZeroU64>>,
+    pub(crate) last_build: Mutex<TlasHistory>,
     pub(crate) dependencies: RwLock<Vec<Arc<Blas>>>,
     pub(crate) max_intersection_index: RwLock<Option<u32>>,
     /// ThreeRT patch: what the instance buffer holds, slot by slot, between builds (PATCH.md).
@@ -3886,6 +3906,10 @@ pub struct Tlas {
 /// writes only the slots that changed (PATCH.md).
 #[derive(Debug, Default)]
 pub(crate) struct TlasSlots {
+    /// Upload described by the CPU dependency table, possibly still unsubmitted.
+    pub upload: Option<u64>,
+    /// Monotone across changes in length or which slots are occupied.
+    pub layout_revision: u64,
     /// Each slot's BLAS and intersection index (None: an empty slot, written as `null`'s copy with mask 0, at a point:
     /// `null_at`).
     pub(crate) blas: Vec<Option<(Arc<Blas>, u32)>>,
@@ -3926,6 +3950,22 @@ impl Drop for Tlas {
 }
 
 impl Tlas {
+    /// Native size requirements at creation, for profiling.
+    pub fn build_sizes(&self) -> hal::AccelerationStructureBuildSizes {
+        self.size_info
+    }
+
+    /// ThreeRT: reserve an upload number and say whether unmodified slots must
+    /// be sent again. The previous upload must match both the last recording
+    /// of this TLAS and the table actually submitted to the GPU.
+    pub fn record_instance_upload(&self, previous: u64) -> (u64, bool) {
+        let mut history = self.last_build.lock();
+        let full = history.recorded != previous
+            || history.submitted.map(|s| s.upload) != Some(previous);
+        history.recorded += 1;
+        (history.recorded, full)
+    }
+
     pub(crate) fn state(&self) -> Result<&TlasState, InvalidResourceError> {
         match &self.state {
             ResourceState::Valid(state) => Ok(state),
@@ -3949,8 +3989,8 @@ impl Tlas {
             },
             max_instance_count: desc.max_instances,
             flags: desc.flags,
-            update_mode: desc.update_mode,
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
+            last_build: Mutex::new(rank::TLAS_LAST_BUILD, Default::default()),
             dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
             slots: Mutex::new(rank::TLAS_SLOTS, Default::default()),
             device,

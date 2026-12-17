@@ -2,6 +2,9 @@
 // Every module owns one namespace (`sys`, `gpu`, `c2d`, `net`).
 
 interface NativeSys {
+  /** Offline asset bundles, indexed by local URL path. */
+  files?: Record<string, [string, string]>;
+  readAsset?(id: string): Uint8Array;
   /** page time in ms (performance.now()) */
   now(): number;
   /** wake the page at page time `ms` (earliest pending timer); Infinity cancels */
@@ -18,8 +21,8 @@ interface NativeSys {
   shot(path: string): void;
   /** test hook: quit the app */
   exit(code?: number): void;
-  /** text file shipped next to the bundle, or null */
-  resource(name: string): string | null;
+  /** Optional host-specific resource bridge. Browser-style applications use fetch. */
+  resource?(name: string): string | ArrayBuffer | null;
   /** fill a typed array with CSPRNG bytes (returns it) */
   randomBytes<T extends ArrayBufferView>(a: T): T;
 }

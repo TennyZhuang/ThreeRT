@@ -1,0 +1,904 @@
+//! Interactive preview for the hybrid studio. The sample and PNG harness
+//! execute the same script. Swapchain images stay on the native WebGPU queue.
+use super::{EXIT, Opts, WAKE_AT, WANT_FRAME, call_rt, webgpu};
+use jsc::{Ctx, Value};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+const SCENES: [&str; 5] = ["circuit", "gallery", "kaleido", "studio", "orrery"];
+
+const RAY_SAMPLING: [&str; 3] = ["fixed", "adaptive", "sobol"];
+const REFLECTION_MODES: [&str; 3] = ["hardware", "screen-first", "hit-reuse"];
+
+// Script-relative, content-addressed assets. JavaScript receives opaque
+// 64-hex-digit keys only. A URL never becomes an OS path.
+pub fn install_assets(c: Ctx, sys: Value, script: &str) {
+    use std::path::{Path, PathBuf};
+    static ASSETS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let Some(parent) = Path::new(script).parent() else {
+        return;
+    };
+    let _ = ASSETS.set(parent.join("_assets"));
+    sys.set(
+        c,
+        "readAsset",
+        c.function(|c, _, a| {
+            let id = a.first().map(|v| v.to_string(c)).unwrap_or_default();
+            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("invalid asset key".into());
+            }
+            let path = ASSETS.get().ok_or("missing asset directory")?.join(id);
+            let bytes = std::fs::read(path).map_err(|e| format!("read bundled asset: {e}"))?;
+            Ok(c.typed_array(jsc::TypedArrayType::Uint8, bytes.len(), &bytes))
+        }),
+    );
+}
+
+pub struct Demo {
+    pub window: bool,
+    pub bench: bool,
+    pub profile: bool,
+    pub cpu_profile: bool,
+    scene: usize,
+    at: Option<f64>,
+    duration: Option<f64>,
+    bounces: Option<u8>,
+    quality: Option<String>,
+    denoiser: Option<String>,
+    upscaler: Option<String>,
+    ray_sampling: Option<String>,
+    reflection_samples: Option<u8>,
+    transparent_layers: Option<u8>,
+    transmission_crossings: Option<u8>,
+    sampling_counters: bool,
+    reflection_mode: Option<String>,
+    reflection_counters: bool,
+    render_scale: Option<f64>,
+    balanced: bool,
+    merged: bool,
+    live: bool,
+    smoke: bool,
+    window_bench: bool,
+    present_mode: Option<wgpu::PresentMode>,
+    polished: bool,
+    mode: String,
+    frames: u32,
+    pub entry_frames: u32,
+    pub sequence: Option<String>,
+}
+
+impl Demo {
+    pub fn parse(args: &[String], get: impl Fn(&str) -> Option<String>) -> Self {
+        let smoke = args.iter().any(|s| s == "--window-test");
+        let window_bench = args.iter().any(|s| s == "--window-bench");
+        if smoke && window_bench {
+            eprintln!("Choose either --window-test or --window-bench");
+            std::process::exit(1);
+        }
+        let headless = args.iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "--bench"
+                    | "--cpu-profile"
+                    | "--gpu-profile"
+                    | "--frames"
+                    | "--script"
+                    | "--shot"
+                    | "--sequence"
+            )
+        });
+        let window = smoke || window_bench || !headless || args.iter().any(|s| s == "--window");
+        if window && (get("--sequence").is_some() || get("--shot").is_some()) {
+            eprintln!("Use --shot or --sequence without --window");
+            std::process::exit(1);
+        }
+        let choice = |key: &str, values: &[&str]| {
+            let value = get(key);
+            if args.iter().any(|s| s == key)
+                && !value.as_ref().is_some_and(|v| values.contains(&v.as_str()))
+            {
+                eprintln!("expected {key} {}", values.join("|"));
+                std::process::exit(1);
+            }
+            value
+        };
+        let present_mode = choice("--present-mode", &["fifo", "immediate", "mailbox"]).map(|s| {
+            match s.as_str() {
+                "immediate" => wgpu::PresentMode::Immediate,
+                "mailbox" => wgpu::PresentMode::Mailbox,
+                _ => wgpu::PresentMode::Fifo,
+            }
+        });
+        let quality = choice(
+            "--quality",
+            &["performance", "balanced", "quality", "ultra"],
+        );
+        let denoiser = choice(
+            "--denoiser",
+            &[
+                "auto",
+                "off",
+                "spatial",
+                "temporal",
+                "dlss-rr",
+                "metalfx-denoised",
+                "oidn",
+            ],
+        );
+        let upscaler = choice("--upscaler", &["auto", "off", "dlss", "metalfx", "fsr"]);
+        let reflection_mode = choice("--reflection-mode", &REFLECTION_MODES);
+        let ray_sampling = choice("--ray-sampling", &RAY_SAMPLING);
+        let budget = |flag: &str, min: u8, max: u8| {
+            let parsed = get(flag).and_then(|s| s.parse::<u8>().ok());
+            if args.iter().any(|s| s == flag) && !parsed.is_some_and(|n| (min..=max).contains(&n)) {
+                eprintln!("expected {flag} {min}..{max}");
+                std::process::exit(1);
+            }
+            parsed
+        };
+        let reflection_samples = budget("--reflection-samples", 0, 64);
+        let transparent_layers = budget("--transparent-layers", 1, 16);
+        let transmission_crossings = budget("--transmission-crossings", 1, 16);
+        let render_scale = get("--render-scale").and_then(|s| s.parse::<f64>().ok());
+        if args.iter().any(|s| s == "--render-scale")
+            && !render_scale.is_some_and(|s| (1. / 3. ..=1.).contains(&s))
+        {
+            eprintln!("expected --render-scale between 1/3 and 1");
+            std::process::exit(1);
+        }
+        let profile = args.iter().any(|s| s == "--gpu-profile");
+        let cpu_profile = args.iter().any(|s| s == "--cpu-profile");
+        if cpu_profile && profile {
+            eprintln!(
+                "Run --cpu-profile separately from --gpu-profile to exclude timestamp readback"
+            );
+            std::process::exit(1);
+        }
+        let bench = args.iter().any(|s| s == "--bench") || profile || cpu_profile;
+        let bounces = budget("--bounces", 1, 4);
+        if bench && (window || get("--sequence").is_some() || get("--shot").is_some()) {
+            eprintln!("--bench requires headless playback without PNG readback");
+            std::process::exit(1);
+        }
+        let name =
+            get("--scene").unwrap_or_else(|| if window { "circuit" } else { "studio" }.into());
+        let Some(scene) = SCENES.iter().position(|&s| s == name) else {
+            eprintln!("expected --scene {}", SCENES.join("|"));
+            std::process::exit(1);
+        };
+        let mode = get("--mode").unwrap_or_else(|| "hybrid".into());
+        if !matches!(
+            mode.as_str(),
+            "hybrid"
+                | "visibility"
+                | "shadows"
+                | "ao"
+                | "raster"
+                | "maps"
+                | "reflection"
+                | "indirect"
+        ) {
+            eprintln!(
+                "expected --mode hybrid|visibility|shadows|ao|raster|maps|reflection|indirect"
+            );
+            std::process::exit(1);
+        }
+        let frames = get("--frames")
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(|n| n.max(1));
+        Self {
+            window,
+            bench,
+            profile,
+            cpu_profile,
+            bounces,
+            quality,
+            denoiser,
+            upscaler,
+            ray_sampling,
+            reflection_samples,
+            transparent_layers,
+            transmission_crossings,
+            sampling_counters: args.iter().any(|s| s == "--sampling-counters"),
+            reflection_mode,
+            reflection_counters: args.iter().any(|s| s == "--reflection-counters"),
+            render_scale,
+            balanced: args.iter().any(|s| s == "--balanced"),
+            merged: args.iter().any(|s| s == "--merged"),
+            live: window || bench || args.iter().any(|s| s == "--live" || s == "--balanced"),
+            scene,
+            at: get("--at").and_then(|s| s.parse().ok()),
+            duration: get("--duration").and_then(|s| s.parse().ok()),
+            smoke,
+            window_bench,
+            present_mode,
+            polished: args.iter().any(|s| s == "--polished"),
+            mode,
+            frames: frames.unwrap_or(4),
+            // A normal application can draw on demand. Do not wait for more
+            // images unless the caller requested a sequence or benchmark.
+            entry_frames: frames.unwrap_or(if bench || get("--sequence").is_some() {
+                4
+            } else {
+                1
+            }),
+            sequence: get("--sequence"),
+        }
+    }
+
+    pub fn install(&self, c: Ctx, sys: Value) {
+        sys.set(c, "scene", c.str(SCENES[self.scene]));
+        sys.set(c, "live", c.num(self.live as u8 as f64));
+        sys.set(c, "balanced", c.num(self.balanced as u8 as f64));
+        sys.set(c, "merged", c.num(self.merged as u8 as f64));
+        for (name, value) in [
+            ("quality", &self.quality),
+            ("denoiser", &self.denoiser),
+            ("upscaler", &self.upscaler),
+            ("raySampling", &self.ray_sampling),
+            ("reflectionMode", &self.reflection_mode),
+        ] {
+            if let Some(value) = value {
+                sys.set(c, name, c.str(value));
+            }
+        }
+        if self.sampling_counters {
+            sys.set(c, "samplingCounters", c.num(1.));
+        }
+        for (name, value) in [
+            ("reflectionSamples", self.reflection_samples),
+            ("maxTransparentLayers", self.transparent_layers),
+            ("maxTransmissionCrossings", self.transmission_crossings),
+        ] {
+            if let Some(n) = value {
+                sys.set(c, name, c.num(n as f64));
+            }
+        }
+        if self.reflection_counters {
+            sys.set(c, "reflectionCounters", c.num(1.));
+        }
+        if let Some(s) = self.render_scale {
+            sys.set(c, "renderScale", c.num(s));
+        }
+        if let Some(t) = self.at {
+            sys.set(c, "at", c.num(t));
+        }
+        if let Some(t) = self.duration {
+            sys.set(c, "duration", c.num(t));
+        }
+        if let Some(bounces) = self.bounces {
+            sys.set(c, "bounces", c.num(bounces as f64));
+        }
+        sys.set(c, "mode", c.str(&self.mode));
+        sys.set(c, "polished", c.num(self.polished as u8 as f64));
+        sys.set(c, "interactive", c.num(self.window as u8 as f64));
+        sys.set(c, "frames", c.num(self.frames as f64));
+        if let Some(dir) = &self.sequence {
+            sys.set(c, "sequence", c.str(dir));
+        }
+    }
+}
+
+struct Preview<'a> {
+    opts: &'a Opts,
+    ctx: Ctx,
+    sys: Value,
+    user_entry: bool,
+    window: Option<Arc<Window>>,
+    surface: Option<Rc<wgpu::Surface<'static>>>,
+    config: Option<wgpu::SurfaceConfiguration>,
+    paused: bool,
+    raster: bool,
+    polished: bool,
+    scene: usize,
+    input: u8,
+    cursor: Option<[f64; 2]>,
+    buttons: u8,
+    modifiers: u8,
+    balanced: bool,
+    maps: bool,
+    sampling: usize,
+    reflection: usize,
+    warmup: u8,
+    last: Option<(bool, bool, bool, usize, bool, bool)>,
+    frames: u32,
+    start: Instant,
+    previous_present_us: u64,
+    present_times: Vec<u64>,
+    present_parts: Vec<[u64; 6]>,
+}
+
+impl Preview<'_> {
+    fn next_sampling(&mut self) {
+        self.sampling = (self.sampling + 1) % RAY_SAMPLING.len();
+        self.last = None;
+    }
+
+    fn next_reflection(&mut self) {
+        self.reflection = (self.reflection + 1) % REFLECTION_MODES.len();
+        self.last = None;
+    }
+
+    fn open(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let dpr = self.opts.dpr;
+        let attrs = Window::default_attributes()
+            .with_inner_size(PhysicalSize::new(
+                (self.opts.width as f64 * dpr) as u32,
+                (self.opts.height as f64 * dpr) as u32,
+            ))
+            .with_resizable(true)
+            .with_visible(!self.opts.demo.smoke && !self.opts.demo.window_bench)
+            .with_title("ThreeRT | WebGPU + hardware ray queries");
+        let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+        let surface = webgpu::instance()
+            .create_surface(window.clone())
+            .map_err(|e| e.to_string())?;
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(webgpu::adapter());
+        let mut config = surface
+            .get_default_config(webgpu::adapter(), size.width, size.height)
+            .ok_or("no compatible surface for the WebGPU adapter")?;
+        if caps.formats.contains(&self.opts.format) {
+            config.format = self.opts.format;
+        }
+        if let Some(mode) = self.opts.demo.present_mode {
+            if !caps.present_modes.contains(&mode) {
+                return Err(format!(
+                    "unsupported present mode {mode:?}, available {:?}",
+                    caps.present_modes
+                ));
+            }
+            config.present_mode = mode;
+        }
+        config.usage |= caps.usages & wgpu::TextureUsages::COPY_SRC;
+        surface.configure(webgpu::device(), &config);
+        self.config = Some(config);
+        if size.width != (self.opts.width as f64 * dpr) as u32
+            || size.height != (self.opts.height as f64 * dpr) as u32
+        {
+            self.window_event_js("resize", size.width, size.height);
+        }
+        self.window = Some(window);
+        self.surface = Some(Rc::new(surface));
+        Ok(())
+    }
+
+    fn frame(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let (Some(surface), Some(win), Some(config)) = (&self.surface, &self.window, &self.config)
+        else {
+            return Ok(());
+        };
+        if !self.opts.demo.smoke && !self.opts.demo.window_bench && win.is_minimized() == Some(true)
+        {
+            el.set_control_flow(ControlFlow::Wait);
+            return Ok(());
+        }
+        // Timestamp a hidden benchmark only. Separate time spent waiting
+        // for the next surface image from the event loop and the JS turn.
+        let benchmark = self.opts.demo.window_bench;
+        let start = self.start;
+        let tick = move || {
+            if benchmark { start.elapsed().as_micros() as u64 } else { 0 }
+        };
+        let enter = tick();
+        let logical = (config.width as f64 / self.opts.dpr, config.height as f64 / self.opts.dpr);
+        // Three keeps requesting animation frames during compileAsync, even
+        // before it has anything to present. Acquiring and discarding a
+        // Vulkan image on every empty callback can exhaust the swapchain.
+        let acquired = Rc::new(Cell::new(None));
+        let acquire = {
+            let slot = acquired.clone();
+            let surface = surface.clone();
+            move || {
+                let before = tick();
+                let result = surface.get_current_texture();
+                let elapsed = tick() - before;
+                let texture = match &result {
+                    wgpu::CurrentSurfaceTexture::Success(f)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f.texture.clone()),
+                    _ => None,
+                };
+                slot.set(Some((result, elapsed)));
+                texture
+            }
+        };
+        // A timer, a loader or the initial script may already have drawn
+        // into the owned canvas. Present it before advancing the JS loop.
+        let pending = webgpu::pending_window_frame();
+        let callback = tick();
+        if pending {
+            if let Some(texture) = acquire() {
+                webgpu::set_window_target(&texture, logical.0, logical.1);
+            }
+        } else {
+            webgpu::set_optional_window_surface(
+                (config.width, config.height), logical, config.format, move || Ok(acquire()),
+            );
+            WANT_FRAME.with(|w| w.set(false));
+            if self.user_entry {
+                self.sys.set(self.ctx, "frameIndex", self.ctx.num(self.frames as f64));
+            }
+            call_rt(self.ctx, "frame", rt::page_now());
+        }
+        let returned = tick();
+        let Some((result, acquire_us)) = acquired.take() else {
+            webgpu::end_window_frame();
+            webgpu::clear_window_target();
+            if self.user_entry {
+                // Keep timer and pipeline completions responsive without
+                // spinning on animation callbacks that skip rendering.
+                el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(2)));
+                return Ok(());
+            }
+            return Err("no window draw".into());
+        };
+        let (frame, suboptimal) = match result {
+            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
+            other => {
+                // No image was available. The draw is still pending on the
+                // owned canvas, so a one-shot application gets another try.
+                webgpu::clear_window_target();
+                match other {
+                    wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                        surface.configure(webgpu::device(),config);
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => return Err("invalid window surface".into()),
+                    _ => {}
+                }
+                return Ok(());
+            }
+        };
+        let result = webgpu::end_window_frame();
+        webgpu::clear_window_target();
+        let encoded = tick();
+        if !result.drew {
+            return Err("no window draw".into());
+        }
+        win.pre_present_notify();
+        webgpu::queue().present(frame);
+        if suboptimal {
+            surface.configure(webgpu::device(), config);
+        }
+        if self.paused {
+            el.set_control_flow(ControlFlow::Wait);
+        }
+        self.frames += 1;
+        if self.opts.demo.window_bench {
+            // Time successive returns from present, including event handling
+            // and swapchain back-pressure. Leave the GPU pipelined as in play.
+            // The window is hidden, so these are not scan-out timestamps.
+            let now = self.start.elapsed().as_micros() as u64;
+            self.present_times.push(now - self.previous_present_us);
+            self.present_parts.push([
+                enter - self.previous_present_us,
+                acquire_us,
+                callback - enter,
+                returned - callback - acquire_us,
+                encoded - returned,
+                now - encoded,
+            ]);
+            self.previous_present_us = now;
+            if self.frames == self.opts.demo.frames {
+                webgpu::wait_idle();
+                let drain = self.start.elapsed().as_micros() as u64 - now;
+                eprintln!(
+                    "[swapchain] {}x{} {:?} drain_us={drain}",
+                    config.width, config.height, config.present_mode
+                );
+                eprintln!("[present-us] {:?}", self.present_times);
+                eprintln!("[present-parts-us] {:?}", self.present_parts);
+                el.exit();
+            }
+        }
+        if self.opts.demo.smoke {
+            if self.frames == 2 || self.frames == 4 {
+                self.raster = !self.raster;
+            }
+            if !self.user_entry && self.frames == 3 {
+                self.polished = !self.polished;
+                self.maps = true;
+            }
+            if self.frames == 5 || self.frames == 14 {
+                self.balanced = !self.balanced;
+            }
+            if self.user_entry && matches!(self.frames, 7 | 10) {
+                self.key("KeyW", "w", self.frames == 7, false);
+            }
+            if self.user_entry && self.frames == 8 {
+                self.cursor = Some([60., 60.]);
+                self.buttons = 1;
+                self.pointer("pointerdown", 0, [0.; 2]);
+                self.cursor = Some([85., 69.]);
+                self.pointer("pointermove", -1, [25., 9.]);
+                self.buttons = 0;
+                self.pointer("pointerup", 0, [0.; 2]);
+                self.pointer("wheel", 0, [0., -100.]);
+            }
+            if self.frames == 11 {
+                let _ = win
+                    .request_inner_size(PhysicalSize::new(config.width + 32, config.height + 16));
+            }
+            if !self.user_entry && [6, 9, 12, 15].contains(&self.frames) {
+                self.scene = (self.scene + 1) % SCENES.len();
+            }
+            if matches!(self.frames, 7 | 12 | 16) {
+                self.next_sampling();
+            }
+            if matches!(self.frames, 6 | 10 | 15) {
+                self.next_reflection();
+            }
+            if self.frames == 18 {
+                if self.user_entry {
+                    eprintln!("[hybrid] presented 18 application frames");
+                } else {
+                    eprintln!(
+                        "[hybrid] presented 18 frames with two mode changes and all five scenes"
+                    );
+                }
+                el.exit();
+            }
+        }
+        Ok(())
+    }
+
+    fn window_event_js(&self, name: &str, width: u32, height: u32) {
+        let c = self.ctx;
+        let rt = c.global().get(c, "__rt");
+        let args = [
+            c.str(name),
+            c.num(width as f64 / self.opts.dpr),
+            c.num(height as f64 / self.opts.dpr),
+            c.num(self.opts.dpr),
+        ];
+        if let Err(e) = c.call(rt.get(c, "windowEvent"), Some(rt), &args) {
+            eprintln!("[hybrid] window callback: {e}");
+        }
+    }
+
+    fn pointer(&self, event: &str, button: i16, delta: [f64; 2]) {
+        let c = self.ctx;
+        let [x, y] = self.cursor.unwrap_or_default();
+        let args = [
+            c.str(event),
+            c.num(x),
+            c.num(y),
+            c.num(button as f64),
+            c.num(self.buttons as f64),
+            c.num(delta[0]),
+            c.num(delta[1]),
+            c.num(self.modifiers as f64),
+        ];
+        if let Err(e) = c.call(self.sys.get(c, "pointer"), Some(self.sys), &args) {
+            eprintln!("[hybrid] pointer callback: {e}");
+        }
+    }
+
+    fn key(&self, code: &str, key: &str, pressed: bool, repeat: bool) {
+        let c = self.ctx;
+        let f = self.sys.get(c, "key");
+        let args = [
+            c.str(code),
+            c.str(key),
+            c.num(pressed as u8 as f64),
+            c.num(repeat as u8 as f64),
+            c.num(self.modifiers as f64),
+        ];
+        if let Err(e) = c.call(f, Some(self.sys), &args) {
+            eprintln!("[hybrid] keyboard callback: {e}");
+        }
+    }
+
+    fn fail(&self, el: &ActiveEventLoop, reason: &str) {
+        eprintln!("[hybrid] preview: {reason}");
+        EXIT.with(|v| v.set(Some(1)));
+        el.exit();
+    }
+}
+
+impl ApplicationHandler for Preview<'_> {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_none()
+            && let Err(e) = self.open(el)
+        {
+            self.fail(el, &e);
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Focused(true) => self.window_event_js("focus", 0, 0),
+            WindowEvent::Focused(false) => {
+                self.input = 0;
+                self.modifiers = 0;
+                if self.user_entry && self.buttons != 0 {
+                    self.buttons = 0;
+                    self.pointer("pointercancel", -1, [0.; 2]);
+                }
+                self.cursor = None;
+                self.window_event_js("blur", 0, 0);
+            }
+            WindowEvent::ModifiersChanged(mods) if self.user_entry => {
+                let m = mods.state();
+                self.modifiers = (m.shift_key() as u8)
+                    | (m.control_key() as u8) << 1
+                    | (m.alt_key() as u8) << 2
+                    | (m.super_key() as u8) << 3;
+            }
+            WindowEvent::CursorMoved { position, .. } if self.user_entry => {
+                let x = position.x / self.opts.dpr;
+                let y = position.y / self.opts.dpr;
+                let [px, py] = self.cursor.replace([x, y]).unwrap_or([x, y]);
+                self.pointer("pointermove", -1, [x - px, y - py]);
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.user_entry => {
+                let (index, bit) = match button {
+                    MouseButton::Left => (0, 1),
+                    MouseButton::Middle => (1, 4),
+                    MouseButton::Right => (2, 2),
+                    MouseButton::Back => (3, 8),
+                    MouseButton::Forward => (4, 16),
+                    _ => return,
+                };
+                if state.is_pressed() {
+                    self.buttons |= bit;
+                    self.pointer("pointerdown", index, [0.; 2]);
+                } else if self.buttons & bit != 0 {
+                    self.buttons &= !bit;
+                    self.pointer("pointerup", index, [0.; 2]);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.user_entry => {
+                let pixels = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => [-40. * x as f64, -40. * y as f64],
+                    MouseScrollDelta::PixelDelta(p) => [-p.x / self.opts.dpr, -p.y / self.opts.dpr],
+                };
+                self.pointer("wheel", 0, pixels);
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.user_entry => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let pressed = event.state == ElementState::Pressed;
+                if matches!(
+                    code,
+                    KeyCode::Escape | KeyCode::F6 | KeyCode::F7 | KeyCode::F8 | KeyCode::F9
+                ) {
+                    if pressed && !event.repeat {
+                        match code {
+                            KeyCode::F6 => self.raster = !self.raster,
+                            KeyCode::F7 => self.balanced = !self.balanced,
+                            KeyCode::F8 => self.next_reflection(),
+                            KeyCode::F9 => self.next_sampling(),
+                            _ => el.exit(),
+                        }
+                    }
+                    return;
+                }
+                let key = match &event.logical_key {
+                    Key::Character(s) => s.to_string(),
+                    Key::Named(NamedKey::Space) => " ".to_string(),
+                    Key::Named(k) => format!("{k:?}"),
+                    _ => String::new(),
+                };
+                self.key(&format!("{code:?}"), &key, pressed, event.repeat);
+            }
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+                let pressed = event.state == ElementState::Pressed;
+                match event.physical_key {
+                    PhysicalKey::Code(
+                        key @ (KeyCode::ArrowLeft
+                        | KeyCode::KeyA
+                        | KeyCode::ArrowRight
+                        | KeyCode::KeyD
+                        | KeyCode::ArrowUp
+                        | KeyCode::KeyW),
+                    ) => {
+                        let bit = match key {
+                            KeyCode::KeyA | KeyCode::ArrowLeft => 1,
+                            KeyCode::KeyD | KeyCode::ArrowRight => 2,
+                            _ => 4,
+                        };
+                        if pressed {
+                            self.input |= bit;
+                        } else {
+                            self.input &= !bit;
+                        }
+                    }
+                    _ if !pressed => {}
+                    PhysicalKey::Code(KeyCode::Digit1) => self.scene = 0,
+                    PhysicalKey::Code(KeyCode::Digit2) => self.scene = 1,
+                    PhysicalKey::Code(KeyCode::Digit3) => self.scene = 2,
+                    PhysicalKey::Code(KeyCode::Digit4) => self.scene = 3,
+                    PhysicalKey::Code(KeyCode::Digit5) => self.scene = 4,
+                    PhysicalKey::Code(KeyCode::Escape) => el.exit(),
+                    PhysicalKey::Code(KeyCode::Space) => self.raster = !self.raster,
+                    PhysicalKey::Code(KeyCode::KeyP) => self.paused = !self.paused,
+                    PhysicalKey::Code(KeyCode::KeyF) => self.polished = !self.polished,
+                    PhysicalKey::Code(KeyCode::F8) => self.next_reflection(),
+                    PhysicalKey::Code(KeyCode::F9) => self.next_sampling(),
+                    PhysicalKey::Code(KeyCode::KeyQ) => self.balanced = !self.balanced,
+                    PhysicalKey::Code(KeyCode::KeyM) => {
+                        self.maps = !self.maps;
+                        self.raster = true;
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                self.last = None;
+                if let (Some(config), Some(surface)) = (&mut self.config, &self.surface) {
+                    if size.width == config.width && size.height == config.height {
+                        return;
+                    }
+                    config.width = size.width;
+                    config.height = size.height;
+                    surface.configure(webgpu::device(), config);
+                    self.window_event_js("resize", size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested if self.paused => self.last = None,
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // winit may finish the current event cycle after CloseRequested or exit().
+        if el.exiting() {
+            return;
+        }
+        rt::drain();
+        webgpu::poll();
+        let now = rt::page_now();
+        if WAKE_AT.with(|w| w.get()) <= now + 0.5 {
+            WAKE_AT.with(|w| w.set(f64::INFINITY));
+            call_rt(self.ctx, "timers", now);
+        }
+        if EXIT.with(|e| e.get()).is_some() {
+            el.exit();
+            return;
+        }
+        if (self.opts.demo.smoke || self.opts.demo.window_bench)
+            && self.start.elapsed().as_secs_f64() > self.opts.timeout
+        {
+            self.fail(el, "window test timeout");
+            return;
+        }
+        if !WANT_FRAME.with(|w| w.get()) && !webgpu::pending_window_frame() {
+            el.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(2),
+            ));
+            return;
+        }
+        el.set_control_flow(ControlFlow::Poll);
+        let state = (
+            self.raster,
+            self.paused,
+            self.polished,
+            self.scene,
+            self.balanced,
+            self.maps,
+        );
+        if self.paused && self.last == Some(state) && self.warmup == 0 {
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        self.sys
+            .set(self.ctx, "input", self.ctx.num(self.input as f64));
+        // Let a paused sample settle after changing the sampling policy.
+        // Paused application entries do not receive synthetic game ticks.
+        self.warmup = if self.paused && self.last != Some(state) && !self.user_entry {
+            if self.sampling != 0 {
+                11
+            } else {
+                u8::from(self.reflection != 0)
+            }
+        } else {
+            self.warmup.saturating_sub(1)
+        };
+        if self.last != Some(state) {
+            let reflection = REFLECTION_MODES[self.reflection];
+            let sampling = RAY_SAMPLING[self.sampling];
+            self.sys
+                .set(self.ctx, "raySampling", self.ctx.str(sampling));
+            self.sys
+                .set(self.ctx, "reflectionMode", self.ctx.str(reflection));
+            self.last = Some(state);
+            let hw = webgpu::device().features().contains(webgpu::ray::FEATURES);
+            let mode = if self.raster || !hw {
+                if self.maps { "maps" } else { "raster" }
+            } else if matches!(self.opts.demo.mode.as_str(), "raster" | "maps") {
+                "hybrid"
+            } else {
+                &self.opts.demo.mode
+            };
+            self.sys.set(self.ctx, "mode", self.ctx.str(mode));
+            self.sys.set(
+                self.ctx,
+                "balanced",
+                self.ctx.num(self.balanced as u8 as f64),
+            );
+            self.sys
+                .set(self.ctx, "scene", self.ctx.str(SCENES[self.scene]));
+            self.sys
+                .set(self.ctx, "paused", self.ctx.num(self.paused as u8 as f64));
+            self.sys.set(
+                self.ctx,
+                "polished",
+                self.ctx.num(self.polished as u8 as f64),
+            );
+            if let Some(window) = &self.window {
+                let state = if self.paused { "paused" } else { "playing" };
+                let action = [
+                    "A/D steer   W boost",
+                    "",
+                    "",
+                    "F floor",
+                    "A/D orbit   W zoom",
+                ][self.scene];
+                let quality = if self.balanced { "half" } else { "full" };
+                if self.user_entry {
+                    window.set_title(&format!(
+                        "ThreeRT  |  {mode}      F6 RT   F7 rays ({quality})   F8 {reflection}   F9 {sampling}   Esc exit"
+                    ));
+                } else {
+                    window.set_title(&format!("ThreeRT  |  {}  |  {mode}  |  {state}      1-5 scenes   Space RT   Q rays ({quality})   F8 {reflection}   F9 {sampling}   M maps   P pause   {action}   Esc exit", SCENES[self.scene]));
+                }
+            }
+        }
+        if let Err(e) = self.frame(el) {
+            self.fail(el, &e);
+        }
+    }
+}
+
+pub fn run(opts: &Opts, ctx: Ctx, sys: Value) -> i32 {
+    let mut preview = Preview {
+        opts,
+        ctx,
+        sys,
+        user_entry: sys.get(ctx, "userEntry").to_i32(ctx) == 1,
+        window: None,
+        surface: None,
+        config: None,
+        paused: false,
+        warmup: 0,
+        sampling: RAY_SAMPLING
+            .iter()
+            .position(|&mode| mode == sys.get(ctx, "raySampling").to_string(ctx))
+            .unwrap_or(0),
+        reflection: REFLECTION_MODES
+            .iter()
+            .position(|&mode| mode == sys.get(ctx, "reflectionMode").to_string(ctx))
+            .unwrap_or(0),
+        scene: opts.demo.scene,
+        input: 0,
+        cursor: None,
+        buttons: 0,
+        modifiers: 0,
+        raster: matches!(opts.demo.mode.as_str(), "raster" | "maps"),
+        maps: opts.demo.mode == "maps",
+        balanced: sys.get(ctx, "balanced").to_i32(ctx) == 1,
+        polished: opts.demo.polished,
+        last: None,
+        frames: 0,
+        start: Instant::now(),
+        previous_present_us: 0,
+        present_times: Vec::new(),
+        present_parts: Vec::new(),
+    };
+    if let Err(e) = EventLoop::new().and_then(|el| el.run_app(&mut preview)) {
+        eprintln!("[hybrid] window: {e}");
+        return 1;
+    }
+    EXIT.with(|e| e.get()).unwrap_or(0)
+}

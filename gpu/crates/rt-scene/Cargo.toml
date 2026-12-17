@@ -1,0 +1,12 @@
+[package]
+name = "threert-rt-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+
+[dev-dependencies]
+pollster = "0.4"
+threert-gpu = { path = "../core" }

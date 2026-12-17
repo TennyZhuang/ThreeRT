@@ -1,0 +1,300 @@
+//! GPU-resident triangle BLASes and stable TLAS slots. No JS, asset loader,
+//! material layout, traversal shader or queue submission policy lives here.
+//! A host may bind pooled geometry with offsets or individual draw buffers.
+
+use wgpu::{
+    AccelerationStructureFlags as Flags, AccelerationStructureUpdateMode as Mode, Blas,
+    BlasTriangleGeometrySizeDescriptor as Size, Buffer, Device, Tlas,
+};
+
+pub use wgpu::AccelerationStructureBuildMode as BuildMode;
+
+/// Chosen once when a host creates a scene. Only the Vulkan path is enabled
+/// by default. A full build is always valid, including the first frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdatePolicy {
+    #[default]
+    Rebuild,
+    Blas,
+    BlasAndTlas,
+}
+
+impl UpdatePolicy {
+    pub fn for_device(device: &Device) -> Self {
+        if device.adapter_info().backend != wgpu::Backend::Vulkan {
+            return Self::Rebuild;
+        }
+        match std::env::var("THREERT_RT_UPDATE").as_deref() {
+            Ok("build") => Self::Rebuild,
+            Ok("all") => Self::BlasAndTlas,
+            _ => Self::Blas,
+        }
+    }
+
+    pub fn deforming(self) -> MeshUsage {
+        if self == Self::Rebuild {
+            MeshUsage::Dynamic
+        } else {
+            MeshUsage::Deforming
+        }
+    }
+
+    pub fn top_flags(self) -> Flags {
+        if self == Self::BlasAndTlas {
+            Flags::ALLOW_UPDATE
+        } else {
+            Flags::empty()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshUsage {
+    /// Arbitrary changes including destruction and particle respawn.
+    Dynamic,
+    /// Finite vertex motion with a stable triangle list, e.g. skinning.
+    Deforming,
+    Static,
+    Compactable,
+}
+
+/// Inputs are borrowed only during encoding. A growing geometry heap can
+/// rebind the current buffers without changing any per-mesh descriptors.
+pub struct TriangleBuffers<'a> {
+    pub vertices: &'a Buffer,
+    pub first_vertex: u32,
+    pub vertex_stride: u64,
+    pub indices: Option<&'a Buffer>,
+    pub first_index: u32,
+}
+
+pub struct TriangleMesh {
+    handle: Blas,
+    // Draw offsets in elements, relative to first_index for indexed
+    // geometry or first_vertex for non-indexed geometry.
+    parts: Vec<(u32, Size)>,
+    compacted: bool,
+    position_mode: BuildMode,
+}
+
+impl TriangleMesh {
+    pub fn new(device: &Device, parts: Vec<(u32, Size)>, usage: MeshUsage) -> Self {
+        let flags = match usage {
+            MeshUsage::Dynamic => Flags::PREFER_FAST_BUILD,
+            MeshUsage::Deforming => Flags::PREFER_FAST_BUILD | Flags::ALLOW_UPDATE,
+            MeshUsage::Static => Flags::PREFER_FAST_TRACE,
+            MeshUsage::Compactable => Flags::PREFER_FAST_TRACE | Flags::ALLOW_COMPACTION,
+        };
+        let handle = device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("ThreeRT triangles"),
+                flags,
+                update_mode: Mode::Build,
+            },
+            wgpu::BlasGeometrySizeDescriptors::Triangles {
+                descriptors: parts.iter().map(|(_, size)| size.clone()).collect(),
+            },
+        );
+        Self {
+            handle,
+            parts,
+            compacted: false,
+            position_mode: if usage == MeshUsage::Deforming {
+                BuildMode::Update
+            } else {
+                BuildMode::Build
+            },
+        }
+    }
+
+    pub fn handle(&self) -> &Blas {
+        &self.handle
+    }
+
+    /// For an already built mesh with only vertex positions modified.
+    /// The host must ensure that indices and active triangles did not change.
+    pub fn position_mode(&self) -> BuildMode {
+        self.position_mode
+    }
+
+    /// Revisions are [position, index]. A change of allocation, part layout,
+    /// counts or geometry flags must allocate a new mesh with no previous state.
+    pub fn plan(&self, previous: Option<[u32; 2]>, next: [u32; 2]) -> Option<BuildMode> {
+        match previous {
+            Some(old) if old == next => None,
+            Some(old) if old[1] == next[1] => Some(self.position_mode()),
+            _ => Some(BuildMode::Build),
+        }
+    }
+
+    pub fn triangles(&self) -> u64 {
+        self.parts
+            .iter()
+            .map(|(_, s)| u64::from(s.index_count.unwrap_or(s.vertex_count) / 3))
+            .sum()
+    }
+
+    pub fn compacted(&self) -> bool {
+        self.compacted
+    }
+
+    /// A compacted BLAS cannot be built again. After replacement the host
+    /// must place every instance of the mesh again before tracing.
+    pub fn prepare_edit(&mut self, device: &Device) {
+        // A mesh repurposed by a generic edit loses the stable-index contract.
+        self.position_mode = BuildMode::Build;
+        if self.compacted {
+            *self = Self::new(device, std::mem::take(&mut self.parts), MeshUsage::Dynamic);
+        }
+    }
+
+    pub fn compact_if_ready(&mut self, queue: &wgpu::Queue) -> bool {
+        if self.compacted || !self.handle.ready_for_compaction() {
+            return false;
+        }
+        self.handle = queue.compact_blas(&self.handle);
+        self.compacted = true;
+        true
+    }
+
+    pub fn entry<'a>(&'a self, input: TriangleBuffers<'a>) -> wgpu::BlasBuildEntry<'a> {
+        assert!(
+            !self.compacted,
+            "prepare_edit before rebuilding a compacted BLAS"
+        );
+        let entries = self
+            .parts
+            .iter()
+            .map(|(start, size)| {
+                debug_assert_eq!(size.index_format.is_some(), input.indices.is_some());
+                wgpu::BlasTriangleGeometry {
+                    size,
+                    vertex_buffer: input.vertices,
+                    first_vertex: input.first_vertex
+                        + if input.indices.is_none() { *start } else { 0 },
+                    vertex_stride: input.vertex_stride,
+                    index_buffer: input.indices,
+                    first_index: input.indices.map(|_| input.first_index + start),
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                }
+            })
+            .collect();
+        wgpu::BlasBuildEntry {
+            blas: &self.handle,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(entries),
+        }
+    }
+}
+
+/// The caller chooses stable slots and the shader's 24-bit hit record.
+/// These are intentionally independent: one can sort materials or move
+/// records without having to change the identity of a scene instance.
+pub struct RayScene {
+    top: Tlas,
+    flags: Flags,
+}
+
+impl RayScene {
+    pub fn new(device: &Device, capacity: u32, flags: Flags) -> Self {
+        let top = device.create_tlas(&wgpu::CreateTlasDescriptor {
+            label: Some("ThreeRT scene"),
+            max_instances: capacity.max(1),
+            flags,
+            update_mode: Mode::Build,
+        });
+        Self { top, flags }
+    }
+
+    pub fn handle(&self) -> &Tlas {
+        &self.top
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.top.get().len()
+    }
+
+    /// Returns true only if bind groups referring to the old TLAS must be replaced.
+    pub fn grow(&mut self, device: &Device, capacity: u32) -> bool {
+        if capacity as usize <= self.capacity() {
+            return false;
+        }
+        let mut next = Self::new(device, capacity, self.flags);
+        for (i, instance) in self.top.get().iter().enumerate() {
+            if let Some(instance) = instance {
+                next.top[i] = Some(instance.clone());
+            }
+        }
+        *self = next;
+        true
+    }
+
+    pub fn place(&mut self, slot: usize, blas: &Blas, transform: [f32; 12], record: u32, mask: u8) {
+        self.top[slot] = Some(wgpu::TlasInstance::new(
+            blas,
+            transform,
+            record,
+            mask,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
+        ));
+    }
+
+    pub fn remove(&mut self, slot: usize) {
+        if self.top[slot].is_some() {
+            self.top[slot] = None;
+        }
+    }
+
+    /// Reading via IndexMut dirties a range even when no assignment follows.
+    /// Test through an immutable view before taking the mutable slot.
+    pub fn update(&mut self, slot: usize, transform: [f32; 12], mask: Option<u8>) -> bool {
+        let Some(current) = self.top[slot].as_ref() else {
+            return false;
+        };
+        let mask = mask.unwrap_or(current.mask);
+        if current.transform == transform && current.mask == mask {
+            return false;
+        }
+        let instance = self.top[slot].as_mut().unwrap();
+        instance.transform = transform;
+        instance.mask = mask;
+        true
+    }
+
+    /// New BLASes and the TLAS which first references them must be encoded
+    /// together, particularly on Metal. The caller owns submit ordering.
+    pub fn encode<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        builds: &'a [wgpu::BlasBuildEntry<'a>],
+    ) {
+        encoder.build_acceleration_structures(builds, [&self.top]);
+    }
+
+    /// Update only a previously built TLAS with the same occupied slots.
+    /// The caller tracks membership as part of its sparse transaction.
+    pub fn top_mode(&self, stable: bool) -> BuildMode {
+        if stable && self.flags.contains(Flags::ALLOW_UPDATE) {
+            BuildMode::Update
+        } else {
+            BuildMode::Build
+        }
+    }
+
+    pub fn encode_with_modes<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        builds: impl IntoIterator<Item = (&'a wgpu::BlasBuildEntry<'a>, BuildMode)>,
+        top_mode: BuildMode,
+    ) {
+        encoder.build_acceleration_structures_with_modes(builds, [(&self.top, top_mode)]);
+    }
+}
+
+impl std::ops::Deref for RayScene {
+    type Target = Tlas;
+    fn deref(&self) -> &Tlas {
+        &self.top
+    }
+}

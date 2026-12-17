@@ -84,7 +84,17 @@ fn retained_ids_do_not_wrap_or_truncate_the_high_bit() {
 #[test]
 #[ignore = "needs a GPU, JavaScriptCore and the repository esbuild installation"]
 fn raster_jsc_pixels_and_validation() {
-    let bundle = std::process::Command::new("../node_modules/.bin/esbuild")
+    // npm installs a shell wrapper in .bin on Windows. Run the package's
+    // Node launcher directly there. Unix may have a native binary at either path.
+    #[cfg(windows)]
+    let mut esbuild = {
+        let mut node = std::process::Command::new("node");
+        node.arg("../node_modules/esbuild/bin/esbuild");
+        node
+    };
+    #[cfg(not(windows))]
+    let mut esbuild = std::process::Command::new("../node_modules/.bin/esbuild");
+    let bundle = esbuild
         .args([
             "js/webgpu.ts",
             "--bundle",

@@ -362,6 +362,7 @@ impl IntoTrace for crate::ray_tracing::OwnedBlasBuildEntry<ArcReferences> {
         crate::ray_tracing::OwnedBlasBuildEntry {
             blas: self.blas.into_trace(),
             geometries: self.geometries.into_trace(),
+            update: self.update,
         }
     }
 }
@@ -425,6 +426,8 @@ impl IntoTrace for crate::ray_tracing::OwnedTlasPackage<ArcReferences> {
             lowest_unmodified: self.lowest_unmodified,
             ranges: self.ranges,
             total: self.total,
+            upload: self.upload,
+            update: self.update,
         }
     }
 }

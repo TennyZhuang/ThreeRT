@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ThreeRT · Hybrid rendering</title>
+<style>
+:root{color-scheme:dark;--mint:#68e3ca;--edge:#28323f;--dim:#a2afc0}
+*{box-sizing:border-box}
+body{margin:0;background:#090c12;color:#f2f5fa;font:15px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+main{width:min(94%,1320px,max(860px,calc((100svh - 240px)*1.77)));margin:0 auto;padding:20px 0 52px}
+header,section,nav,footer,.bar,.brand{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header,section,.bar,footer{justify-content:space-between}
+h1,h2,p{margin:0} h1{font-size:23px;letter-spacing:-.65px;font-weight:630}
+h2{font-size:20px;letter-spacing:-.38px;font-weight:600}
+strong{font-weight:600;color:var(--mint)} small,p,#gpu,footer{font-size:13px;color:var(--dim)}
+.mark{width:22px;height:21px;transform:skewX(-28deg);background:linear-gradient(to right,#f3fffa 24%,transparent 24% 38%,#a8efe0 38% 62%,transparent 62% 76%,var(--mint) 76%)}
+button,select{border:1px solid transparent;font:inherit;color:#abb8ca;cursor:pointer;background:transparent;padding:7px 13px;border-radius:8px;white-space:nowrap}
+button:hover{color:white;background:#1b2230}
+button:focus-visible,select:focus-visible,figure:focus-within{outline:2px solid var(--mint);outline-offset:3px}
+#views{gap:5px;flex-wrap:nowrap;overflow:auto;margin:13px 0}
+#views button{border-radius:0;padding:9px 12px;border-bottom:2px solid transparent}
+#views button[aria-pressed=true]{color:var(--mint);border-bottom-color:currentColor;font-weight:550}
+#views button span{font:12px "Consolas",monospace;margin-right:9px;opacity:.64}
+#lang,#reset,#zoom,select{border-color:var(--edge);padding:6px 10px;color:#e3eaf3;background:#131923;font-size:14px}
+select{min-width:152px}
+figure{position:relative;aspect-ratio:16/9;--split:46%;border-radius:12px;overflow:hidden;margin:0 0 14px;background:#04070c;isolation:isolate}
+img{width:100%;height:100%;position:absolute;inset:0;user-select:none}
+#pane{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+figure.zoom img{transform:scale(2);transform-origin:var(--focus,50% 50%)}
+#zoom[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
+figcaption{position:absolute;top:3.8%;padding:7px 13px;background:#0a101cdd;border:1px solid #ffffff21;border-radius:7px;font-weight:550;font-size:clamp(11px,1.45vw,15px)}
+#before{left:2.5%}#after{right:2.5%;color:var(--mint)}
+#divider{position:absolute;height:100%;width:2px;background:#e9ffffc9;left:var(--split);transform:translateX(-50%)}
+#divider::after{content:"‹  ›";white-space:pre;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);border-radius:100%;background:#f1f8ff;width:40px;line-height:37px;padding-bottom:3px;font-size:23px;text-align:center;color:#0c121c;box-shadow:0 1px 12px #02050c66}
+input{position:absolute;cursor:ew-resize;opacity:0;inset:0;width:100%;height:100%;margin:0;touch-action:pan-y}
+#effects,#sizes{gap:5px}
+#effects button,#sizes button{font-size:14px;padding:6px 11px;border:1px solid var(--edge)}
+#effects [aria-pressed=true],#sizes [aria-pressed=true]{color:#09251f;background:var(--mint);border-color:var(--mint)}
+#pair{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+#note{line-height:1.8;margin:13px 0 8px}
+#metrics{border-top:1px solid var(--edge);padding-top:23px;margin-top:23px}
+#metrics[hidden]{display:none}
+table{border-collapse:collapse;width:100%;margin:15px 0;font-variant-numeric:tabular-nums}
+td,th{padding:9px;border-bottom:1px solid #1b2330;text-align:right;font-size:14px}
+td:first-child,th:first-child{text-align:left}
+th{font-size:12px;color:var(--dim);font-weight:500}
+td:nth-child(2){width:44%}
+.track{height:8px;border-radius:2px;background:#222d39;position:relative}
+.track i{height:100%;display:block;border-radius:inherit;background:#7391ac}
+.track em{position:absolute;top:-3px;height:14px;width:1px;background:#ffcf8b;display:block}
+.live .track i{background:#68e3ca}.live td:first-child{color:var(--mint)}
+footer{margin-top:22px}
+#facts{font:12px/1.6 "Consolas","Microsoft YaHei",monospace;color:var(--mint);margin:8px 0}
+#pipeline{display:flex;gap:12px 30px;flex-wrap:wrap;padding:14px 0}
+#pipeline span{color:var(--dim);font-size:13px}
+#pipeline b{font:500 18px "Consolas",monospace;color:#dbecff;display:block}
+#pipeline:empty{display:none}
+@media(max-width:1050px){#views{overflow-x:auto;flex-wrap:nowrap} #views button{flex:none} #views button span{display:none}}
+@media(max-width:760px){
+main{width:94%;padding-top:12px}body{font-size:13px}
+h1{font-size:20px}#gpu{font-size:11px}#views button{padding:6px}#views button span{display:none}
+#effects{flex-wrap:nowrap;overflow:auto;max-width:100%}#effects button{font-size:13px;padding:6px 9px}
+figcaption{padding:4px 8px}select{min-width:0;width:calc(50% - 42px)}#reset{display:none}
+#pair{width:100%}#divider::after{width:29px;line-height:27px;padding-bottom:2px;font-size:17px}
+td,th{font-size:11px;padding:7px 3px}td:nth-child(2){width:19%}small{font-size:11px}
+}
+</style>
+<main>
+  <header>
+    <div class="brand"><div class="mark"></div><h1>ThreeRT <strong>Hybrid</strong></h1></div>
+    <div class="brand"><span id="gpu"></span><button id="lang"></button></div>
+  </header>
+  <nav id="views" aria-label="Scenes"></nav>
+  <figure>
+    <img id="right" alt="B" draggable="false">
+    <div id="pane"><img id="left" alt="A" draggable="false"></div>
+    <figcaption id="before"></figcaption><figcaption id="after"></figcaption>
+    <div id="divider"></div>
+    <input type="range" min="0" max="100" value="46" aria-label="Comparison">
+  </figure>
+  <div class="bar">
+    <nav id="effects" aria-label="Lighting comparison"></nav>
+    <div id="pair"><select id="a" aria-label="A"></select> ↔ <select id="b" aria-label="B"></select><button id="reset">50%</button><button id="zoom" aria-pressed="false">2×</button></div>
+  </div>
+  <p id="note"></p><p id="loss"></p>
+  <p id="facts"></p>
+  <section><small id="geometry"></small><small id="hint"></small></section>
+  <div id="metrics" hidden>
+    <section><h2 id="heading"></h2><nav id="sizes" aria-label="Resolution"></nav></section>
+    <table><thead></thead><tbody></tbody></table>
+    <div id="pipeline"></div>
+    <p id="method"></p>
+  </div>
+  <footer><span>ThreeRT · wgpu 31 · WebGPURenderer r187</span><span id="quality"></span></footer>
+</main>
+<script>
+const capture = /* capture */ null;
+const $ = s => document.querySelector(s);
+let zh = location.hash !== "#en";
+const t = (cn,en) => zh ? cn : en;
+let scene="orrery", a="maps", b="hybrid", size="1920x1080";
+const slider=$("input");
+function labels() {
+  const reconstruction={fsr:"FSR 1",dlss:"DLSS SR",dlaa:"DLAA",rr:"DLSS RR",oidn:t("OIDN · 离线","OIDN · Offline")};
+  return zh ? {raster:"原始光栅", maps:"阴影贴图", shadows:"光追软阴影",ao:"环境遮蔽",visibility:"阴影 + AO",indirect:"间接光",reflection:"反射",hybrid:"混合 · 展示",live:"混合 · 实时",balanced:"混合 · 均衡",single:"一次反射",merged:"合批 · 实时",spatial:"空间滤波",...reconstruction} :
+    {raster:"Raster",maps:"Shadow maps",shadows:"RT shadows",ao:"Occlusion",visibility:"Shadows + AO",indirect:"Indirect light",reflection:"Reflection",hybrid:"Hybrid · HQ",live:"Hybrid · Live",balanced:"Hybrid · Half",single:"One reflection",merged:"Merged · Live",spatial:"Spatial",...reconstruction};
+}
+function nav(id, entries, value, select, count=false) {
+  const n=$(id);
+  n.replaceChildren();
+  entries.forEach(([key,text],i)=>{
+    const el=document.createElement("button");
+    el.value=key;
+    el.setAttribute("aria-pressed",key===value);
+    el.onclick=()=>select(key);
+    if(count){const s=document.createElement("span");s.textContent="0"+(i+1);el.append(s)}
+    el.append(text);
+    n.append(el);
+  });
+}
+function split(){
+  $("figure").style.setProperty("--split",slider.value+"%");
+  $("#before").hidden=slider.value<23;
+  $("#after").hidden=slider.value>77;
+}
+function metrics() {
+  const rows = capture.bench?.results.filter(r=>r.scene===scene && r.size===size);
+  $("#metrics").hidden=!rows?.length;
+  if(!rows?.length)return;
+  $("#heading").textContent=t("实时帧耗","Live frame cost");
+  nav("#sizes",[["1280x720","720p"],["1920x1080","1080p"]],size,x=>{size=x;metrics()});
+  const names={...labels(),hybrid:labels().live};
+  for (const key of ["fsr","dlss","rr","dlaa"]) {
+    names[key+"-full"]=names[key]+t(" · 全"," · Full");
+    names[key]+=t(" · 半"," · Half");
+  }
+  const head=[t("模式","Mode"),t("P95   ·   竖线为 16.7 ms","P95   ·   tick at 16.7 ms"),"P50","P95","P99",t("超 16.7 ms","Over 16.7 ms")];
+  $("thead").innerHTML="<tr>"+head.map(c=>"<th>"+c+"</th>").join("")+"</tr>";
+  const max=Math.max(19,...rows.map(r=>r.p95*1.07));
+  $("tbody").innerHTML=rows.map(r=>'<tr class="'+(["hybrid","balanced"].includes(r.mode)?"live":"")+'"><td>'+names[r.mode]+'</td><td><div class="track"><i style="width:'+(100*r.p95/max)+'%"></i><em style="left:'+((1000/60)*100/max)+'%"></em></div></td>'+
+    [r.p50,r.p95,r.p99].map(x=>"<td>"+x.toFixed(2)+" ms</td>").join("")+"<td>"+r.over60+" / "+r.frames+"</td></tr>").join("");
+  $("#method").textContent=t("两轮固定轨迹，每轮预热 60 帧后统计 180 帧。计时从 JavaScript 帧回调到 GPU 完成，包含提交和等待。无窗口呈现、垂直同步或截图。P95 表示 95% 的采样帧耗时不超过该值。","Two fixed-path runs of 180 measured frames each after 60 warm-up frames. Includes JS, submission and GPU wait. Excludes presentation, VSync and capture. 95% of frames completed within the P95 time.");
+  if(rows.some(r=>r.mode==="dlss"||r.mode==="dlss-full")) $("#method").textContent+=t(" DLAA 使用原生 1080p，其余三种重建以 720p 为输入。全和半分别指光追网格使用输入尺寸的 100% 和 50% 宽高。上方重建截图均使用全尺寸光追网格。"," DLAA uses native 1080p. The other three methods reconstruct from 720p. Full and Half use 100% and 50% of the input dimensions for rays. Reconstruction stills use the full grid.");
+  const pipeline=$("#pipeline");
+  pipeline.replaceChildren();
+  const measured=(capture.timings||[]).find(p=>p.mode==="balanced"&&p.scene===scene);
+  if(measured&&size==="1920x1080") {
+    const labels={tlas:t("实例结构更新","TLAS"),trace:t("射线查询","Trace"),resolve:t("空间滤波","Spatial"),temporal:t("时域降噪","Temporal"),queue:t("GPU 队列","GPU queue")};
+    const info=document.createElement("span");
+    info.textContent=t("GPU 时间戳 · 均衡档","GPU timestamps · Half");
+    const summary=document.createElement("b");
+    summary.textContent=t("P50 · 90 帧","P50 · 90 frames");
+    info.append(summary);pipeline.append(info);
+    for(const [key,label] of Object.entries(labels)) {
+      const cell=document.createElement("span"),value=document.createElement("b");
+      cell.textContent=label;
+      value.textContent=measured.quantiles[key].p50.toFixed(3)+" ms";
+      cell.append(value);pipeline.append(cell);
+    }
+  }
+}
+function show(){
+  const views=zh ? {orrery:"机械天文仪",circuit:"霓虹赛道",gallery:"瓷马展厅",kaleido:"彩球大厅",studio:"原始扭结",polished:"抛光地面"} :
+    {orrery:"Solar orrery",circuit:"Neon circuit",gallery:"Porcelain gallery",kaleido:"Kaleido",studio:"Original studio",polished:"Polished floor"};
+  const descriptions = {
+    orrery:t("观察太阳与轨道环在地面上的倒影。放大刻度线和玻璃球附近，可以分辨不同降噪与重建方法保留的细节。","Look for the sun and the rotating rings reflected in the floor. Zoom in on the engraved markings and glass to compare reconstruction methods."),
+    circuit:t("留意光带在路面和机翼上的倒影。合批对照保留相同三角形，将一起运动的灯架和护栏按材质合并。","Look at the reflections on the track and wings. Batching combines the rigid rails and lights by material with the same triangle count."),
+    gallery:t("仓库自带的瓷马 GLB 使用原始贴图。比较窗框投影的边缘、雕塑背光面和底座倒影。","The repository’s porcelain horse uses its own glTF maps. Compare the window shadows, shaded porcelain and plinth reflection."),
+    kaleido:t("彩球来自仓库的 Kaleido 演出逻辑。切换反射次数，观察银球下半部如何映出地面里的灯带。","Uses the Kaleido game timeline. Compare one and two reflections in the lower hemisphere of the large chrome ball."),
+    studio:t("仓库原始 TSL 扭结，保持原镜头和粗糙地面。比较扭结内部遮蔽和落地阴影。","Original TSL knot with its original camera and rough floor. Inspect the self-occlusion and contact shadow."),
+    polished:t("两侧同时降低相机高度和地面粗糙度，方便观察倒影。这组静帧未单独测速。","Both sides use a lower camera and smoother floor to expose the reflection. These stills are outside the benchmark.")
+  };
+  document.documentElement.lang=zh?"zh":"en";
+  $("#lang").textContent=t("EN","中文");
+  const studio=["studio","polished"].includes(scene);
+  $("#gpu").textContent=capture.adapter+"   ·   "+t("输出 ","Output ")+(studio?"1280 × 800":"1920 × 1080");
+  $("figure").style.aspectRatio=studio?"8/5":"16/9";
+  nav("#views",Object.entries(views),scene,x=>{
+    scene=x;
+    zoom(false);
+    if(!(a in capture.views[x])||!(b in capture.views[x])) {a="maps";b="hybrid"}
+    show();
+  },true);
+  const pairs=[
+    ["maps","hybrid",t("整体","Overview")],
+    ["raster","reflection",t("反射","Reflection")],
+    ["raster","indirect",t("间接光","Indirect")],
+    ["maps","shadows",t("阴影","Shadows")],
+    ["raster","ao","AO"],
+    ["live","balanced",t("分辨率","Scale")],
+    ["spatial","live",t("时域降噪","Temporal")],
+  ];
+  if(capture.views[scene].single)pairs.push(["single","hybrid",t("二次反射","Two hits")]);
+  if(capture.views[scene].dlss) {
+    pairs.push(["fsr","dlss",t("超分","Upscaling")],["dlss","rr",t("光追重建","Ray reconstruction")]);
+  } else pairs.push(["live","fsr","FSR"]);
+  if(scene==="circuit")pairs.push(["merged","live",t("合批","Batching")]);
+  nav("#effects",pairs.map(([x,y,l])=>[x+"-"+y,l]),a+"-"+b,x=>{[a,b]=x.split("-");show()});
+  const names=labels(), frames=capture.views[scene];
+  for (const [id,mode] of [["#a",a],["#b",b]]) {
+    const select=$(id);
+    select.replaceChildren(...Object.keys(names).filter(k=>frames[k]).map(k=>new Option(names[k],k,false,k===mode)));
+  }
+  $("#left").src=frames[a];$("#right").src=frames[b];
+  $("#before").textContent=names[a];$("#after").textContent=names[b];
+  $("#note").textContent=descriptions[scene];
+  $("#zoom").title=t("放大中心区域，双击画面可放大指定位置","Zoom the center or double-click a detail in the image");
+  const diff=capture.differences[scene];
+  $("#loss").textContent=a==="live"&&b==="balanced"?t(
+    "与高采样展示档相比，实时档有 "+diff.live.over16.toFixed(1)+"% 的像素、均衡档有 "+diff.balanced.over16.toFixed(1)+"% 的像素至少一个色彩通道相差超过 16 级（满值 255）。仅统计此帧的原始 PNG。",
+    "On this frame, "+diff.live.over16.toFixed(1)+"% of Live pixels and "+diff.balanced.over16.toFixed(1)+"% of Half pixels differ from HQ by more than 16/255 in any channel. Measured on original PNGs."):"";
+  const layout = scene==="circuit" && [a,b].includes("merged") && [a,b].includes("live");
+  if(layout && diff.mergedVsLive) {
+    const pct=diff.mergedVsLive.over16.toFixed(4)+"%";
+    $("#loss").textContent=t("保持三角形总数与镜头不变。两种布局的原始截图中，"+pct+" 的像素有通道相差超过 16 级。","Same triangles and camera. "+pct+" of original pixels differ by more than 16/255 in any channel between layouts.");
+  }
+  const stat=capture.stats[scene].hybrid;
+  const settings=(m)=>{
+    const item=capture.stats[scene][m];
+    if(!item.active)return names[m];
+    return names[m]+"　"+t("输入 ","Input ")+item.renderWidth+"×"+item.renderHeight+"　"+t("光追 ","Rays ")+item.rayWidth+"×"+item.rayHeight;
+  };
+  $("#facts").textContent=settings(a)+"　 ↔ 　"+settings(b);
+  const instances=layout ? [a,b].map(m=>capture.stats[scene][m].instances).join(" ↔ ") : stat.instances;
+  $("#geometry").textContent=[stat.triangles.toLocaleString()+t(" 个三角形"," triangles"),instances+t(" 个实例"," instances"),stat.lights+t(" 盏投影灯"," shadow lights")].join("   ·   ");
+  $("#hint").textContent=t("拖动分界线或按左右键，双击画面可放大局部。","Drag or use the arrow keys. Double-click to zoom in on a detail.");
+  $("#quality").textContent=t("展示档提高射线采样数。表格记录实时设置，均衡档仅将光追宽高减半。","HQ uses more samples. Half reduces ray dimensions and retains full raster resolution.");
+  split();metrics();
+}
+function zoom(enable,x=50,y=50) {
+  $("figure").classList.toggle("zoom",enable);
+  $("figure").style.setProperty("--focus",x+"% "+y+"%");
+  $("#zoom").setAttribute("aria-pressed",enable);
+}
+const zoomed=()=>$("figure").classList.contains("zoom");
+$("#zoom").onclick=()=>zoom(!zoomed());
+slider.ondblclick=e=>{
+  const r=slider.getBoundingClientRect();
+  zoom(!zoomed(),(e.clientX-r.left)*100/r.width,(e.clientY-r.top)*100/r.height);
+};
+$("#lang").onclick=()=>{zh=!zh;show()};
+$("#a").onchange=e=>{a=e.target.value;show()};
+$("#b").onchange=e=>{b=e.target.value;show()};
+$("#reset").onclick=()=>{slider.value=50;split()};
+slider.oninput=split;
+document.addEventListener("keydown",e=>{
+  if(e.target===slider||e.target.tagName==="SELECT"||!["ArrowLeft","ArrowRight"].includes(e.key))return;
+  e.preventDefault();
+  slider.valueAsNumber+=e.key==="ArrowLeft"?-5:5;
+  split();
+});
+show();
+</script>
+</html>

@@ -57,24 +57,28 @@ struct Swapchain {
     config: wgpu::SurfaceConfiguration,
     logical: [u32; 2],
     current: Option<wgpu::SurfaceTexture>,
+    reconfigure_next: bool,
 }
 
 impl Swapchain {
-    fn next(&mut self) -> Result<wgpu::Texture, String> {
+    fn next(&mut self) -> Result<Option<wgpu::Texture>, String> {
         if let Some(frame) = &self.current {
-            return Ok(frame.texture.clone());
+            return Ok(Some(frame.texture.clone()));
         }
-        let frame = match self.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
-                self.surface.configure(webgpu::device(), &self.config);
-                self.surface.get_current_texture().map_err(|e| format!("Metal surface acquire: {e}"))?
-            }
-            Err(e) => return Err(format!("Metal surface acquire: {e}")),
-        };
+        let got = crate::acquire::frame(
+            &mut self.reconfigure_next,
+            |reconfigure| {
+                if reconfigure {
+                    self.surface.configure(webgpu::device(), &self.config);
+                }
+                crate::acquire::next(&self.surface)
+            },
+            webgpu::gpu::is_lost,
+        ).map_err(|e| format!("Metal surface acquire: {e}"))?;
+        let Some(frame) = got else { return Ok(None) };
         let texture = frame.texture.clone();
         self.current = Some(frame);
-        Ok(texture)
+        Ok(Some(texture))
     }
 }
 
@@ -109,7 +113,9 @@ impl MetalWindow {
         config.desired_maximum_frame_latency = 2;
         surface.configure(&gpu.device, &config);
         log::info!("{}: {width}×{height} {:?}", gpu.adapter.get_info().name, config.format);
-        let window = Self(Rc::new(RefCell::new(Swapchain { surface, config, logical: view.logical(), current: None })));
+        let window = Self(Rc::new(RefCell::new(Swapchain {
+            surface, config, logical: view.logical(), current: None, reconfigure_next: false,
+        })));
         window.bind();
         Ok(window)
     }
@@ -118,7 +124,7 @@ impl MetalWindow {
         let host = self.0.clone();
         let s = self.0.borrow();
         let [w, h] = s.logical;
-        webgpu::set_window_surface(
+        webgpu::set_optional_window_surface(
             (s.config.width, s.config.height),
             (w as f64, h as f64),
             s.config.format,
@@ -142,12 +148,13 @@ impl MetalWindow {
         webgpu::end_window_frame();
         let mut s = self.0.borrow_mut();
         if let Some(frame) = s.current.take() {
-            frame.present();
+            webgpu::queue().present(frame);
         }
         s.config.width = width;
         s.config.height = height;
         s.logical = view.logical();
         s.surface.configure(webgpu::device(), &s.config);
+        s.reconfigure_next = false;
         drop(s);
         self.bind();
     }
@@ -156,15 +163,18 @@ impl MetalWindow {
     fn finish(&self, guest: &mut Guest) -> Result<bool, String> {
         let out = webgpu::end_window_frame();
         let mut s = self.0.borrow_mut();
+        if out.drew && s.current.is_none() {
+            return Ok(false);
+        }
         let ui = guest.presentation(out.drew);
         let has_ui = ui.is_some();
         if let Some(ui) = ui {
-            let texture = s.next()?;
+            let Some(texture) = s.next()? else { return Ok(false) };
             let view = texture.create_view(&Default::default());
             ui.present(&view, (texture.width(), texture.height()), (!out.drew).then_some(wgpu::Color::BLACK))?;
         }
         let Some(frame) = s.current.take() else { return Ok(false) };
-        frame.present();
+        webgpu::queue().present(frame);
         Ok(out.drew || has_ui)
     }
 }
@@ -173,7 +183,7 @@ impl Drop for MetalWindow {
     fn drop(&mut self) {
         webgpu::clear_window_target();
         if let Some(frame) = self.0.borrow_mut().current.take() {
-            frame.present();
+            webgpu::queue().present(frame);
         }
     }
 }
