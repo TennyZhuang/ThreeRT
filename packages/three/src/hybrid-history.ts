@@ -61,7 +61,7 @@ fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> ve
   if (weight <= 0.0 || params.bounce.y == 0.0) { return fallback; }
   let attr = textureLoad(normals,p,0);
   let row = movement[rowId(attr)];
-  let rough = row.info.y;
+  let rough = guideInfo(attr, row.info).y;
   if (rough < 0.0 || rough > 0.20) { return fallback; }
   let dist = textureLoad(specularIn,p,0).a;
   // A clear miss on a mirror must not leave a former hit on screen. On a

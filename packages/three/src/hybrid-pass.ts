@@ -395,7 +395,8 @@ export class VisibilityPass {
       Array.isArray((object as THREE.Mesh).material),
       this.temporal?.motion,
       this.hits.discards.has(material),
-      this.vertexMotion ? this.deformations.delta(object, material) : undefined
+      this.vertexMotion ? this.deformations.delta(object, material) : undefined,
+      !!this.diffuseBounces && !!this.bounceSamples[1]
     );
     const restore = mutePrepassCallbacks(object);
     try {
@@ -645,10 +646,10 @@ export class VisibilityPass {
                 gi = Fn((b) => {
                   const ctx = b.context as unknown as { iblIrradiance: THREE.Node<"vec3">; radiance: THREE.Node<"vec3"> };
                   ctx.iblIrradiance.assign(traced);
-                  // Correct only the prefiltered environment, before Three
-                  // applies its BRDF. A blocked ray must never cancel direct
-                  // light, diffuse radiance or the material's own emission.
-                  if (traceSpecular) ctx.radiance.assign(ctx.radiance.add(specular.rgb).max(0));
+                  // Hits and misses now sample the same lobe. Subtracting
+                  // unfiltered sky from a different PMREM lobe leaves bright
+                  // seams. Let Three apply its material BRDF once, here.
+                  if (traceSpecular) ctx.radiance.assign(specular.rgb.max(0));
                   return vec3(0);
                 })();
               }

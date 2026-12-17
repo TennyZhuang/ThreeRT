@@ -27,7 +27,13 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
   const mode = sys.mode;
   const live = !!sys.live;
   const full = mode === "hybrid" || (sys.interactive && (mode === "raster" || mode === "maps"));
-  const preset = rayTracingOptions({ quality: quality ?? (live ? "balanced" : "ultra") });
+  const preset = rayTracingOptions({
+    quality: quality ?? (live ? "balanced" : "ultra"),
+    diffuseBounces: sys.diffuseBounces ?? defaults.diffuseBounces,
+    reflectionSamples: sys.reflectionSamples ?? defaults.reflectionSamples,
+    globalIllumination: !!full || mode === "indirect",
+    reflections: !!full || mode === "reflection",
+  });
   return {
     ...preset, prewarm, effects: defaults.effects,
     raySampling: sys.raySampling ?? defaults.raySampling,
@@ -41,9 +47,6 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
     lightRadius: defaultsForView?.lightRadius, aoRadius: defaultsForView?.aoRadius,
     shadows: !!full || mode === "shadows" || mode === "visibility",
     aoSamples: full || mode === "ao" || mode === "visibility" ? preset.aoSamples : 0,
-    diffuseSamples: full || mode === "indirect" ? preset.diffuseSamples : 0,
-    reflectionSamples: full || mode === "reflection" ? sys.reflectionSamples ?? defaults.reflectionSamples ?? preset.reflectionSamples : 0,
-    diffuseBounces: sys.diffuseBounces ?? defaults.diffuseBounces,
     reflectionBounces: sys.bounces ?? defaults.reflectionBounces ?? (quality ? preset.reflectionBounces : bounces),
     maxTransparentLayers: sys.maxTransparentLayers ?? defaults.maxTransparentLayers ?? preset.maxTransparentLayers,
     maxTransmissionCrossings: sys.maxTransmissionCrossings ?? defaults.maxTransmissionCrossings ?? preset.maxTransmissionCrossings,

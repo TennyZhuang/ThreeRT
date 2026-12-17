@@ -160,3 +160,25 @@ test("path budgets are independent, bounded and validated before allocating a de
     assert.throws(()=>createHybridPass({} as T.WebGPURenderer,{maxTransmissionCrossings:n}),/maxTransmissionCrossings/);
   }
 });
+
+
+test("the glossy guide follows map replacement without affecting ordinary passes", () => {
+  const g = new T.PlaneGeometry(), normals = new NormalMaterials();
+  const m = new T.MeshStandardMaterial();
+  const guide = () => normals.get(m,g,false,undefined,false,undefined,true);
+  normals.begin();
+  const plain = guide();
+  m.roughnessMap = new T.Texture();
+  const first = guide();
+  assert.notEqual(first,plain);
+  assert.equal(normals.get(m,g,false),plain);
+  assert.equal(guide(),first);
+  m.roughnessMap.offset.x = 0.5;
+  assert.equal(guide(),first);
+  m.roughnessMap = new T.Texture();
+  assert.notEqual(guide(),first);
+  m.roughnessMap = null;
+  assert.equal(guide(),plain);
+  normals.end();
+  normals.dispose();
+});

@@ -619,6 +619,24 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(center("night").every(x => x < 2), "no residual skylight after a cut");
     equivalent("diffuse-red", "diffuse-return");
   }
+  await runFixture("glossy-sky", /glossy sky checks passed/);
+  for (const mode of ["spatial","temporal"]) for (const offset of [0,1]) {
+    const { data, width, height } = PNG.sync.read(readFileSync(file("glossy-" + mode + offset)));
+    const patch = (x: number, y: number) => {
+      const rgb = [0,0,0];
+      for (let j=-12; j<=12; j++) for (let i=-12; i<=12; i++) {
+        const pixel = ((Math.floor(height*y)+j)*width + Math.floor(width*x)+i)*4;
+        for (let c=0; c<3; c++) rgb[c] += data[pixel+c] / 625;
+      }
+      return rgb;
+    };
+    // A half-texture translation swaps the two lobes without a new material.
+    const x = offset ? 0.75 : 0.25;
+    const sharp = patch(x,0.5), sky = patch(x,0.25), rough = patch(1-x,0.5);
+    assert.ok(sharp[0] > 220 && sharp[2] < 40, mode+" sharp strip "+sharp);
+    assert.ok(sky[2] > 220 && sky[0] < 40, mode+" sky miss "+sky);
+    assert.ok(rough[0] < 115 && rough[2] > 145, mode+" broad reflection "+rough);
+  }
   await runFixture("path-budget",/path budget checks passed/);
   {
     const pick=(name:string,right:boolean)=>{

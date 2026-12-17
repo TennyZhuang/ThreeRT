@@ -164,7 +164,7 @@ fn projectHit(point: vec3f, dir: vec3f, t: f32, id: f32) -> vec4f {
   let p = vec2i(floor(uv * vec2f(size)));
   if (!interior(p, size)) { return vec4f(0); }
   let attr = textureLoad(normals,p,0);
-  let info = movement[rowId(attr)].info;
+  let info = guideInfo(attr, movement[rowId(attr)].info);
   let n = decodeOct(attr.xy);
   if (info.x != id || dot(n,dir) >= -0.08) { return vec4f(0); }
   let z = textureLoad(depth,p,0);
@@ -239,7 +239,7 @@ fn screenHit(origin: vec3f, dir: vec3f) -> vec4f {
           if (w > 0.0 && t > params.settings.x && t < params.up.w &&
               u >= s - 0.06 && u <= s + ds + 0.06) {
             let id = rowId(attr);
-            return atHit(p, size, movement[id].info, t);
+            return atHit(p, size, guideInfo(attr, movement[id].info), t);
           }
         }
       }

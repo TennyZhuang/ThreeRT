@@ -43,10 +43,12 @@ export interface HybridOptions {
   /** Trace at full or half width and height. The primary view stays full size.
    * Half resolution always uses the depth/normal-aware resolve. */
   rayScale?: 1 | 0.5;
-  /** Optional one-bounce samples. Defaults to zero. */
+  /** Diffuse samples per receiver. Defaults to zero in the low-level pass. */
   diffuseSamples?: number;
   /** Opt into cosine-weighted diffuse paths, including visibility to the scene
-   * environment. Omit for the default additive single-hit estimate over PMREM. */
+   * environment. With reflection samples, sky misses also supply the specular
+   * lobe and the quality preset omits redundant AO unless explicitly enabled.
+   * Omit for the default additive single-hit estimate over PMREM. */
   diffuseBounces?: 1 | 2 | 3 | 4;
   reflectionSamples?: number;
   /** First specular segment. Both reuse paths fall back to hardware. */
@@ -278,6 +280,12 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
   if (!Object.hasOwn(profiles, quality)) throw new RangeError("Unknown ray tracing quality " + quality);
   const [shadowSamples, aoSamples, diffuseSamples, reflectionSamples, reflectionBounces, rayScale, renderScale] =
     profiles[quality];
+  // When both indirect lobes trace their own visibility, a separate AO
+  // pass counts local blockers twice. An explicit AO request still wins.
+  const diffuse = globalIllumination === false ? 0 : (options.diffuseSamples ?? diffuseSamples);
+  const specular = reflections === false ? 0 : (options.reflectionSamples ?? reflectionSamples);
+  const complete = options.diffuseBounces && diffuse >= 1 && specular >= 1;
+  const defaultAO = complete && ambientOcclusion !== true ? 0 : aoSamples;
   return {
     shadows: true,
     shadowSamples,
@@ -288,8 +296,8 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
     maxTransmissionCrossings: quality === "quality" || quality === "ultra" ? 8 : 4,
     denoiser: options.denoise === false ? "off" : "auto",
     ...settings,
-    aoSamples: ambientOcclusion === false ? 0 : (options.aoSamples ?? aoSamples),
-    diffuseSamples: globalIllumination === false ? 0 : (options.diffuseSamples ?? diffuseSamples),
-    reflectionSamples: reflections === false ? 0 : (options.reflectionSamples ?? reflectionSamples),
+    aoSamples: ambientOcclusion === false ? 0 : (options.aoSamples ?? defaultAO),
+    diffuseSamples: diffuse,
+    reflectionSamples: specular,
   };
 }

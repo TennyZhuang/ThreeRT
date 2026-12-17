@@ -35,9 +35,22 @@ fn signals(q: vec2u) -> Signals {
   return signals(vec2u(p.xy));
 }
 
+// Also used by packages/three/src/hybrid-temporal.ts.
+fn rowId(val: vec4f) -> u32 {
+  if (val.z >= 0.0) { return u32(val.z) + u32(val.w) * 2048u; }
+  let bits = pack2x16float(val.zw) - 0x2000a000u;
+  return (bits & 0x3fffu) | ((bits >> 2u) & 0x3fc000u);
+}
+fn guideInfo(val: vec4f, info: vec4f) -> vec4f {
+  if (val.z >= 0.0) { return info; }
+  let b = (pack2x16float(val.zw) >> 24u) - 32u;
+  let width = (b & 63u) | ((b & 128u) >> 1u);
+  return vec4f(info.x, f32(width) / 127.0, info.zw);
+}
+
 fn info(q: vec2u) -> vec4f {
   let packed = textureLoad(normalId,q,0);
-  return movements[u32(packed.z) + 2048u * u32(packed.w)].info;
+  return guideInfo(packed, movements[rowId(packed)].info);
 }
 
 struct Joint {

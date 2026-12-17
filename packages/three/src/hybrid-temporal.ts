@@ -2,7 +2,7 @@
 // and an exact 22-bit dense index to one RGBA16F attachment. The stable
 // identity and the current-world -> previous-world transform are per instance.
 import * as THREE from "three/webgpu";
-import { instanceIndex, uniform, vec2, vec3, vec4 } from "three/tsl";
+import { instanceIndex, uniform, vec2, vec3, vec4, wgslFn } from "three/tsl";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
@@ -128,6 +128,24 @@ class Appearance {
     return changed;
   }
 }
+
+// Keep the existing two binary16 channels for the 22-bit instance row.
+// With a roughness texture we also need 7 bits per pixel. Reserve negative
+// z as the format tag. Each half uses ten mantissa bits and four exponent
+// bits (biased exponents 8..23, all normal). The sign of w holds bit 28.
+// Plain surfaces still use the original pair of nonnegative integers.
+export const mappedGuideWGSL = /* wgsl */ `
+fn mappedGuide(index: f32, roughness: f32) -> vec2f {
+  let row = u32(index);
+  let width = u32(round(saturate(roughness) * 127.0));
+  let z = 0xa000u + (row & 0x3fffu);
+  let w = 0x2000u + (row >> 14u) + ((width & 63u) << 8u) + ((width & 64u) << 9u);
+  return unpack2x16float(z | (w << 16u));
+}
+`;
+const mappedGuide = wgslFn(mappedGuideWGSL) as unknown as (
+  index: THREE.Node<"float">, roughness: THREE.Node<"float">
+) => THREE.Node<"vec2">;
 
 export class MotionTable {
   readonly rows = new Rows(16);
@@ -286,7 +304,7 @@ export class MotionTable {
     this.rows.set(batch.offset + instance, a);
   }
 
-  pack(n: THREE.Node<"vec3">, material?: THREE.Material) {
+  pack(n: THREE.Node<"vec3">, material?: THREE.Material, roughness?: THREE.Node<"float">) {
     const offset = uniform(0).onObjectUpdate(({ object }) => {
       const source = motionSource(object!);
       return (material ? this.groups.get(source)?.get(material) : this.objects.get(source))?.offset ?? 0;
@@ -295,12 +313,28 @@ export class MotionTable {
     const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
     const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
     const oct = n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
+    if (roughness) return vec4(oct, mappedGuide(index, roughness));
     return vec4(oct, index.mod(2048), index.div(2048).floor());
   }
 
   get fits() { return this.count <= MAX_ROWS; }
   dispose() { this.rows.buffer?.destroy(); }
 }
+
+// Keep the decoder in gpu/crates/reconstruction/src/pack.wgsl in sync.
+export const guideDecodeWGSL = /* wgsl */ `
+fn rowId(val: vec4f) -> u32 {
+  if (val.z >= 0.0) { return u32(val.z) + u32(val.w) * 2048u; }
+  let bits = pack2x16float(val.zw) - 0x2000a000u;
+  return (bits & 0x3fffu) | ((bits >> 2u) & 0x3fc000u);
+}
+fn guideInfo(val: vec4f, info: vec4f) -> vec4f {
+  if (val.z >= 0.0) { return info; }
+  let b = (pack2x16float(val.zw) >> 24u) - 32u;
+  let width = (b & 63u) | ((b & 128u) >> 1u);
+  return vec4f(info.x, f32(width) / 127.0, info.zw);
+}
+`;
 
 export const decodeMotion = /* wgsl */ `
 struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
@@ -311,10 +345,10 @@ fn decodeOct(xy: vec2f) -> vec3f {
   let signXY = select(vec2f(-1), vec2f(1), xy >= vec2f(0));
   return normalize(vec3f(xy + signXY * min(z, 0.0), z));
 }
-fn rowId(val: vec4f) -> u32 { return u32(val.z) + u32(val.w) * 2048u; }
+${guideDecodeWGSL}
 fn receiver(p: vec2i) -> vec4f {
   let val = textureLoad(normals,p,0);
-  return vec4f(decodeOct(val.xy), movement[rowId(val)].info.y);
+  return vec4f(decodeOct(val.xy), guideInfo(val, movement[rowId(val)].info).y);
 }
 `;
 
@@ -369,7 +403,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
         age = min(prev.w + 1u, u32(abs(params.history.z)));
         ${adaptive ? `if (all(px == sourcePixel(px/stride,size))) {
           let dir = normalize(params.eye.xyz-w.xyz*params.eye.w);
-          flags = budgetFlags(q, length(velocity), row.info, dot(dir,decodeOct(attr.xy)));
+          flags = budgetFlags(q, length(velocity), guideInfo(attr, row.info), dot(dir,decodeOct(attr.xy)));
         }` : ""}
       }
     }

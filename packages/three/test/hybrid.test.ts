@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import * as THREE from "three/webgpu";
 import { createHybridPass, enableHybridRayTracing, rayTracingOptions, renderRasterView } from "@threert/three/hybrid";
 import { RayGeometry } from "../src/hybrid-geometry.ts";
@@ -8,7 +9,7 @@ import { HitNormals } from "../src/hybrid-normals.ts";
 import { reflectionWGSL } from "../src/hybrid-reflections.ts";
 import { historyAttachment } from "../src/hybrid-reconstruction.ts";
 import { samplingWGSL } from "../src/hybrid-sampling.ts";
-import { MotionTable } from "../src/hybrid-temporal.ts";
+import { guideDecodeWGSL, MotionTable } from "../src/hybrid-temporal.ts";
 import { HitCorners, Rows } from "../src/hybrid-surface.ts";
 
 test("HDR history takes only the resolved linear beauty, regardless of depth or attachment order", () => {
@@ -410,6 +411,15 @@ test("diffuse path transport is opt-in with an independent segment budget", () =
     assert.equal(opts.reflectionBounces, 3);
     assert.equal(rayTracingOptions({ diffuseBounces, globalIllumination: false }).diffuseSamples, 0);
   }
+  // Both lobes already trace visibility, unless a caller turns one
+  // off. Explicit AO settings take precedence over the preset.
+  assert.equal(rayTracingOptions({ diffuseBounces: 2 }).aoSamples, 0);
+  assert.equal(rayTracingOptions({ diffuseBounces: 2, ambientOcclusion: true }).aoSamples, 8);
+  assert.equal(rayTracingOptions({ diffuseBounces: 2, aoSamples: 3 }).aoSamples, 3);
+  assert.equal(rayTracingOptions({ diffuseBounces: 2, aoSamples: 3, ambientOcclusion: false }).aoSamples, 0);
+  assert.equal(rayTracingOptions({ diffuseBounces: 2, reflections: false }).aoSamples, 8);
+  assert.equal(rayTracingOptions({ diffuseBounces: 2, globalIllumination: false }).aoSamples, 8);
+  assert.equal(rayTracingOptions({ diffuseBounces: 2, reflectionSamples: 0 }).aoSamples, 8);
   for (const invalid of [0, 1.2, 5, NaN, Infinity]) {
     const options = { diffuseBounces: invalid as never };
     assert.throws(() => rayTracingOptions(options), /diffuseBounces/);
@@ -770,4 +780,10 @@ test("the HDR raster draw isolates its pass and preserves application hooks and 
   renderRasterView(renderer,() => assert.equal(get(), custom));
   assert.equal(get(), custom);
   target.dispose();
+});
+
+
+test("native reconstruction uses the GPU-tested motion and roughness decoder", () => {
+  const shader = new URL("../../../gpu/crates/reconstruction/src/pack.wgsl", import.meta.url);
+  assert.ok(readFileSync(shader, "utf8").replaceAll("\r\n","\n").includes(guideDecodeWGSL.trim()));
 });

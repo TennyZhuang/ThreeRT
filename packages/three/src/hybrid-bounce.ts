@@ -1228,14 +1228,14 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let endpoint = origin+d*select(hit.t,params.up.w,hit.kind==0u);
     let air = mediumSegment(origin,endpoint,travelled,${sceneFog ? "inFog" : "false"});
     result += throughput * air.rgb;
-    if (hit.kind == 0u && ix == 0u ${diffuseBounces ? "&& specularRay " : ""}&& params.env.x != 0.0) { result -= throughput * (1.0-air.w) * environment(d); }
+    ${diffuseBounces ? "" : "if (hit.kind == 0u && ix == 0u && params.env.x != 0.0) { result -= throughput * (1.0-air.w) * environment(d); }"}
     throughput *= air.w;` : ""}
     if (hit.kind == 0u) {
-      // The additive estimator and reflections retain Three's first
-      // environment lobe. A complete diffuse path also counts sky misses.
+      // In additive mode Three keeps the first environment lobe.
+      // Complete paths include sky misses for both diffuse and glossy rays.
       if (localFallback.w > 0.0) {
         result += throughput * localFallback.xyz;
-      } else if (${diffuseBounces ? "(!specularRay || ix > 0u)" : "ix > 0u"} && params.env.x != 0.0) {
+      } else if (${diffuseBounces ? "" : "ix > 0u && "}params.env.x != 0.0) {
         result += throughput * environment(d);
       }
       break;
@@ -1414,17 +1414,21 @@ fn incoming(start: vec3f, dir: vec3f, segments: u32, specularRay: bool) -> vec4f
 
 fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
   let frame = basis(n);
+  let a = max(rough * rough, 0.001);
   let view = normalize(params.eye.xyz - origin * params.eye.w);
   var diffuse = vec3f(0);
   var specular = vec4f(0);
-  var hits = 0.0;
+  var hits = 0.0;${diffuseBounces ? `
+  var specWeight = 0.0;
+  let nv = clamp(dot(n,view), 1e-4, 1.0);
+  let gv = sqrt(mix(nv*nv, 1.0, a*a));` : ""}
   // Keep a single call site for the full path and material switch. Drivers
   // may inline the entire scene into each caller. Preserve both sequences
   // and their independent sample counts (including zero).
-  let a = max(rough * rough, 0.001);
   for (var ray = 0u; ray < samples + mirrors; ray++) {
     let mirror = ray >= samples;
     var d: vec3f;
+    ${diffuseBounces ? "var weight = 1.0;" : ""}
     if (mirror) {
       // A single tap without history can't resolve a subpixel lobe.
       var h = n;
@@ -1433,7 +1437,16 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
         h = sample_vndf(view, frame, a, point.x, point.y);
       }
       d = reflect(-view, h);
-      if (dot(n,d) <= 0.0) { continue; }
+      if (dot(n,d) <= 0.0) { continue; }${diffuseBounces ? `
+      // VNDF sampling leaves G2/G1. Average the two limiting Schlick
+      // shapes (F0=0 and F0=1) for the one RGB lobe stored here. The
+      // constant factor cancels in the normalized sum. Three applies
+      // the actual colored BRDF to this incident radiance later.
+      let nl = saturate(dot(n,d));
+      let gl = sqrt(mix(nl*nl, 1.0, a*a));
+      let grazing = pow(1.0-saturate(dot(view,h)), 5.0);
+      weight = (nv+gv)*nl/(gv*nl+gl*nv) * (1.0+grazing);
+      specWeight += weight;` : ""}
     } else {
       ${diffuseBounces > 1 ? "diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (ray * 0x9e3779b9u));" : ""}
       let xy = disk(ray, samples, phase, cell, 4u);
@@ -1444,18 +1457,19 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
       diffuse += limitRadiance(hit.rgb, 6.0);
     } else {
       var light = limitRadiance(hit.rgb, mix(48.0, 5.0, smoothstep(0.0,0.34,rough)));
-      // Three already shades the environment. For a ray blocked by a
+      ${diffuseBounces ? "" : `// Three already shades the environment. For a ray blocked by a
       // nearby object, replace its distant radiance with that object's.
       if (hit.w > 0.0 && params.env.x != 0.0) {
         light -= limitRadiance(environment(d), 48.0);
-      }
+      }`}
       if (hit.w > 0.0) { hits += 1.0; }
-      specular += vec4f(light, hit.w);
+      specular += vec4f(light${diffuseBounces ? " * weight" : ""}, hit.w);
     }
   }
-  // A miss contributes zero radiance. Counting it as a zero-distance hit
-  // would move the virtual image whenever the sample budget changed.
-  let resolved = specular / max(vec4f(vec3f(f32(mirrors)),hits),vec4f(1.0));
+  // A miss has no hit distance. Counting it as a zero-distance hit would
+  // move the virtual image whenever the sample budget changed.
+  let divisor = ${diffuseBounces ? "max(specWeight, 1e-5)" : "max(f32(mirrors), 1.0)"};
+  let resolved = specular / vec4f(vec3f(divisor), max(1.0, hits));
   return mat2x4f(vec4f(diffuse * (PI / max(f32(samples), 1.0)), 1), resolved);
 }
 `;

@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
+import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, texture, uniform, vec3, vec4 } from "three/tsl";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
 import { guideRoughness, type MotionTable } from "./hybrid-temporal.ts";
@@ -56,14 +56,18 @@ export class NormalMaterials {
 
   begin(origins = false, motion = false) { this.frame++; this.origins = origins; this.attachments = origins || motion; }
 
-  get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">) {
+  get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">, traceGloss = false) {
     const mat = source as THREE.MeshStandardMaterial;
     const flat = !!mat.flatShading || !geometry.hasAttribute("normal");
     const cutout = hasCutout(mat) || discards;
     const origin = this.origins ? (source as Surface).receivedShadowPositionNode ?? null : null;
+    // Use the source transform, UV channel and green roughness component.
+    // Custom roughness graphs may depend on lighting or framebuffer state.
+    const map = traceGloss && mat.isMeshStandardMaterial && !(source as THREE.MeshStandardNodeMaterial).roughnessNode
+      ? mat.roughnessMap : null;
     const variant = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (this.attachments ? 24 : 0) +
-      (grouped || cutout || origin ? 48 * (mat.id + 1) : 0);
-    const key = delta ? variant+":"+delta.id : variant;
+      (grouped || cutout || origin || map ? 48 * (mat.id + 1) : 0);
+    const key = delta || map ? variant+":"+(delta?.id ?? "")+":"+(map?.id ?? "") : variant;
     let entry = this.entries.get(key);
     if (!entry) {
       const normal = new THREE.MeshBasicNodeMaterial({ side: mat.side, fog: false, toneMapped: false });
@@ -73,7 +77,8 @@ export class NormalMaterials {
         return guideRoughness(group ?? (object as THREE.Mesh).material as THREE.Material);
       });
       const n = flat ? normalWorldGeometry : negateOnBackSide(normalWorldGeometry);
-      const data = motion ? motion.pack(n, group) : vec4(n, width);
+      const rough = map ? texture(map).g.mul(width).clamp(0.045, 1) : undefined;
+      const data = motion ? motion.pack(n, group, rough) : vec4(n, rough ?? width);
       if (delta) normal.mrtNode = mrt({vertexDelta:vec4(delta,1)});
       if (cutout || this.attachments) normal.outputNode = data;
       else normal.fragmentNode = data;
