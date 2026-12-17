@@ -57,6 +57,8 @@ const MAT_EMITTER_CARD: i32 = 2;
 const MAT_UNLIT: i32 = 4;
 const MAT_THIN_WALLED: i32 = 8;
 const MAT_NO_TONEMAP: i32 = 16;
+const MAT_LINEAR_BASE: i32 = 32;
+const MAT_LINEAR_EMISSION: i32 = 64;
 // Live (real-time) mode: write this frame's 1-spp sample + first-hit distance instead of accumulating.
 override LIVE: bool = false;
 // The live renderer's approximations (gpu::A_*; docs/RUNTIME.md "How live differs from offline"): what a live path

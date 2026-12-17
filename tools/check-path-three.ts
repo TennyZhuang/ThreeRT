@@ -654,6 +654,21 @@ put(0, 2, sided([1, 0, 0], [0, 0, 1]), unlit(vertexColor()));
 put(1, 2, sided([0, 0, 0], [1, 1, 1]), unlit(vec4(0, 1, 0, 1), { vertexColors: true }));
 // (The same node on a geometry without colours: white.)
 put(2, 2, new THREE.PlaneGeometry(0.7, 0.7), unlit(vertexColor()));
+// Row 3: one warm colour, as a constant and as base and emission maps. Use
+// midtones because the endpoints survive an accidental second sRGB decode.
+const swatch = (rgb, space) => {
+  const t = new THREE.DataTexture(new Uint8Array([...rgb, 255]), 1, 1);
+  t.colorSpace = space;
+  t.needsUpdate = true;
+  return t;
+};
+const srgb = swatch([188, 137, 99], THREE.SRGBColorSpace);
+const linear = swatch([128, 64, 32], THREE.LinearSRGBColorSpace);
+put(0, 3, new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshBasicMaterial({ color: 0xbc8963 }));
+for (const [i, map] of [srgb, linear].entries()) {
+  put(1 + i, 3, new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshBasicMaterial({ map }));
+  put(3 + i, 3, new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshStandardMaterial({ color: 0, emissive: 0xffffff, emissiveMap: map }));
+}
 renderer.setAnimationLoop(() => renderer.render(scene, camera));
 `,
   inputsJs
@@ -674,6 +689,12 @@ expectColour("vertex colours read by a node, the right vertices' (blue)", at(0, 
 }
 expectColour("a colour node times the vertex colours of a material with vertexColors, the right (green)", at(1, 2, 0.27), [1]);
 expectColour("vertex colours read on a geometry that has none (white)", at(2, 2), [0, 1, 2]);
+const warm = meanAt(...at(0, 3));
+if (!(warm[0] > warm[1] && warm[1] > warm[2] && warm[2] > 10)) throw new Error(`${tslShot}: missing reference colour ${warm}`);
+for (const [column, label] of ["sRGB base", "linear base", "sRGB emission", "linear emission"].entries()) {
+  const rgb = meanAt(...at(column + 1, 3));
+  if (rgb.some((value, i) => Math.abs(value - warm[i]!) > 4)) throw new Error(`${tslShot}: ${label} expected ${warm}, got ${rgb}`);
+}
 tslShot = join(outDir, "tsl.png");
 console.log(`[check:path] 4/10 node materials (TSL) as material functions OK: ${tslShot} (constant, wgslFn, texture rows, live uniform, dropped slot, the direction of v, shown colours, the object's own space, positionNode, rayTraced; and in tsl-inputs.png the copy's index, per-instance attributes, vertex colours)`);
 

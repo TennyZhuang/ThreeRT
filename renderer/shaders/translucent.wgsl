@@ -114,8 +114,8 @@
     let tl = ud + lod - LOD_BIAS;
     var r = mat_base(m);
     if (has(F_TEX) && m.tex0.x >= 0) {
-        let c = tex(m.tex0.x, uv, tl);
-        r.base *= srgb_to_linear(c.rgb);
+        let c = base_sample(m, uv, tl);
+        r.base *= c.rgb;
         r.opacity *= c.a;
     }
     r.emissive = emission(m, uv, tl) * obj_power(a);

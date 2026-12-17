@@ -332,7 +332,7 @@ fn glass_at(h: Hit, d: vec3<f32>, t: f32) -> GlassAt {
         let uv = mesh_uv(a, m, h.u, h.v);
         let fp = max(t * 2.0 * P.cam_pos.w / lod_height(), 1e-7);
         let lod = mesh_lod(mesh_density(e1, e2, a, m), fp * fp, 1.0) - LOD_BIAS;
-        if (m.tex0.x >= 0) { g.tint *= srgb_to_linear(tex(m.tex0.x, uv, lod).rgb); }
+        if (m.tex0.x >= 0) { g.tint *= base_sample(m, uv, lod).rgb; }
         if (m.uv.z > 0.5) { tr *= tex(i32(m.uv.z) - 1, uv, lod).r; }
     }
     let c = abs(dot(g.ng, d));
@@ -507,6 +507,14 @@ fn tex_level(id: i32, uv: vec2<f32>, level: f32) -> vec4<f32> {
 fn tex(id: i32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     let b = tex_info_at(u32(id) * 2u + 1u);
     return tex_level(id, uv, lod + 0.5 * log2(b.z * b.w));
+}
+
+// The atlas stores colour and data textures together. Decode only the
+// colour channels of sRGB inputs. Opacity always stays linear.
+fn base_sample(m: Material, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    let c = tex(m.tex0.x, uv, lod);
+    if ((m.tex1.z & MAT_LINEAR_BASE) != 0) { return c; }
+    return vec4<f32>(srgb_to_linear(c.rgb), c.a);
 }
 
 fn mesh_uv(a: TriAttr, m: Material, u: f32, v: f32) -> vec2<f32> {
@@ -832,7 +840,11 @@ fn alpha_pass(ti: u32, inst: u32, part: u32, u: f32, v: f32, t: f32) -> bool {
 fn emission(m: Material, uv: vec2<f32>, lod: f32) -> vec3<f32> {
     var em = m.emissive.rgb;
     if (all(em <= vec3<f32>(0.0))) { return em; }
-    if (has(F_TEX) && m.tex1.x >= 0) { em *= srgb_to_linear(tex(m.tex1.x, uv, lod).rgb); }
+    if (has(F_TEX) && m.tex1.x >= 0) {
+        let c = tex(m.tex1.x, uv, lod).rgb;
+        if ((m.tex1.z & MAT_LINEAR_EMISSION) != 0) { return em * c; }
+        em *= srgb_to_linear(c);
+    }
     return em;
 }
 
@@ -893,7 +905,7 @@ fn surface(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> Surface {
     var metal = m.params.x;
     var spec = m.params.z;
     if (has(F_TEX)) {
-        if (m.tex0.x >= 0) { base *= srgb_to_linear(tex(m.tex0.x, uv, lod).rgb); }
+        if (m.tex0.x >= 0) { base *= base_sample(m, uv, lod).rgb; }
         if (fast_b && m.tex0.z >= 0 && m.tex0.z == m.tex0.w) {
             let rm = tex(m.tex0.z, uv, lod);
             rough *= rm.g;
