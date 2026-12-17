@@ -66,13 +66,13 @@ Entry and asset paths are relative to the project. The CLI defaults to `.threert
 - The entry adapter and `enableHybridRayTracing` follow a unique current color `pass(scene, camera)` or its `getTextureNode("output")` inside a presented `RenderPipeline`. For a manually drawn full-size HDR target sampled by the final quad, detection takes one successful presentation. The next draw must use the same target, scene and camera. Multiple candidate sources, a hidden TSL closure, previous-frame reads or depth alone do not designate a unique main view.
 - To opt into the first draw or disambiguate sources, set `target.texture.userData.threeRTMainView = true`. Set it to `false` to keep a target on raster. For a second overlay draw into the same target, set the hint to `false` before the overlay, keep the depth attachment and disable automatic clearing. Use an ordinary colour pass without reconstruction when later draws need its original scene depth. With the same attachment formats, two cameras that see different light sets can evict each other's render objects in Three.js r187. ThreeRT gives the tagged main view its own draw ID for both hybrid lighting and raster fallback. It preserves any custom render hook. In a browser a mirror pass can supply its own stable ID via `renderer.setRenderObjectFunction` and the last argument of `renderer.renderObject`. Restore the previous hook after the draw.
 - Source assets can be inlined by importing a GLB as bytes or a PNG, JPEG or WebP as a data URL. `--assets` packs a dedicated project directory as opaque SHA-256 files. The host resolves local relative URLs, `new URL(path, import.meta.url)` in source modules, data URLs and blobs. The [loader fixture](sample/loader-test.ts) exercises a glTF file, texture maps, controls and resizing. Decoders, external services, workers and remote URLs need application-specific support.
-- Application shortcuts are **F6** for tracing, **F7** for ray resolution, **F8** for reflections, **F9** for sampling and **Esc** to exit. The host forwards other keys, mouse pointers, wheel events and viewport changes. Handle `resize` and update your camera and renderer as on the web. OrbitControls works with the window canvas.
+- Application shortcuts are **F6** for tracing, **F7** for ray resolution, **F8** for reflections, **F9** for sampling and **Esc** to release a locked pointer or exit when unlocked. The host forwards other keys, mouse pointers, wheel events and viewport changes. Handle `resize` and update your camera and renderer as on the web. OrbitControls works with the window canvas.
 - A project can render once, on demand, or in a continuous animation loop. The native host counts completed canvas frames, so multiple draws inside a single callback count once. A packaged application's headless screenshot captures the first completed image by default. Use `--frames N` for a later frame or `--sequence existing-directory --frames N` to save each one. Supply a target count the application will actually draw.
 - Multiple presentation canvases, WebGL-only code, arbitrary downloaded bundles, network services, persistent saves, gamepads and audio are outside this desktop adapter. Custom composers and multiple views may require explicit integration.
 
 ### Desktop DOM overlay
 
-[Knot studio](sample/dom-controls.ts) uses a [page](sample/dom-controls.html) with a select, a slider and a button. Change the finish, adjust the speed, pause, or drag on the canvas.
+[Knot studio](sample/dom-controls.ts) uses a [page](sample/dom-controls.html) with a select, a slider and two buttons. Change the finish, adjust the speed, pause, or drag on the canvas. Choose **Lock pointer** to turn the knot without holding a button or hitting the screen edge. Click or press **Esc** to release it.
 
 ```sh
 node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality balanced --out out/knot
@@ -88,6 +88,25 @@ On Windows run `out\knot\threert-hybrid.exe`. Keep `runtime.js`, `sample.js`, `h
 - Interactive builds on macOS and Windows display the overlay. Headless captures (`--shot`, `--sequence`), material reports and `--window-bench` operate on the GPU image alone. Linux currently has no system overlay. The entry can still access its in-memory document.
 
 Run `npm run check:hybrid:dom -- --out out/knot` from an interactive desktop to exercise real system views at 1×, 1.25× and 2×. The test uses a separate fixture under the output directory and closes each test window automatically. On Windows, keep the test window visible. The check samples three pixels in its client area to verify an opaque control, a translucent control over the scene and the unobstructed GPU surface in the same frame. A WebView2 child requires the owner to paint behind it, so the Windows host disables `WS_CLIPCHILDREN` for application entries.
+
+### Pointer lock
+
+In a foreground application window, request pointer lock from a click or key handler. This works with a bare canvas and with the macOS and Windows overlays. The host hides the cursor and delivers relative device motion to the locked element. Its `pointermove` and `mousemove` events bubble to the document with fixed client coordinates. Read `movementX` and `movementY` from one of those events. Three.js `PointerLockControls` can use the same canvas.
+
+```js
+const canvas = renderer.domElement;
+canvas.addEventListener("click", async () => {
+  if (!document.pointerLockElement) {
+    try { await canvas.requestPointerLock(); }
+    catch (error) { console.warn(error.message); }
+  }
+});
+document.addEventListener("mousemove", event => {
+  if (document.pointerLockElement === canvas) camera.rotation.y -= event.movementX * 0.002;
+});
+```
+
+Listen for `pointerlockchange` to show or hide a menu. `document.exitPointerLock()`, **Esc**, focus loss and removal of the locked element release the cursor. A refused request rejects the promise and fires `pointerlockerror`. Headless builds and hidden window tests cannot grab the system cursor. For ordinary dragging with a visible cursor, use `setPointerCapture(event.pointerId)`.
 
 ### Verify a game build
 

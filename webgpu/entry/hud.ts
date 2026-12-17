@@ -17,14 +17,26 @@ function modifiers(e: MouseEvent | KeyboardEvent) {
 }
 
 installHUD(send);
+// WKWebView owns the cursor over its subview. Keep the HUD visible while
+// locked, but don't let a click at the frozen position operate a control.
+const grabStyle = document.createElement("style");
+grabStyle.textContent = ":root, :root * { cursor: none !important } " +
+  ":root body, :root body * { pointer-events: none !important }";
+let locked = false;
+Object.assign(window, { setCursorGrab(on: boolean) {
+  locked = on;
+  if (on) document.head.appendChild(grabStyle);
+  else grabStyle.remove();
+} });
 for (const event of ["pointerdown", "pointerup", "pointermove", "pointercancel", "click", "dblclick", "auxclick", "contextmenu", "wheel"]) {
   document.addEventListener(event, raw => {
     const e = raw as PointerEvent & WheelEvent;
-    if (event === "contextmenu") e.preventDefault();
-    if (event === "pointerdown" && e.isTrusted && (e.target as Element).hasAttribute("data-trt-surface")) {
+    if (locked && event === "pointermove") return;
+    if (locked || event === "contextmenu") e.preventDefault();
+    if (!locked && event === "pointerdown" && e.isTrusted && (e.target as Element).hasAttribute("data-trt-surface")) {
       (e.target as Element).setPointerCapture(e.pointerId);
     }
-    send({ type: "pointer", event, ...target(e), init: {
+    send({ type: "pointer", event, trusted: e.isTrusted, ...target(e), init: {
       ...modifiers(e), clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
       movementX: e.movementX, movementY: e.movementY, button: e.button, buttons: e.buttons, detail: e.detail,
       pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary, pressure: e.pressure,
@@ -39,7 +51,8 @@ for (const event of ["keydown", "keyup"] as const) {
       if (event === "keydown" && !e.repeat) send({ type: "shortcut", code: e.code });
       return;
     }
-    send({ type: "key", event, ...target(e), init: {
+    if (locked) e.preventDefault();
+    send({ type: "key", event, trusted: e.isTrusted, ...target(e), init: {
       ...modifiers(e), code: e.code, key: e.key, repeat: e.repeat, isComposing: e.isComposing, location: e.location,
     } });
   }, true);

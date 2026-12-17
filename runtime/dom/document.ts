@@ -213,7 +213,6 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
     }};
   fonts.ready=Promise.resolve(fonts);
   Object.assign(doc,{readyState:'interactive',visibilityState:'visible',hidden:false,hasFocus:()=>true,fonts,
-    exitPointerLock(){doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));},
     exitFullscreen:async()=>{doc.fullscreenElement=null;}});
   g.visualViewport=Object.assign(new EventTarget(),{width:innerWidth,height:innerHeight,scale:1,offsetLeft:0,offsetTop:0});
   g.getComputedStyle=(el:any)=>new Proxy(el.style,{get(s,key){if(key==="getPropertyValue")return (k:string)=>s.getPropertyValue(k)??"";return Reflect.get(s,key)||({display:'block',visibility:'visible',opacity:'1',pointerEvents:'auto'} as any)[key]||'';}});
@@ -425,7 +424,12 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop}:Do
   element.setPointerCapture=function(id:number){captures.set(id,this);};
   element.hasPointerCapture=function(id:number){return captures.get(id)===this;};
   element.releasePointerCapture=function(id:number){captures.delete(id);};
-  element.requestPointerLock=async function(){doc.pointerLockElement=this;doc.dispatchEvent(new Event('pointerlockchange'));};
+  // The Android companion turns its touchpad into a relative input device.
+  // Desktop entries wait for the window system to grant the lock.
+  if(!desktop){
+    doc.exitPointerLock=()=>{doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));};
+    element.requestPointerLock=async function(){doc.pointerLockElement=this;doc.dispatchEvent(new Event('pointerlockchange'));};
+  }
   element.requestFullscreen=async function(){doc.fullscreenElement=this;};
   element.scrollIntoView=()=>{};
   if(!element.animate)element.animate=function(){

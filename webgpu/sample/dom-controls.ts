@@ -7,6 +7,8 @@ const finish = document.querySelector("select")!;
 const speed = document.querySelector("input")!;
 const output = document.querySelector("output")!;
 const button = document.querySelector("button")!;
+const grab = document.querySelector<HTMLButtonElement>("#grab")!;
+const hint = document.querySelector("footer")!;
 const renderer = new THREE.WebGPURenderer({ canvas, antialias: true });
 renderer.setPixelRatio(devicePixelRatio);
 const scene = new THREE.Scene();
@@ -40,9 +42,18 @@ button.addEventListener("click", () => {
   playing = !playing;
   button.textContent = playing ? "Pause rotation" : "Resume rotation";
 });
-canvas.addEventListener("pointerdown", e => canvas.setPointerCapture(e.pointerId));
+const locked = () => document.pointerLockElement === canvas;
+grab.addEventListener("click", () => {
+  canvas.requestPointerLock().catch(() => { hint.textContent = "Pointer lock unavailable. Drag to turn."; });
+});
+document.addEventListener("pointerlockchange", () => {
+  grab.textContent = locked() ? "Esc to release" : "Lock pointer";
+  hint.textContent = locked() ? "Move to turn · Click to release" : "Drag the knot to turn it";
+});
+canvas.addEventListener("click", () => { if (locked()) document.exitPointerLock(); });
+canvas.addEventListener("pointerdown", e => { if (!locked()) canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener("pointermove", e => {
-  if (!canvas.hasPointerCapture(e.pointerId)) return;
+  if (!locked() && !canvas.hasPointerCapture(e.pointerId)) return;
   knot.rotation.y += e.movementX * 0.012;
   knot.rotation.x += e.movementY * 0.012;
 });

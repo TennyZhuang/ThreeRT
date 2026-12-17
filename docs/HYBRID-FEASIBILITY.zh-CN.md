@@ -78,6 +78,10 @@ npm run check:hybrid:dom -- --out out/knot
 
 打开 `out/knot/threert-hybrid`（Windows 加 `.exe`）即可试用下拉框、滑块、暂停按钮和画布拖拽。也可以直接在 JS 或 TS 入口创建 DOM、导入 CSS。`--html` 只提供初始标记和样式，页面里的脚本和内联事件不会执行。用 `--assets` 打包外链样式表、图片和字体。布局异步返回，需要准确尺寸时用 `ResizeObserver`。保留与 `runtime.js` 同目录的 `hud.js`。Windows 需要 WebView2 Runtime。`--shot` 和 `--sequence` 只采集 GPU 画面。详见[使用说明](../webgpu/HYBRID.md#desktop-dom-overlay)。
 
+点击示例里的 **Lock pointer**，移动鼠标即可持续旋转扭结，无需按住鼠标，也不受屏幕边缘限制。单击或按 **Esc** 释放光标。解锁后再按 **Esc** 退出。
+
+纯画布和带 DOM 遮罩的桌面应用都可以在点击或按键事件里调用 `await canvas.requestPointerLock()`，也可使用 Three.js 的 `PointerLockControls`。锁定时光标隐藏，`clientX` 和 `clientY` 保持不变，按 `mousemove` 或 `pointermove` 的 `movementX` 和 `movementY` 转动视角。选用一种事件即可。监听 `pointerlockchange` 并读取 `document.pointerLockElement` 判断状态。调用 `document.exitPointerLock()`、窗口失焦或移除目标元素都会释放光标。请求失败会拒绝 Promise 并触发 `pointerlockerror`。普通拖动继续用 `setPointerCapture()`。[示例代码](../webgpu/HYBRID.md#pointer-lock)
+
 在交互桌面运行 `check:hybrid:dom`。Windows 测试时请保持窗口可见，检查程序会在同一帧读取测试窗口内的三个点，分别验证不透明控件、半透明控件和底层场景。窗口不可见的 SSH 会话无法验证桌面合成效果。
 
 ### 换成自己的项目

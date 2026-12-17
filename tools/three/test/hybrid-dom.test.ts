@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
+import { PerspectiveCamera } from "three";
+import { PointerLockControls } from "three/addons/controls/PointerLockControls.js";
 import { bundleHybridEntry } from "../../hybrid-entry.ts";
 
 const root = join(import.meta.dirname, "../../..");
@@ -57,6 +59,135 @@ test("canvas-only entries keep native presentation, input and auxiliary contexts
   const next = doc.createElement("canvas");
   assert.equal(api.bindWindow(next), next);
   assert.equal(next.getContext("webgpu").canvas, next);
+});
+
+test("PointerLockControls waits for the native grab, then sees device motion once, even on an implicit canvas", () => {
+  const { doc, api, sys } = guest();
+  const canvas = api.bindWindow();
+  const camera = new PerspectiveCamera();
+  const controls = new PointerLockControls(camera, canvas);
+  const requests: boolean[] = [];
+  sys.setCursorGrab = (on: boolean) => requests.push(on);
+  const changes: boolean[] = [];
+  doc.addEventListener("pointerlockchange", () => changes.push(controls.isLocked));
+  canvas.addEventListener("mousedown", () => controls.lock());
+  assert.equal(doc.pointerLockElement, null);
+  sys.pointer("pointerdown", 42, 63, 0, 1, 0, 0, 0);
+  assert.deepEqual(requests, [true]);
+  assert.equal(controls.isLocked, false);
+  sys.pointerMotion(999, 0);
+  sys.pointerLockChanged(true);
+  assert.equal(doc.pointerLockElement, canvas);
+  const moves: number[][] = [];
+  canvas.addEventListener("pointermove", (e: PointerEvent) => {
+    moves.push([e.clientX, e.clientY, e.movementX, e.movementY, e.buttons]);
+  });
+  sys.pointerMotion(100, 0);
+  sys.hudEvent({ type: "pointer", event: "pointermove", init: { clientX: 99, movementX: 100, pointerType: "mouse" } });
+  assert.ok(Math.abs(camera.rotation.y + 0.2) < 1e-6);
+  sys.pointer("pointerup", 500, 600, 0, 0, 0, 0, 0);
+  sys.pointerMotion(-12.5, 32);
+  assert.deepEqual(moves, [[42, 63, 100, 0, 1], [42, 63, -12.5, 32, 0]]);
+  assert.equal(sys.hudFlush(1, false), undefined);
+  controls.unlock();
+  controls.unlock();
+  sys.pointerMotion(2000, 2000);
+  assert.equal(moves.length, 2);
+  assert.deepEqual(changes, [true, false]);
+  assert.deepEqual(requests, [true, false]);
+  controls.dispose();
+});
+
+test("a HUD button can lock the canvas, which receives clicks and wheel until Escape or blur", async () => {
+  const { doc, api, sys } = guest();
+  doc.body.innerHTML = "<canvas></canvas><button>Play</button>";
+  const canvas = api.bindWindow();
+  const button = doc.querySelector("button");
+  sys.setCursorGrab = () => {};
+  let clicks = 0, wheel = 0, changes = 0;
+  let request: Promise<void> | undefined;
+  button.onclick = () => { request = canvas.requestPointerLock(); };
+  canvas.onclick = () => clicks++;
+  canvas.onwheel = (e: WheelEvent) => wheel += e.deltaY;
+  doc.onpointerlockchange = () => changes++;
+  sys.hudFlush(0, false);
+  const target = Number(button.getAttribute("data-trt-id"));
+  const click = { type: "pointer", event: "click", target, trusted: true, init: { clientX: 23, clientY: 19 } };
+  for (const reason of ["Escape", "blur", "removed"]) {
+    sys.hudEvent(click);
+    assert.ok(request);
+    sys.pointerLockChanged(true);
+    await request;
+    assert.equal(doc.pointerLockElement, canvas);
+    await canvas.requestPointerLock();
+    sys.hudEvent(click);
+    sys.hudEvent({ ...click, event: "wheel", init: { deltaY: 40 } });
+    if (reason === "Escape") sys.pointerLockChanged(false);
+    if (reason === "blur") {
+      sys.hudEvent({ type: "blur" });
+      sys.hudEvent({ type: "focus", window: true });
+    }
+    if (reason === "removed") {
+      canvas.remove();
+      sys.hudFlush(80, false);
+    }
+    assert.equal(doc.pointerLockElement, null);
+  }
+  assert.equal(changes, 6);
+  assert.equal(clicks, 3);
+  assert.equal(wheel, 120);
+});
+
+test("keyboard lock on the page body preserves modifier state and ignores stale absolute input", async () => {
+  const { doc, api, sys, g } = guest();
+  api.bindWindow();
+  sys.setCursorGrab = () => {};
+  let time = 0;
+  sys.now = () => time;
+  sys.key("Enter", "Enter", 1, 0, 0);
+  time += 5000;
+  await assert.rejects(doc.body.requestPointerLock(), { name: "NotAllowedError" });
+  sys.key("Enter", "Enter", 1, 0, 1);
+  const grab = doc.body.requestPointerLock();
+  sys.pointerLockChanged(true);
+  await grab;
+  const moves: number[][] = [];
+  doc.onmousemove = (e: MouseEvent) => moves.push([e.clientX, e.clientY, e.movementX, +e.shiftKey, +(e.target === doc.body)]);
+  sys.pointerMotion(16, 0);
+  sys.key("ShiftLeft", "Shift", 0, 0, 0);
+  sys.hudEvent({ type: "pointer", event: "pointermove", init: { clientX: 600, movementX: 60, pointerType: "mouse" } });
+  sys.pointerMotion(-8, 0);
+  assert.deepEqual(moves, [[0, 0, 16, 1, 1], [0, 0, -8, 0, 1]]);
+  g.__rt.windowEvent("blur");
+  assert.equal(doc.pointerLockElement, null);
+  g.__rt.windowEvent("focus");
+  await assert.rejects(doc.body.requestPointerLock(), { name: "NotAllowedError" });
+});
+
+test("denied, aborted and synthetic pointer lock requests never report a successful grab", async () => {
+  const { doc, sys, api } = guest();
+  const canvas = api.bindWindow();
+  let failures = 0, changes = 0;
+  doc.onpointerlockerror = () => failures++;
+  doc.addEventListener("pointerlockchange", () => changes++);
+  await assert.rejects(canvas.requestPointerLock(), { name: "NotSupportedError" });
+  const requests: boolean[] = [];
+  sys.setCursorGrab = (on: boolean) => requests.push(on);
+  canvas.click();
+  await assert.rejects(canvas.requestPointerLock(), { name: "NotAllowedError" });
+  await assert.rejects(doc.createElement("div").requestPointerLock(), { name: "WrongDocumentError" });
+  sys.key("Enter", "Enter", 1, 0, 0);
+  const denied = canvas.requestPointerLock();
+  sys.pointerLockChanged(false);
+  await assert.rejects(denied, { name: "NotAllowedError" });
+  sys.pointer("pointerdown", 20, 12, 0, 1, 0, 0, 0);
+  const cancelled = canvas.requestPointerLock();
+  api.unbindWindow(canvas);
+  await assert.rejects(cancelled, { name: "AbortError" });
+  assert.deepEqual(requests, [true, true, false]);
+  assert.equal(doc.pointerLockElement, null);
+  assert.equal(changes, 0);
+  assert.equal(failures, 5);
 });
 
 test("an idle page can add controls after the first draw, patch them and resync a recreated view", async () => {

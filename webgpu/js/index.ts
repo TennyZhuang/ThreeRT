@@ -5,6 +5,7 @@
 // Strictly zero path-tracer code: the ~10 MB `--renderer webgpu` build never links or bundles
 // `renderer/` (`threert-path`, OIDN, DLSS, MetalFX, or voxel/physics crates).
 import { installRuntime, installThreeRTCapabilities } from "../../runtime/js/index.ts";
+import { defineHandlers } from "../../runtime/js/core/events.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { installWebGPU } from "./webgpu.ts";
 
@@ -12,7 +13,7 @@ installRuntime();
 installWebGPU();
 // The application is a separate bundle. Its document must use the factories
 // installed here, including the native canvas and image registries.
-if (__native.sys.readAsset) Object.assign(__native.sys, { surfaces });
+if (__native.sys.readAsset) Object.assign(__native.sys, { surfaces, defineHandlers });
 
 const rt = installThreeRTCapabilities();
 rt.setComputeCapabilities({ backend: "webgpu-compute", workers: 1 });

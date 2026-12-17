@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 dlss = ["hybrid", "threert-webgpu/dlss"]
 oidn = ["hybrid", "threert-webgpu/oidn"]
-hybrid = ["threert-webgpu/ray-query", "dep:winit", "dep:serde_json", "dep:wry", "dep:percent-encoding"]
+hybrid = ["threert-webgpu/ray-query", "dep:winit", "dep:serde_json", "dep:wry", "dep:percent-encoding", "dep:windows"]
 
 [dependencies]
 serde_json = { version = "1", optional = true }
@@ -27,3 +27,6 @@ winit = { version = "0.30", optional = true, default-features = false, features 
 # System WebKit / WebView2 for the transparent DOM layer in interactive entries.
 wry = { version = "0.58.2", optional = true, default-features = false }
 percent-encoding = { version = "2", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", optional = true, features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
