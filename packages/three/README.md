@@ -93,6 +93,20 @@ renderer.setAnimationLoop(() => {
 });
 ```
 
+## Offline path-traced stills
+
+The native path sample can render a still from the final scene submitted by a Three.js script. After building the path renderer, run this in the ThreeRT checkout. Supply your bundled script and asset root if you use a different scene.
+
+```sh
+path/target/release/threert-path-sample --script out/path/sample.js \
+  --size 1280x720 --frames 1 --spp 1 --bounces 8 \
+  --reference-spp 512 --shot out/path/reference.png
+```
+
+`--reference-spp` selects the offline integrator for the final PNG. It traces the requested samples per output pixel from scratch, with the scene's exposure and tone mapping. It applies the same bounce ceiling as the live view. No temporal history, upscaling or denoising enters this image. Expect some sampling noise, especially on glossy surfaces and small emitters.
+
+`--frames` selects the last submitted scene and defaults to one in reference mode. `--spp` only controls the preview frames. Use a fixed scene or a fixed-step animation for repeatable captures. The offline pass rebuilds scene resources from the host world, so live-only simulation state and screen overlays are outside this comparison. The option requires a headless `--shot` and a positive sample count. Window and recording modes remain live.
+
 ## The picture's look
 
 By default the picture is what three.js's own renderers show of the same light: `renderer.toneMapping`, read every

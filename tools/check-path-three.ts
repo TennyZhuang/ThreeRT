@@ -130,6 +130,10 @@ function runShot(bin: string, rt: string, script: string, shot: string, extraArg
   if (!existsSync(shot)) {
     throw new Error(`expected screenshot missing: ${shot}`);
   }
+  const reference = extraArgs.indexOf("--reference-spp");
+  if (reference !== -1 && !res.stderr.includes(`offline reference spp=${extraArgs[reference + 1]} denoiser=off`)) {
+    throw new Error(`expected an offline reference: ${res.stderr}`);
+  }
   return "ok";
 }
 
@@ -1471,18 +1475,25 @@ renderer.setAnimationLoop(() => {
   const halfH = 6 * Math.tan((15 * Math.PI) / 180);
   const pixel = (x: number, y: number): [number, number] => [Math.round((x / (halfH * (640 / 360)) * 0.5 + 0.5) * 640), Math.round((-y / halfH * 0.5 + 0.5) * 360)];
   // (`grey`: what the grey panels show; `untoned`: the one that is not tone mapped. NaN: not looked at.)
-  const shots: [name: string, scale: number, running: string, grey: number, untoned: number, want: number[][]][] = [
+  const shots: [name: string, scale: number, running: string, grey: number, untoned: number, want: number[][], reference?: number][] = [
     ["look-default", 1, "", 0.5, 0.5, COLOURS.map((c) => c.map(encoded))],
     ["look-linear", 0.5, "renderer.toneMapping = THREE.LinearToneMapping; renderer.toneMappingExposure = 2;", 0.5, 0.25, COLOURS.map((c) => c.map(encoded))],
     ["look-agx", 0.5, "renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 2;", NaN, NaN, AGX.map((c) => c.map(encoded))],
+    // Render the first frame with the new exposure. A half-scale preview
+    // must not change the full-resolution reference or add temporal lag.
+    ["look-reference", 0.5, "renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 2;", NaN, NaN, AGX.map((c) => c.map(encoded)), 16],
   ];
   const read: string[] = [];
-  for (const [name, scale, running, grey, untoned, want] of shots) {
+  for (const [name, scale, running, grey, untoned, want, reference] of shots) {
     const js = join(outDir, `verify-${name}.js`);
     const shot = join(outDir, `${name}.png`);
     await bundleScript(script(scale, running), js);
-    runShot(bin, rt, js, shot, ["--size", "640x360@1", "--spp", "4", "--frames", "30"], outDir);
+    const args = reference
+      ? ["--spp", "1", "--frames", "7", "--scale", "0.5", "--reference-spp", String(reference)]
+      : ["--spp", "4", "--frames", "30"];
+    runShot(bin, rt, js, shot, ["--size", "640x360@1", ...args], outDir);
     const png = PNG.sync.read(readFileSync(shot));
+    if (png.width !== 640 || png.height !== 360) throw new Error(`${shot}: unexpected output resolution`);
     // The mean of the nine by nine pixels about a place.
     const mean = (x: number, y: number): number[] => {
       const [cx, cy] = pixel(x, y);
