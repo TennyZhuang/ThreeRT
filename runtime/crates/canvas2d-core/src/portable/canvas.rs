@@ -1177,14 +1177,18 @@ impl Canvas {
         let Some(src_pm) = PixmapRef::from_bytes(src_data, iw, ih) else { return };
         let scale_x = dw / sw;
         let scale_y = dh / sh;
-        let pat_tr = self.state.ctm.concat(&Mat {
+        // Image space to user space only: fill_rect below carries the CTM,
+        // and tiny-skia applies a non-identity fill transform to the shader
+        // as well as to the rect, so folding the CTM in here would apply it
+        // twice (a scaled canvas drew the image scaled twice over).
+        let pat_tr = Mat {
             a: scale_x,
             b: 0.0,
             c: 0.0,
             d: scale_y,
             tx: dx - sx * scale_x,
             ty: dy - sy * scale_y,
-        });
+        };
         let filter = if self.state.smoothing { FilterQuality::Bilinear } else { FilterQuality::Nearest };
         let paint = SkPaint {
             shader: SkPattern::new(src_pm, SpreadMode::Pad, filter, self.state.alpha.clamp(0.0, 1.0) as f32, pat_tr.to_skia()),
@@ -1351,5 +1355,37 @@ mod tests {
         // Pixels well inside both triangles must be opaque.
         assert_eq!(pixels[((90 * w + 82) * 4 + 3) as usize], 255);
         assert_eq!(pixels[((330 * w + 302) * 4 + 3) as usize], 255);
+    }
+
+    /// Under a scaled CTM the image lands where the CTM puts the destination
+    /// rect, sampled across it once: the CTM is not applied a second time to
+    /// the image.
+    #[test]
+    fn draw_image_under_a_scaled_ctm_samples_the_image_once() {
+        let (iw, ih) = (256u32, 8u32);
+        let mut src = vec![0u8; (iw * ih * 4) as usize];
+        for y in 0..ih {
+            for x in 0..iw {
+                let i = ((y * iw + x) * 4) as usize;
+                src[i] = x as u8;
+                src[i + 3] = 255;
+            }
+        }
+        let red = |pixels: &[u8], w: u32, x: u32, y: u32| pixels[((y * w + x) * 4) as usize] as i32;
+        for &(scale, w, h) in &[(0.5, 128u32, 64u32), (2.0, 512u32, 64u32)] {
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            let mut cv = Canvas::new(w, h);
+            cv.state.ctm = Mat { a: scale, b: 0.0, c: 0.0, d: scale, tx: 0.0, ty: 0.0 };
+            // A 256-wide image drawn into a 256-wide user rect fills
+            // 256 * scale device pixels, left to right.
+            cv.draw_image(&mut pixels, &src, iw, ih, 0.0, 0.0, iw as f64, ih as f64, 0.0, 0.0, 256.0, 16.0);
+            let across = (256.0 * scale) as u32;
+            for &at in &[0.25, 0.5, 0.75] {
+                let x = (across as f64 * at) as u32;
+                let want = (256.0 * at) as i32;
+                let got = red(&pixels, w, x, 2);
+                assert!((got - want).abs() <= 3, "scale {scale}: device x {x} sampled {got}, want about {want}");
+            }
+        }
     }
 }
