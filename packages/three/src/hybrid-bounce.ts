@@ -430,7 +430,7 @@ export class BounceMaterials {
 
   // Geometry records may move during compaction. Only write their final
   // addresses into the instance rows after the complete view is known.
-  reserve(material: THREE.Material, geometry: THREE.BufferGeometry, object: THREE.Mesh, decal?: Decal, particles?: ParticleBatch, layer?: BlendLayer, copies=1, colorMorph=false) {
+  reserve(material: THREE.Material, geometry: THREE.BufferGeometry, object: THREE.Mesh, decal?: Decal, particles?: ParticleBatch, layer?: BlendLayer, copies=1, colorMorph=false, source=geometry) {
     const mat = material as Surface;
     const info = this.material(mat, geometry, object, particles);
     const tangentChannel = (mat.normalMap ?? mat.bumpMap ?? mat.clearcoatNormalMap ?? mat.anisotropyMap)?.channel;
@@ -459,7 +459,11 @@ export class BounceMaterials {
       }
       return {values,normal,extra:undefined,attr:undefined,info};
     }
-    const extra = this.attributes.add(geometry, fn?.attributes, uvMask);
+    // The input attributes and indices are shared even when the pose is not.
+    // UV tangents, edge metrics and morphed colors are rewritten by compute
+    // and need their own hit records.
+    const extra = this.attributes.add(source, fn?.attributes, uvMask);
+    const corners = copies===1 && !uv && !mat.wireframe && !colorMorph ? source : geometry;
     if (uvMask && extra) this.channels = true;
     if (decal && fn) this.functions.use(fn,true);
     const clipped = !!(values[23] & 41) && !decal && (hasCutout(material) || fn?.discards || !transmits(material) || !!(values[23] & 16));
@@ -470,7 +474,7 @@ export class BounceMaterials {
     const tint = material.vertexColors || values[11] < 0 || values[11] > 1;
     return {
       values, extra, info, shadowReceiver: info.model === "shadow" && object.receiveShadow, normal: this.visibilityOnly && !clipped && !mat.wireframe ? undefined : this.normals.add(geometry,copies),
-      attr: uv || tint || mat.wireframe ? this.corners.add(geometry, uv, tint, tangentChannel, !!mat.wireframe,copies,colorMorph && material.vertexColors) : undefined,
+      attr: uv || tint || mat.wireframe ? this.corners.add(corners, uv, tint, tangentChannel, !!mat.wireframe,copies,colorMorph && material.vertexColors) : undefined,
     };
   }
 

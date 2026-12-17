@@ -3,6 +3,9 @@
 export const RAY_STRIDE = 21;
 export const RAY_REBOUND = 1 << 30;
 const REMOVE = 0x8000_0000;
+const DEFORMING = 1 << 29;
+// Older runtimes return only commands. Newer ones include per-scene counters.
+type BuildResult = number | readonly [commands: number, refits: number, live: number, topRefit: boolean];
 const MAX = 1 << 20;
 
 export class RayUpdates {
@@ -22,6 +25,9 @@ export class RayUpdates {
   private visited = 0;
   version = 0;
   changes = 0;
+  refits = 0;
+  live = 0;
+  topRefit = false;
 
   begin() {
     this.count = this.visited = 0;
@@ -53,7 +59,7 @@ export class RayUpdates {
 
   add(key: number, position: number, vertices: number, positionVersion: number,
       index: number, indices: number, indexSize: number, indexVersion: number,
-      mask: number, world: ArrayLike<number>, sections?: Uint32Array): number {
+      mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming = false): number {
     let slot = this.slots.get(key);
     if (slot === undefined) {
       if (this.high >= MAX && !this.free.length) throw new RangeError("Ray scene too large");
@@ -72,7 +78,7 @@ export class RayUpdates {
 
     this.reserve();
     const i = this.count, w = this.words;
-    w[i] = slot;
+    w[i] = deforming ? slot | DEFORMING : slot;
     w[i + 1] = position; w[i + 2] = vertices; w[i + 3] = positionVersion;
     w[i + 4] = index; w[i + 5] = indices; w[i + 6] = indexSize; w[i + 7] = indexVersion;
     w[i + 8] = mask;
@@ -82,7 +88,7 @@ export class RayUpdates {
     const base = slot * RAY_STRIDE;
     const layout = sections?.length ? sections : undefined;
     const old = this.layouts.size ? this.layouts.get(slot) : undefined;
-    let dirty = old !== layout && (!old || !layout || old.length !== layout.length ||
+    let dirty = this.previous[base] !== w[i] || old !== layout && (!old || !layout || old.length !== layout.length ||
       old.some((word, j) => word !== layout[j]));
     for (let j = 1; !dirty && j < RAY_STRIDE; j++) dirty = this.previous[base + j] !== w[i + j];
     if (dirty) {
@@ -110,7 +116,7 @@ export class RayUpdates {
     return detail;
   }
 
-  build(send: (data: Uint32Array, length: number, sections?: Uint32Array) => number): number {
+  build(send: (data: Uint32Array, length: number, sections?: Uint32Array) => BuildResult): number {
     // Publish changes only when the native build succeeds. An abandoned
     // gather or a rejected transaction must be retried in full next frame.
     const removed: number[] = [];
@@ -124,14 +130,18 @@ export class RayUpdates {
       this.count += RAY_STRIDE;
     }
     this.changes = this.count / RAY_STRIDE;
-    const result = this.count ? send(this.words, this.count, this.sections()) : 0;
+    const report = this.count ? send(this.words, this.count, this.sections()) : 0;
+    const result = typeof report === "number" ? report : report[0];
+    this.refits = typeof report === "number" ? 0 : report[1];
+    this.topRefit = typeof report !== "number" && report[3];
+    if (typeof report !== "number") this.live = report[2];
     for (let i = 0; i < this.count; i += RAY_STRIDE) {
-      const slot = this.words[i] & ~REMOVE;
+      const slot = this.words[i] & (MAX - 1);
       const base = slot * RAY_STRIDE;
       const layout = this.changed.get(slot);
       if (layout) this.layouts.set(slot, layout);
       else if (this.layouts.size) this.layouts.delete(slot);
-      for (let j = 1; j < RAY_STRIDE; j++) this.previous[base + j] = this.words[i + j];
+      for (let j = 0; j < RAY_STRIDE; j++) this.previous[base + j] = this.words[i + j];
     }
     for (const key of removed) {
       this.free.push(this.slots.get(key)!);

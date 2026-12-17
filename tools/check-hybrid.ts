@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { PNG } from "pngjs";
 import { bundleHybridEntry } from "./hybrid-entry.ts";
+import { verifyRefit, type Frame as RefitFrame } from "./refit-checks.ts";
 
 const root = join(import.meta.dirname, "..");
 const requireDLSS = process.argv.includes("--require-dlss");
@@ -564,6 +565,36 @@ if (!log.includes("hardware ray queries: true")) {
   await runFixture("skin-motion",/skin motion checks passed/);
   for (let i=0;i<3;i++) equivalent("skin-mirror"+i,"skin-baked"+i);
   compare("skin-mirror0","skin-mirror1");
+  if (log.includes("(Vulkan)")) {
+    // Same camera, rays and poses, including off-screen actors, restarts,
+    // simultaneous hide/show and same-size index edits.
+    const script = join(out,"test/refit.js");
+    let reference: RefitFrame[] = [];
+    for (const mode of ["build","blas","all"]) {
+      const shots=join(out,"test","refit-"+mode);
+      mkdirSync(shots,{recursive:true});
+      const settings={count:10,frames:76,scenario:"events",shots};
+      await build({entryPoints:[join(root,"webgpu/sample/refit-test.ts")],outfile:script,bundle:true,
+        format:"iife",target:"es2022",define:{__THREERT_REFIT__:JSON.stringify(settings)}});
+      const result=run(["--script",script,"--fps","1000"],true,{THREERT_RT_UPDATE:mode});
+      const samples:RefitFrame[]=JSON.parse(result.match(/\[log\] refit (\[.*\])/)![1]);
+      verifyRefit("events",samples,mode,10);
+      if(mode==="build") { reference=samples; continue; }
+      assert.deepEqual(samples.map(s=>[s.i,s.triangles,s.vertices]),reference.map(s=>[s.i,s.triangles,s.vertices]));
+      for(const {i} of samples) {
+        const a=PNG.sync.read(readFileSync(file("refit-build/"+i)));
+        const b=PNG.sync.read(readFileSync(file("refit-"+mode+"/"+i)));
+        assert.deepEqual([a.width,a.height],[b.width,b.height]);
+        let changed=0;
+        for(let j=0;j<a.data.length;j+=4) {
+          if(Math.max(...[0,1,2].map(k=>Math.abs(a.data[j+k]-b.data[j+k])))>2) changed++;
+        }
+        assert.ok(changed<12,"refit "+mode+" frame "+i+" changed "+changed+" pixels");
+      }
+    }
+    compare("refit-build/0","refit-build/17");
+    compare("refit-all/46","refit-all/53");
+  }
   await runFixture("animated-surface",/animated surface checks passed/);
   for (const kind of ["shared","copies","absolute","single","resize"]) {
     const prefix="animated-"+kind+"-";

@@ -5,9 +5,10 @@ import { positionGeometry, texture, uniform, uv, vec3, vertexIndex } from "three
 import { compileNodeMaterial } from "../src/tsl.ts";
 import { blendLayer, drawSections, geometryIssue, materialIssue, PositionGroups, sectionPacket, type DrawSection } from "../src/hybrid-sections.ts";
 import { deformationIssue } from "../src/hybrid-deform.ts";
+import { DeformationInputs } from "../src/hybrid-deform-inputs.ts";
 import { effectSettings, RayEffects } from "../src/hybrid-effects.ts";
 import { morphView, motionSource } from "../src/hybrid-morph-view.ts";
-import { meshPose } from "../src/hybrid-pose.ts";
+import { MeshPose, meshPose, poseWords } from "../src/hybrid-pose.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
 
 test("instance morphs accept both coordinate modes, colors and one active slot, rejecting malformed streams",()=>{
@@ -320,4 +321,113 @@ test("deformed geometry disallows temporal reuse on revision changes without inv
   assert.equal(first,stable);
   assert.notEqual(frame(2),stable);
   motion.dispose();
+});
+
+test("deformed meshes share only matching rest streams and reupload every edited source once",()=>{
+  const freed=new Set<GPUBuffer>(), uploads:GPUBuffer[]=[];
+  const device={
+    createBuffer({size}:{size:number}) {
+      const buffer={size,destroy(){assert.ok(!freed.has(buffer));freed.add(buffer)}} as GPUBuffer;
+      return buffer;
+    },
+    queue:{writeBuffer(buffer:GPUBuffer){assert.ok(!freed.has(buffer));uploads.push(buffer)}},
+  } as unknown as GPUDevice;
+  const usage=Object.getOwnPropertyDescriptor(globalThis,"GPUBufferUsage");
+  if(!usage) Object.defineProperty(globalThis,"GPUBufferUsage",{value:{STORAGE:1,COPY_DST:2},configurable:true});
+  try {
+    const inputs=new DeformationInputs(), g=new T.PlaneGeometry();
+    const a=g.attributes.position,b=g.attributes.normal;
+    inputs.begin(1);
+    const first=inputs.rest(device,g,[a,b]), faces=inputs.faces(device,g.index,g.index!.count);
+    for(let i=0;i<50;i++) {
+      assert.equal(inputs.rest(device,g,[a,b]),first);
+      assert.equal(inputs.faces(device,g.index,g.index!.count),faces);
+    }
+    assert.equal(uploads.length,2);
+    assert.equal(inputs.bytes,first.buffer.size+faces.buffer.size);
+    const other=inputs.rest(device,g,[b,a]);
+    assert.notEqual(first.buffer,other.buffer);
+    assert.notEqual(inputs.faces(device,null,6),faces);
+    inputs.begin(2);
+    assert.equal(inputs.rest(device,g,[a,b]).changed,1);
+    assert.equal(inputs.faces(device,g.index,6).changed,1);
+    assert.equal(inputs.bytes,0);
+    a.needsUpdate=true;
+    g.index!.needsUpdate=true;
+    inputs.begin(3);
+    assert.ok(freed.has(other.buffer));
+    assert.equal(inputs.rest(device,g,[a,b]).changed,3);
+    assert.equal(inputs.faces(device,g.index,6).changed,3);
+    assert.equal(inputs.bytes,first.buffer.size+faces.buffer.size);
+    const replacement=a.clone();
+    g.setAttribute("position",replacement);
+    inputs.begin(4);
+    const changed=inputs.rest(device,g,[a,b]);
+    assert.notEqual(changed.buffer,first.buffer);
+    (replacement as T.BufferAttribute).setUsage(T.DynamicDrawUsage);
+    inputs.begin(5);
+    assert.equal(inputs.rest(device,g,[a,b]).changed,5);
+    assert.equal(inputs.rest(device,g,[a,b]).buffer,changed.buffer);
+    assert.equal(inputs.bytes,first.buffer.size);
+    inputs.dispose();
+    assert.equal(freed.size,5);
+  } finally {
+    if(!usage)Reflect.deleteProperty(globalThis,"GPUBufferUsage");
+  }
+});
+
+test("attached rigs skip rigid placement, but preserve bone, morph, reparenting and external poses",()=>{
+  const usage=Object.getOwnPropertyDescriptor(globalThis,"GPUBufferUsage");
+  if(!usage)Object.defineProperty(globalThis,"GPUBufferUsage",{value:{STORAGE:1,COPY_DST:2},configurable:true});
+  const device={createBuffer:()=>({}),queue:{writeBuffer(){}}} as unknown as GPUDevice;
+  try {
+    const mesh=new T.SkinnedMesh(new T.PlaneGeometry(),new T.MeshBasicMaterial());
+    const joint=new T.Bone(), middle=new T.Group(), tip=new T.Bone();
+    mesh.add(joint); joint.add(middle); middle.add(tip);
+    mesh.bind(new T.Skeleton([joint,tip]));
+    mesh.morphTargetInfluences=[0];
+    const pose=new MeshPose(device,poseWords(mesh));
+    const read=()=>{mesh.updateMatrixWorld(true);return pose.update(device,mesh)};
+    assert.ok(read());
+    mesh.position.set(1,2,3);
+    mesh.rotation.set(.2,.5,.9);
+    mesh.scale.set(1,2,3);
+    assert.equal(read(),0);
+    middle.position.y=.1;
+    assert.ok(read());
+    tip.rotation.z=.2;
+    assert.ok(read());
+    mesh.morphTargetInfluences[0]=.3;
+    assert.ok(read());
+    mesh.skeleton.boneInverses[0].elements[12]=1;
+    assert.ok(read());
+    assert.equal(read(),0);
+    joint.add(tip);
+    assert.ok(read());
+    mesh.position.x=2;
+    assert.equal(read(),0);
+    mesh.bindMode=T.DetachedBindMode;
+    assert.ok(read());
+    mesh.position.x=3;
+    assert.ok(read());
+    mesh.bindMode=T.AttachedBindMode;
+    const external=new T.Group();
+    external.add(joint);
+    external.updateMatrixWorld(true);
+    const detached=new MeshPose(device,poseWords(mesh));
+    mesh.updateMatrixWorld(true);
+    assert.ok(detached.update(device,mesh));
+    external.position.y=.1;
+    external.updateMatrixWorld(true);
+    assert.ok(detached.update(device,mesh));
+    mesh.add(joint);
+    tip.matrixWorldAutoUpdate=false;
+    const manual=new MeshPose(device,poseWords(mesh));
+    mesh.updateMatrixWorld(true);
+    assert.ok(manual.update(device,mesh));
+    tip.matrixWorld.elements[13]+=1;
+    assert.ok(manual.update(device,mesh));
+  } finally {
+    if(!usage)Reflect.deleteProperty(globalThis,"GPUBufferUsage");
+  }
 });

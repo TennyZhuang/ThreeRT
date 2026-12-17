@@ -117,3 +117,39 @@ test("only edited layouts join ray updates and rejected ranges never replace the
   frame();
   assert.equal(u.build(() => assert.fail()), -1);
 });
+
+test("deforming is an instance hint, preserves masks and commits only after success", () => {
+  const u = new RayUpdates();
+  const add = (hint: boolean, revision = 1) => u.add(7, 3, 3, revision, 0, 0, 0, 0, 0xff, matrix, undefined, hint);
+  u.begin();
+  assert.equal(add(false), 0);
+  assert.equal(u.build(() => RAY_REBOUND | 1), 1);
+  assert.equal(u.version, 1);
+  u.begin();
+  add(true);
+  assert.throws(() => u.build(() => { throw new Error("reject"); }), /reject/);
+  u.begin();
+  add(true);
+  assert.equal(u.build((data, length) => {
+    assert.equal(length, 21);
+    assert.equal(data[0], 1 << 29);
+    assert.equal(data[8], 255);
+    return [1, 0, 1, false];
+  }), 1);
+  u.begin();
+  add(true, 2);
+  assert.equal(u.build(() => [1, 1, 1, true]), 1);
+  assert.equal(u.refits, 1);
+  assert.equal(u.topRefit, true);
+  assert.equal(u.version, 1);
+  u.begin();
+  add(true, 2);
+  assert.equal(u.build(() => assert.fail("unchanged")), -1);
+  assert.equal(u.live, 1);
+  assert.equal(u.refits, 0);
+  assert.equal(u.topRefit, false);
+  u.begin();
+  add(false, 2);
+  u.build((data) => { assert.equal(data[0], 0); return 1; });
+  assert.equal(u.changes, 1);
+});

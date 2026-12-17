@@ -2,7 +2,7 @@
 //! current geometries and one TLAS. Both are built on the same queue, from the
 //! same buffers, as the page's draws. No CPU copy of vertices or depth.
 use std::collections::{BTreeMap, HashMap};
-use threert_rt_scene::{MeshUsage, RayScene, TriangleBuffers, TriangleMesh};
+use threert_rt_scene::{BuildMode, MeshUsage, RayScene, TriangleBuffers, TriangleMesh, UpdatePolicy};
 
 use crate::res::{MapState, Res, Slab};
 use crate::{Gpu, State, encode_writes, frame_encoder};
@@ -28,6 +28,7 @@ type Section = [u32; 3]; // first element, count, non-opaque flag
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Geometry {
     buffers: Buffers,
+    deforming: bool,
     // None keeps a full opaque triangle list free of layout allocations.
     sections: Option<std::sync::Arc<[Section]>>,
 }
@@ -52,6 +53,9 @@ struct GeometryEntry {
 
 #[derive(Default)]
 pub struct Scene {
+    policy: UpdatePolicy,
+    split_timings: bool,
+    reported_sizes: bool,
     slots: Vec<Option<Geometry>>,
     geometries: HashMap<Geometry, GeometryEntry>,
     tlas: Option<RayScene>,
@@ -59,6 +63,15 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        Self {
+            policy: UpdatePolicy::for_device(device),
+            split_timings: std::env::var("THREERT_RT_PROFILE_SPLIT").as_deref() == Ok("1")
+                && device.adapter_info().backend == wgpu::Backend::Vulkan,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn binding(&self) -> Result<wgpu::BindingResource<'_>, String> {
         let tlas = self
             .tlas
@@ -194,6 +207,8 @@ fn mesh(slab: &Slab, key: &Geometry, max_parts: u32, max_triangles: u32) -> Resu
 
 const REMOVE: u32 = 1 << 31;
 const REBOUND: u32 = 1 << 30;
+// Flag on the sparse slot word. The 8-bit visibility mask stays independent.
+const DEFORMING: u32 = 1 << 29;
 
 struct Update {
     slot: usize,
@@ -230,12 +245,13 @@ fn decode(words: &[u32], mut detail: &[u32], limit: usize) -> Result<Vec<Update>
     let updates = words
         .chunks_exact(STRIDE)
         .map(|row| {
-            let slot = (row[0] & !REMOVE) as usize;
-            if slot >= limit || !seen.insert(slot) {
+            let slot = (row[0] & !(REMOVE | DEFORMING)) as usize;
+            if row[0] & (REMOVE | DEFORMING) == (REMOVE | DEFORMING) || slot >= limit || !seen.insert(slot) {
                 return Err("buildRayScene: invalid or repeated slot".into());
             }
             let geometry = (row[0] & REMOVE == 0).then(|| Geometry {
                 buffers: row[1..8].try_into().unwrap(),
+                deforming: row[0] & DEFORMING != 0,
                 sections: sections.remove(&slot),
             });
             let transform: [f32; 12] = std::array::from_fn(|i| f32::from_bits(row[9 + i]));
@@ -256,16 +272,25 @@ fn decode(words: &[u32], mut detail: &[u32], limit: usize) -> Result<Vec<Update>
     Ok(updates)
 }
 
+#[derive(Default)]
+pub(crate) struct BuildStats {
+    // Keep the legacy count (all BLAS commands) and rebind bit intact.
+    pub commands: u32,
+    pub refits: usize,
+    pub live: usize,
+    pub top_refit: bool,
+}
+
 /// The resource table and pending writes belong to WebGPU. Resolve the
 /// complete transaction before touching a slot, then borrow the same frame
-/// encoder as the next dispatch. The result reports new BLASes + rebind bit.
+/// encoder as the next dispatch.
 pub(crate) fn build(
     g: impl AsRef<Gpu>,
     st: &mut State,
     id: u32,
     words: Vec<u32>,
     sections: Vec<u32>,
-) -> Result<i32, String> {
+) -> Result<BuildStats, String> {
     let g = g.as_ref();
     let limit = MAX_INSTANCES.min(g.capabilities.max_instances as usize);
     let mut updates = decode(&words, &sections, limit)?;
@@ -279,9 +304,16 @@ pub(crate) fn build(
         if let Some(key) = &mut change.geometry {
             required = required.max(change.slot + 1);
             let revisions = key.take_revisions();
-            if let std::collections::btree_map::Entry::Vacant(entry) = inputs.entry(key.clone()) {
-                let data = mesh(&st.slab, key, max_parts, g.capabilities.max_primitives)?;
-                entry.insert((data, revisions));
+            match inputs.entry(key.clone()) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let data = mesh(&st.slab, key, max_parts, g.capabilities.max_primitives)?;
+                    entry.insert((data, revisions));
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    if entry.get().1 != revisions {
+                        return Err("buildRayScene: inconsistent versions for a shared mesh".into());
+                    }
+                }
             }
         } else if !matches!(old.slots.get(change.slot), Some(Some(_))) {
             return Err("buildRayScene: removing an absent instance".into());
@@ -295,9 +327,12 @@ pub(crate) fn build(
         unreachable!()
     };
     let mut pending = Vec::new();
+    let mut refits = 0;
     for (key, (input, revisions)) in inputs {
         let entry = scene.geometries.entry(key.clone()).or_insert_with(|| {
-            let usage = if input.positions.usage().contains(wgpu::BufferUsages::STORAGE) {
+            let usage = if key.deforming {
+                scene.policy.deforming()
+            } else if input.positions.usage().contains(wgpu::BufferUsages::STORAGE) {
                 MeshUsage::Dynamic
             } else {
                 MeshUsage::Static
@@ -308,8 +343,9 @@ pub(crate) fn build(
                 references: 0,
             }
         });
-        if entry.revisions.replace(revisions) != Some(revisions) {
-            pending.push((key, input));
+        if let Some(mode) = entry.blas.plan(entry.revisions.replace(revisions), revisions) {
+            refits += usize::from(mode == BuildMode::Update);
+            pending.push((key, input, mode));
         }
     }
     let capacity = required.max(1).next_power_of_two().min(limit) as u32;
@@ -319,13 +355,14 @@ pub(crate) fn build(
             scene.tlas = Some(RayScene::new(
                 &g.device,
                 capacity,
-                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | scene.policy.top_flags(),
             ));
             true
         }
     };
     let top = scene.tlas.as_mut().unwrap();
     scene.slots.resize(top.capacity(), None);
+    let mut stable = !rebound;
     let mut retired = Vec::new();
     for Update {
         slot,
@@ -339,6 +376,9 @@ pub(crate) fn build(
             top.update(slot, transform, Some(mask));
             continue;
         }
+        // Even equal population can mean that a different slot became active.
+        // Conservatively rebuild on a changed BLAS binding as well.
+        stable = false;
         if let Some(key) = old {
             let entry = scene.geometries.get_mut(&key).unwrap();
             entry.references -= 1;
@@ -363,32 +403,70 @@ pub(crate) fn build(
     if scene.geometries.is_empty() {
         scene.tlas = None;
         scene.slots.clear();
-        return Ok(REBOUND as i32);
+        return Ok(BuildStats { commands: REBOUND, ..BuildStats::default() });
     }
     let builds: Vec<_> = pending
         .iter()
-        .map(|(key, m)| {
-            scene.geometries[key].blas.entry(TriangleBuffers {
+        .map(|(key, m, mode)| {
+            let entry = scene.geometries[key].blas.entry(TriangleBuffers {
                 vertices: &m.positions,
                 first_vertex: 0,
                 vertex_stride: 12,
                 indices: m.indices.as_ref(),
                 first_index: 0,
-            })
+            });
+            (entry, *mode)
         })
         .collect();
+    let top_mode = top.top_mode(stable);
+    let encode = |enc: &mut wgpu::CommandEncoder| {
+        top.encode_with_modes(enc, builds.iter().map(|(entry, mode)| (entry, *mode)), top_mode)
+    };
     let encoder = frame_encoder(&mut st.frame, g);
     if let Some(timer) = st.timer.as_mut() {
-        let kind = if builds.is_empty() {
-            "tlas"
+        // A diagnostic run may separate the timestamps. Production keeps
+        // the two levels together, including the Metal ordering constraint.
+        if scene.split_timings && timer.profiling_encoder() && !builds.is_empty() {
+            if rebound || !scene.reported_sizes {
+                let mut bytes = 0;
+                let mut build = 0;
+                let mut update = 0;
+                for entry in scene.geometries.values() {
+                    if let Some(s) = entry.blas.handle().build_sizes() {
+                        bytes += s.acceleration_structure_size;
+                        build += s.build_scratch_size;
+                        if entry.blas.position_mode() == BuildMode::Update {
+                            update += s.update_scratch_size;
+                        }
+                    }
+                }
+                let s = top.handle().build_sizes().unwrap_or_default();
+                eprintln!("[rt-sizes] {}", serde_json::json!({
+                    "blas": bytes, "blasBuildScratch": build, "blasUpdateScratch": update,
+                    "tlas": s.acceleration_structure_size, "tlasBuildScratch": s.build_scratch_size,
+                    "tlasUpdateScratch": s.update_scratch_size,
+                }));
+                scene.reported_sizes = true;
+            }
+            timer.encoder_interval(encoder, "blas", |enc| {
+                enc.build_acceleration_structures_with_modes(
+                    builds.iter().map(|(entry, mode)| (entry, *mode)), [],
+                );
+            });
+            timer.encoder_interval(encoder, "tlas", |enc| top.encode_with_modes(enc, [], top_mode));
         } else {
-            "blas+tlas"
-        };
-        timer.encoder_interval(encoder, kind, |enc| top.encode(enc, &builds));
+            let kind = if builds.is_empty() { "tlas" } else { "blas+tlas" };
+            timer.encoder_interval(encoder, kind, encode);
+        }
     } else {
-        top.encode(encoder, &builds);
+        encode(encoder);
     }
-    Ok((builds.len() as u32 | if rebound { REBOUND } else { 0 }) as i32)
+    Ok(BuildStats {
+        commands: builds.len() as u32 | if rebound { REBOUND } else { 0 },
+        refits,
+        live: scene.geometries.len(),
+        top_refit: top_mode == BuildMode::Update,
+    })
 }
 
 pub(crate) fn before_build(g: &Gpu, st: &mut State) {
@@ -414,8 +492,8 @@ mod tests {
 
     #[test]
     fn vertex_edits_keep_the_mesh_allocation_and_layout_identity() {
-        let mut a = Geometry { buffers: [13, 6, 3, 15, 12, 4, 7], sections: None };
-        let mut b = Geometry { buffers: [13, 6, 9, 15, 12, 4, 8], sections: None };
+        let mut a = Geometry { buffers: [13, 6, 3, 15, 12, 4, 7], deforming: true, sections: None };
+        let mut b = Geometry { buffers: [13, 6, 9, 15, 12, 4, 8], deforming: true, sections: None };
         assert_eq!(a.take_revisions(), [3, 7]);
         assert_eq!(b.take_revisions(), [9, 8]);
         assert_eq!(a, b);
@@ -426,7 +504,7 @@ mod tests {
     #[test]
     fn sparse_edits_preserve_slot_mask_geometry_and_row_major_transform() {
         let mut words = [0; STRIDE * 2];
-        words[0] = 45;
+        words[0] = 45 | DEFORMING;
         let key = [13, 6, 3, 15, 12, 4, 7];
         words[1..8].copy_from_slice(&key);
         words[8] = 0x81;
@@ -440,6 +518,7 @@ mod tests {
             edits[0].geometry,
             Some(Geometry {
                 buffers: key,
+                deforming: true,
                 sections: None
             })
         );
@@ -452,7 +531,7 @@ mod tests {
     fn rejects_an_entire_edit_batch_for_one_invalid_operation() {
         let mut words = [0; STRIDE * 2];
         words[0] = 1;
-        for slot in [1, REMOVE | 1, 10, REMOVE | 10, REBOUND] {
+        for slot in [1, REMOVE | 1, 10, REMOVE | 10, REBOUND, DEFORMING | REMOVE | 9] {
             words[STRIDE] = slot;
             assert!(decode(&words, &[], 10).is_err());
         }

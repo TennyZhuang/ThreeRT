@@ -11,6 +11,12 @@ use wgt::WasmNotSendSync;
 pub type CreateTlasDescriptor<'a> = wgt::CreateTlasDescriptor<Label<'a>>;
 static_assertions::assert_impl_all!(CreateTlasDescriptor<'_>: Send, Sync);
 
+#[derive(Clone, Debug)]
+pub(crate) struct TlasDirty {
+    pub(crate) ranges: Vec<(u32, u32)>,
+    pub(crate) upload: u64,
+}
+
 #[derive(Debug)]
 /// Top Level Acceleration Structure (TLAS).
 ///
@@ -27,7 +33,7 @@ pub struct Tlas {
     pub(crate) lowest_unmodified: u32,
     /// ThreeRT patch: the slots changed since the last build, as the ranges touched. A build hands only those to
     /// wgpu-core, which keeps the rest where the last build put them (third_party/wgpu-core/PATCH.md).
-    pub(crate) dirty: Mutex<Vec<(u32, u32)>>,
+    pub(crate) dirty: Mutex<TlasDirty>,
 }
 
 impl Clone for Tlas {
@@ -45,6 +51,13 @@ static_assertions::assert_impl_all!(Tlas: WasmNotSendSync);
 crate::cmp::impl_eq_ord_hash_proxy!(Tlas => .inner);
 
 impl Tlas {
+    /// ThreeRT: size requirements at creation, before any compaction.
+    /// Excludes driver overhead and allocator padding.
+    #[cfg(wgpu_core)]
+    pub fn build_sizes(&self) -> Option<hal::AccelerationStructureBuildSizes> {
+        Some(self.inner.as_core_opt()?.wgpu_tlas.build_sizes())
+    }
+
     /// Get the [`wgpu_hal`] acceleration structure from this `Tlas`.
     ///
     /// Find the Api struct corresponding to the active backend in [`wgpu_hal::api`],
@@ -110,7 +123,7 @@ impl Tlas {
     /// ThreeRT patch: marks `range` changed (the next build hands it to wgpu-core).
     fn touch(&self, range: Range<usize>) {
         if range.start < range.end {
-            self.dirty.lock().push((range.start as u32, range.end as u32));
+            self.dirty.lock().ranges.push((range.start as u32, range.end as u32));
         }
     }
 
@@ -118,10 +131,17 @@ impl Tlas {
     /// on the GPU each). One range from the lowest touched slot to the highest instead had a streamed city's builds
     /// write 340,000 of 575,000 slots at the 90th percentile, its changes being scattered over the free slots.
     #[cfg(wgpu_core)]
-    pub(crate) fn take_dirty(&self) -> Vec<Range<u32>> {
-        let mut d = core::mem::take(&mut *self.dirty.lock());
-        d.sort_unstable();
+    pub(crate) fn take_dirty(&self) -> (u64, Vec<Range<u32>>) {
         let n = self.instances.len() as u32;
+        let mut dirty = self.dirty.lock();
+        let (upload, full) = self.inner.as_core().wgpu_tlas.record_instance_upload(dirty.upload);
+        dirty.upload = upload;
+        let mut d = core::mem::take(&mut dirty.ranges);
+        drop(dirty);
+        if full {
+            return (upload, alloc::vec![0..n]);
+        }
+        d.sort_unstable();
         let mut out: Vec<Range<u32>> = Vec::new();
         for (a, b) in d {
             let (a, b) = (a.min(n), b.min(n));
@@ -133,7 +153,7 @@ impl Tlas {
                 _ => out.push(a..b),
             }
         }
-        out
+        (upload, out)
     }
 
     /// Get a mutable slice to a range of instances.

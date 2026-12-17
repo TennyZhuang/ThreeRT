@@ -43,7 +43,7 @@
 | 玩家能看见树叶或角色，镜中却没有它 | [几何筛选](../packages/three/src/hybrid-sections.ts)支持常规 Alpha 裁剪、多材质分组和局部三角形范围。排序透明、依赖屏幕的裁剪、BatchedMesh、实例级 morph 和自定义顶点位移仍有限制 | [按对象和材质组诊断](HYBRID-MATERIALS.zh-CN.md)。用标准 `alphaTest` 表达镂空，贴地标线可显式标记为贴花。检查主视图、阴影和倒影 |
 | 画面里灯光和贴图很多 | 主视图直接阴影取前 3 盏符合条件的投影方向光、点光或聚光灯。二次命中的场景光照还计入额外光源、不投影光、环境光和半球光。次级命中最多直接绑定 12 张二维纹理和 8 张立方体纹理，共享设备采样上限。超出的合格二维纹理可以缩小后打包。TSL 按通道保留可执行部分 | 查看 `lights`、`sampledTextures`、`packedTextures`、`skippedTextures`、`partialMaterials` 和 `fallbackMaterials`。缩小的纹理可能丢失标线及法线细节 |
 | 任意镜面递归、复杂玻璃、精确间接光 | 当前最多一次漫反射和两段镜面追踪。玻璃用近似透射，主视图仍由 Three.js 处理。无光照材质不接收通用光照，显式环境贴图也可能让原有反射优先 | 用自己的镜头逐帧验收。需要更多次反弹或最终品质参考时保留原路径追踪器 |
-| 大量蒙皮角色、形变或瞬移 | 刚体可以复用网格加速结构。[标准姿态](HYBRID-MOTION.zh-CN.md)通过 GPU 更新顶点，并为时域重投影提供位移。形状改变仍要重建对应结构，镜中运动物体和高光可能拖影 | 查看 `deformationUploadBytes`、`preparedVertexBytes`、`blasBuilds`、`tlasBuilt` 和帧时间。跳切或大幅编辑后调用 `resetHistory()` |
+| 大量蒙皮角色、形变或瞬移 | 刚体可以复用网格加速结构。[标准姿态](HYBRID-MOTION.zh-CN.md)通过 GPU 更新顶点，并为时域重投影提供位移。固定拓扑的标准动画可在 Vulkan 上[就地更新](HYBRID-REFIT.zh-CN.md)。索引变化触发重建，镜中运动物体和高光可能拖影 | 查看 `deformationUploadBytes`、`preparedVertexBytes`、`blasBuilds`、`tlasBuilt` 和帧时间。跳切或大幅编辑后调用 `resetHistory()` |
 | 设备、视图或驱动缺少能力 | [wgpu 的实验性光线查询](../gpu/crates/core/src/lib.rs)按实际设备授权。没有查询时保留光栅。重建还有独立条件，例如正交相机可以光追，却会跳过[要求完整透视视图的重建](../packages/three/src/hybrid-reconstruction.ts) | 查启动日志、`rasterReason` 与 `reconstructionFallback`。便携版含 FSR 1 与时域滤波。DLSS 与 OIDN 需增强构建，OIDN 会同步读回，MetalFX 待实机验证 |
 | 场景或缓冲超过硬上限 | 部分材质与运动缓冲超过单次绑定上限会报告 `storage-limit`。射线场景的[槽位上限](../webgpu/src/ray.rs)取 1,048,576 与设备上限的较小值。单网格三角形还受设备上限约束 | 槽位或单网格越界会报错，不能假设所有超限都会回退。槽位数是协议上限，实际预算还取决于显存和更新成本 |
 
@@ -98,7 +98,7 @@ npm run check:hybrid -- --app out/my-game --window
 | --- | --- | --- |
 | 依赖与设备 | 九个 Cargo 工作区统一到 wgpu 31.0.1，共用 wgpu、wgpu-core、wgpu-hal 补丁。新增版本与依赖隔离测试 | [threert-gpu](../gpu/crates/core/src/lib.rs) 统一适配器偏好、显式功能申请、失败降级、时间戳和可选管线缓存 |
 | 场景 | 共用三角形 BLAS、压缩接口、可增长的 TLAS、稳定槽位及掩码 | [threert-rt-scene](../gpu/crates/rt-scene/src/lib.rs) 可接受路径追踪器几何堆中的偏移，或 WebGPU 绘制缓冲 |
-| 增量更新 | 仅将变更的实例记录提交给原生层，顶点或索引变化重建相应 BLAS。刚体移动只更新 TLAS，静止场景复用两层结构 | [10 万实例单测](../packages/three/test/ray-updates.test.ts)中，稳定后未变记录为 0 B，修改一条为 84 B。这里统计 JS 传入原生的实例记录。CPU 仍遍历场景。[普通实例快照](../packages/three/src/hybrid-instances.ts)只为变化项重算世界矩阵。GPU 构建时间另测 |
+| 增量更新 | 仅将变更的实例记录提交给原生层。固定拓扑的标准蒙皮和 Morph 可更新对应 BLAS，索引或几何布局改变则重建。刚体移动只更新 TLAS，静止场景复用两层结构 | [10 万实例单测](../packages/three/test/ray-updates.test.ts)中，稳定后未变记录为 0 B，修改一条为 84 B。这里统计 JS 传入原生的实例记录。CPU 仍遍历场景。[普通实例快照](../packages/three/src/hybrid-instances.ts)只为变化项重算世界矩阵。GPU 构建时间另测 |
 | 命中着色 | [共享 WGSL](../gpu/shaders/) 提供材质约定、GGX、Fresnel 和采样函数。混合路径读取重心插值法线、UV、切线、纹理、实例色和部分 TSL | 路径追踪器保留积分器和场景堆。混合路径单独实现次级命中、一次漫反射、最多两段镜面反射和有限的玻璃穿越 |
 | 几何 | 支持普通网格、实例、交错属性、变形与骨骼。标准姿态上传骨骼矩阵与形变权重，GPU 计算位置和法线，未变姿态复用 | 主画面的原始几何保持不变。非标准布局可能需要 CPU 准备，真实变形仍有加速结构重建成本 |
 | 光照与降噪 | 以光栅深度、法线和对象信息建立射线起点。查询阴影、环境遮蔽、反射、间接光，再经过空间滤波、运动重投影和历史拒绝 | [混合通道](../packages/three/src/hybrid.ts)通过 TSL 上下文参与光照。摄像机切换、尺寸变化和重新启用时清除历史 |

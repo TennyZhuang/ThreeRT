@@ -50,12 +50,72 @@ export function poseWords(o: T.Mesh) {
     (o instanceof T.SkinnedMesh ? (2+o.skeleton.bones.length)*16 : 0);
 }
 
+// In attached mode the inverse mesh world matrix cancels the common
+// transform of a descendant rig. Compare its local transforms exactly,
+// without rounding tiny changes away or modifying the uploaded palette.
+function attachedRig(mesh: T.SkinnedMesh) {
+  if (mesh.bindMode!==T.AttachedBindMode || !mesh.matrixWorldAutoUpdate ||
+      mesh.updateMatrixWorld!==T.SkinnedMesh.prototype.updateMatrixWorld) return;
+  const {bones,boneInverses}=mesh.skeleton;
+  const chain=new Set<T.Object3D>();
+  for (const bone of bones) {
+    let node:T.Object3D|null=bone;
+    while (node && node!==mesh && !chain.has(node)) {
+      if (!node.matrixWorldAutoUpdate || node.updateMatrixWorld!==T.Object3D.prototype.updateMatrixWorld) return;
+      chain.add(node);
+      node=node.parent;
+    }
+    if (!node) return; // A detached or externally driven skeleton.
+  }
+  return {
+    bones:bones.slice(),
+    inverses:boneInverses.map(m=>m.clone()),
+    links:Array.from(chain,node=>({node,parent:node.parent!,local:node.matrix.clone()})),
+  };
+}
+
 export class MeshPose {
   readonly buffer: GPUBuffer;
   readonly words: number;
   private readonly data: Float32Array<ArrayBuffer>;
   private readonly previous: Float32Array;
   private readonly matrix = new T.Matrix4();
+  private skeleton?: T.Skeleton;
+  private rig?: ReturnType<typeof attachedRig>;
+
+  private unchangedRig(mesh: T.SkinnedMesh) {
+    const {bones,boneInverses}=mesh.skeleton;
+    let rig=this.rig;
+    let same=true;
+    if (mesh.skeleton!==this.skeleton || rig && (
+        mesh.bindMode!==T.AttachedBindMode || !mesh.matrixWorldAutoUpdate ||
+        mesh.updateMatrixWorld!==T.SkinnedMesh.prototype.updateMatrixWorld ||
+        rig.bones.length!==bones.length || rig.bones.some((bone,i)=>bone!==bones[i]) ||
+        rig.links.some(({node,parent})=>node.parent!==parent || !node.matrixWorldAutoUpdate ||
+          node.updateMatrixWorld!==T.Object3D.prototype.updateMatrixWorld))) {
+      this.skeleton=mesh.skeleton;
+      rig=this.rig=attachedRig(mesh);
+      same=false;
+    }
+    if (!rig) return false;
+    for (const link of rig.links) if (!link.local.equals(link.node.matrix)) {
+      link.local.copy(link.node.matrix);
+      same=false;
+    }
+    for (let i=0;i<bones.length;i++) if (!rig.inverses[i].equals(boneInverses[i])) {
+      rig.inverses[i].copy(boneInverses[i]);
+      same=false;
+    }
+    // If the host supplied world matrices directly, keep the ordinary world
+    // palette path. This also excludes singular mesh transforms.
+    if (!mesh.matrixWorld.determinant() ||
+        !this.matrix.copy(mesh.matrixWorld).invert().equals(mesh.bindMatrixInverse) ||
+        rig.links.some(({node,parent})=>!this.matrix.multiplyMatrices(parent.matrixWorld,node.matrix).equals(node.matrixWorld))) {
+      this.rig=undefined;
+      return false;
+    }
+    return same;
+  }
 
   constructor(device: GPUDevice, words: number) {
     this.words = words;
@@ -74,6 +134,11 @@ export class MeshPose {
       const start = Math.ceil((weights?.length ?? 0)/4)*4;
       const {bones,boneInverses} = mesh.skeleton;
       data.set(mesh.bindMatrix.elements,start);
+      if (this.unchangedRig(mesh)) {
+        let same=true;
+        for (let i=0;i<start+16;i++) if (data[i]!==previous[i]) { same=false; break; }
+        if (same) return 0;
+      }
       data.set(mesh.bindMatrixInverse.elements,start+16);
       for (let i=0;i<bones.length;i++) {
         this.matrix.multiplyMatrices(bones[i].matrixWorld,boneInverses[i]);
@@ -82,7 +147,12 @@ export class MeshPose {
     }
     for (let i=0;i<data.length;i++) {
       if (previous[i] === data[i]) continue;
-      device.queue.writeBuffer(this.buffer,0,data);
+      try {
+        device.queue.writeBuffer(this.buffer,0,data);
+      } catch (error) {
+        this.skeleton=undefined;
+        throw error;
+      }
       previous.set(data);
       return data.byteLength;
     }

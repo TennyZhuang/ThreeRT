@@ -5,7 +5,7 @@ import { ComputePrograms } from "./hybrid-pipelines.ts";
 import { InstanceVertices, instanceNormalWGSL } from "./hybrid-instance-vertices.ts";
 import { morphView } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
-import { writeAttribute } from "./hybrid-attributes.ts";
+import { DeformationInputs } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
 import { compileNodeMaterial } from "./tsl.ts";
 import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
@@ -30,9 +30,6 @@ function samplerInfo(t: T.Texture): GPUSamplerDescriptor {
   return { addressModeU:wrap(t.wrapS), addressModeV:wrap(t.wrapT), minFilter: nearest ? "nearest" : "linear",
     magFilter: t.magFilter === T.NearestFilter ? "nearest" : "linear", mipmapFilter: mip ? "linear" : "nearest" };
 }
-
-const array = (a: Attribute) => a instanceof T.InterleavedBufferAttribute ? a.data : a;
-const dynamic = (a?: Attribute) => a && array(a).usage === T.DynamicDrawUsage;
 
 export function deformationIssue(o: T.Mesh, m: T.Material, vertex: Vertex | null | undefined) {
   // In Three r187 positionNode runs after skinning, morphs and instancing.
@@ -224,12 +221,10 @@ fn tangent(at: u32, b: vec3f, c: vec3f) {
 }
 `;
 
-function dispatch(encoder: GPUCommandEncoder, pipeline: GPUComputePipeline, group: GPUBindGroup, count: number) {
-  const pass = encoder.beginComputePass();
+function dispatch(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, group: GPUBindGroup, count: number) {
   pass.setPipeline(pipeline);
   pass.setBindGroup(0, group);
   pass.dispatchWorkgroups(Math.ceil(count/64));
-  pass.end();
 }
 
 function bind(device: GPUDevice, pipeline: GPUComputePipeline, ...buffers: GPUBuffer[]) {
@@ -239,30 +234,36 @@ function bind(device: GPUDevice, pipeline: GPUComputePipeline, ...buffers: GPUBu
 
 const uniform = (device: GPUDevice, size: number) =>
   device.createBuffer({size,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-const input = (device: GPUDevice, size: number) =>
-  device.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+
 
 class Deformed {
   readonly geometry = new T.BufferGeometry();
   readonly output: T.StorageBufferAttribute;
-  readonly node: T.Node<"vec3">;
+  private position?: T.Node<"vec3">;
+  get node() {
+    if (!this.position) {
+      const result = storage(this.output,"float",this.output.count).toReadOnly();
+      const offset = (this.instances ? instanceIndex.mul(this.count).add(vertexIndex) : vertexIndex).mul(3);
+      this.position = vec3(result.element(offset), result.element(offset.add(1)), result.element(offset.add(2)));
+    }
+    return this.position;
+  }
   readonly buffer: GPUBuffer;
   readonly count: number;
   readonly instances?: InstanceVertices;
   readonly pose?: MeshPose;
   readonly resultWidth: number;
-  readonly delta?: T.Node<"vec3">;
-  readonly enabled = nodeUniform(0);
+  readonly track: boolean;
+  enabled = 0;
   private sourceRevision = 0;
   // A pose edit can keep history only if the previous vertex positions
   // are available. Replacing the rest streams always invalidates it.
-  get historyRevision() { return this.delta ? this.sourceRevision : this.revision; }
+  get historyRevision() { return this.track ? this.sourceRevision : this.revision; }
   readonly total: number;
-  readonly source: GPUBuffer;
+  private source?: GPUBuffer;
   readonly motion: GPUBuffer;
   readonly data = new Float32Array(36);
   readonly layout = new Uint32Array(16);
-  readonly stamp: unknown[] = [];
   images: ImageBinding[] = [];
   readonly views = new Map<T.Material,T.Material>();
   frame = 0;
@@ -271,9 +272,8 @@ class Deformed {
   group?: GPUBindGroup;
   program?: GPUComputePipeline;
   indices?: GPUBuffer;
-  index?: T.BufferAttribute | null;
-  indexVersion?: number;
   faceInfo?: GPUBuffer;
+  faceGroup?: { pipeline: GPUComputePipeline; buffers: GPUBuffer[]; group: GPUBindGroup };
   normal?: NonNullable<Hit["normal"]>;
   readonly corners: Hit["attr"][] = [];
   facesDirty = true;
@@ -291,45 +291,20 @@ class Deformed {
     const floats = (resultWidth + (track ? 3 : 0))*this.total;
     this.output = new T.StorageBufferAttribute(floats, 1);
     this.buffer = allocate(this.output);
-    const result = storage(this.output, "float", floats).toReadOnly();
-    const offset = (copies ? instanceIndex.mul(count).add(vertexIndex) : vertexIndex).mul(3);
-    this.node = vec3(result.element(offset), result.element(offset.add(1)), result.element(offset.add(2)));
-    if (track) {
-      const previous = offset.add(this.total*resultWidth);
-      const local = vec3(result.element(previous),result.element(previous.add(1)),result.element(previous.add(2)));
-      // Instance placement is already included in the compute output.
-      // Transform a direction, then let the motion row handle rigid motion.
-      this.delta = varying(modelWorldMatrix.mul(vec4(local.mul(this.enabled),0)).xyz);
-    }
-    this.source = input(device,count*stride*4);
+    this.track = track;
     this.motion = uniform(device,this.data.byteLength);
     new Uint32Array(this.data.buffer).set([count,copies||1],33);
   }
 
   update(device: GPUDevice, g: T.BufferGeometry, pipeline: GPUComputePipeline, params: number[], clock: number,
-      images: ImageBinding[], extras: Attribute[], vertex: Vertex) {
+      images: ImageBinding[], rest: ReturnType<DeformationInputs["rest"]>, vertex: Vertex) {
     this.geometry.attributes = g.attributes;
     this.geometry.setIndex(g.index);
-    const p = g.getAttribute("position"), n = g.getAttribute("normal"), uv = g.getAttribute("uv");
-    const next = [p,array(p).version,n,n && array(n).version,uv,uv && array(uv).version];
-    for (const a of extras) next.push(a,array(a).version);
-    const edited = extras.some(dynamic) || dynamic(p) || dynamic(n) || dynamic(uv) || next.some((v,i) => this.stamp[i] !== v);
-    if (edited) {
-      const data = new Float32Array(this.stride*this.count);
-      for (let k = 0; k < this.count; k++) {
-        const j = k*this.stride;
-        for (let i=0; i<extras.length; i++) writeAttribute(data,j+8+4*i,extras[i],k);
-        data[j] = p.getX(k); data[j+1] = p.getY(k); data[j+2] = p.getZ(k);
-        if (n && n.count > k) {
-          data[j+4] = n.getX(k); data[j+5] = n.getY(k); data[j+6] = n.getZ(k);
-        }
-        if (uv && uv.count > k) { data[j+3] = uv.getX(k); data[j+7] = uv.getY(k); }
-      }
-      device.queue.writeBuffer(this.source,0,data);
-      this.stamp.splice(0,this.stamp.length,...next);
-    }
+    const rebound = this.source !== rest.buffer;
+    const edited = rebound || rest.changed === rest.frame;
+    this.source = rest.buffer;
     if (edited || this.program !== pipeline) this.sourceRevision++;
-    if (this.program !== pipeline || images.length !== this.images.length || images.some((v,i) => v !== this.images[i])) {
+    if (rebound || this.program !== pipeline || images.length !== this.images.length || images.some((v,i) => v !== this.images[i])) {
       this.program = pipeline;
       this.images = images;
       const entries: GPUBindGroupEntry[] = [this.source,this.buffer,this.motion].map((buffer,binding) =>
@@ -348,23 +323,34 @@ class Deformed {
       this.group = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries});
       this.changed = true;
     }
-    this.changed ||= !!edited || this.data[32] !== Math.fround(clock) ||
+    // A new palette or morph weight alone leaves the dispatch uniforms intact.
+    const uniformChanged = this.revision === 0 || this.data[32] !== Math.fround(clock) ||
       params.some((n,i) => this.data[i] !== Math.fround(n));
+    this.changed ||= !!edited || uniformChanged;
     // When animation stops there is no dispatch. Never replay the last
     // nonzero offset, even though its bytes are still in the buffer.
-    this.enabled.value = this.changed && this.revision > 0 ? 1 : 0;
+    this.enabled = this.changed && this.revision > 0 ? 1 : 0;
     if (!this.changed) return 0;
-    this.data.set(params);
-    this.data[32] = clock;
-    device.queue.writeBuffer(this.motion,0,this.data);
+    if (uniformChanged) {
+      this.data.set(params);
+      this.data[32] = clock;
+      device.queue.writeBuffer(this.motion,0,this.data);
+    }
     this.revision++;
     this.facesDirty = true;
-    return this.data.byteLength + (edited ? this.count*this.stride*4 : 0);
+    return uniformChanged ? this.data.byteLength : 0;
   }
 
   register(hit: Hit) {
     // A visibility-only group can follow a shaded group on the same mesh.
     this.normal ??= hit.normal;
+    // The face shader fills all four words for posed normals and for flat
+    // faces. Only local vertex programs with CPU normals need the old xyz.
+    if (hit.normal && hit.normal.geometry === this.geometry &&
+        (this.resultWidth > 3 || !this.geometry.hasAttribute("normal"))) {
+      this.facesDirty ||= hit.normal.dirty;
+      hit.normal.deviceOnly = true;
+    }
     const a=hit.attr;
     if (a?.textured || a?.wire || a?.morphed) this.corners[Number(a.textured)+2*Number(a.colored)+4*Number(a.wire)] = a;
   }
@@ -375,9 +361,7 @@ class Deformed {
     this.pose?.buffer.destroy();
     this.instances?.dispose();
     this.output.dispose();
-    this.source.destroy();
     this.motion.destroy();
-    this.indices?.destroy();
     this.faceInfo?.destroy();
   }
 }
@@ -436,7 +420,24 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
     skin,words,relative,resultWidth,track};
 }
 
+// Three refreshes storage bindings when their attribute changes. Use the
+// same TSL graph for identical layouts, binding the correct storage and
+// motion gate immediately before each synchronous normal draw.
+function motionReader(d: Deformed) {
+  const result = storage(d.output,"float",d.output.count).toReadOnly();
+  const enabled = nodeUniform(0);
+  const offset = (d.instances ? instanceIndex.mul(d.count).add(vertexIndex) : vertexIndex).mul(3);
+  const previous = offset.add(d.total*d.resultWidth);
+  const local = vec3(result.element(previous),result.element(previous.add(1)),result.element(previous.add(2)));
+  // Instance placement is already in the compute output. Rigid motion
+  // comes from the instance row and must be applied only once.
+  const delta = varying(modelWorldMatrix.mul(vec4(local.mul(enabled),0)).xyz);
+  return {result,enabled,delta,frame:d.frame};
+}
+
 export class DeformationPass {
+  private readonly motionReaders = new Map<string,ReturnType<typeof motionReader>>();
+  private readonly inputs = new DeformationInputs();
   private displacementMaps = new WeakMap<T.Material,ReturnType<typeof displacement>>();
   private entries = new Map<T.BufferGeometry, Map<object, Deformed>>();
   private readonly shadowKeys = new WeakMap<object,object>();
@@ -463,7 +464,10 @@ export class DeformationPass {
   }
 
   begin(scene: T.Scene, camera: T.Camera, time: number) {
-    this.frame++;
+    for (const [key,view] of this.motionReaders) {
+      if (view.frame !== this.frame) this.motionReaders.delete(key);
+    }
+    this.inputs.begin(++this.frame);
     this.live.length = 0;
     this.bytes = this.dispatched = 0;
     this.params.scene = scene;
@@ -547,7 +551,7 @@ export class DeformationPass {
       this.shadowKeys.set(source,key);
     }
     let d = group.get(key);
-    if (!d || d.count !== count || d.stride !== stride || !!d.delta !== track || (d.instances?.count ?? 0) !== copies ||
+    if (!d || d.count !== count || d.stride !== stride || d.track !== track || (d.instances?.count ?? 0) !== copies ||
         (d.instances?.width ?? 0) !== (copies ? width : 0) || (d.pose?.words ?? 0) !== words || d.resultWidth !== resultWidth) {
       d?.dispose();
       group.set(key,d = new Deformed(this.device,count,this.allocate,stride,copies,layout));
@@ -578,7 +582,9 @@ export class DeformationPass {
         if (bytes) d.changed = true;
       }
       const pipeline = this.pipelines.use(this.device,variant,() => positionShader(vertex,layout));
-      this.bytes += d.update(this.device,g,pipeline,params,t,images,extras,vertex);
+      const before = this.inputs.bytes;
+      const rest = this.inputs.rest(this.device,g,extras);
+      this.bytes += this.inputs.bytes-before + d.update(this.device,g,pipeline,params,t,images,rest,vertex);
       d.frame = this.frame;
       d.normal = undefined;
       d.corners.length = 0;
@@ -598,13 +604,16 @@ export class DeformationPass {
   // order on the same encoder and never maps the output back into JS.
   dispatch() {
     let encoder: GPUCommandEncoder | undefined;
+    let pass: GPUComputePassEncoder | undefined;
     for (const d of this.live) {
       if (!d.changed) continue;
       encoder ??= this.device.createCommandEncoder();
-      dispatch(encoder,d.program!,d.group!,d.total);
+      pass ??= encoder.beginComputePass();
+      dispatch(pass,d.program!,d.group!,d.total);
       this.dispatched += d.total;
     }
-    if (encoder) {
+    if (encoder && pass) {
+      pass.end();
       this.device.queue.submit([encoder.finish()]);
       for (const d of this.live) d.changed = false;
     }
@@ -614,7 +623,8 @@ export class DeformationPass {
   // may include a gap containing a live GPU-written triangle range.
   updateFaces(encoder: GPUCommandEncoder, hits: BounceMaterials) {
     const {device} = this;
-    const original = this.bytes;
+    const original = this.bytes, before = this.inputs.bytes;
+    let pass: GPUComputePassEncoder | undefined;
     for (const d of this.live) {
       if (!d.normal || !hits.normals.buffer) continue;
       const g = d.geometry, idx = d.instances?.index ?? g.index;
@@ -626,17 +636,9 @@ export class DeformationPass {
       for (let i=0;i<8;i++) layout.push((d.corners[i]?.offset ?? -1)+1);
       const colors = d.corners.reduce((mask,a,i) => a?.morphed ? mask | (1 << i) : mask,0);
       layout.push(colors);
-      if (!d.indices || idx !== d.index || idx?.version !== d.indexVersion ||
-          dynamic(idx ?? undefined) || d.indices.size !== n*4) {
-        const indices = idx ? Uint32Array.from(idx.array) : Uint32Array.from({length:n},(_,i) => i);
-        if (d.indices?.size !== n*4) {
-          d.indices?.destroy();
-          d.indices = input(device,n*4);
-        }
-        device.queue.writeBuffer(d.indices,0,indices);
-        d.index = idx;
-        d.indexVersion = idx?.version;
-        this.bytes += n*4;
+      const stream = this.inputs.faces(device,idx,n);
+      if (stream.buffer !== d.indices || stream.changed === this.frame) {
+        d.indices = stream.buffer;
         d.facesDirty = true;
       }
       if (!d.faceInfo || layout.some((v,i)=>d.layout[i]!==v)) {
@@ -646,14 +648,26 @@ export class DeformationPass {
         this.bytes += d.layout.byteLength;
         d.facesDirty = true;
       }
-      if (!d.facesDirty && !hits.normals.uploaded && !(corners && hits.corners.uploaded)) continue;
+      const cached = d.faceGroup;
+      if (!d.facesDirty && cached?.buffers[2] === hits.normals.buffer &&
+          (d.normal.deviceOnly || !hits.normals.uploaded) &&
+          (!corners || (cached.buffers[4] === hits.corners.buffer && !hits.corners.uploaded))) continue;
       const pipeline = this.pipelines.use(device,faceKey(textured,wire,!!colors),
         () => faceShader(textured,wire,!!colors));
       const buffers = [d.buffer,d.indices,hits.normals.buffer,d.faceInfo];
       if (corners) buffers.push(hits.corners.buffer!);
-      dispatch(encoder,pipeline,bind(device,pipeline,...buffers),n/3);
+      // Table growth and index replacement invalidate resource bindings.
+      // Changes to offsets alone go through faceInfo.
+      if (cached?.pipeline !== pipeline || cached.buffers.length !== buffers.length ||
+          buffers.some((b,i)=>b!==cached.buffers[i])) {
+        d.faceGroup = { pipeline, buffers, group: bind(device,pipeline,...buffers) };
+      }
+      pass ??= encoder.beginComputePass();
+      dispatch(pass,pipeline,d.faceGroup!.group,n/3);
       d.facesDirty = false;
     }
+    pass?.end();
+    this.bytes += this.inputs.bytes-before;
     return this.bytes-original;
   }
 
@@ -668,7 +682,17 @@ export class DeformationPass {
     return views instanceof Map ? views.get(this.source(material)) : views;
   }
 
-  delta(o:T.Object3D, material:T.Material) { return this.lookup(o,material)?.delta; }
+  delta(o:T.Object3D, material:T.Material) {
+    const d = this.lookup(o,material);
+    if (!d?.track) return;
+    const key = [d.count,d.instances?.count ?? 0,d.resultWidth].join(":");
+    let view = this.motionReaders.get(key);
+    if (!view) this.motionReaders.set(key,view=motionReader(d));
+    view.frame = this.frame;
+    view.result.value = d.output;
+    view.enabled.value = d.enabled;
+    return view.delta;
+  }
 
   // NodeManager caches customProgramCacheKey by material identity/version.
   // Each (material, buffer) needs a distinct identity even in a later frame.
@@ -730,6 +754,8 @@ export class DeformationPass {
 
   dispose() {
     for (const group of this.entries.values()) for (const d of group.values()) d.dispose();
+    this.motionReaders.clear();
+    this.inputs.dispose();
     this.entries.clear();
     this.draws.clear();
     this.live.length = 0;

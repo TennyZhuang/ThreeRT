@@ -1,0 +1,298 @@
+//! Exercise the actual traversal result as well as command validation.
+//! The four rays start at x = 0, 1, 2, 3 and return the hit instance ID.
+mod common;
+
+use BuildMode::{Build, Update};
+use threert_gpu::GpuContext;
+use threert_rt_scene::{BuildMode, MeshUsage, RayScene, TriangleBuffers, TriangleMesh};
+use wgpu::AccelerationStructureFlags as Flags;
+
+const WORLD: [f32; 12] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+
+fn mesh(device: &wgpu::Device, usage: MeshUsage) -> TriangleMesh {
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: 3,
+        index_format: None,
+        index_count: None,
+        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    TriangleMesh::new(device, vec![(0, size)], usage)
+}
+
+fn vertices(gpu: &GpuContext, x: f32) -> wgpu::Buffer {
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        mapped_at_creation: false,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::BLAS_INPUT,
+    });
+    move_vertices(gpu, &buf, x);
+    buf
+}
+
+fn move_vertices(gpu: &GpuContext, buf: &wgpu::Buffer, x: f32) {
+    let bytes: Vec<_> = [x - 0.4, -0.5, 2., x + 0.4, -0.5, 2., x, 0.5, 2.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    gpu.queue.write_buffer(buf, 0, &bytes);
+}
+
+fn encode(
+    gpu: &GpuContext,
+    mesh: &TriangleMesh,
+    vertices: &wgpu::Buffer,
+    stride: u64,
+    mode: BuildMode,
+    top: Option<(&RayScene, BuildMode)>,
+) -> wgpu::CommandBuffer {
+    let mut e = gpu.device.create_command_encoder(&Default::default());
+    let entry = mesh.entry(TriangleBuffers {
+        vertices,
+        first_vertex: 0,
+        vertex_stride: stride,
+        indices: None,
+        first_index: 0,
+    });
+    if let Some((tlas, top_mode)) = top {
+        tlas.encode_with_modes(&mut e, [(&entry, mode)], top_mode);
+    } else {
+        e.build_acceleration_structures_with_modes([(&entry, mode)], []);
+    }
+    e.finish()
+}
+
+fn top_only(gpu: &GpuContext, tlas: &RayScene, mode: BuildMode) -> wgpu::CommandBuffer {
+    let mut e = gpu.device.create_command_encoder(&Default::default());
+    tlas.encode_with_modes(&mut e, [], mode);
+    e.finish()
+}
+
+fn hits(gpu: &GpuContext, tlas: &RayScene) -> [u32; 4] {
+    let d = &gpu.device;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(r#"
+        enable wgpu_ray_query;
+        @group(0) @binding(0) var scene: acceleration_structure;
+        @group(0) @binding(1) var<storage, read_write> hits: array<u32,4>;
+        @compute @workgroup_size(4) fn probe(@builtin(local_invocation_index) i:u32) {
+            var q: ray_query;
+            rayQueryInitialize(&q, scene, RayDesc(1u, 1u, 0., 10., vec3f(f32(i),0.,0.), vec3f(0.,0.,1.)));
+            rayQueryProceed(&q);
+            let hit = rayQueryGetCommittedIntersection(&q);
+            hits[i] = select(0u, hit.instance_custom_data, hit.kind != 0u);
+        }"#.into()),
+    });
+    let p = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buffer = |usage| {
+        d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &p.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: tlas.as_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: out.as_entire_binding(),
+            },
+        ],
+    });
+    let mut e = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = e.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&p);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    e.copy_buffer_to_buffer(&out, 0, &read, 0, 16);
+    gpu.queue.submit([e.finish()]);
+    let slice = read.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let bytes = slice.get_mapped_range().unwrap();
+    std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
+fn rejected(gpu: &GpuContext, why: &str, submit: impl FnOnce()) {
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    submit();
+    let error = pollster::block_on(scope.pop())
+        .expect("a validation error")
+        .to_string();
+    assert!(error.contains(why), "expected {why}, got {error}");
+}
+
+#[test]
+fn pose_refits_move_real_hits_and_sparse_tlas_edits_recover() {
+    let Some(g) = common::gpu() else { return };
+    let d = &g.device;
+    let m = mesh(d, MeshUsage::Deforming);
+    let v = vertices(&g, 0.);
+    assert_eq!(m.plan(None, [1, 9]), Some(Build));
+    assert_eq!(m.plan(Some([1, 9]), [1, 9]), None);
+    assert_eq!(m.plan(Some([1, 9]), [2, 9]), Some(Update));
+    assert_eq!(m.plan(Some([1, 9]), [1, 10]), Some(Build));
+    assert_eq!(m.plan(Some([1, 9]), [2, 10]), Some(Build));
+    let mut t = RayScene::new(d, 32, Flags::ALLOW_UPDATE | Flags::PREFER_FAST_TRACE);
+    t.place(0, m.handle(), WORLD, 7, 1);
+    g.queue
+        .submit([encode(&g, &m, &v, 12, Build, Some((&t, t.top_mode(false))))]);
+    assert_eq!(hits(&g, &t), [7, 0, 0, 0]);
+    move_vertices(&g, &v, 1.);
+    g.queue
+        .submit([encode(&g, &m, &v, 12, Update, Some((&t, Build)))]);
+    assert_eq!(hits(&g, &t), [0, 7, 0, 0]);
+    let mut x = WORLD;
+    x[3] = 1.;
+    t.update(0, x, None);
+    g.queue.submit([top_only(&g, &t, t.top_mode(true))]);
+    assert_eq!(hits(&g, &t), [0, 0, 7, 0]);
+    t.update(0, x, Some(0));
+    g.queue.submit([top_only(&g, &t, Update)]);
+    assert_eq!(hits(&g, &t), [0; 4]);
+    t.update(0, x, Some(1));
+    let other = vertices(&g, 2.);
+    g.queue
+        .submit([encode(&g, &m, &other, 12, Update, Some((&t, Update)))]);
+    assert_eq!(hits(&g, &t), [0, 0, 0, 7]);
+    // Same population, different occupied slots. Rejection consumes both
+    // ranges. Retrying a full build must restore them without another edit.
+    t.remove(0);
+    t.place(31, m.handle(), WORLD, 99, 1);
+    rejected(&g, "last build had different inputs", || {
+        g.queue.submit([top_only(&g, &t, Update)]);
+    });
+    g.queue.submit([top_only(&g, &t, Build)]);
+    assert_eq!(hits(&g, &t), [0, 0, 99, 0]);
+
+    // Recording drains the dirty ranges. Dropping a recorded frame must not
+    // lose the move, even if no more writes happen before the next frame.
+    t.update(31, x, None);
+    drop(top_only(&g, &t, Update));
+    g.queue.submit([top_only(&g, &t, Update)]);
+    assert_eq!(hits(&g, &t), [0, 0, 0, 99]);
+
+    // A sparse command recorded against an earlier table must not run on a
+    // newer one. Rebuild can recover the authoritative CPU copy afterwards.
+    t.update(31, WORLD, None);
+    let stale = top_only(&g, &t, Update);
+    t.update(31, x, None);
+    g.queue.submit([top_only(&g, &t, Update)]);
+    rejected(&g, "last submitted instance table", || {
+        g.queue.submit([stale]);
+    });
+    g.queue.submit([top_only(&g, &t, Build)]);
+    assert_eq!(hits(&g, &t), [0, 0, 0, 99]);
+}
+
+#[test]
+fn build_only_tlas_restores_the_right_table_after_cloning_or_dropping_a_frame() {
+    let Some(g) = common::gpu() else { return };
+    let m = mesh(&g.device, MeshUsage::Static);
+    let v = vertices(&g, 0.);
+    let mut scene = RayScene::new(&g.device, 32, Flags::PREFER_FAST_TRACE);
+    scene.place(5, m.handle(), WORLD, 41, 1);
+    g.queue
+        .submit([encode(&g, &m, &v, 12, Build, Some((&scene, Build)))]);
+    assert_eq!(hits(&g, &scene), [41, 0, 0, 0]);
+    let first = scene.handle().clone();
+
+    let mut moved = WORLD;
+    moved[3] = 2.;
+    scene.update(5, moved, None);
+    drop(top_only(&g, &scene, Build));
+    g.queue.submit([top_only(&g, &scene, Build)]);
+    assert_eq!(hits(&g, &scene), [0, 0, 41, 0]);
+
+    // Clones own a CPU table and share a GPU handle. Neither CPU table has
+    // dirty ranges here, yet each one must restore its own transform.
+    let mut enc = g.device.create_command_encoder(&Default::default());
+    enc.build_acceleration_structures([], [&first]);
+    g.queue.submit([enc.finish()]);
+    assert_eq!(hits(&g, &scene), [41, 0, 0, 0]);
+    g.queue.submit([top_only(&g, &scene, Build)]);
+    assert_eq!(hits(&g, &scene), [0, 0, 41, 0]);
+}
+
+#[test]
+fn updates_validate_at_submission_and_failed_writes_are_not_reused() {
+    let Some(g) = common::gpu() else { return };
+    let d = &g.device;
+    let m = mesh(d, MeshUsage::Deforming);
+    let mut edited = mesh(d, MeshUsage::Deforming);
+    edited.prepare_edit(d);
+    assert_eq!(edited.position_mode(), Build);
+    let ordinary = mesh(d, MeshUsage::Dynamic);
+    assert_eq!(ordinary.plan(Some([0, 1]), [1, 1]), Some(Build));
+    let v = vertices(&g, 0.);
+    let command = |mode, stride| encode(&g, &m, &v, stride, mode, None);
+    let wrong = "last build had different inputs";
+    rejected(&g, "ALLOW_UPDATE", || {
+        let _ = encode(&g, &ordinary, &v, 12, Update, None);
+    });
+    let mut fixed = RayScene::new(d, 1, Flags::PREFER_FAST_TRACE);
+    fixed.place(0, m.handle(), WORLD, 1, 1);
+    rejected(&g, "ALLOW_UPDATE", || {
+        let _ = top_only(&g, &fixed, Update);
+    });
+    rejected(&g, wrong, || {
+        g.queue.submit([command(Update, 12), command(Build, 12)]);
+    });
+    let update = command(Update, 12);
+    g.queue.submit([command(Build, 12), update]);
+    let stale = command(Update, 12);
+    g.queue.submit([command(Build, 16)]);
+    rejected(&g, wrong, || {
+        g.queue.submit([stale]);
+    });
+
+    let mut t = RayScene::new(d, 2, Flags::ALLOW_UPDATE);
+    t.place(1, m.handle(), WORLD, 5, 1);
+    let full = |t: &RayScene| encode(&g, &m, &v, 12, Build, Some((t, Build)));
+    g.queue.submit([full(&t)]);
+    let mut x = WORLD;
+    x[3] = 2.;
+    t.update(1, x, None);
+    let bad = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("discarded"),
+        size: 4,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut e = d.create_command_encoder(&Default::default());
+    e.clear_buffer(&bad, 0, None);
+    let invalid = e.finish();
+    bad.destroy();
+    rejected(&g, "destroyed", || {
+        g.queue
+            .submit([encode(&g, &m, &v, 12, Update, Some((&t, Update))), invalid]);
+    });
+    rejected(&g, wrong, || {
+        g.queue.submit([command(Update, 12)]);
+    });
+    rejected(&g, wrong, || {
+        g.queue.submit([top_only(&g, &t, Update)]);
+    });
+    g.queue.submit([full(&t)]);
+    assert_eq!(hits(&g, &t), [0, 0, 5, 0]);
+}

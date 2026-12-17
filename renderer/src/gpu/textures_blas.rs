@@ -5,6 +5,7 @@ use super::*;
 /// Hardware acceleration structures: a BLAS a mesh, one TLAS over their instances and the procedural objects'.
 pub struct Accel {
     pub tlas: RayScene,
+    pub(super) policy: UpdatePolicy,
     /// What the BLASes are built from: the vertices (`Uploaded::vertices`: a record's first 12 bytes its position) and
     /// the triangles' indices (the words' heap, from word `index_first` on). Handles of the scene's buffers as they
     /// are now (`Gpu::rebind_scene` takes them again when one grew).
@@ -391,7 +392,7 @@ impl Gpu {
 
     /// Mesh `k` (one an edit no longer draws) made again over `count` triangles from `first`: a new BLAS in its slot.
     pub fn set_mesh(&self, accel: &mut Accel, k: u32, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section]) {
-        accel.meshes[k as usize] = self.mesh_blas_for(first, mesh, sections);
+        accel.meshes[k as usize] = self.mesh_blas_for(first, mesh, sections, accel.policy);
         accel.mesh_verts[k as usize] = (mesh.vfirst, mesh.vcount);
     }
 
@@ -403,7 +404,7 @@ impl Gpu {
         accel.meshes[k as usize].prepare_edit(&self.device);
     }
 
-    pub(super) fn mesh_blas_for(&self, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section]) -> TriangleMesh {
+    pub(super) fn mesh_blas_for(&self, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section], policy: UpdatePolicy) -> TriangleMesh {
         let parts: Vec<(u32, u32)> = mesh.parts(sections).into_iter().map(|(at, count)| (first as u32 + at, count)).collect();
         let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = parts
             .iter()
@@ -416,7 +417,7 @@ impl Gpu {
             })
             .collect();
         let parts = parts.into_iter().zip(sizes).map(|((first, _), size)| (first * 3, size)).collect();
-        TriangleMesh::new(&self.device, parts, MeshUsage::Dynamic)
+        TriangleMesh::new(&self.device, parts, if mesh.deforms { policy.deforming() } else { MeshUsage::Dynamic })
     }
 
     /// A new instanced mesh over `count` triangles from GPU-order index `first` (in the edit room; live/edits.rs
@@ -424,7 +425,7 @@ impl Gpu {
     pub fn add_mesh(&self, accel: &mut Accel, first: usize, mesh: &crate::scene::InstMesh, sections: &[crate::scene::Section]) -> u32 {
         // Built fast rather than traced fast (edits come every frame under destruction; the batches of pieces are rebuilt
         // every frame): `mesh_blas_for`.
-        accel.meshes.push(self.mesh_blas_for(first, mesh, sections));
+        accel.meshes.push(self.mesh_blas_for(first, mesh, sections, accel.policy));
         accel.mesh_verts.push((mesh.vfirst, mesh.vcount));
         accel.meshes.len() as u32 - 1
     }
@@ -491,10 +492,21 @@ impl Gpu {
                 let mut meshes = b.meshes;
                 meshes.sort_unstable();
                 meshes.dedup();
+                let full = meshes.len();
+                let mut poses = b.poses;
+                poses.sort_unstable();
+                poses.dedup();
+                poses.retain(|k| meshes.binary_search(k).is_err());
+                meshes.extend(poses);
                 let mut entries = mesh_entries(accel, &meshes);
                 entries.extend(b.procs.iter().map(|p| wgpu::BlasBuildEntry { blas: &p.blas, geometry: wgpu::BlasGeometries::AabbGeometries(vec![wgpu::BlasAabbGeometry { size: &p.size, stride: 24, aabb_buffer: &p.boxes, primitive_offset: 0 }]) }));
                 let mut e = self.device.create_command_encoder(&Default::default());
-                accel.tlas.encode(&mut e, &entries);
+                // New or edited meshes, scripts, procedural geometry and the
+                // shared TLAS build even in a mixed batch with refittable poses.
+                let modes = std::iter::repeat_n(BuildMode::Build, full)
+                    .chain(meshes[full..].iter().map(|&m| accel.meshes[m as usize].position_mode()))
+                    .chain(std::iter::repeat(BuildMode::Build));
+                accel.tlas.encode_with_modes(&mut e, entries.iter().zip(modes), BuildMode::Build);
                 self.queue.submit([e.finish()]);
                 drop(entries);
                 // Built: kept for reuse (a commit that falls back never builds, and a BLAS never built must not be).

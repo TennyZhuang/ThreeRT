@@ -7,9 +7,53 @@ use wgpu::{
     BlasTriangleGeometrySizeDescriptor as Size, Buffer, Device, Tlas,
 };
 
+pub use wgpu::AccelerationStructureBuildMode as BuildMode;
+
+/// Chosen once when a host creates a scene. Only the Vulkan path is enabled
+/// by default. A full build is always valid, including the first frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdatePolicy {
+    #[default]
+    Rebuild,
+    Blas,
+    BlasAndTlas,
+}
+
+impl UpdatePolicy {
+    pub fn for_device(device: &Device) -> Self {
+        if device.adapter_info().backend != wgpu::Backend::Vulkan {
+            return Self::Rebuild;
+        }
+        match std::env::var("THREERT_RT_UPDATE").as_deref() {
+            Ok("build") => Self::Rebuild,
+            Ok("all") => Self::BlasAndTlas,
+            _ => Self::Blas,
+        }
+    }
+
+    pub fn deforming(self) -> MeshUsage {
+        if self == Self::Rebuild {
+            MeshUsage::Dynamic
+        } else {
+            MeshUsage::Deforming
+        }
+    }
+
+    pub fn top_flags(self) -> Flags {
+        if self == Self::BlasAndTlas {
+            Flags::ALLOW_UPDATE
+        } else {
+            Flags::empty()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeshUsage {
+    /// Arbitrary changes including destruction and particle respawn.
     Dynamic,
+    /// Finite vertex motion with a stable triangle list, e.g. skinning.
+    Deforming,
     Static,
     Compactable,
 }
@@ -30,12 +74,14 @@ pub struct TriangleMesh {
     // geometry or first_vertex for non-indexed geometry.
     parts: Vec<(u32, Size)>,
     compacted: bool,
+    position_mode: BuildMode,
 }
 
 impl TriangleMesh {
     pub fn new(device: &Device, parts: Vec<(u32, Size)>, usage: MeshUsage) -> Self {
         let flags = match usage {
             MeshUsage::Dynamic => Flags::PREFER_FAST_BUILD,
+            MeshUsage::Deforming => Flags::PREFER_FAST_BUILD | Flags::ALLOW_UPDATE,
             MeshUsage::Static => Flags::PREFER_FAST_TRACE,
             MeshUsage::Compactable => Flags::PREFER_FAST_TRACE | Flags::ALLOW_COMPACTION,
         };
@@ -53,11 +99,32 @@ impl TriangleMesh {
             handle,
             parts,
             compacted: false,
+            position_mode: if usage == MeshUsage::Deforming {
+                BuildMode::Update
+            } else {
+                BuildMode::Build
+            },
         }
     }
 
     pub fn handle(&self) -> &Blas {
         &self.handle
+    }
+
+    /// For an already built mesh with only vertex positions modified.
+    /// The host must ensure that indices and active triangles did not change.
+    pub fn position_mode(&self) -> BuildMode {
+        self.position_mode
+    }
+
+    /// Revisions are [position, index]. A change of allocation, part layout,
+    /// counts or geometry flags must allocate a new mesh with no previous state.
+    pub fn plan(&self, previous: Option<[u32; 2]>, next: [u32; 2]) -> Option<BuildMode> {
+        match previous {
+            Some(old) if old == next => None,
+            Some(old) if old[1] == next[1] => Some(self.position_mode()),
+            _ => Some(BuildMode::Build),
+        }
     }
 
     pub fn triangles(&self) -> u64 {
@@ -74,6 +141,8 @@ impl TriangleMesh {
     /// A compacted BLAS cannot be built again. After replacement the host
     /// must place every instance of the mesh again before tracing.
     pub fn prepare_edit(&mut self, device: &Device) {
+        // A mesh repurposed by a generic edit loses the stable-index contract.
+        self.position_mode = BuildMode::Build;
         if self.compacted {
             *self = Self::new(device, std::mem::take(&mut self.parts), MeshUsage::Dynamic);
         }
@@ -201,6 +270,25 @@ impl RayScene {
         builds: &'a [wgpu::BlasBuildEntry<'a>],
     ) {
         encoder.build_acceleration_structures(builds, [&self.top]);
+    }
+
+    /// Update only a previously built TLAS with the same occupied slots.
+    /// The caller tracks membership as part of its sparse transaction.
+    pub fn top_mode(&self, stable: bool) -> BuildMode {
+        if stable && self.flags.contains(Flags::ALLOW_UPDATE) {
+            BuildMode::Update
+        } else {
+            BuildMode::Build
+        }
+    }
+
+    pub fn encode_with_modes<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        builds: impl IntoIterator<Item = (&'a wgpu::BlasBuildEntry<'a>, BuildMode)>,
+        top_mode: BuildMode,
+    ) {
+        encoder.build_acceleration_structures_with_modes(builds, [(&self.top, top_mode)]);
     }
 }
 

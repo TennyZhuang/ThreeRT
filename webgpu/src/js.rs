@@ -108,9 +108,11 @@ pub fn install(c: Ctx, native: Value) {
     if gpu::get().is_some_and(|g| g.device.features().contains(crate::ray::FEATURES)) {
         o.set(c, "rayLibrary", c.str(crate::ray::SHADER_LIBRARY));
         o.set(c, "raySections", c.num(1.0));
+        o.set(c, "rayRefit", c.num(1.0));
         install_reconstruction(c, o);
         o.set(c, "createRayScene", c.function(|c, _, _| {
-            Ok(id_val(c, with(|st| st.slab.insert(Res::RayScene(Box::default())))))
+            let scene = crate::ray::Scene::new(&gpu()?.device);
+            Ok(id_val(c, with(|st| st.slab.insert(Res::RayScene(Box::new(scene))))))
         }));
         o.set(c, "buildRayScene", c.function(|c, _, a| {
             let start = STATE.with(|s| s.borrow().stats.bridge.is_some().then(Instant::now));
@@ -142,7 +144,10 @@ pub fn install(c: Ctx, native: Value) {
                 }
                 result
             })?;
-            Ok(c.num(built as f64))
+            let commands = c.num(built.commands as f64);
+            Ok(if u(c, a, 5) != 0 {
+                c.array(&[commands, c.num(built.refits as f64), c.num(built.live as f64), c.bool(built.top_refit)])
+            } else { commands })
         }));
     }
     let fns: &[(&str, F)] = &[

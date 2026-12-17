@@ -121,12 +121,21 @@ export interface HybridStats {
   lights: number;
   instances: number;
   skippedMeshes: number;
+  /** All BLAS commands this frame, including refits. */
   blasBuilds: number;
+  /** Full builds, including new geometries and changes to topology. */
+  blasRebuilds: number;
+  /** In-place updates of existing hierarchies. */
+  blasRefits: number;
+  /** Live geometries with no BLAS command, when reported by the runtime. */
+  blasReused: number;
   /** Stable TLAS slots sent to the native backend this frame, including removals. */
   instanceUpdates: number;
   /** Live instances carried forward without rebuilding their world transforms. */
   reusedInstances: number;
   tlasBuilt: boolean;
+  /** True for an in-place TLAS update, false for a full build or no work. */
+  tlasRefit: boolean;
   triangles: number;
   materialGroups: number;
   maskedGroups: number;
@@ -178,12 +187,15 @@ interface RayScene extends ReconstructionAPI {
   readonly version: number;
   begin(): void;
   readonly changes: number;
+  readonly blasCount?: number;
+  readonly blasRefits?: number;
+  readonly tlasRefit?: boolean;
   readonly supportsSections?: boolean;
   profileHybrid?(pass: object): void;
   retain?(slot: number): void;
   add(key: number, position: GPUBuffer, vertices: number, positionVersion: number,
     index: GPUBuffer | null, indices: number, indexSize: number, indexVersion: number,
-    mask: number, world: ArrayLike<number>, sections?: Uint32Array): number;
+    mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming?: boolean): number;
   build(): number;
   destroy(): void;
 }
@@ -235,7 +247,7 @@ const emptyStats = (): HybridStats => ({ pipelineSource: null, active: false, bo
   upscaler: "off", rasterReason: null, reconstructionFallback: null, renderWidth: 0, renderHeight: 0,
   denoiser: "off", historyFrames: 0, movingInstances: 0, motionUploadBytes: 0,
   materialUploadBytes: 0, sampledTextures: 0, cubeTextures: 0, volumeTextures: 0, packedTextures: 0, textureCopies: 0, skippedTextures: 0, fallbackMaterials: 0, partialMaterials: 0, materialPrograms: 0, programmedMaterials: 0, prewarmedDraws: 0, volumes: 0, skippedVolumes: 0,
-  blasBuilds: 0, instanceUpdates: 0, reusedInstances: 0, tlasBuilt: false, triangles: 0, materialGroups: 0, maskedGroups: 0, decalGroups: 0, transparentGroups: 0, coloredShadows: false, effectInstances: 0, particleBatches: 0, computedParticles: 0, particleUploadBytes: 0,
+  blasBuilds: 0, blasRebuilds: 0, blasRefits: 0, blasReused: 0, instanceUpdates: 0, reusedInstances: 0, tlasBuilt: false, tlasRefit: false, triangles: 0, materialGroups: 0, maskedGroups: 0, decalGroups: 0, transparentGroups: 0, coloredShadows: false, effectInstances: 0, particleBatches: 0, computedParticles: 0, particleUploadBytes: 0,
   preparedVertexBytes: 0, deformedVertices: 0, deformationUploadBytes: 0, normalUploadBytes: 0, rayWidth: 0, rayHeight: 0 });
 
 export type RayTracingQuality = "performance" | "balanced" | "quality" | "ultra";
@@ -932,7 +944,7 @@ class VisibilityPass {
           if (colorMorph && part.material.vertexColors) part.diagnostic?.compiled.push("morphColor");
         }
       }
-      if (preview ? track : deformed?.delta) vertexMotion = true;
+      if (preview ? track : deformed?.track) vertexMotion = true;
       const participates = mask !== 0;
       const sections = preview ? undefined : sectionPacket(geometry, parts, glass && (opaque || layers || tinted));
       // A shadow projection replaces positionNode in local space. It must
@@ -972,7 +984,7 @@ class VisibilityPass {
       if (participates && opaque && (layers || masked || glass || decals)) hits.solidCandidates = true;
       if (participates && (this.bounce || masked || layers)) {
         for (const part of parts) {
-          part.hit = hits.reserve(part.material, geometry, o, part.decal, batch, part.layer,deformed?.instances?.count,colorMorph);
+          part.hit = hits.reserve(part.material, geometry, o, part.decal, batch, part.layer,deformed?.instances?.count,colorMorph,source);
           if (batch && batch.plan.program.surface && !part.hit.info.fn) {
             stats.skippedMeshes++;
             if (part.diagnostic) inspector?.reject(part.diagnostic,"effect-input");
@@ -1079,6 +1091,11 @@ class VisibilityPass {
       }
       const p = geometry.getAttribute("position") as THREE.BufferAttribute;
       const placed = deformed?.instances;
+      // Only a standard pose has a known, fixed triangle list. Custom vertex
+      // programs may disable primitives. The native side also checks indices.
+      const deforming = !!deformed && !shadowOnly && !particle &&
+        (!!deformed.pose || !!(o instanceof THREE.InstancedMesh && o.morphTexture)) &&
+        !parts.some(({material}) => (material as Surface).positionNode || (material as Surface).displacementMap);
       const idx = particle ? null : placed?.index ?? geometry.index;
       const positions = mask ? particle?.buffer ?? deformed?.buffer ?? attribute(renderer, backend, p, 1) : null;
       const indices = mask && idx ? attribute(renderer, backend, idx, 2) : null;
@@ -1115,7 +1132,7 @@ class VisibilityPass {
         if (!Number.isFinite(det) || det === 0) continue;
         const range = geometry.index?.count ?? p.count;
         const slot = positions ? rays.add(base,positions,deformed.total,pv,indices,idx?.count ?? 0,
-          idx?.array.BYTES_PER_ELEMENT ?? 0,iv,mask,world.elements,placed.packet(range,sections)) : -1;
+          idx?.array.BYTES_PER_ELEMENT ?? 0,iv,mask,world.elements,placed.packet(range,sections),deforming) : -1;
         if (slot >= 0 && first.hit) this.hits.startGroup(slot);
         for (let i=0;i<count;i++) {
           if (tracks) {
@@ -1158,7 +1175,7 @@ class VisibilityPass {
           } else if (history) motion!.add(o, history, i, world, geometry, undefined, deformed?.historyRevision);
           if (!positions) continue;
           slot = rays.add(base + i, positions, particle ? particle.vertices : p.count, pv, indices, idx?.count ?? 0, idx?.array.BYTES_PER_ELEMENT ?? 0,
-            iv, mask, world.elements, sections);
+            iv, mask, world.elements, sections, deforming);
           if (batch) batch.slots[i] = slot;
         }
         if (first.hit) {
@@ -1496,8 +1513,12 @@ class VisibilityPass {
     stats.deformationUploadBytes = this.deformations.bytes;
     const builds = this.rays.build();
     stats.blasBuilds = Math.max(0, builds);
+    stats.blasRefits = this.rays.blasRefits ?? 0;
+    stats.blasRebuilds = stats.blasBuilds - stats.blasRefits;
+    stats.blasReused = (this.rays.blasCount ?? stats.blasBuilds) - stats.blasBuilds;
+    stats.tlasRefit = this.rays.tlasRefit ?? false;
     stats.instanceUpdates = this.rays.changes;
-    stats.tlasBuilt = builds >= 0;
+    stats.tlasBuilt = builds >= 0 && this.rays.blasCount !== 0;
     const draw = (color?: GPUTexture) => this.draw(scene, camera, stats, color);
     if (this.reconstruction) {
       this.reconstruction.render(camera, this.gbuffer, this.temporal, this.outputTextures, stats, draw,

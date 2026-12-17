@@ -11,7 +11,7 @@ mod checked;
 mod compiler;
 mod effects;
 mod textures_blas;
-use threert_rt_scene::{MeshUsage, RayScene, TriangleBuffers, TriangleMesh};
+use threert_rt_scene::{BuildMode, MeshUsage, RayScene, TriangleBuffers, TriangleMesh, UpdatePolicy};
 #[cfg(test)]
 mod tests;
 
@@ -296,16 +296,17 @@ pub struct PendingProc {
 pub struct TopBuild {
     /// Instances (hardware traversal's TLAS instances, software traversal's units) moved, came or went.
     pub instances: bool,
-    /// Instanced meshes' BLASes: new meshes, a skinned model's new pose. (Software traversal: their trees are written
-    /// by then; the top tree is made over their bounds.)
+    /// New or edited meshes take priority over same-commit pose changes.
     pub meshes: Vec<u32>,
+    /// Poses of models whose triangle order is unchanged.
+    pub poses: Vec<u32>,
     /// Procedural BLASes an edit made.
     pub procs: Vec<PendingProc>,
 }
 
 impl TopBuild {
     pub fn any(&self) -> bool {
-        self.instances || !self.meshes.is_empty() || !self.procs.is_empty()
+        self.instances || !self.meshes.is_empty() || !self.poses.is_empty() || !self.procs.is_empty()
     }
 }
 
@@ -1268,11 +1269,20 @@ impl Gpu {
                 .collect();
             // A mesh that does not deform is built once, traced fast, and compacted when it is built (below): a build
             // allocates a structure's worst case. Deforming meshes (posed skinned models', particle systems') are
-            // rebuilt every new pose: built fast rather than traced fast, and left as built.
+            // left uncompacted. Only a model's fixed-topology pose can be refitted.
+            let policy = UpdatePolicy::for_device(d);
+            let posed: std::collections::HashSet<u32> = scene.retained.skinned.iter()
+                .filter(|job| job.function.is_none()).map(|job| job.mesh).collect();
             let compacting = std::env::var("THREERT_BLAS_COMPACT").map(|v| v != "0").unwrap_or(true);
             let still = |k: usize| compacting && !scene.meshes[k].deforms && scene.meshes[k].count > 0;
             let meshes: Vec<TriangleMesh> = mesh_sizes.into_iter().zip(&mesh_parts).enumerate().map(|(k, (sizes, parts))| {
-                let usage = if still(k) { MeshUsage::Compactable } else if scene.meshes[k].deforms { MeshUsage::Dynamic } else { MeshUsage::Static };
+                let usage = if still(k) {
+                    MeshUsage::Compactable
+                } else if scene.meshes[k].deforms {
+                    if posed.contains(&(k as u32)) { policy.deforming() } else { MeshUsage::Dynamic }
+                } else {
+                    MeshUsage::Static
+                };
                 let sections = parts.iter().zip(sizes).map(|(&(first, _), size)| (first * 3, size)).collect();
                 TriangleMesh::new(d, sections, usage)
             }).collect();
@@ -1317,7 +1327,7 @@ impl Gpu {
             timings.push(("proc_blas_mb".into(), kept.values().map(|(_, b)| *b).sum::<u64>() as f64 / (1 << 20) as f64));
             *built = kept;
             drop(built);
-            let mut a = Accel { tlas: t, vertices: b_vertices.clone(), indices: words.buffer.clone(), index_first, mesh_verts: ix.meshes.clone(), meshes, blas_per_tri };
+            let mut a = Accel { tlas: t, policy, vertices: b_vertices.clone(), indices: words.buffer.clone(), index_first, mesh_verts: ix.meshes.clone(), meshes, blas_per_tri };
             // The BLASes' builds (the meshes', then the new procedural ones'), in batches of at most BLAS_BATCH_TRIS
             // triangles (a BLAS larger alone), each submitted and waited for: wgpu-core gives one build a single scratch
             // buffer for all its BLASes, the sum of theirs, and on a GPU of 8 GB a city's (a few thousand meshes) did not

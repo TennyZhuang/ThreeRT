@@ -452,6 +452,17 @@ pub trait CommandEncoderInterface: CommonTraits {
         tlas: &mut dyn Iterator<Item = &'a crate::Tlas>,
     );
 
+    fn build_acceleration_structures_with_modes<'a>(
+        &self,
+        blas: &mut dyn Iterator<Item = (&'a crate::BlasBuildEntry<'a>, crate::AccelerationStructureBuildMode)>,
+        tlas: &mut dyn Iterator<Item = (&'a crate::Tlas, crate::AccelerationStructureBuildMode)>,
+    ) {
+        self.build_acceleration_structures(
+            &mut blas.map(|(e, _)| e),
+            &mut tlas.map(|(e, _)| e),
+        );
+    }
+
     fn transition_resources<'a>(
         &mut self,
         buffer_transitions: &mut dyn Iterator<Item = wgt::BufferTransition<&'a DispatchBuffer>>,

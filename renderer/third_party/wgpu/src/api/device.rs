@@ -972,7 +972,10 @@ impl Device {
             instances: vec![None; desc.max_instances as usize],
             lowest_unmodified: 0,
             // (the first build writes every instance)
-            dirty: crate::util::Mutex::new(alloc::vec![(0, desc.max_instances)]),
+            dirty: crate::util::Mutex::new(crate::api::TlasDirty {
+                ranges: alloc::vec::Vec::new(),
+                upload: 0,
+            }),
         }
     }
 }

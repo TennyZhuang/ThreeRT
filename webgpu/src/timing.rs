@@ -17,8 +17,12 @@ const IN_FLIGHT: u8 = 1;
 const READY: u8 = 2;
 const ERROR: u8 = 3;
 const RESOLVE_READY: u8 = 4;
-const MAX_PASSES: usize = 40;
-const MAX_BATCHES: usize = 16;
+// Material edits can force an early submit per changed binding. Keep
+// ordinary queue timing small and reserve more pairs only in pass profiles.
+const MAX_PASSES: usize = 512;
+fn batch_limit(profile_passes: bool) -> usize {
+    if profile_passes { 256 } else { 16 }
+}
 
 pub(crate) struct Timer {
     queries: wgpu::QuerySet,
@@ -183,7 +187,7 @@ impl Timer {
             return None;
         }
         let label = Some("ThreeRT GPU timing");
-        let count = 2 * (MAX_BATCHES + if profile_passes { MAX_PASSES } else { 0 }) as u32;
+        let count = 2 * (batch_limit(profile_passes) + if profile_passes { MAX_PASSES } else { 0 }) as u32;
         let (resources, error) = crate::gpu::capture(|| {
             let queries = g.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label,
@@ -248,6 +252,11 @@ impl Timer {
     }
 
     #[cfg(feature = "ray-query")]
+    pub(crate) fn profiling_encoder(&self) -> bool {
+        self.armed && self.profile_passes && self.queue_markers && self.passes.len() + 2 <= MAX_PASSES
+    }
+
+    #[cfg(feature = "ray-query")]
     pub(crate) fn encoder_interval(&mut self, encoder: &mut wgpu::CommandEncoder, kind: &'static str,
                                    f: impl FnOnce(&mut wgpu::CommandEncoder)) {
         if let Some(mut pass) = self.profile().filter(|_| self.queue_markers) {
@@ -285,7 +294,7 @@ impl Timer {
         }
         let mut tail = None;
         if !batch.is_empty() {
-            if self.batches.len() == MAX_BATCHES {
+            if self.batches.len() == batch_limit(self.profile_passes) {
                 // Keep the allocation and profiler overhead bounded. Never
                 // report a partial queue interval as the full frame.
                 self.overflow = true;

@@ -37,7 +37,7 @@ node tools/build.ts --renderer hybrid --entry webgpu/sample/prism-wing.ts --out 
 1. [姿态输入](../packages/three/src/hybrid-pose.ts)把静态位置、法线、关节索引、权重和形变目标留在 GPU。常规四权重骨骼每次姿态变化只写绑定矩阵、骨骼矩阵和形变权重。计算时直接读取本帧骨骼的世界矩阵，画外物体也能及时更新。骨骼世界矩阵仍需由应用或 Three 正常更新。
 2. [顶点计算](../packages/three/src/hybrid-deform.ts)依次组合形变、蒙皮、位移与可转换的顶点程序。`positionGeometry` 保留原始输入，`positionLocal` 读取当前形状。位置输出供加速结构使用，法线、切线、顶点色及覆盖数据供光线命中和遮挡使用。光栅仍遵循 Three 的材质与顶点语义。
 3. [实例权重](../packages/three/src/hybrid-instance-vertices.ts)支持 `InstancedMesh.setMorphAt`、相对和绝对位置目标，以及对应的法线和 RGB/RGBA 目标。批量修改后按 Three 用法设置 `mesh.morphTexture.needsUpdate = true`。[渲染器内部视图](../packages/three/src/hybrid-morph-view.ts)处理单实例和绝对目标，保留原对象、回调身份、原始权重与几何。实例的基础颜色先受 `instanceColor` 调制，再参与形变。可以从多实例缩到一份再增加。绝对目标会缓存与基础属性的差值。修改基础位置、法线或颜色后，按 Three 的约定设置对应属性的 `needsUpdate`，渲染器会重算差值。
-4. 没有姿态或源数据变化时复用已有结果。形状实际改变时仍须重建对应底层加速结构（BLAS），并更新顶层结构。动态顶点和自定义阴影采样位置可以同时写入预绘制的不同附件。
+4. 没有姿态或源数据变化时复用已有结果。在 Vulkan 上，固定拓扑的标准蒙皮或 Morph 只改顶点时可以[就地更新底层加速结构](HYBRID-REFIT.zh-CN.md)（BLAS）。索引、几何分段或不透明标志改变时重建。只移动一个完整角色时可以复用 BLAS。动态顶点和自定义阴影采样位置可以同时写入预绘制的不同附件。
 
 ### 主要开销与边界
 
@@ -80,7 +80,7 @@ Windows x64，RTX 5070 Laptop GPU，Vulkan 硬件光线查询，wgpu 31。该机
 | 720p 混合平衡档 | 640 × 360，4 样本 | 6.687 | 8.087 |
 | 1080p 混合质量档 | 1920 × 1080，8 样本 | 13.253 | 15.040 |
 
-典型动画帧有 72,709 个变形顶点，变形输入写入 2,080 字节，重建 5 个 BLAS。所有光追几何共 181,372 个三角形。程序里的实时帧时独立于影片的播放帧率。
+这组早期录像使用全量构建。典型动画帧有 72,709 个变形顶点，变形输入写入 2,080 字节，重建 5 个 BLAS。当前版本会将 `blasBuilds` 细分为 `blasRefits` 和 `blasRebuilds`，详见[新测量](HYBRID-REFIT.zh-CN.md)。所有光追几何共 181,372 个三角形。程序里的实时帧时独立于影片的播放帧率。
 
 ### 单网格蒙皮压力测试
 

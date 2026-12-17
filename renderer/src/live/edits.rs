@@ -2599,7 +2599,7 @@ impl LiveCore {
         for (g, a) in jobs {
             let sk = &mut self.sc.tables.retained.skinned[g as usize];
             sk.animation = a;
-            build.meshes.push(sk.mesh);
+            build.poses.push(sk.mesh);
         }
         // (Software traversal: the trees where they lie, and the units' bounds for the top tree.)
         for (mesh, root, nodes, (lo, hi)) in trees {

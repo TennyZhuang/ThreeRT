@@ -403,6 +403,26 @@ impl CommandEncoder {
             .build_acceleration_structures(&mut blas.into_iter(), &mut tlas.into_iter());
     }
 
+    /// ThreeRT extension of [`Self::build_acceleration_structures`] with an explicit
+    /// build or in-place update per structure. The original entry point always builds.
+    ///
+    /// An update requires ALLOW_UPDATE and a successful previous build in submission
+    /// order. BLAS geometry layout, counts, formats, flags and strides must match.
+    /// Index values and primitive activity must not change (not checked on the GPU).
+    /// For a TLAS the occupied slots must stay the same. After updating a BLAS,
+    /// build or update its referencing TLAS before tracing. Custom backends without
+    /// update support may fall back to a full build.
+    pub fn build_acceleration_structures_with_modes<'a>(
+        &mut self,
+        blas: impl IntoIterator<Item = (&'a BlasBuildEntry<'a>, crate::AccelerationStructureBuildMode)>,
+        tlas: impl IntoIterator<Item = (&'a Tlas, crate::AccelerationStructureBuildMode)>,
+    ) {
+        self.inner.build_acceleration_structures_with_modes(
+            &mut blas.into_iter(),
+            &mut tlas.into_iter(),
+        );
+    }
+
     /// Transition resources to an underlying hal resource state.
     ///
     /// This is an advanced, native-only API (no-op on web) that has two main use cases:

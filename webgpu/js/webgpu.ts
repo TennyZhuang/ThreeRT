@@ -143,6 +143,9 @@ class GPURayScene extends GPUObjectBase {
   denoiseHdr(color: GPUTexture, exposure: number) { return !!N.denoiseHdr?.(color._id, exposure); }
   get version() { return this.updates.version; }
   get changes() { return this.updates.changes; }
+  get blasRefits() { return this.updates.refits; }
+  get blasCount() { return N.rayRefit ? this.updates.live : undefined; }
+  get tlasRefit() { return this.updates.topRefit; }
 
   constructor() {
     super(N.createRayScene(), "ThreeRT scene", false);
@@ -159,14 +162,14 @@ class GPURayScene extends GPUObjectBase {
 
   add(key: number, position: GPUBuffer, vertices: number, positionVersion: number,
       index: GPUBuffer | null, indices: number, indexSize: number, indexVersion: number,
-      mask: number, world: ArrayLike<number>, sections?: Uint32Array) {
+      mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming = false) {
     return this.updates.add(key, position._id, vertices, positionVersion,
-      index?._id ?? 0, indices, indexSize, indexVersion, mask, world, sections);
+      index?._id ?? 0, indices, indexSize, indexVersion, mask, world, sections, deforming && !!N.rayRefit);
   }
 
   build(): number {
     const result = this.updates.build((words, used, sections) =>
-      N.buildRayScene(this._id, words, used, sections, sections?.length ?? 0));
+      N.buildRayScene(this._id, words, used, sections, sections?.length ?? 0, N.rayRefit));
     N.profileScene?.(false);
     return result;
   }

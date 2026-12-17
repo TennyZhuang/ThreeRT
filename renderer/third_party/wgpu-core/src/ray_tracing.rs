@@ -1,7 +1,6 @@
 // Ray tracing
 // Major missing optimizations (no api surface changes needed):
 // - use custom tracker to track build state
-// - no forced rebuilt (build mode deduction)
 // - lazy instance buffer allocation
 // - maybe share scratch and instance staging buffer allocation
 // - partial instance buffer uploads (api surface already designed with this in mind)
@@ -184,6 +183,9 @@ pub enum BuildAccelerationStructureError {
     )]
     TlasInstanceCountExceeded(ResourceErrorIdent, u32, u32),
 
+    #[error("Sparse upload of {0:?} was encoded against a superseded instance table")]
+    StaleTlasUpload(ResourceErrorIdent),
+
     #[error("Blas {0:?} has flag USE_TRANSFORM but the transform buffer is missing")]
     TransformMissing(ResourceErrorIdent),
 
@@ -211,6 +213,9 @@ pub enum BuildAccelerationStructureError {
         "Tlas {0:?} instance {1} contains an intersection index {2} which is greater than 2^24 - 1"
     )]
     TlasInvalidIntersectionIndex(ResourceErrorIdent, usize, u32),
+
+    #[error("{0:?} is updated, but was not created with AccelerationStructureFlags::ALLOW_UPDATE")]
+    UpdateWithoutAllowUpdate(ResourceErrorIdent),
 
     #[error("Tlas instance has invalid flags {0:?}")]
     TlasInstanceFlagsInvalid(wgt::AccelerationStructureInstanceFlags),
@@ -244,12 +249,14 @@ impl WebGpuError for BuildAccelerationStructureError {
             | Self::MissingIndexBuffer(..)
             | Self::TlasInvalidCustomData(..)
             | Self::TlasInstanceCountExceeded(..)
+            | Self::StaleTlasUpload(..)
             | Self::TransformMissing(..)
             | Self::UseTransformMissing(..)
             | Self::TlasDependentMissingVertexReturn(..)
             | Self::TlasInvalidIntersectionIndex(..)
             | Self::BlasGeometryKindMismatch(..)
             | Self::IncompatibleBlasAabbPrimitiveCount(..)
+            | Self::UpdateWithoutAllowUpdate(..)
             | Self::UnalignedAabbPrimitiveOffset(..)
             | Self::InvalidAabbStride(..)
             | Self::TlasInstanceFlagsInvalid(..) => ErrorType::Validation,
@@ -271,6 +278,12 @@ pub enum ValidateAsActionsError {
     #[error("Blas {0:?} is newer than the containing Tlas {1:?}")]
     BlasNewerThenTlas(ResourceErrorIdent, ResourceErrorIdent),
 
+    #[error("{0:?} is updated, but it was not built through `build_acceleration_structures` before, or its last build had different inputs")]
+    InvalidUpdateSource(ResourceErrorIdent),
+
+    #[error("Sparse upload of {0:?} no longer matches the last submitted instance table")]
+    StaleTlasUpload(ResourceErrorIdent),
+
     #[error("Tlas {0:?} has an intersection index {1:?} out of bounds of the length of the intersection array {2:?}")]
     TlasIntersectionInvalid(ResourceErrorIdent, u32, u32),
 
@@ -290,6 +303,8 @@ impl WebGpuError for ValidateAsActionsError {
             Self::UsedUnbuiltTlas(..)
             | Self::UsedUnbuiltBlas(..)
             | Self::BlasNewerThenTlas(..)
+            | Self::InvalidUpdateSource(..)
+            | Self::StaleTlasUpload(..)
             | Self::TlasIntersectionInvalid(..)
             | Self::TlasInstancesIntersectionIndicesDiffer(..) => ErrorType::Validation,
         }
@@ -324,6 +339,7 @@ pub enum BlasGeometries<'a, Buffer = Arc<resource::Buffer>> {
 pub struct BlasBuildEntry<'a, Blas = Arc<resource::Blas>, Buffer = Arc<resource::Buffer>> {
     pub blas: Blas,
     pub geometries: BlasGeometries<'a, Buffer>,
+    pub update: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -351,6 +367,32 @@ pub struct TlasPackage<'a, Tlas = Arc<resource::Tlas>, Blas = Arc<resource::Blas
     pub lowest_unmodified: u32,
     pub ranges: Vec<core::ops::Range<u32>>,
     pub total: u32,
+    pub update: bool,
+}
+
+/// The parts of a BLAS build that an update must not change, and that are not already fixed by
+/// validation against the creation descriptor (geometry kind, formats, flags, transform use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BlasGeometrySignature {
+    Triangles {
+        vertex_count: u32,
+        index_count: Option<u32>,
+        vertex_stride: BufferAddress,
+    },
+    Aabbs {
+        primitive_count: u32,
+        stride: BufferAddress,
+    },
+}
+
+pub(crate) type BlasBuildSignature = Arc<[BlasGeometrySignature]>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct BlasBuild {
+    pub blas: Arc<Blas>,
+    /// `None` if this build can never be the source of an update.
+    pub signature: Option<BlasBuildSignature>,
+    pub update: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -359,11 +401,15 @@ pub(crate) struct TlasBuild {
     pub dependencies: Vec<Arc<Blas>>,
     pub max_intersection_idx: Option<u32>,
     pub required_intersection_types: Vec<resource::TlasIntersectionType>,
+    /// Revision of the full slot layout, including unchanged slots omitted by sparse uploads.
+    pub snapshot: Option<resource::TlasSnapshot>,
+    pub sparse: bool,
+    pub update: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AsBuild {
-    pub blas_s_built: Vec<Arc<Blas>>,
+    pub blas_s_built: Vec<BlasBuild>,
     pub tlas_s_built: Vec<TlasBuild>,
 }
 
@@ -439,6 +485,8 @@ pub type ArcBlasGeometries = OwnedBlasGeometries<ArcReferences>;
 pub struct OwnedBlasBuildEntry<R: ReferenceType> {
     pub blas: R::Blas,
     pub geometries: OwnedBlasGeometries<R>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub update: bool,
 }
 
 pub type ArcBlasBuildEntry = OwnedBlasBuildEntry<ArcReferences>;
@@ -465,6 +513,11 @@ pub struct OwnedTlasPackage<R: ReferenceType> {
     /// ThreeRT patch: the slots `instances` are, among the TLAS's `total` (PATCH.md).
     pub ranges: Vec<core::ops::Range<u32>>,
     pub total: u32,
+    /// Zero identifies a legacy trace without upload sequence numbers.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub upload: u64,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub update: bool,
 }
 
 pub type ArcTlasPackage = OwnedTlasPackage<ArcReferences>;

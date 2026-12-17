@@ -1,36 +1,12 @@
 //! Native smoke test. CI machines with no ray-query adapter still run the
 //! protocol and capability tests in the bridge and GPU crates.
-use threert_gpu::{GpuContext, RAY_QUERY, device_descriptor, select_adapter};
+mod common;
 use threert_rt_scene::{MeshUsage, RayScene, TriangleBuffers, TriangleMesh};
 use wgpu::util::DeviceExt;
 
 #[test]
 fn sparse_scene_survives_a_real_build_growth_move_and_removal() {
-    let Ok((instance, adapter)) = pollster::block_on(select_adapter(
-        wgpu::InstanceDescriptor::new_without_display_handle(),
-        wgpu::PowerPreference::HighPerformance,
-        true,
-    )) else {
-        return;
-    };
-    if !threert_gpu::rays_allowed() || !adapter.features().contains(RAY_QUERY) {
-        return;
-    }
-    let desc = device_descriptor(
-        "scene test",
-        RAY_QUERY,
-        adapter.limits(),
-        Default::default(),
-    );
-    let gpu = pollster::block_on(GpuContext::request(
-        instance,
-        adapter,
-        desc,
-        wgpu::Features::empty(),
-        None,
-    ))
-    .unwrap();
-    eprintln!("Building test scene on {}", gpu.adapter_info.name);
+    let Some(gpu) = common::gpu() else { return };
     let device = &gpu.device;
     let data: Vec<u8> = [
         0_f32, 0., 0., // prefix in a pooled buffer
