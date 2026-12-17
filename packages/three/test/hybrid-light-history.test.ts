@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
 import { LightWriter, type DirectLight } from "../src/hybrid-lights.ts";
+import { EmissionHistory } from "../src/hybrid-light-history.ts";
 import { TemporalFilter } from "../src/hybrid-temporal.ts";
 
 function view() {
@@ -132,6 +133,46 @@ test("secondary scene lamps, hemisphere ground and spot targets participate in c
   spot.target.position.x = 10;
   assert.equal(render(), 1);
   assert.equal(render(), 2);
+});
+
+test("off-camera emission follows shared materials, not draw order or mesh count", () => {
+  const history = new EmissionHistory();
+  const red = new T.MeshStandardMaterial({ emissive: 0xff0000 });
+  const blue = new T.MeshPhysicalMaterial({ emissive: 0x0000ff });
+  function frame(...materials: T.MeshStandardMaterial[]) {
+    history.begin();
+    for (const m of materials) history.record(m);
+    return history.finish();
+  }
+  assert.equal(frame(), false);
+  assert.equal(frame(red, blue, red), true);
+  assert.equal(frame(blue, red), false);
+  red.emissive.set(0x0000ff);
+  blue.emissive.set(0xff0000);
+  assert.equal(frame(red, blue), true); // the total RGB did not change
+  assert.equal(frame(blue, red), false);
+  blue.emissiveMap = new T.Texture();
+  assert.equal(frame(blue, red), true);
+  blue.emissiveMap.needsUpdate = true; // a streaming texture can upload every frame
+  assert.equal(frame(blue, red), false);
+  blue.emissiveMap = new T.Texture();
+  assert.equal(frame(blue, red), true);
+  assert.equal(frame(blue), true);
+  assert.equal(frame(blue), false);
+  blue.emissiveIntensity = 0;
+  assert.equal(frame(blue), true);
+  assert.equal(frame(), false);
+});
+
+test("windows can fade from zero and back without interrupting accumulation", () => {
+  const history = new EmissionHistory();
+  const m = new T.MeshStandardMaterial({ emissive: 0xffcc77 });
+  for (let i = 0; i <= 400; i++) {
+    m.emissiveIntensity = 1.15 * (1 - Math.abs(i / 200 - 1));
+    history.begin();
+    history.record(m);
+    assert.equal(history.finish(), false, "frame " + i);
+  }
 });
 
 test("a faint sun can hand over to a rising moon without a cut", () => {

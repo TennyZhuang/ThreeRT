@@ -3,6 +3,52 @@
 // accumulated frame), so a slow orbit or a fade can keep converging.
 import * as T from "three/webgpu";
 
+// Compare the whole RGB vector. Adding a tiny blue component to a bright
+// red source shouldn't be treated as a cut.
+function changed(x: number, y: number, z: number, a: number, b: number, c: number, floor: number, relative = 0) {
+  const dx = x-a, dy = y-b, dz = z-c;
+  const scale = relative ? Math.max(x*x + y*y + z*z, a*a + b*b + c*c) : 0;
+  return dx*dx + dy*dy + dz*dz > floor*floor + relative*relative*scale;
+}
+
+// Observe the emissive materials already visited for ray hits. A panel
+// outside the camera frustum can be the only light in a room. Track it
+// once per material, independently of draw order and the number of meshes.
+type Emitter = { r: number; g: number; b: number; map: number; frame: number };
+export class EmissionHistory {
+  private readonly previous = new Map<number, Emitter>();
+  private frame = 0;
+  private cut = false;
+
+  begin() { this.frame++; this.cut = false; }
+
+  record(material: Pick<T.MeshStandardMaterial, "id" | "emissive" | "emissiveIntensity" | "emissiveMap">) {
+    const color = material.emissive, power = material.emissiveIntensity ?? 1;
+    if (!power || !(color.r || color.g || color.b)) return;
+    let old = this.previous.get(material.id);
+    if (old?.frame === this.frame) return;
+    const map = material.emissiveMap?.id ?? -1;
+    const r = color.r*power, g = color.g*power, b = color.b*power;
+    if (!old) {
+      old = { r: 0, g: 0, b: 0, map, frame: this.frame };
+      this.previous.set(material.id, old);
+    }
+    if (changed(r,g,b, old.r,old.g,old.b, 0.05,0.45) ||
+        (map !== old.map && Math.max(r,g,b) > 0.05)) this.cut = true;
+    old.r = r; old.g = g; old.b = b; old.map = map; old.frame = this.frame;
+  }
+
+  finish() {
+    // Turning the last emitter off and removing it have the same effect.
+    for (const [id, old] of this.previous) {
+      if (old.frame === this.frame) continue;
+      if (changed(0,0,0, old.r,old.g,old.b, 0.05,0.45)) this.cut = true;
+      this.previous.delete(id);
+    }
+    return this.cut;
+  }
+}
+
 export class LightHistory {
   private readonly values: number[] = [];
   private cursor = 0;
@@ -16,11 +62,7 @@ export class LightHistory {
     const v = this.values;
     const i = this.cursor;
     if (!this.cut && i + 2 < v.length) {
-      const dx = x - v[i], dy = y - v[i + 1], dz = z - v[i + 2];
-      // Compare the whole RGB vector. Turning on a tiny blue component
-      // in a bright red source shouldn't be treated as a cut.
-      const scale = relative ? Math.max(x*x + y*y + z*z, v[i]**2 + v[i + 1]**2 + v[i + 2]**2) : 0;
-      this.cut = dx*dx + dy*dy + dz*dz > floor*floor + relative*relative*scale;
+      this.cut = changed(x,y,z, v[i],v[i+1],v[i+2], floor,relative);
     }
     v[i] = x;
     v[i + 1] = y;

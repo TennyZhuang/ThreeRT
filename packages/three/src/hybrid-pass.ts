@@ -33,6 +33,7 @@ import { visibilityWGSL } from "./hybrid-visibility.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
+import { EmissionHistory } from "./hybrid-light-history.ts";
 import { ParticlePass } from "./hybrid-particles.ts";
 import { RayEffects } from "./hybrid-effects.ts";
 import { DeformationPass } from "./hybrid-deform.ts";
@@ -180,6 +181,7 @@ export class VisibilityPass {
       );
       this.bounceSamples[0] = Math.floor(clamp(options.diffuseSamples ?? 0, 0, 64));
       if (this.bounceSamples[0]) this.diffuseBounces = options.diffuseBounces;
+      if (this.diffuseBounces && this.temporal) this.bounce.emissions = new EmissionHistory();
       this.bounceSamples[1] = Math.floor(clamp(options.reflectionSamples ?? 0, 0, 64));
       this.bounceSamples[2] = options.reflectionBounces ?? 1;
       // Unused w channels in the direction vectors. LightWriter only
@@ -488,6 +490,7 @@ export class VisibilityPass {
       camera.getWorldPosition(position).toArray(params, 64);
       params[67] = 1;
     }
+    if (this.hits.emissions?.finish()) this.resetHistory();
     stats.historyFrames = this.temporal?.prepare(params, scene, camera, renderer.getRenderTarget(), lights, this.hits.sceneLights) ?? 0;
     const reflections = this.reflections;
     if (this.bounceSamples[1]) stats.reflectionMode = reflections?.mode ?? "hardware";

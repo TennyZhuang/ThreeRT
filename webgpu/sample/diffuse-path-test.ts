@@ -38,7 +38,8 @@ async function main() {
       pass.render(scene, camera);
       const { active, tracedSky, historyFrames, blasBuilds } = pass.stats;
       if (!active || !tracedSky || historyFrames !== age || pass.stats.diffuseBounces !== diffuseBounces ||
-          (label === "night" && blasBuilds !== 0)) throw Error(JSON.stringify(pass.stats));
+          ((label === "night" || label.startsWith("emission")) &&
+           (blasBuilds !== 0 || pass.stats.tlasBuilt))) throw Error(JSON.stringify(pass.stats));
       __native.sys.shot(__THREERT_SHOT_DIR__ + "/diffuse-" + label + ".png");
     }
     if (diffuseBounces === 1) {
@@ -53,6 +54,18 @@ async function main() {
       await shot("fade", 2);
       scene.environmentIntensity = 0;
       await shot("night", 1);
+      // Only the panel behind the camera changes. The screen should see
+      // the new color immediately, including on the frame it goes dark.
+      panel.material.emissive.setRGB(1, 0, 0);
+      await shot("emission-on", 1);
+      panel.material.emissiveIntensity = 0.99;
+      await shot("emission-fade", 2);
+      panel.material.emissive.setRGB(0, 0, 1);
+      await shot("emission-blue", 1);
+      pass.resetHistory();
+      await shot("emission-control", 1);
+      panel.material.emissiveIntensity = 0;
+      await shot("emission-off", 1);
       scene.environmentIntensity = 1;
       await shot("return", 1);
     }

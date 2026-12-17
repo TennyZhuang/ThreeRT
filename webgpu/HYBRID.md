@@ -249,7 +249,9 @@ With a supported scene environment, the traced diffuse estimate replaces the uno
 
 When both lobes trace visibility, the high-level preset skips its additional ambient occlusion rays by default. Set `ambientOcclusion: true` or an explicit `aoSamples` to retain them. The low-level pass continues to use the caller's sample settings. With motion enabled, mapped surfaces store 7-bit roughness and the full 22-bit row address in the existing normal target. Unmapped surfaces keep their original encoding.
 
-Inspect `stats.diffuseBounces` and `stats.tracedSky` on a live pass. A large change in sky or light energy, or a jump in a shadow light's direction, restarts history even if the same light objects stay in the scene. Gradual animation keeps the previous frame. For a transition driven solely by a custom shader, call `pass.resetHistory()` at the cut.
+Inspect `stats.diffuseBounces` and `stats.tracedSky` on a live pass. A large change in sky or light energy, or a jump in a shadow light's direction, restarts history even if the same light objects stay in the scene. Gradual animation keeps the previous frame.
+
+With `diffuseBounces` enabled, switching a window or sign on or off can also change the lighting of other surfaces. The pass tracks built-in emissive color times intensity and changes of the emissive texture, even outside the camera view. A slow fade keeps accumulating. For abrupt changes inside a custom shader or the contents of an existing texture, call `pass.resetHistory()` at the cut.
 
 In a bundled desktop entry, call `renderer.resetHybridHistory?.()` before the first draw after an explicit change such as a time slider jump. The call leaves the scene and acceleration structures intact. Read `renderer.hybridStats?.historyFrames` after rendering to check the age. These members belong to the native entry. A shared TypeScript viewer can type its renderer as `THREE.WebGPURenderer & { resetHybridHistory?(): void }` to keep running on stock Three.js.
 

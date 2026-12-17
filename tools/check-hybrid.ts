@@ -629,6 +629,9 @@ if (!log.includes("hardware ray queries: true")) {
     const [r, g, b] = center("red");
     assert.ok(r > 160 && g < 75 && b < 75, "a second segment returns red light");
     assert.ok(center("night").every(x => x < 2), "no residual skylight after a cut");
+    assert.ok(center("emission-on")[0] > 175 && center("emission-blue")[2] > 175, "indirect emission");
+    equivalent("diffuse-emission-blue", "diffuse-emission-control");
+    equivalent("diffuse-emission-off", "diffuse-night");
     equivalent("diffuse-red", "diffuse-return");
   }
   await runFixture("glossy-sky", /glossy sky checks passed/);

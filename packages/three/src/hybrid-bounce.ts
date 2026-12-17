@@ -19,6 +19,7 @@ import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
 import { inputsWGSL, storageBinding, storageWGSL } from "./hybrid-inputs.ts";
 import type { ParticleBatch } from "./hybrid-particles.ts";
 import { HitNormals } from "./hybrid-normals.ts";
+import type { EmissionHistory } from "./hybrid-light-history.ts";
 import { LightWriter, MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
 import { attributeBuffer } from "./three-compat.ts";
 import { LightingSelection, RegisteredLights } from "./hybrid-node-lights.ts";
@@ -93,6 +94,7 @@ export function missingCoverage(fn?:CompiledNodeMaterial) {
 
 export class BounceMaterials {
   readonly media = new HitMedia();
+  emissions?: EmissionHistory;
   private readonly volumePrograms = new WeakMap<THREE.VolumeNodeMaterial,ReturnType<typeof compileVolume>>();
   private readonly volumeSlots = new Set<number>();
   private volumeRows = 0;
@@ -171,6 +173,7 @@ export class BounceMaterials {
   }
 
   begin(scene: THREE.Scene, camera: THREE.Camera, params: Float32Array, time: number) {
+    this.emissions?.begin();
     this.shadowLayers.begin(camera);
     this.lightLists?.begin();
     this.lightTerms.clear();
@@ -493,6 +496,7 @@ export class BounceMaterials {
     const e = unlit ? mat.color : mat.emissive;
     const power = unlit ? 1 : (mat.emissiveIntensity ?? 1);
     const emissionNode = fn?.shown || fn?.used.includes("emissiveNode");
+    if (this.emissions && !unlit && !emissionNode && mat.emissive) this.emissions.record(mat);
     // Values outside [0,1] read an explicit color attribute without the
     // implicit material.vertexColors multiplication. >0.5 still means unlit.
     const explicit = fn?.vertexColors && !mat.vertexColors;
@@ -846,6 +850,7 @@ export class BounceMaterials {
 
   dispose() {
     this.storage.length = this.bindings.length = 0;
+    this.emissions = undefined;
     this.textures.dispose();
     this.rows.buffer?.destroy();
     this.lightLists?.rows.buffer?.destroy();
