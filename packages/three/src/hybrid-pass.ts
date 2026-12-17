@@ -44,7 +44,7 @@ import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT } from "
 import { ReflectionPass } from "./hybrid-reflections.ts";
 import { counterBinding, RayProbe } from "./hybrid-counters.ts";
 import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
-import { LightWriter, type DirectLight as Light } from "./hybrid-lights.ts";
+import type { DirectLight as Light } from "./hybrid-lights.ts";
 import { BounceMaterials } from "./hybrid-bounce.ts";
 import { clamp, emptyStats, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
 import { SceneDraws, type Preview } from "./hybrid-gather.ts";
@@ -77,7 +77,6 @@ export class VisibilityPass {
   private readonly viewport = new THREE.Vector4();
   private readonly matrix = new THREE.Matrix4();
   private readonly position = new THREE.Vector3();
-  private readonly lightWriter = new LightWriter();
   readonly warmup?: MaterialWarmup;
   private readonly backgroundCompile: boolean;
   private readonly draws: SceneDraws;
@@ -194,7 +193,7 @@ export class VisibilityPass {
       this.bounce ?? new BounceMaterials(renderer, device, t => backend.get(t).texture, "hardware", false, true);
     for (const texture of this.outputs) texture.generateMipmaps = false;
     this.chroma.generateMipmaps = false;
-    this.params.fill(clamp(options.lightRadius ?? 0.06, 0, 1000), 28, 31);
+    if (options.lightRadius !== undefined) this.hits.lightWriter.defaultRadius = clamp(options.lightRadius, 0, 1000);
     this.sampling[1] = Math.floor(clamp(options.shadowSamples ?? 8, 1, 128));
     this.sampling[3] = clamp(options.aoRadius ?? 1, 0, 1e6);
     this.sampling[2] = this.sampling[3] ? Math.floor(clamp(options.aoSamples ?? 8, 0, 128)) : 0;
@@ -475,7 +474,7 @@ export class VisibilityPass {
     stats.rayHeight = this.half ? Math.ceil(size.y / 2) : size.y;
     this.matrix.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse).toArray(params);
     for (const [i, light] of lights.entries()) {
-      this.lightWriter.write(light, params, 16 + 4 * i, 40 + 4 * i, 72 + 4 * i, 84 + 4 * i);
+      params[28 + i] = this.hits.lightWriter.write(light, params, 16 + 4 * i, 40 + 4 * i, 72 + 4 * i, 84 + 4 * i);
     }
     this.sampling[0] = stats.lights;
     this.settings[3] = lights.length;

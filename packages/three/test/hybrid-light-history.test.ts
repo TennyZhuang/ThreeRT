@@ -11,7 +11,9 @@ function view() {
   const params = new Float32Array(152);
   const writer = new LightWriter();
   function frame(selected: DirectLight[] = [], lights?: T.Light[]) {
-    selected.forEach((light, i) => writer.write(light, params, 16 + 4*i, 40 + 4*i, 72 + 4*i, 84 + 4*i));
+    selected.forEach((light, i) => {
+      params[28+i] = writer.write(light, params, 16 + 4*i, 40 + 4*i, 72 + 4*i, 84 + 4*i);
+    });
     const age = filter.prepare(params, scene, camera, null, selected, lights);
     assert.equal(params[145], Number(age > 1));
     if (age === 1) {
@@ -22,6 +24,46 @@ function view() {
   }
   return { frame, scene };
 }
+
+test("individual light sizes use path units and restore the pass default", () => {
+  const writer = new LightWriter();
+  writer.defaultRadius = 0.13;
+  const data = new Float32Array(16);
+  const disk = (light: DirectLight) => writer.write(light, data, 0, 4, 8, 12);
+  const sun = new T.DirectionalLight();
+  sun.userData.radius = 10;
+  assert.equal(disk(sun), 0.13);
+  sun.userData.angularDiameter = 0.5357;
+  assert.ok(Math.abs(disk(sun) - Math.tan(T.MathUtils.degToRad(0.5357/2))) < 1e-12);
+  for (const invalid of [-1, 180, NaN, Infinity, "0"]) {
+    sun.userData.angularDiameter = invalid;
+    assert.equal(disk(sun), 0.13);
+  }
+  for (const lamp of [new T.PointLight(), new T.SpotLight()]) {
+    lamp.userData.angularDiameter = 8;
+    for (const size of [0.02, 0, 2]) {
+      lamp.userData.radius = size;
+      assert.equal(disk(lamp), size);
+    }
+    lamp.userData.radius = -1;
+    assert.equal(disk(lamp), 0.13);
+    delete lamp.userData.radius;
+    assert.equal(disk(lamp), 0.13);
+  }
+});
+
+test("abrupt changes to the sun's disk reset history, smooth changes converge", () => {
+  const {frame} = view();
+  const sun = new T.DirectionalLight();
+  const lights = [sun];
+  sun.userData.angularDiameter = 0.5;
+  assert.equal(frame(lights), 1);
+  sun.userData.angularDiameter = 0.51;
+  assert.equal(frame(lights), 2);
+  sun.userData.angularDiameter = 12;
+  assert.equal(frame(lights), 1);
+  assert.equal(frame(lights), 2);
+});
 
 test("time-of-day cuts invalidate shadows, motion and reuse even with stable light IDs", () => {
   const { frame } = view();

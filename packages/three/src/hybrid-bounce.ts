@@ -19,7 +19,7 @@ import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
 import { inputsWGSL, storageBinding, storageWGSL } from "./hybrid-inputs.ts";
 import type { ParticleBatch } from "./hybrid-particles.ts";
 import { HitNormals } from "./hybrid-normals.ts";
-import { MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
+import { LightWriter, MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
 import { attributeBuffer } from "./three-compat.ts";
 import { LightingSelection, RegisteredLights } from "./hybrid-node-lights.ts";
 import { HitTextures, HitCorners, mapSamplerBinding, Rows } from "./hybrid-surface.ts";
@@ -114,6 +114,7 @@ export class BounceMaterials {
   private readonly seen = new Map<object,MaterialInfo>();
   private lightLists?: MaterialLights;
   readonly shadowLayers = new ShadowLayers();
+  readonly lightWriter: LightWriter;
   private readonly registered = new RegisteredLights();
   private readonly selection = new LightingSelection();
   private readonly lightTerms = new Map<THREE.Light, LightResult>();
@@ -163,6 +164,7 @@ export class BounceMaterials {
     this.renderer = renderer;
     this.functions = new SurfacePrograms(previous?.functions);
     this.visibilityOnly = previous?.visibilityOnly ?? visibilityOnly;
+    this.lightWriter = previous?.lightWriter ?? new LightWriter();
     this.reflection = previous?.reflection ?? reflectionWGSL(mode, counters);
     this.textures = new HitTextures(renderer, device, get);
     this.frame = { camera: null, scene: null, renderer, material: null, object: null, time: 0 };
@@ -253,7 +255,7 @@ export class BounceMaterials {
     const box = new THREE.Matrix4().makeScale(shape.half.x,shape.half.y,shape.half.z).setPosition(shape.center);
     inverse.premultiply(box.invert());
     if (m.lightsNode) {
-      const list = (this.lightLists ??= new MaterialLights(this.evaluateLight,this.shadowLayers)).add(m.lightsNode);
+      const list = this.lists().add(m.lightsNode);
       if (!list.offset) return bad("custom volume lighting");
       props[72]=list.offset;
       row?.compiled.push("lightsNode");
@@ -314,10 +316,14 @@ export class BounceMaterials {
     return rows;
   }
 
+  private lists() {
+    return this.lightLists ??= new MaterialLights(this.evaluateLight, this.shadowLayers, this.lightWriter);
+  }
+
   get sceneLights() { return this.lightLists?.scene; }
 
   sceneLight(light: THREE.Light) {
-    (this.lightLists ??= new MaterialLights(this.evaluateLight,this.shadowLayers)).scene.push(light);
+    this.lists().scene.push(light);
   }
 
   finishLights(lights: readonly THREE.Light[], params: Float32Array) {
@@ -544,7 +550,7 @@ export class BounceMaterials {
     const lit = !this.visibilityOnly && !unlit && model !== "matcap" && model !== "normal";
     const selectedLights = selected ?? mat.lightsNode;
     const lights = lit && selectedLights
-      ? (this.lightLists ??= new MaterialLights(this.evaluateLight,this.shadowLayers)).add(selectedLights) : undefined;
+      ? this.lists().add(selectedLights) : undefined;
     if (lights) row[23] |= lights.offset << 10;
     const missingMap = !this.visibilityOnly && !props[97] && (model === "toon" || modelMap(model,mat));
     if ((!fn && (entry.failure || entry.fn)) || (!this.visibilityOnly && model === "fallback")) this.dropped++;
@@ -1073,12 +1079,12 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
     var casterMask: u32;
     ${listed ? `if (list != 0u) {
       let local = materialLights[list+1u+i];
-      source = local.source;
+      source = listedSource(local);
       energy = local.energy;
       falloff = local.falloff;
       spot = local.spot.xyz;
-      casterMask = u32(local.spot.w);
-      radius = params.radii.x;
+      casterMask = listedMask(local);
+      radius = local.spot.w;
       ${lightCases ? `if (source.w < -1.0) {
         let term = lightTerm(point,u32(source.x),properties[u32(source.y)]);
         if (source.w == -2.0) {

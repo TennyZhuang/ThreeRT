@@ -241,6 +241,8 @@ Use `light.castShadow`, `mesh.castShadow` and `mesh.receiveShadow` as in three.j
 
 ## Diffuse paths and changing light
 
+The hybrid and path renderers can share the size of each light. Set `sun.userData.angularDiameter = 0.5357` and `lamp.userData.radius = 0.02` to use the path renderer’s default sun and local light sizes. These values control the shadow disk and secondary specular width. Setting either value to zero gives a hard shadow. Omit the property to inherit the pass's `lightRadius`. Changing the sizes does not require a shader rebuild.
+
 Set `diffuseBounces: 2` on a hybrid pass or use `--diffuse-bounces 2` when building or launching a native application. Each diffuse sample can travel up to two segments. A ray that hits a wall can pick up the wall's emission and direct light, then sample the sky or another surface from that wall. One segment measures sky visibility and first-hit light. The allowed range is 1 to 4. Extra segments increase traversal and shading cost. This setting leaves the specular `--bounces` budget and the independent glass and transparent-layer limits unchanged.
 
 With a supported scene environment, the traced diffuse estimate replaces the unoccluded prefiltered diffuse sky on standard and physical materials. The camera still evaluates Three's BRDF. With reflections enabled, both hits and sky misses provide specular radiance before that BRDF. This avoids subtracting sharp sky samples from a differently blurred environment. One RGB signal approximates the incident lobe with normalized visible-normal samples, Smith masking and a mixture of the two limiting Schlick curves. The spatial filter combines the mean sample weights of neighbouring cells. A rejected direction below the surface has zero weight. A valid ray returning black still occludes the sky. The normal pass samples the green channel of the roughness texture with its UV transform. Custom roughness graphs keep the material's scalar guide. Material-local environment overrides and custom sky nodes keep their own shading. The diffuse continuation is a cosine-weighted approximation for opaque diffuse surfaces. It does not sample every material lobe. Leave `diffuseBounces` unset to retain the original single-hit addition over the prefiltered sky. Disabling global illumination still schedules zero diffuse rays.
@@ -349,7 +351,7 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 
 | Controls | Behavior |
 | --- | --- |
-| `shadowSamples`, `lightRadius` | 1–128 samples, default radius 0.06 in world units for local lights and tangent of the angular radius for distant lights. Zero radius gives a hard edge |
+| `shadowSamples`, `lightRadius` | 1–128 samples, default radius 0.06 in world units for local lights and tangent of the angular radius for distant lights. Zero radius gives a hard edge. For a specific light set `userData.radius` (point or spot, world units) or `userData.angularDiameter` (directional, full angle in degrees) |
 | `aoRadius`, `aoSamples`, `aoStrength` | Default distance 1, 0–128 samples, strength 0–1. Zero distance or samples disables AO |
 | `diffuseSamples`, `reflectionSamples`, `reflectionBounces` | 0–64 samples and 1–4 specular segments (`--bounces`) |
 | `maxTransparentLayers`, `maxTransmissionCrossings` | 1–16 per budget. Use `--transparent-layers` and `--transmission-crossings`. Preset defaults are 4/4 for performance and balanced, 8/8 for quality and 12/8 for ultra |

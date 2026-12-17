@@ -81,6 +81,32 @@ async function main(){
   caster.castShadow=true;
   pass.dispose();
 
+  // Separate the sun and the lamp by colour. Swap soft and hard edges on
+  // the same light objects, then remove the overrides to test the fallback.
+  receiver.material=neutral;
+  sun.color.set(0xff0000);
+  const lamp=new T.PointLight(0x00ff00,180);
+  lamp.position.copy(sun.position);
+  lamp.castShadow=true;
+  scene.add(lamp);
+  const disks=createHybridPass(renderer,{aoSamples:0,shadowSamples:32,lightRadius:0,denoiser:"off"});
+  for (const soft of ["sun","lamp","none"]) {
+    if (soft==="none") {
+      delete sun.userData.angularDiameter;
+      delete lamp.userData.radius;
+    } else {
+      sun.userData.angularDiameter=soft==="sun" ? 18 : 0;
+      lamp.userData.radius=soft==="lamp" ? 1.6 : 0;
+    }
+    await next();
+    disks.render(scene,camera);
+    check(disks.stats.active && disks.stats.lights===2,"per-light disks");
+    __native.sys.shot(__THREERT_SHOT_DIR__+"/shadow-disk-"+soft+".png");
+  }
+  disks.dispose();
+  scene.remove(lamp);
+  sun.color.set(0xffffff);
+
   // Shadow origin deltas and vertex motion occupy separate attachments
   // on the same receiver, including a temporal view without reflections.
   const moving=createHybridPass(renderer,{shadows:true,aoSamples:0,shadowSamples:1,

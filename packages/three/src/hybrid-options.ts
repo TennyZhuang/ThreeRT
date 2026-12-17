@@ -18,7 +18,8 @@ export interface HybridOptions {
   debugView?: "coverage";
   /** Up to three castShadow directional, point or spot lights. */
   shadows?: boolean;
-  /** Disk radius in world units for local lights, tangent of the angular radius for distant lights. */
+  /** Default disk size. Local lights can override the world-space radius with userData.radius.
+   * Distant lights use the tangent of the angular radius unless userData.angularDiameter gives the full angle in degrees. */
   lightRadius?: number;
   shadowSamples?: number;
   /** Fixed preserves existing output. Sobol uses both sequence dimensions.

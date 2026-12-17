@@ -100,11 +100,11 @@ fn incidentMedium(p: vec3f, local: u32) -> vec3f {
     var casterMask: u32;
     ${listed ? `if (list != 0u) {
       let light = materialLights[list+1u+i];
-      source = light.source;
+      source = listedSource(light);
       energy = light.energy;
       falloff = light.falloff;
       spot = light.spot.xyz;
-      casterMask = u32(light.spot.w);
+      casterMask = listedMask(light);
     } else` : ""} {
       source = params.lights[i];
       energy = params.intensities[i];

@@ -443,6 +443,14 @@ if (!log.includes("hardware ray queries: true")) {
     const pos=4*(Math.floor(p.height/2)*p.width+Math.floor(p.width*x));
     return [...p.data.subarray(pos,pos+3)];
   };
+  // Both pixels are inside their respective hard shadow. Each coloured
+  // light gets an independent penumbra, and clearing metadata restores zero.
+  assert.ok(sampleRGB("shadow-disk-sun",.61)[0] > 75);
+  assert.equal(sampleRGB("shadow-disk-sun",.69)[1],0);
+  assert.ok(sampleRGB("shadow-disk-lamp",.69)[1] > 75);
+  assert.equal(sampleRGB("shadow-disk-lamp",.61)[0],0);
+  assert.equal(sampleRGB("shadow-disk-none",.61)[0],0);
+  assert.equal(sampleRGB("shadow-disk-none",.69)[1],0);
   // Temporal filtering softens the boundary. Check both sides of the offset
   // shadow while the receiver exports its world origin and motion together.
   for (const x of [.15,.30,.5,.7]) {

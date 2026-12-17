@@ -53,6 +53,7 @@ export class LightHistory {
       const at = 40 + i * 4;
       const faint = !local && params[at]**2 + params[at+1]**2 + params[at+2]**2 < 0.05**2;
       this.vector(params[offset], params[offset + 1], params[offset + 2], local ? 4 : faint ? Infinity : 0.35);
+      this.vector(params[28 + i], 0, 0, 0.005, 0.45);
       if (selected[i] instanceof T.SpotLight) {
         const spot = 84 + i * 4;
         this.vector(params[spot], params[spot + 1], params[spot + 2], 0.35);
