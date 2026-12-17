@@ -1,0 +1,58 @@
+// Trusted presentation script for the system WebView. No application code,
+// native bindings, disk paths or GPU handles are installed in this realm.
+import { installHUD } from "../../runtime/dom/hud.ts";
+import { patchKey } from "../../runtime/dom/changes.ts";
+
+declare const ipc: { postMessage(data: string): void };
+const send = (message: object) => ipc.postMessage(JSON.stringify(message));
+const target = (e: Event) => {
+  const el = e.target as Element;
+  return {
+    target: Number(el.getAttribute?.("data-trt-id")),
+    node: Number(el.getAttribute?.(patchKey)),
+  };
+};
+function modifiers(e: MouseEvent | KeyboardEvent) {
+  return { shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey };
+}
+
+installHUD(send);
+for (const event of ["pointerdown", "pointerup", "pointermove", "pointercancel", "click", "dblclick", "auxclick", "contextmenu", "wheel"]) {
+  document.addEventListener(event, raw => {
+    const e = raw as PointerEvent & WheelEvent;
+    if (event === "contextmenu") e.preventDefault();
+    if (event === "pointerdown" && e.isTrusted && (e.target as Element).hasAttribute("data-trt-surface")) {
+      (e.target as Element).setPointerCapture(e.pointerId);
+    }
+    send({ type: "pointer", event, ...target(e), init: {
+      ...modifiers(e), clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
+      movementX: e.movementX, movementY: e.movementY, button: e.button, buttons: e.buttons, detail: e.detail,
+      pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary, pressure: e.pressure,
+      deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode,
+    } });
+  }, { capture: true, passive: false });
+}
+for (const event of ["keydown", "keyup"] as const) {
+  document.addEventListener(event, e => {
+    if (["Escape", "F6", "F7", "F8", "F9"].includes(e.code)) {
+      e.preventDefault();
+      if (event === "keydown" && !e.repeat) send({ type: "shortcut", code: e.code });
+      return;
+    }
+    send({ type: "key", event, ...target(e), init: {
+      ...modifiers(e), code: e.code, key: e.key, repeat: e.repeat, isComposing: e.isComposing, location: e.location,
+    } });
+  }, true);
+}
+for (const event of ["focusin", "focusout"]) {
+  document.addEventListener(event, e => send({ type: "focus", ...target(e), focused: event === "focusin" }), true);
+}
+for (const event of ["compositionstart", "compositionupdate", "compositionend"] as const) {
+  document.addEventListener(event, e => {
+    send({ type: "composition", event, ...target(e), data: e.data.slice(0, 16384) });
+  }, true);
+}
+for (const event of ["dragstart", "dragover", "drop", "submit"]) document.addEventListener(event, e => e.preventDefault(), true);
+addEventListener("blur", () => send({ type: "blur" }));
+addEventListener("focus", () => send({ type: "focus", window: true }));
+send({ type: "hud-ready" });

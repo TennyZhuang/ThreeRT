@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DOMParser} from 'linkedom';
-import {pick} from '../runtime/hit.ts';
+import {pick} from '../../runtime/dom/hit.ts';
 
 // The game menu's touchpad lands where a finger would (runtime/hit.ts, dom.ts).
 const html=`<html><body><canvas id="stage"></canvas>

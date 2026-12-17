@@ -16,6 +16,8 @@ For games that hitch when materials first enter a view, add `--prewarm` to the b
 
 For another project, use `--project ../my-game --entry src/main.ts --assets assets`. The default output is `.threert/desktop` inside the project. This adapter targets a single native canvas, direct WebGPURenderer draws, eligible post-processing views and either on-demand or continuous rendering. Run `npm run check:hybrid -- --app <output-directory> --window` from the repository to inspect the actual application and its fallbacks. See the [desktop guide](../webgpu/HYBRID.md) for prerequisites, optional reconstruction providers and the supported browser APIs.
 
+For HTML controls on macOS and Windows, build [Knot studio](../webgpu/sample/dom-controls.ts) with `node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --out out/knot`. The entry may also create the UI dynamically or import CSS. `--html` supplies initial markup. Put event listeners in your entry. Keep `hud.js` beside `runtime.js`. Windows requires the WebView2 Runtime for the [DOM overlay](../webgpu/HYBRID.md#desktop-dom-overlay).
+
 ## Android and iOS
 
 The ThreeRT app on a handheld is a player: it subscribes to catalogs and opens the games they list. `threert` packages

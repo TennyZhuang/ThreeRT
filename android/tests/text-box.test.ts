@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DOMParser} from 'linkedom';
-import {textBox,inherited,approximate,canvasMeasure,FontCalibration,faceOf,SAMPLE,type Measure} from '../runtime/text-box.ts';
+import {textBox,inherited,approximate,canvasMeasure,FontCalibration,faceOf,SAMPLE,type Measure} from '../../runtime/dom/text-box.ts';
 
 const page=(body:string)=>new DOMParser().parseFromString(`<html><body>${body}</body></html>`,'text/html') as any;
 // A monospace stand-in: every glyph is half an em, so widths are easy to check.

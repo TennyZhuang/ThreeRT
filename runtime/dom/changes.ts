@@ -42,6 +42,11 @@ function label(el:Element):Label|undefined{
 
 export class OverlayChanges {
   private ids=new WeakMap<Element,number>();
+  // Desktop events can arrive one snapshot late. Keep a stable id while
+  // a node lives and never route a stale click to its replacement.
+  private nextId=0;
+  private nodes?:Map<number,Element>;
+  node(id:number){return this.nodes?.get(id);}
   private owners=new WeakMap<Node,Element>();
   private changes=new Map<Element,Set<string>>();
   private previous=new WeakMap<Element,Map<string,string|null>>();
@@ -54,7 +59,8 @@ export class OverlayChanges {
   private observer:MutationObserver;
   private root:Element;
   generation=1;
-  constructor(doc:Document, Observer:typeof MutationObserver){
+  constructor(doc:Document, Observer:typeof MutationObserver, eventTargets=false){
+    if(eventTargets)this.nodes=new Map();
     this.body=doc.body;
     this.root=doc.documentElement;
     this.observer=new Observer(items=>this.collect(items));
@@ -150,7 +156,9 @@ export class OverlayChanges {
     try{
       prepare();
       this.body=this.root.ownerDocument.body;
+      const previousIds=this.ids;
       this.ids=new WeakMap();
+      this.nodes?.clear();
       this.owners=new WeakMap();
       this.previous=new WeakMap();
       this.badges=new WeakMap();
@@ -158,10 +166,12 @@ export class OverlayChanges {
       this.addedSinceFlush=new WeakSet();
       this.styles.clear();
       this.trackStyle(this.root);this.trackStyle(this.body);
-      let n=0;
+      let index=0;
       for(const el of this.body.querySelectorAll('*')){
         if(/^(?:script|style|meta|link|iframe|object|embed|template|audio|video|foreignobject|textarea|option)$/i.test(el.localName))continue;
-        this.ids.set(el,++n);
+        const n=this.nodes?(previousIds.get(el)??++this.nextId):++index;
+        this.ids.set(el,n);
+        this.nodes?.set(n,el);
         if(el.getAttribute(patchKey)!==String(n))el.setAttribute(patchKey,String(n));
         this.trackStyle(el);
         const pair=label(el);
@@ -197,6 +207,9 @@ export class OverlayChanges {
           const before=this.labels.get(el)!,next=label(el);
           if(!next)return null;
           const span=el.lastElementChild!;
+          // A replaced badge needs a new desktop event target. Android
+          // dispatches by the enclosing control and can reuse the patch.
+          if(this.nodes&&!this.ids.has(span))return null;
           if(span.hasAttribute(patchKey)&&(!this.ids.has(span)||span.getAttribute(patchKey)!==String(this.ids.get(span))))return null;
           if(before[0]!==next[0]||before[1]!==next[1]||before[2]!==next[2])patch.label=next;
           this.labels.set(el,next);

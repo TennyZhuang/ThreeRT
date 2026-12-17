@@ -4,7 +4,7 @@ import {runInNewContext} from 'node:vm';
 import {fileURLToPath} from 'node:url';
 import {buildSync} from 'esbuild';
 import {DOMParser} from 'linkedom';
-import {OverlayChanges,allowedAttribute} from '../runtime/changes.ts';
+import {OverlayChanges,allowedAttribute} from '../../runtime/dom/changes.ts';
 
 function fixture() {
   const doc=new DOMParser().parseFromString('<html><head><style></style></head><body><div id="timer">0</div><div id="bar"></div><div id="menu"><a href="/home">home</a></div></body></html>','text/html') as unknown as Document;

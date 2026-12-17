@@ -68,7 +68,26 @@ Entry and asset paths are relative to the project. The CLI defaults to `.threert
 - Source assets can be inlined by importing a GLB as bytes or a PNG, JPEG or WebP as a data URL. `--assets` packs a dedicated project directory as opaque SHA-256 files. The host resolves local relative URLs, `new URL(path, import.meta.url)` in source modules, data URLs and blobs. The [loader fixture](sample/loader-test.ts) exercises a glTF file, texture maps, controls and resizing. Decoders, external services, workers and remote URLs need application-specific support.
 - Application shortcuts are **F6** for tracing, **F7** for ray resolution, **F8** for reflections, **F9** for sampling and **Esc** to exit. The host forwards other keys, mouse pointers, wheel events and viewport changes. Handle `resize` and update your camera and renderer as on the web. OrbitControls works with the window canvas.
 - A project can render once, on demand, or in a continuous animation loop. The native host counts completed canvas frames, so multiple draws inside a single callback count once. A packaged application's headless screenshot captures the first completed image by default. Use `--frames N` for a later frame or `--sequence existing-directory --frames N` to save each one. Supply a target count the application will actually draw.
-- HTML layout, an existing HTML document, multiple presentation canvases, WebGL-only code, arbitrary downloaded bundles, network services, persistent saves, gamepads and audio are outside this desktop adapter. Custom composers and multiple views may require explicit integration.
+- Multiple presentation canvases, WebGL-only code, arbitrary downloaded bundles, network services, persistent saves, gamepads and audio are outside this desktop adapter. Custom composers and multiple views may require explicit integration.
+
+### Desktop DOM overlay
+
+[Knot studio](sample/dom-controls.ts) uses a [page](sample/dom-controls.html) with a select, a slider and a button. Change the finish, adjust the speed, pause, or drag on the canvas.
+
+```sh
+node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality balanced --out out/knot
+./out/knot/threert-hybrid --window --size 960x600@2
+```
+
+On Windows run `out\knot\threert-hybrid.exe`. Keep `runtime.js`, `sample.js`, `hud.js`, any `_assets` directory and the Windows DLLs together. Windows needs the WebView2 Runtime for windows with a DOM overlay. macOS uses system WebKit. A canvas-only application can run without opening a WebView.
+
+- Create elements from your entry with `document.createElement`, or supply an initial document with `--html path/to/page.html`. The path is relative to `--project`. The JS or TS entry supplies the application logic. Script tags in the page and HTML event attributes are inert. Register listeners in the entry.
+- Import CSS in the entry to bundle it and inline supported images and fonts. For a linked stylesheet or relative image, include the file in a dedicated `--assets` folder and reference it relative to the HTML page. Without a page, document-relative paths start at the project root. The view can load packaged images, stylesheets, fonts and embedded images. It blocks external navigation, scripts, frames and network resources.
+- The scene occupies the full native window. Use a full-window canvas and position controls above it with CSS. The view keeps the page background and presentation canvas transparent. A small auxiliary 2D canvas can display a meter or map. Use `pointer-events: none` on decorations that should pass presses through to the scene.
+- The entry runs once in JavaScriptCore. The [shared document](../runtime/dom/document.ts) sends markup and incremental changes to the [presentation view](sample/src/window/hud.rs). WebGPU draws directly to the native surface. The system view handles CSS layout, hit testing, text editing and controls. It sends measured rectangles, font widths, pointer, wheel, keyboard, focus, IME composition, input and change events back. Layout arrives asynchronously. Use `ResizeObserver` when a control's exact dimensions matter. The guest's synchronous style and layout APIs are approximations until measurements arrive.
+- Interactive builds on macOS and Windows display the overlay. Headless captures (`--shot`, `--sequence`), material reports and `--window-bench` operate on the GPU image alone. Linux currently has no system overlay. The entry can still access its in-memory document.
+
+Run `npm run check:hybrid:dom -- --out out/knot` from an interactive desktop to exercise real system views at 1×, 1.25× and 2×. The test uses a separate fixture under the output directory and closes each test window automatically. On Windows, keep the test window visible. The check samples three pixels in its client area to verify an opaque control, a translucent control over the scene and the unobstructed GPU surface in the same frame. A WebView2 child requires the owner to paint behind it, so the Windows host disables `WS_CLIPCHILDREN` for application entries.
 
 ### Verify a game build
 

@@ -1,0 +1,300 @@
+// A transparent CSS view with no game script or Java interface. Only styles,
+// text, inert presentation elements and input geometry cross this boundary.
+import {allowedAttribute,patchKey,rangeValue,type Patch} from './changes.ts';
+interface HUD {probes?:Array<[string,string,string]>;patches?:Patch[];images?:Array<[number,string]>;head?:string;body?:string;cls?:string;style?:string;htmlClass?:string;htmlStyle?:string;focus?:number;}
+// Only the handheld uses a fixed stage. Desktop CSS coordinates follow
+// the window, including changes to the monitor backing scale.
+export function installHUD(send:(msg:object)=>void,stage?:{width:number;height:number}){
+  const sheet=document.createElement('style');
+  sheet.textContent=[
+    'html,body{background:transparent!important;overflow:hidden!important;margin:0;touch-action:none}',
+    'canvas[data-trt-surface]{background:transparent!important;opacity:0!important}',
+    stage?'*{-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}':''
+  ].join('\n');
+  document.head.appendChild(sheet);
+  const denied='script,iframe,frame,object,embed,base,meta,portal,source,track,audio,video,foreignObject,template,link:not([rel="stylesheet"])';
+  function inert(markup:string){
+    const t=document.createElement('template');
+    t.innerHTML=markup;
+    for(const el of t.content.querySelectorAll(denied))el.remove();
+    for(const el of t.content.querySelectorAll('*')){
+      if(!stage&&el instanceof HTMLInputElement&&el.type==='file'){el.remove();continue;}
+      for(const attr of Array.from(el.attributes)){
+        if(/^on|^(?:nonce|srcdoc|target|action|formaction|contenteditable|autofocus|ping)$/i.test(attr.name)||
+          /href$/i.test(attr.name)&&!['link','use'].includes(el.localName)||
+          /^\s*(javascript|vbscript):/i.test(attr.value))el.removeAttribute(attr.name);
+        // new URL(relative, import.meta.url) in the guest resolves to the
+        // asset host. Resolve the same path against the private view origin.
+        else if(!stage&&/^(?:src|href)$/i.test(attr.name)&&attr.value.startsWith('http://localhost/'))
+          attr.value=attr.value.slice('http://localhost'.length);
+      }
+    }
+    return t.content;
+  }
+  // Keep matching controls/canvases alive across changes to text, timers or meters.
+  // This preserves CSS animations, scrolling and captured fingers.
+  function sync(parent:Node,fragment:Node){
+    let child=parent.firstChild;
+    for(const fresh of Array.from(fragment.childNodes)){
+      if(!child){parent.appendChild(fresh);continue;}
+      const old=child;
+      child=old.nextSibling;
+      if(old.nodeName!==fresh.nodeName){parent.replaceChild(fresh,old);continue;}
+      if(old.nodeType===Node.TEXT_NODE){
+        if(old.nodeValue!==fresh.nodeValue) old.nodeValue=fresh.nodeValue;
+      }else if(old instanceof Element&&fresh instanceof Element){
+        if(!stage&&old.getAttribute(patchKey)!==fresh.getAttribute(patchKey)){
+          parent.replaceChild(fresh,old);
+          continue;
+        }
+        for(const a of Array.from(old.attributes))if(!fresh.hasAttribute(a.name))old.removeAttribute(a.name);
+        for(const a of Array.from(fresh.attributes))if(old.getAttribute(a.name)!==a.value)old.setAttribute(a.name,a.value);
+        // Read form defaults before sync moves the fresh children.
+        const choice=fresh instanceof HTMLSelectElement&&!fresh.hasAttribute('data-trt-unselected')?fresh.selectedIndex:-1;
+        const text=!stage&&fresh instanceof HTMLTextAreaElement?fresh.value:undefined;
+        sync(old,fresh);
+        if(old instanceof HTMLInputElement&&fresh instanceof HTMLInputElement){
+          if(old.type==='radio'||old.type==='checkbox')old.checked=fresh.checked;
+          else if(old.type!=='file'&&old!==document.activeElement&&old.value!==fresh.value)old.value=fresh.value;
+        }
+        if(old instanceof HTMLSelectElement&&fresh instanceof HTMLSelectElement&&old!==document.activeElement)
+          old.selectedIndex=choice;
+        if(text!==undefined&&old instanceof HTMLTextAreaElement&&old!==document.activeElement&&old.value!==text)
+          old.value=text;
+      }
+    }
+    while(child){const next=child.nextSibling;parent.removeChild(child);child=next;}
+  }
+  const nodes=new Map<number,Element>();
+  let head='',last='',layout=false,lastPatchMeasure=-1e3;
+  let styles:Node[]=[];
+  // Chromium before 128 reports boxes inside a CSS `zoom` in unzoomed pixels, and
+  // pages zoom a dialog to fit (Snowball's home card). Boxes must say where the
+  // page draws a node, or the touchpad lands on its neighbour.
+  let unzoomed:boolean|undefined,dprZoom=1;
+  function zoomsBoxes(){
+    if(unzoomed===undefined){
+      const rootZ=typeof getComputedStyle==='function'?parseFloat(getComputedStyle(document.documentElement).zoom):1;
+      const outer=document.createElement('div'),inner=document.createElement('div');
+      outer.style.cssText='position:fixed;left:0;top:0;visibility:hidden;zoom:2';
+      inner.style.cssText='width:10px;height:10px';
+      outer.appendChild(inner);
+      document.documentElement.appendChild(outer);
+      unzoomed=inner.getBoundingClientRect().width<15;
+      if(unzoomed&&rootZ>0)dprZoom=rootZ;
+      outer.remove();
+    }
+    return !unzoomed;
+  }
+  if(typeof getComputedStyle==='function')zoomsBoxes();
+  let trailingMeasure:ReturnType<typeof setTimeout>|null=null;
+  function measure(){
+    if(layout)return;
+    layout=true;
+    requestAnimationFrame(()=>{
+      layout=false;
+      const boxes:number[][]=[],covered:number[]=[];
+      const zooms=new Map<Element,number>(),native=zoomsBoxes();
+      const zoomOf=(e:Element|null):number=>{
+        if(native||!e)return 1;
+        let z=zooms.get(e);
+        if(z===undefined){
+          const raw=parseFloat(getComputedStyle(e).zoom);
+          const own=(raw>0?raw:1)/(e===document.documentElement?dprZoom:1);
+          zooms.set(e,z=own*zoomOf(e.parentElement));
+        }
+        return z;
+      };
+      for(const node of document.querySelectorAll('[data-trt-id]')){
+        const z=zoomOf(node),raw=node.getBoundingClientRect();
+        const r={left:raw.left*z,top:raw.top*z,width:raw.width*z,height:raw.height*z};
+        const id=Number(node.getAttribute('data-trt-id'));
+        const sx=stage?stage.width/innerWidth:1,sy=stage?stage.height/innerHeight:1;
+        const box=[id,r.left*sx,r.top*sy,r.width*sx,r.height*sy];
+        // A press at its centre would land elsewhere: a dialog covers it, or CSS
+        // turns its pointer events off. The game menu's touchpad skips it (hit.ts).
+        if(r.width>0&&r.height>0){
+          const top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+          if(!top||!node.contains(top))covered.push(id);
+        }
+        if(node.hasAttribute('data-trt-range')){
+          const range=new Range();
+          range.selectNodeContents(node);
+          const tr=range.getBoundingClientRect();
+          box.push(tr.left*z*sx,tr.top*z*sy,tr.width*z*sx,tr.height*z*sy);
+        }
+        boxes.push(box.map(n=>Math.round(n*10)/10));
+      }
+      const key=JSON.stringify(boxes)+covered;
+      if(last!==key){last=key;send({type:'layout',boxes,covered});}
+    });
+  }
+  // Widths of a sample text in the page's own web fonts, for the realm's text
+  // estimates (text-box.ts FontCalibration). Measured once the face has loaded and
+  // again whenever more fonts finish. A 1000px block beside the text makes the
+  // width independent of any CSS zoom on the page.
+  const probes=new Map<string,{font:string;text:string;width:number}>();
+  let probeRoot:HTMLElement|null=null;
+  function measureProbes(){
+    if(!probes.size)return;
+    if(!probeRoot){
+      probeRoot=document.createElement('div');
+      probeRoot.setAttribute('aria-hidden','true');
+      probeRoot.style.cssText='position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;'+
+        'white-space:pre;letter-spacing:0;word-spacing:0;text-transform:none;font-kerning:auto';
+      document.documentElement.appendChild(probeRoot);
+    }
+    const out:Array<[string,number]>=[];
+    for(const [face,probe] of probes){
+      const text=document.createElement('span'),ref=document.createElement('span');
+      text.style.font=probe.font;
+      text.textContent=probe.text;
+      ref.style.cssText='display:inline-block;width:1000px;height:1px';
+      probeRoot.append(text,ref);
+      const scale=ref.getBoundingClientRect().width;
+      const width=scale>0?text.getBoundingClientRect().width/scale*1000:0;
+      text.remove();ref.remove();
+      if(width>0&&Math.abs(width-probe.width)>0.05){probe.width=width;out.push([face,Math.round(width*100)/100]);}
+    }
+    if(out.length)send({type:'fonts',widths:out});
+  }
+  document.fonts?.addEventListener?.('loadingdone',()=>measureProbes());
+  (globalThis as any).applyHUD=(msg:HUD)=>{
+    if(msg.body!==undefined){
+      if(msg.head!==undefined&&head!==msg.head){
+        for(const n of styles)n.parentNode?.removeChild(n);
+        head=msg.head;
+        const content=inert(head);
+        styles=Array.from(content.childNodes);
+        document.head.insertBefore(content,sheet);
+      }
+      document.body.className=msg.cls??'';
+      document.body.style.cssText=msg.style??'';
+      document.documentElement.className=msg.htmlClass??'';
+      document.documentElement.style.cssText=msg.htmlStyle??'';
+      sync(document.body,inert(msg.body));
+      for(const el of document.querySelectorAll<HTMLSelectElement>('select[data-trt-unselected]'))el.selectedIndex=-1;
+      if(!stage){
+        for(const el of [document.documentElement,document.body])
+          el.style.setProperty('background','transparent','important');
+        for(const el of document.querySelectorAll<HTMLElement>('canvas[data-trt-surface]'))
+          el.style.setProperty('opacity','0','important');
+      }
+      nodes.clear();
+      for(const el of document.body.querySelectorAll('['+patchKey+']'))nodes.set(Number(el.getAttribute(patchKey)),el);
+      if(trailingMeasure!==null&&typeof clearTimeout==='function'){clearTimeout(trailingMeasure);trailingMeasure=null;}
+      lastPatchMeasure=Date.now();
+      measure();
+    }
+    let needMeasure=false,urgentMeasure=false;
+    for(const patch of msg.patches??[]){
+      const el=nodes.get(patch.id);
+      if(!el)continue;
+      if(typeof patch.text==='string'&&el.childElementCount===0&&el.textContent!==patch.text){
+        el.textContent=patch.text;
+        if(!stage||el.hasAttribute('data-trt-range'))needMeasure=true;
+      }
+      // Keep the same focus policy as a full sync. Never replace the slider,
+      // send synthetic form events or move focus while it is being dragged.
+      if(rangeValue(patch.range)&&el instanceof HTMLInputElement&&el.type==='range'){
+        if(el.getAttribute('value')!==patch.range)el.setAttribute('value',patch.range);
+        if(el!==document.activeElement&&el.value!==patch.range)el.value=patch.range;
+      }
+      const index=patch.choice;
+      if(index!==undefined&&Number.isInteger(index)&&el instanceof HTMLSelectElement&&!el.multiple&&
+         index>=0&&index<el.options.length&&el.options[index].parentElement===el){
+        const options=el.options;
+        for(let i=0;i<options.length;i++){
+          const opt=options[i];
+          if(opt.hasAttribute('selected')!==(i===index))opt.toggleAttribute('selected',i===index);
+        }
+        if(el!==document.activeElement&&el.selectedIndex!==index)el.selectedIndex=index;
+      }
+      if(patch.label){
+        const first=el.firstChild,span=el.lastElementChild;
+        if(el.localName==='div'&&first?.nodeType===Node.TEXT_NODE&&first.nextSibling===span&&
+           span?.localName==='span'&&!span.nextSibling&&!span.childElementCount){
+          const [prefix,cls,text]=patch.label;
+          if(first.nodeValue!==prefix)first.nodeValue=prefix;
+          if(span.getAttribute('class')!==cls){
+            if(cls===null)span.removeAttribute('class');else span.setAttribute('class',cls);
+            needMeasure=true;
+          }
+          if(span.textContent!==text)span.textContent=text;
+        }
+      }
+      for(const [name,value] of Object.entries(patch.attrs??{})){
+        if(!allowedAttribute(name)||el.getAttribute(name)===value)continue;
+        if(value===null)el.removeAttribute(name);
+        else el.setAttribute(name,value);
+        if(!stage&&name==='style'&&el instanceof HTMLCanvasElement&&el.hasAttribute('data-trt-surface'))
+          el.style.setProperty('opacity','0','important');
+        if(name==='class'||name==='hidden'||name==='aria-hidden'){needMeasure=true;urgentMeasure=true;}
+        else if(name==='style'||name==='transform')needMeasure=true;
+      }
+    }
+    if(!stage&&msg.focus!==undefined){
+      if(msg.focus)document.querySelector<HTMLElement>('[data-trt-id="'+Number(msg.focus)+'"]')?.focus();
+      else if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
+    }
+    if(needMeasure){
+      const now=Date.now();
+      const elapsed=now-lastPatchMeasure;
+      if(!stage||urgentMeasure||elapsed>=220||typeof setTimeout!=='function'){
+        if(trailingMeasure!==null&&typeof clearTimeout==='function'){clearTimeout(trailingMeasure);trailingMeasure=null;}
+        lastPatchMeasure=now;
+        measure();
+      }else if(trailingMeasure===null){
+        trailingMeasure=setTimeout(()=>{
+          trailingMeasure=null;
+          lastPatchMeasure=Date.now();
+          measure();
+        },Math.max(16,220-elapsed));
+        (trailingMeasure as any)?.unref?.();
+      }
+    }
+    for(const [id,src] of msg.images??[]){
+      const canvas=document.querySelector<HTMLCanvasElement>('canvas[data-trt-id="'+Number(id)+'"]');
+      if(!canvas||!src.startsWith('data:image/'))continue;
+      const img=new Image();
+      img.onload=()=>{
+        if(img.naturalWidth>0&&img.naturalHeight>0&&(canvas.width!==img.naturalWidth||canvas.height!==img.naturalHeight)){
+          canvas.width=img.naturalWidth;
+          canvas.height=img.naturalHeight;
+        }
+        const ctx=canvas.getContext('2d');
+        ctx?.clearRect(0,0,canvas.width,canvas.height);
+        ctx?.drawImage(img,0,0,canvas.width,canvas.height);
+      };
+      img.src=src;
+    }
+    if(msg.probes?.length){
+      const fresh:Array<{font:string;text:string}>=[];
+      for(const [face,font,text] of msg.probes){
+        if(typeof face!=='string'||typeof font!=='string'||typeof text!=='string'||probes.size>=64&&!probes.has(face))continue;
+        const probe={font,text,width:0};
+        probes.set(face,probe);
+        fresh.push(probe);
+      }
+      Promise.all(fresh.map(p=>document.fonts?.load?.(p.font,p.text).catch(()=>[]))).then(measureProbes,measureProbes);
+    }
+  };
+  addEventListener('resize',measure);
+  addEventListener('load',measure,true);
+  if(!stage){
+    addEventListener('scroll',measure,true);
+    document.fonts?.addEventListener('loadingdone',measure);
+  }
+  for(const event of ['input','change']){
+    document.addEventListener(event,e=>{
+      const el=e.target as HTMLInputElement;
+      if(!el?.matches('input,select,textarea'))return;
+      const edit=!stage&&e instanceof InputEvent?{
+        data:e.data?.slice(0,16384)??null,inputType:e.inputType,isComposing:e.isComposing,
+      }:undefined;
+      send({type:'form',event,target:Number(el.getAttribute('data-trt-id')??0),edit,
+        selectedIndex:el instanceof HTMLSelectElement?el.selectedIndex:undefined,
+        value:el.value.slice(0,16384),checked:/^(checkbox|radio)$/.test(el.type)?el.checked:undefined});
+    },true);
+  }
+}

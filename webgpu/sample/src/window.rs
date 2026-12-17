@@ -13,6 +13,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod hud;
+
 const SCENES: [&str; 5] = ["circuit", "gallery", "kaleido", "studio", "orrery"];
 
 const RAY_SAMPLING: [&str; 3] = ["fixed", "adaptive", "sobol"];
@@ -20,23 +23,25 @@ const REFLECTION_MODES: [&str; 3] = ["hardware", "screen-first", "hit-reuse"];
 
 // Script-relative, content-addressed assets. JavaScript receives opaque
 // 64-hex-digit keys only. A URL never becomes an OS path.
+fn read_asset(directory: &std::path::Path, id: &str) -> Result<Vec<u8>, String> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid asset key".into());
+    }
+    std::fs::read(directory.join(id)).map_err(|e| format!("read bundled asset: {e}"))
+}
+
+fn asset_dir(script: &str) -> std::path::PathBuf {
+    std::path::Path::new(script).with_file_name("_assets")
+}
+
 pub fn install_assets(c: Ctx, sys: Value, script: &str) {
-    use std::path::{Path, PathBuf};
-    static ASSETS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let Some(parent) = Path::new(script).parent() else {
-        return;
-    };
-    let _ = ASSETS.set(parent.join("_assets"));
+    let directory = asset_dir(script);
     sys.set(
         c,
         "readAsset",
-        c.function(|c, _, a| {
+        c.function(move |c, _, a| {
             let id = a.first().map(|v| v.to_string(c)).unwrap_or_default();
-            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("invalid asset key".into());
-            }
-            let path = ASSETS.get().ok_or("missing asset directory")?.join(id);
-            let bytes = std::fs::read(path).map_err(|e| format!("read bundled asset: {e}"))?;
+            let bytes = read_asset(&directory, &id)?;
             Ok(c.typed_array(jsc::TypedArrayType::Uint8, bytes.len(), &bytes))
         }),
     );
@@ -235,6 +240,10 @@ impl Demo {
     }
 
     pub fn install(&self, c: Ctx, sys: Value) {
+        #[cfg(target_os = "windows")]
+        sys.set(c, "platform", c.str("Win32"));
+        #[cfg(target_os = "linux")]
+        sys.set(c, "platform", c.str("Linux x86_64"));
         sys.set(c, "scene", c.str(SCENES[self.scene]));
         sys.set(c, "live", c.num(self.live as u8 as f64));
         sys.set(c, "balanced", c.num(self.balanced as u8 as f64));
@@ -292,6 +301,9 @@ struct Preview<'a> {
     ctx: Ctx,
     sys: Value,
     user_entry: bool,
+    // Drop the child view before its parent and the native GPU surface.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    hud: hud::Hud,
     window: Option<Arc<Window>>,
     surface: Option<Rc<wgpu::Surface<'static>>>,
     config: Option<wgpu::SurfaceConfiguration>,
@@ -317,6 +329,25 @@ struct Preview<'a> {
 }
 
 impl Preview<'_> {
+    fn direct_pointer(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.hud.active() {
+            return false;
+        }
+        self.user_entry
+    }
+
+    fn shortcut(&mut self, el: &ActiveEventLoop, code: KeyCode) {
+        match code {
+            KeyCode::F6 => self.raster = !self.raster,
+            KeyCode::F7 => self.balanced = !self.balanced,
+            KeyCode::F8 => self.next_reflection(),
+            KeyCode::F9 => self.next_sampling(),
+            KeyCode::Escape => el.exit(),
+            _ => {}
+        }
+    }
+
     fn next_sampling(&mut self) {
         self.sampling = (self.sampling + 1) % RAY_SAMPLING.len();
         self.last = None;
@@ -337,6 +368,14 @@ impl Preview<'_> {
             .with_resizable(true)
             .with_visible(!self.opts.demo.smoke && !self.opts.demo.window_bench)
             .with_title("ThreeRT | WebGPU + hardware ray queries");
+        // WS_CLIPCHILDREN excludes the entire WebView2 rectangle from
+        // presentation, including its transparent pixels. The swapchain
+        // must paint the full client area underneath the overlay.
+        #[cfg(target_os = "windows")]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs.with_clip_children(!self.user_entry)
+        };
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let surface = webgpu::instance()
             .create_surface(window.clone())
@@ -634,13 +673,13 @@ impl ApplicationHandler for Preview<'_> {
                     | (m.alt_key() as u8) << 2
                     | (m.super_key() as u8) << 3;
             }
-            WindowEvent::CursorMoved { position, .. } if self.user_entry => {
+            WindowEvent::CursorMoved { position, .. } if self.direct_pointer() => {
                 let x = position.x / self.opts.dpr;
                 let y = position.y / self.opts.dpr;
                 let [px, py] = self.cursor.replace([x, y]).unwrap_or([x, y]);
                 self.pointer("pointermove", -1, [x - px, y - py]);
             }
-            WindowEvent::MouseInput { state, button, .. } if self.user_entry => {
+            WindowEvent::MouseInput { state, button, .. } if self.direct_pointer() => {
                 let (index, bit) = match button {
                     MouseButton::Left => (0, 1),
                     MouseButton::Middle => (1, 4),
@@ -657,7 +696,7 @@ impl ApplicationHandler for Preview<'_> {
                     self.pointer("pointerup", index, [0.; 2]);
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if self.user_entry => {
+            WindowEvent::MouseWheel { delta, .. } if self.direct_pointer() => {
                 let pixels = match delta {
                     MouseScrollDelta::LineDelta(x, y) => [-40. * x as f64, -40. * y as f64],
                     MouseScrollDelta::PixelDelta(p) => [-p.x / self.opts.dpr, -p.y / self.opts.dpr],
@@ -674,13 +713,7 @@ impl ApplicationHandler for Preview<'_> {
                     KeyCode::Escape | KeyCode::F6 | KeyCode::F7 | KeyCode::F8 | KeyCode::F9
                 ) {
                     if pressed && !event.repeat {
-                        match code {
-                            KeyCode::F6 => self.raster = !self.raster,
-                            KeyCode::F7 => self.balanced = !self.balanced,
-                            KeyCode::F8 => self.next_reflection(),
-                            KeyCode::F9 => self.next_sampling(),
-                            _ => el.exit(),
-                        }
+                        self.shortcut(el, code);
                     }
                     return;
                 }
@@ -734,7 +767,18 @@ impl ApplicationHandler for Preview<'_> {
                     _ => {}
                 }
             }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Err(e) = self.hud.scale(self.opts.dpr, scale_factor) {
+                    self.fail(el, &e.to_string());
+                }
+            }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if let Err(e) = self.hud.resize(size) {
+                    self.fail(el, &e.to_string());
+                    return;
+                }
                 self.last = None;
                 if let (Some(config), Some(surface)) = (&mut self.config, &self.surface) {
                     if size.width == config.width && size.height == config.height {
@@ -762,6 +806,14 @@ impl ApplicationHandler for Preview<'_> {
         if WAKE_AT.with(|w| w.get()) <= now + 0.5 {
             WAKE_AT.with(|w| w.set(f64::INFINITY));
             call_rt(self.ctx, "timers", now);
+        }
+        // DOM work must also run on an idle menu or after a one-shot draw.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.user_entry && !self.opts.demo.window_bench
+            && let Err(error) = self.pump_hud(el, now)
+        {
+            self.fail(el, &format!("DOM overlay: {error}"));
+            return;
         }
         if EXIT.with(|e| e.get()).is_some() {
             el.exit();
@@ -867,6 +919,8 @@ pub fn run(opts: &Opts, ctx: Ctx, sys: Value) -> i32 {
         ctx,
         sys,
         user_entry: sys.get(ctx, "userEntry").to_i32(ctx) == 1,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        hud: hud::Hud::default(),
         window: None,
         surface: None,
         config: None,

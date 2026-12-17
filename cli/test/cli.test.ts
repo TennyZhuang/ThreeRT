@@ -10,6 +10,13 @@ import { init, titleOf, idOf } from "../src/init.ts";
 import { parseArgs } from "../threert.ts";
 import { desktopArgs } from "../src/desktop.ts";
 
+test("desktop markup resolves relative to the project and still needs an application", () => {
+  const root = project({ "src/main.ts": "", "ui/page.html": "" });
+  const args = desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--project", root, "--html", "ui/page.html"]));
+  assert.deepEqual(args.slice(-2), ["--html", join(root, "ui/page.html")]);
+  assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--html"])), /needs a value/);
+});
+
 test("desktop builds forward the project entry, staged assets and render options", () => {
   const root = project({ "src/main.ts": "", "museum/horse.glb": "" }, { assets: "museum" });
   const args = desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--project", root,

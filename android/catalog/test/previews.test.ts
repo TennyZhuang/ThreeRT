@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CanvasPreviews } from "../../runtime/previews.ts";
+import { CanvasPreviews } from "../../../runtime/dom/previews.ts";
 
 function fixture(id=42) {
   const draws: number[][] = [];

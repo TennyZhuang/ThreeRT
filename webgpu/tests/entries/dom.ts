@@ -1,0 +1,78 @@
+// Runs only in the native JS realm. After one draw the scene idles, so UI
+// events and DOM mutations must make progress independently of animation.
+import { Color, OrthographicCamera, Scene, WebGPURenderer } from "three/webgpu";
+import "./dom.css";
+
+declare const __native: { sys: { exit(code: number): void } };
+const scene = new Scene();
+scene.background = new Color(0x1a4058);
+const canvas = document.querySelector<HTMLCanvasElement>("#scene")!;
+const renderer = new WebGPURenderer({ canvas });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+await renderer.init();
+renderer.render(scene, new OrthographicCamera());
+
+const swatch = document.createElement("canvas");
+swatch.id = "swatch";
+swatch.width = swatch.height = 20;
+const paint = swatch.getContext("2d")!;
+paint.fillStyle = "#ed8844";
+paint.fillRect(0, 0, 20, 20);
+document.getElementById("controls")!.appendChild(swatch);
+canvas.dataset.window = [innerWidth, innerHeight].join(",");
+
+const button = document.querySelector("button")!;
+const output = document.querySelector("output")!;
+const range = document.querySelector<HTMLInputElement>("input[type=range]")!;
+const check = document.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+const input = document.querySelector<HTMLInputElement>("input[type=text]")!;
+const choice = document.querySelector("select")!;
+const events: string[] = [];
+let ready = false;
+document.addEventListener("DOMContentLoaded", () => { ready = true; });
+range.oninput = () => events.push("range/" + range.valueAsNumber);
+check.onchange = () => events.push("checked/" + check.checked);
+choice.onchange = () => { if (choice.value === "B") events.push("choice/" + choice.selectedIndex); };
+input.addEventListener("compositionend", e => { if (e.data === "文字") events.push("composition"); });
+input.addEventListener("input", e => {
+  if (e instanceof InputEvent && e.data === input.value && e.inputType === "insertText") events.push("text/" + input.value);
+});
+window.addEventListener("keydown", e => {
+  if (e.target === input && e.shiftKey && e.key === "K") events.push("key");
+});
+canvas.addEventListener("pointerdown", e => {
+  if (e.offsetX === 320 && e.offsetY === 120 && e.pointerType === "mouse") events.push("down");
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointerup", e => {
+  if (canvas.hasPointerCapture(e.pointerId)) events.push("up");
+});
+canvas.addEventListener("wheel", e => { if (e.deltaY === 12) events.push("wheel"); });
+const expect = "range/73,checked/true,choice/1,composition,text/文字,key,down,up,wheel";
+let clicks = 0;
+button.onclick = e => {
+  const r = button.getBoundingClientRect();
+  if (events.join() !== expect || !ready || e.target !== button.firstElementChild ||
+      ![r.x - 32, r.y - 24, r.width - 160, r.height - 40].every(x => Math.abs(x) < 1) ||
+      canvas.hasPointerCapture(8) || canvas !== renderer.domElement || (window as any).unsafe) {
+    console.error("DOM round trip failed", events.join(), JSON.stringify({ ready, clicks, box: r,
+      target: (e.target as Element)?.localName, span: e.target === button.firstElementChild,
+      capture: canvas.hasPointerCapture(8), primary: canvas === renderer.domElement, unsafe: (window as any).unsafe }));
+    __native.sys.exit(1);
+  } else if (++clicks === 1) {
+    output.textContent = "updated";
+    button.classList.add("done");
+    button.focus();
+  } else {
+    console.log("DOM round trip passed", innerWidth, innerHeight, devicePixelRatio, events.join());
+    __native.sys.exit(0);
+  }
+};
+new ResizeObserver(() => {
+  if (Math.abs(button.offsetWidth - 160) < 1 && !clicks) output.textContent = "ready";
+}).observe(button);
+setTimeout(() => {
+  console.error("DOM timeout", output.textContent, JSON.stringify(button.getBoundingClientRect()), events.join());
+  __native.sys.exit(1);
+}, 20000);

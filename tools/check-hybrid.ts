@@ -1136,7 +1136,11 @@ if (!log.includes("hardware ray queries: true")) {
     assert.match(changed, /orbit changed/);
     assert.match(changed, /viewport changed/);
     assert.match(changed, /"rayWidth":241,"rayHeight":151/);
-    assert.match(changed, /"rayWidth":481,"rayHeight":301/);
+    // AppKit may round the requested 641x401 framebuffer up to 642x402.
+    // The 75% render scale rounds that up to 482x302 at full ray resolution.
+    assert.match(changed, process.platform === "darwin"
+      ? /"rayWidth":481,"rayHeight":301|"rayWidth":482,"rayHeight":302/
+      : /"rayWidth":481,"rayHeight":301/);
     // The window test disables and resumes tracing before the first F7
     // change. Both first frames at the initial scale must start fresh.
     const draws = readings(changed);
@@ -1218,7 +1222,9 @@ if (process.argv.includes("--window") || checkDx12) {
   assert.match(preview, /entry mouse wheel 85 0 -100/);
   assert.match(preview, /presented 18 application frames/);
   const intervals = run(["--window-bench", "--frames", "8", "--script", adapted], true);
-  assert.match(intervals, /\[swapchain\] 641x401 \w+ drain_us=\d+/);
+  // A Retina window rounds odd physical dimensions to whole AppKit points.
+  const size = process.platform === "darwin" ? "(?:641x401|642x402)" : "641x401";
+  assert.match(intervals, new RegExp("\\[swapchain\\] " + size + " \\w+ drain_us=\\d+"));
   const samples: number[] = JSON.parse(intervals.match(/\[present-us\] (\[[^\n]+\])/)![1]);
   assert.equal(samples.length, 8);
   assert.ok(samples.every(x => x > 0));
