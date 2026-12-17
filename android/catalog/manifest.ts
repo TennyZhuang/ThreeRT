@@ -59,7 +59,9 @@ export type GamepadButton = typeof GAMEPAD_BUTTONS[number];
 export type ControlTarget =
   | string
   | { click: string | string[]; label?: string }
-  | { touch: string; fallback?: [number, number]; label?: string };
+  | { touch: string; fallback?: [number, number]; label?: string }
+  /** A key a held button presses in ever longer pulses, steady after `ramp` seconds: a tap only nudges. */
+  | { key: string; ramp: number; label?: string };
 
 export type AimSpec =
   | "pointer"
@@ -77,6 +79,8 @@ export interface ControlsSpec {
   aim?: AimSpec;
   menuConfirm?: string[];
   bindings?: Partial<Record<GamepadButton, ControlTarget>>;
+  /** With `aim: "relative"`, overrides `bindings` while nothing holds pointer lock (the game's menus). */
+  menuBindings?: Partial<Record<GamepadButton, ControlTarget>>;
 }
 
 export interface GuideSpec {
@@ -250,10 +254,17 @@ export function validateControlTarget(target: unknown, where: string): string[] 
   if (typeof target === "string") {
     return target.trim().length > 0 ? [] : [`${where} must not be empty`];
   }
-  if (!isRecord(target)) return [`${where} must be a key/action string or {click}/{touch} object`];
+  if (!isRecord(target)) return [`${where} must be a key/action string or {click}/{touch}/{key} object`];
   const hasClick = "click" in target;
   const hasTouch = "touch" in target;
-  if (hasClick === hasTouch) return [`${where} must specify either click or touch`];
+  const hasKey = "key" in target;
+  if (+hasClick + +hasTouch + +hasKey !== 1) return [`${where} must specify one of click, touch or key`];
+  if (hasKey) {
+    if (typeof target.key !== "string" || !target.key.trim()) return [`${where}.key must be a non-empty key code`];
+    if (typeof target.ramp !== "number" || !(target.ramp > 0 && target.ramp <= 2)) {
+      return [`${where}.ramp must be seconds in (0, 2]`];
+    }
+  }
   if (hasClick) {
     const c = target.click;
     const ok = (typeof c === "string" && c.trim().length > 0) ||
@@ -420,19 +431,24 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
           problems.push("controls.menuConfirm must be an array of CSS selectors");
         }
       }
-      if (c.bindings !== undefined) {
-        if (!isRecord(c.bindings)) {
-          problems.push("controls.bindings must be an object");
-        } else {
-          const validButtons = new Set<string>(GAMEPAD_BUTTONS);
-          for (const [btn, target] of Object.entries(c.bindings)) {
-            if (!validButtons.has(btn)) {
-              problems.push(`controls.bindings has unknown button ${btn}`);
-            } else {
-              problems.push(...validateControlTarget(target, `controls.bindings.${btn}`));
-            }
+      for (const field of ["bindings", "menuBindings"] as const) {
+        const map = c[field];
+        if (map === undefined) continue;
+        if (!isRecord(map)) {
+          problems.push(`controls.${field} must be an object`);
+          continue;
+        }
+        const validButtons = new Set<string>(GAMEPAD_BUTTONS);
+        for (const [btn, target] of Object.entries(map)) {
+          if (!validButtons.has(btn)) {
+            problems.push(`controls.${field} has unknown button ${btn}`);
+          } else {
+            problems.push(...validateControlTarget(target, `controls.${field}.${btn}`));
           }
         }
+      }
+      if (c.menuBindings !== undefined && c.aim !== "relative") {
+        problems.push('controls.menuBindings needs aim: "relative" (menus are told apart by pointer lock)');
       }
     }
   }
@@ -540,6 +556,7 @@ export function flatControlsSummary(controls?: ControlsSpec): Record<string, str
     for (const [btn, target] of Object.entries(controls.bindings)) {
       if (typeof target === "string") out[btn] = target;
       else if (target && "label" in target && target.label) out[btn] = target.label;
+      else if (target && "key" in target) out[btn] = target.key;
       else if (target && "touch" in target) out[btn] = "Touch action";
       else if (target && "click" in target) out[btn] = "Action";
     }

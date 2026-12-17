@@ -30,8 +30,8 @@
     "bindings": {
       "up": "KeyW",
       "down": "KeyS",
-      "left": "KeyA",
-      "right": "KeyD",
+      "left": { "key": "KeyA", "ramp": 0.4 },
+      "right": { "key": "KeyD", "ramp": 0.4 },
       "a": "Enter",
       "start": "Enter",
       "b": "Escape",

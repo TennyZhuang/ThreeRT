@@ -41,11 +41,18 @@
       "l2": "Mouse2",
       "r2": "Mouse0",
       "start": "Enter"
+    },
+    "menuBindings": {
+      "up": "ArrowUp",
+      "down": "ArrowDown",
+      "left": "ArrowLeft",
+      "right": "ArrowRight",
+      "a": "Enter"
     }
   },
   "guide": {
-    "hint": "Start confirms · Left stick moves · Right stick aims · RT fires · X reloads · A jumps",
-    "start": "Use the left stick and Start (or right stick cursor + RT) to deploy into a solo wave.",
+    "hint": "A confirms · Left stick moves · Right stick aims · RT fires · X reloads · A jumps",
+    "start": "Use the D-pad and A to deploy into a solo wave.",
     "rows": [
       ["Left stick", "Move"],
       ["Right stick", "Aim"],
