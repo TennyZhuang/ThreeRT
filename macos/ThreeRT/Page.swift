@@ -1,0 +1,720 @@
+import AppKit
+import Combine
+import GameController
+import QuartzCore
+import WebKit
+
+// One running title: the Android host's page (android/native, src/ios.rs C ABI)
+// presenting into a CAMetalLayer. The library opens one page at a time; the
+// Rust side keeps it on the main thread, where the display link ticks.
+
+/// The stage every page lays out on, as on Android: 960×540 logical pixels.
+let StageWidth: CGFloat = 960
+let StageHeight: CGFloat = 540
+
+/// What the player opens: a checked Meshy Land title or a GitHub project's package.
+struct Launch {
+    enum Kind { case hosted, package }
+    let kind: Kind
+    /// The library id: a catalog slug or "github.com/owner/repo".
+    let id: String
+    let title: String
+    /// The catalog entry the page reads as `boot.game`, its plan in `revision`.
+    let game: [String: Any]
+    /// The publisher's index.html.
+    let url: URL
+    /// "webgpu" | "webgl" | "hybrid".
+    let renderer: String
+    let scope: Resources.Scope
+    let pins: [URL: String]
+    /// The most pixels (height) the title asks for.
+    let resolution: Int
+}
+
+/// What the SwiftUI player shows around the game.
+final class PlayerState: ObservableObject {
+    @Published var stage = "Opening"
+    @Published var presented = false
+    @Published var failure: String?
+    @Published var locked = false
+    /// A hybrid project's ray tracing: nil until the page reports, then whether it is on.
+    @Published var rayTracing: Bool?
+    @Published var rayTracingAvailable = false
+    @Published var received: Int64 = 0
+}
+
+private func json(_ object: Any) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed]) else { return "{}" }
+    return String(decoding: data, as: UTF8.self)
+}
+
+private let sink: threert_sink = { message, context in
+    guard let message, let context else { return }
+    let page = Unmanaged<Page>.fromOpaque(context).takeUnretainedValue()
+    page.message(String(cString: message))
+}
+
+/// The CAMetalLayer view the page draws into. Its coordinates are flipped so y grows down, as on the page.
+final class GameView: NSView {
+    weak var page: Page?
+    var metal: CAMetalLayer { layer as! CAMetalLayer }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = CAMetalLayer()
+        layer.isOpaque = true
+        layer.backgroundColor = NSColor.black.cgColor
+        layer.contentsGravity = .resize
+        layer.needsDisplayOnBoundsChange = false
+        return layer
+    }
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// A point in the window → stage coordinates.
+    func stage(_ event: NSEvent) -> CGPoint {
+        let p = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: p.x * StageWidth / max(bounds.width, 1), y: p.y * StageHeight / max(bounds.height, 1))
+    }
+
+    // Without a HUD view on top, the mouse reaches the page from here (with a HUD, hud.js relays it).
+    override func mouseDown(with event: NSEvent) { contact("down", event) }
+    override func mouseDragged(with event: NSEvent) { contact("move", event) }
+    override func mouseUp(with event: NSEvent) { contact("up", event) }
+    private func contact(_ phase: String, _ event: NSEvent) {
+        let p = stage(event)
+        page?.send(["type": "touch", "phase": phase, "id": 0, "x": p.x, "y": p.y, "pointerType": "mouse", "pressure": phase == "up" ? 0 : 0.5])
+    }
+}
+
+/// The game's box (16:9, centred) and the HUD view on top of it.
+final class PlayerView: NSView {
+    let game = GameView(frame: .zero)
+    var hud: WKWebView? { didSet { oldValue?.removeFromSuperview(); if let hud { addSubview(hud, positioned: .above, relativeTo: game); needsLayout = true } } }
+    var onLayout: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        addSubview(game)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    /// The largest 16:9 box that fits, centred.
+    var box: CGRect {
+        let w = min(bounds.width, bounds.height * 16 / 9), h = (w * 9 / 16).rounded()
+        return CGRect(x: ((bounds.width - w) / 2).rounded(), y: ((bounds.height - h) / 2).rounded(), width: w.rounded(), height: h)
+    }
+
+    override func layout() {
+        super.layout()
+        game.frame = box
+        if let hud {
+            hud.frame = box
+            hud.pageZoom = max(box.width, 1) / StageWidth
+        }
+        onLayout?()
+    }
+}
+
+/// The running page. Main thread only.
+final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    static let shared = Page()
+
+    let state = PlayerState()
+    private(set) var launch: Launch?
+    private(set) var view: PlayerView?
+    private var resources: Resources?
+    private var link: CADisplayLink?
+    private var stamp = CACurrentMediaTime()
+    private var busy: CFTimeInterval = 0
+    private var started = false
+    private var failed = false
+    private var drawable = CGSize.zero
+    private var hudReady = false
+    private var monitor: Any?
+    private var observers: [NSObjectProtocol] = []
+    /// Keeps App Nap from throttling timers, I/O and the GPU while a title is open.
+    private var activity: NSObjectProtocol?
+    private var held: [String: Bool] = [:]
+    private var axes: [Float] = [0, 0, 0, 0]
+    private var grabbed = false
+    private var progress: Timer?
+    private var startedAt = Date()
+    private var frames = 0, shown = 0
+    private let diagnostic = ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1"
+
+    /// The view to show for `launch`; the page starts once it has a size.
+    func open(_ launch: Launch) -> PlayerView {
+        close()
+        self.launch = launch
+        failed = false
+        hudReady = false
+        visible = true
+        drawable = .zero
+        state.stage = "Opening"
+        state.presented = false
+        state.failure = nil
+        state.locked = false
+        state.rayTracing = nil
+        state.rayTracingAvailable = false
+        startedAt = Date()
+        let start = HTTP.shared.received
+        progress = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let now = HTTP.shared.received - start
+            if self.state.received != now { self.state.received = now }
+        }
+        resources = Resources(scope: launch.scope, pins: launch.pins)
+        let view = PlayerView(frame: .zero)
+        view.game.page = self
+        view.onLayout = { [weak self] in self?.layout() }
+        self.view = view
+        installInput()
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Playing \(launch.title)")
+        return view
+    }
+
+    /// Stops the page and forgets the title.
+    func close() {
+        release()
+        link?.invalidate()
+        link = nil
+        progress?.invalidate()
+        progress = nil
+        if started { threert_stop() }
+        started = false
+        resources?.close()
+        resources = nil
+        if let hud = view?.hud {
+            hud.configuration.userContentController.removeScriptMessageHandler(forName: "trt")
+            hud.navigationDelegate = nil
+        }
+        view?.hud = nil
+        view = nil
+        launch = nil
+        removeInput()
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+    }
+
+    // ---- Size and start ---------------------------------------------------------------
+
+    private func layout() {
+        guard let view, let launch, !failed else { return }
+        let box = view.box
+        let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let cap = Preferences.shared.resolution(for: launch)
+        let height = min(CGFloat(cap), (box.height * scale).rounded())
+        let size = CGSize(width: (height * 16 / 9).rounded(), height: height)
+        guard size.width >= 16, size != drawable else { return }
+        drawable = size
+        view.game.metal.drawableSize = size
+        if started { _ = check(threert_resize(Int32(size.width), Int32(size.height), Float(size.height / StageHeight))) }
+        else { start() }
+    }
+
+    private func asset(_ name: String) -> String? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "page") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    private var storageKey: String { "storage." + (launch?.id ?? "") }
+
+    private func start() {
+        guard let launch, let view, !started, !failed, drawable != .zero else { return }
+        guard let runtime = asset("runtime.js"), let player = asset("player.js"), let pad = asset("pad.js") else {
+            return fail("ThreeRT is missing its page runtime. Reinstall the app.")
+        }
+        let hybrid = launch.renderer == "hybrid"
+        let three = asset(hybrid ? "three-hybrid.js" : "three.js")
+        if (hybrid || launch.renderer == "webgl"), three == nil { return fail("ThreeRT is missing three.js. Reinstall the app.") }
+        let caps = capabilities()
+        var boot: [String: Any] = [
+            "game": launch.game,
+            "url": launch.url.absoluteString,
+            "title": launch.title,
+            "resolution": Int(drawable.height),
+            "benchmark": false,
+            "renderer": "native",
+            "adaptive": false,
+            "initialHeight": Int(drawable.height),
+            "minNormalHeight": 324,
+            "targetFps": 0,
+            "quality": "",
+            "fixed": true,
+            "preset": "original",
+            "frameLatency": 2,
+            "tune": hybrid ? "stock" : "handheld",
+            "storage": UserDefaults.standard.string(forKey: storageKey) ?? "{}",
+            "companion": false,
+            "lang": Locale.preferredLanguages.first ?? "en-US",
+            "desktop": "macos",
+            // A keyboard and a mouse (and a controller, if one is connected): the
+            // desktop pages these titles were written as. "gamepad" is the scheme
+            // that gives a page a fine pointer (catalog/capabilities.ts).
+            "input": ["capabilities": caps, "mode": "gamepad", "scheme": "gamepad"],
+        ]
+        if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { boot["diagnostic"] = true }
+        threert_set_sink(sink, Unmanaged.passUnretained(self).toOpaque())
+        started = true
+        let layer = Unmanaged.passUnretained(view.game.metal).toOpaque()
+        guard check(threert_start(layer, Int32(drawable.width), Int32(drawable.height), Float(drawable.height / StageHeight), json(boot), runtime)) else { return }
+        if let three, hybrid || launch.renderer == "webgl" {
+            guard check(threert_eval(three, hybrid ? "three-hybrid.js" : "three.js")) else { return }
+        }
+        guard check(threert_eval(pad, "pad.js")), check(threert_eval(player, "player.js")) else { return }
+        let link = view.game.displayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        if let window = view.window { setVisible(window.occlusionState.contains(.visible)) }
+    }
+
+    @objc private func tick() {
+        guard started, !failed else { return }
+        var presented = false
+        let begin = CACurrentMediaTime()
+        guard check(threert_frame(&presented)) else { return }
+        frames += 1
+        if presented { shown += 1 }
+        if diagnostic {
+            let now = CACurrentMediaTime()
+            busy += now - begin
+            if frames % 120 == 0 {
+                NSLog("ThreeRT frames %d presented %d · %.1f fps · %.1f ms in frame", frames, shown, 120 / (now - stamp), busy / 120 * 1000)
+                stamp = now
+                busy = 0
+            }
+        }
+        if presented { reveal() }
+    }
+
+    /// The first frame reached the screen, or the publisher's own menu laid out in the HUD
+    /// (as on Android: a page may show its CSS menu before its first WebGPU frame).
+    private func reveal() {
+        guard !state.presented else { return }
+        state.presented = true
+        progress?.invalidate()
+        progress = nil
+        if launch?.renderer == "hybrid" { send(["type": "rayTracing", "enabled": Preferences.shared.rayTracing]) }
+        NotificationCenter.default.post(name: .pagePresented, object: nil)
+    }
+
+    @discardableResult
+    private func check(_ error: UnsafeMutablePointer<CChar>?) -> Bool {
+        guard let error else { return true }
+        let text = String(cString: error)
+        threert_free(error)
+        fail(text)
+        return false
+    }
+
+    func fail(_ reason: String) {
+        guard !failed else { return }
+        failed = true
+        NSLog("ThreeRT: %@", reason)
+        release()
+        link?.invalidate()
+        link = nil
+        resources?.close()
+        if started { threert_stop() }
+        started = false
+        state.failure = reason
+    }
+
+    /// Opens the same title again after a failure.
+    func retry() {
+        guard let launch else { return }
+        let old = view
+        let fresh = open(launch)
+        if let old, let parent = old.superview {
+            fresh.frame = old.frame
+            fresh.autoresizingMask = [.width, .height]
+            parent.replaceSubview(old, with: fresh)
+        }
+    }
+
+    // ---- To and from the page ----------------------------------------------------------
+
+    func send(_ event: [String: Any]) {
+        guard started, !failed else { return }
+        _ = check(threert_event(json(event), nil, 0))
+    }
+
+    private func reply(_ event: [String: Any], _ data: Data?) {
+        guard started, !failed else { return }
+        if let data, !data.isEmpty {
+            data.withUnsafeBytes { raw in
+                _ = check(threert_event(json(event), raw.bindMemory(to: UInt8.self).baseAddress, data.count))
+            }
+        } else if data != nil {
+            // An empty body still needs a pointer: NULL means "no body".
+            var zero: UInt8 = 0
+            _ = check(threert_event(json(event), &zero, 0))
+        } else {
+            _ = check(threert_event(json(event), nil, 0))
+        }
+    }
+
+    fileprivate func message(_ text: String) {
+        guard let m = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any], let type = m["type"] as? String else { return }
+        switch type {
+        case "fetch":
+            guard let id = m["id"] as? Int, let url = m["url"] as? String else { return }
+            resources?.fetch(id: id, method: (m["method"] as? String) ?? "GET", url: url) { [weak self] event, data in
+                self?.reply(event, data)
+            }
+        case "abort":
+            if let id = m["id"] as? Int { resources?.abort(id) }
+        case "storage":
+            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { UserDefaults.standard.set(value, forKey: storageKey) }
+        case "error":
+            let reason = (m["message"] as? String) ?? "The game stopped"
+            DispatchQueue.main.async { self.fail(reason) }
+        case "status":
+            if let s = m["message"] as? String, !s.isEmpty {
+                let short = s.components(separatedBy: "·").last?.trimmingCharacters(in: .whitespaces) ?? s
+                DispatchQueue.main.async { self.state.stage = short }
+            }
+        case "overlay":
+            DispatchQueue.main.async { self.overlay(m, raw: text) }
+        case "cursor":
+            let grab = (m["grab"] as? Bool) ?? false
+            DispatchQueue.main.async { grab ? self.grab() : self.release(notify: true) }
+        case "rayTracing":
+            let on = (m["enabled"] as? Bool) ?? false, available = (m["available"] as? Bool) ?? false
+            DispatchQueue.main.async {
+                self.state.rayTracingAvailable = available
+                self.state.rayTracing = available ? on : nil
+            }
+        case "diagnostic":
+            if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { NSLog("ThreeRT diagnostic: %@", text) }
+        default:
+            break
+        }
+    }
+
+    func setRayTracing(_ on: Bool) {
+        Preferences.shared.rayTracing = on
+        send(["type": "rayTracing", "enabled": on])
+    }
+
+    // ---- HUD: the page's CSS overlay, drawn by WebKit (android/runtime/hud.ts) ----------
+
+    private func overlay(_ message: [String: Any], raw: String) {
+        guard let view, let launch, !failed else { return }
+        if view.hud == nil {
+            guard let hud = asset("hud.js") else { return }
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let content = WKUserContentController()
+            content.add(self, name: "trt")
+            // hud.js talks to its host on the console, as with Android's WebView.
+            content.addUserScript(WKUserScript(source: """
+                (()=>{const log=console.log.bind(console);console.log=(m,...r)=>{if(typeof m==='string'&&m.startsWith('TRT:'))webkit.messageHandlers.trt.postMessage(m.slice(4));else log(m,...r);};})();
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            config.userContentController = content
+            let web = HUDView(frame: view.box, configuration: config)
+            web.setValue(false, forKey: "drawsBackground")
+            web.navigationDelegate = self
+            web.allowsMagnification = false
+            view.hud = web
+            let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            let html = "<html><head><meta name='viewport' content='width=960,user-scalable=no'>"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https: data: blob:; style-src 'unsafe-inline' https:; font-src https: data:; script-src 'nonce-\(nonce)'; base-uri 'none'\">"
+                + "<style>html,body{margin:0;background:transparent}</style>"
+                + "</head><body><script nonce='\(nonce)'>\(hud)</script></body></html>"
+            HUDView.rules(for: launch.scope) { rules in
+                if let rules { config.userContentController.add(rules) }
+                web.loadHTMLString(html, baseURL: launch.url)
+            }
+            return
+        }
+        guard hudReady, let hud = view.hud else { return }
+        hud.evaluateJavaScript("window.applyHUD(\(raw))", completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === view?.hud, started else { return }
+        hudReady = true
+        send(["type": "hud-ready"])
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // The HUD never navigates; its first document is the only one.
+        decisionHandler(action.navigationType == .other && !hudReady ? .allow : .cancel)
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let text = message.body as? String,
+              let m = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+              let type = m["type"] as? String,
+              ["layout", "touch", "form", "hud-ready", "fonts"].contains(type) else { return }
+        send(m)
+        if type == "layout" { reveal() }
+    }
+
+    // ---- Keyboard, mouse and controllers -------------------------------------------------
+
+    private func capabilities() -> [String] {
+        // The keyboard stands in for a controller's buttons and sticks: these pages were desktop pages first.
+        ["input.pointer", "input.text", "input.buttons", "input.analog.left", "input.analog.right"]
+    }
+
+    private func installInput() {
+        removeInput()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                                              .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .scrollWheel]) { [weak self] event in
+            self?.handle(event) ?? event
+        }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] _ in self?.controllers() })
+        observers.append(center.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] _ in self?.controllers() })
+        // Another app in front: the game keeps running where it can be seen, as a browser tab does,
+        // but lets go of the mouse and of any key it was holding.
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.blur() })
+        observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in self?.blur() })
+        // Hidden (covered, minimized, another Space): the page stops drawing.
+        observers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, let window = note.object as? NSWindow, window === self.view?.window else { return }
+            self.setVisible(window.occlusionState.contains(.visible))
+        })
+        GCController.shouldMonitorBackgroundEvents = false
+        controllers()
+    }
+
+    private var visible = true
+
+    private func setVisible(_ on: Bool) {
+        guard on != visible else { return }
+        visible = on
+        if diagnostic { NSLog("ThreeRT window %@", on ? "visible" : "occluded") }
+        if started && !failed { _ = check(threert_visible(on)) }
+    }
+
+    /// The window lost the keyboard: release pointer lock and every key and button still down.
+    private func blur() {
+        release(notify: true)
+        guard started, !failed else { return }
+        for code in held.keys.sorted() where !code.hasPrefix("pad.") {
+            send(["type": "key", "code": code, "key": Keys.names[code] ?? "", "down": false, "repeat": false, "mods": 0])
+        }
+        held = held.filter { $0.key.hasPrefix("pad.") }
+    }
+
+    private func removeInput() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers = []
+        held = [:]
+    }
+
+    /// The window event, or nil when the page took it.
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        guard let view, let window = view.window, event.window === window, started, !failed else { return event }
+        switch event.type {
+        case .keyDown, .keyUp:
+            // ⌘ shortcuts stay with the app's menus.
+            if event.modifierFlags.contains(.command) { return event }
+            if event.type == .keyDown, event.keyCode == 53, grabbed { release(notify: true); return nil }
+            key(event, down: event.type == .keyDown)
+            return nil
+        case .flagsChanged:
+            modifier(event)
+            return event
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if grabbed { send(["type": "motion", "dx": event.deltaX, "dy": event.deltaY]); return nil }
+            if event.type == .mouseMoved, inside(event) {
+                let p = view.game.stage(event)
+                let k = StageWidth / max(view.game.bounds.width, 1)
+                send(["type": "hover", "x": p.x, "y": p.y, "mx": event.deltaX * k, "my": event.deltaY * k])
+            }
+            return event
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            let down = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type)
+            let button = event.type == .leftMouseDown || event.type == .leftMouseUp ? 0 : event.type == .rightMouseDown || event.type == .rightMouseUp ? 2 : 1
+            if grabbed { send(["type": "mouse", "down": down, "button": button]); return nil }
+            return event
+        case .scrollWheel:
+            guard grabbed || inside(event) else { return event }
+            let p = view.game.stage(event), k: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 40
+            send(["type": "wheel", "x": p.x, "y": p.y, "dx": -event.scrollingDeltaX * k, "dy": -event.scrollingDeltaY * k])
+            return nil
+        default:
+            return event
+        }
+    }
+
+    private func inside(_ event: NSEvent) -> Bool {
+        guard let game = view?.game else { return false }
+        return game.bounds.contains(game.convert(event.locationInWindow, from: nil))
+    }
+
+    private static func mods(_ flags: NSEvent.ModifierFlags) -> Int {
+        (flags.contains(.shift) ? 1 : 0) | (flags.contains(.control) ? 2 : 0) | (flags.contains(.option) ? 4 : 0) | (flags.contains(.command) ? 8 : 0)
+    }
+
+    private func key(_ event: NSEvent, down: Bool) {
+        guard let code = Keys.code[event.keyCode] else { return }
+        let key = Keys.key(event)
+        if !down { held[code] = nil } else { held[code] = true }
+        send(["type": "key", "code": code, "key": key, "down": down, "repeat": event.isARepeat, "mods": Page.mods(event.modifierFlags)])
+    }
+
+    private func modifier(_ event: NSEvent) {
+        guard let code = Keys.code[event.keyCode], let flag = Keys.modifier[event.keyCode] else { return }
+        let down = event.modifierFlags.contains(flag)
+        guard held[code] != (down ? true : nil) else { return }
+        held[code] = down ? true : nil
+        send(["type": "key", "code": code, "key": Keys.names[code] ?? code, "down": down, "repeat": false, "mods": Page.mods(event.modifierFlags)])
+    }
+
+    /// The page asked for pointer lock (a click activated it): hide the cursor and keep it still.
+    private func grab() {
+        guard let view, let window = view.window, window.isKeyWindow, started, !failed else {
+            send(["type": "pointerLock", "active": false])
+            return
+        }
+        if !grabbed {
+            grabbed = true
+            let box = view.convert(view.box, to: nil)
+            let screen = window.convertToScreen(box)
+            let main = NSScreen.screens.first?.frame.height ?? screen.maxY
+            CGWarpMouseCursorPosition(CGPoint(x: screen.midX, y: main - screen.midY))
+            CGAssociateMouseAndMouseCursorPosition(0)
+            NSCursor.hide()
+        }
+        state.locked = true
+        send(["type": "pointerLock", "active": true])
+    }
+
+    private func release(notify: Bool = false) {
+        guard grabbed else { return }
+        grabbed = false
+        CGAssociateMouseAndMouseCursorPosition(1)
+        NSCursor.unhide()
+        state.locked = false
+        if notify { send(["type": "pointerLock", "active": false]) }
+    }
+
+    private func controllers() {
+        for c in GCController.controllers() {
+            guard let pad = c.extendedGamepad else { continue }
+            pad.valueChangedHandler = { [weak self] g, _ in self?.gamepad(g) }
+        }
+    }
+
+    private func button(_ code: String, _ down: Bool) {
+        let key = "pad." + code
+        guard (held[key] ?? false) != down else { return }
+        held[key] = down ? true : nil
+        send(["type": "button", "code": code, "down": down])
+    }
+
+    private func gamepad(_ g: GCExtendedGamepad) {
+        guard view?.window?.isKeyWindow == true else { return }
+        let buttons: [(String, GCControllerButtonInput)] = [
+            ("a", g.buttonA), ("b", g.buttonB), ("x", g.buttonX), ("y", g.buttonY),
+            ("l1", g.leftShoulder), ("r1", g.rightShoulder), ("l2", g.leftTrigger), ("r2", g.rightTrigger),
+            ("up", g.dpad.up), ("down", g.dpad.down), ("left", g.dpad.left), ("right", g.dpad.right), ("start", g.buttonMenu)]
+        for (code, b) in buttons { button(code, b.isPressed) }
+        if let options = g.buttonOptions { button("select", options.isPressed) }
+        // The page's y points down the screen, as on Android.
+        let now: [Float] = [g.leftThumbstick.xAxis.value, -g.leftThumbstick.yAxis.value, g.rightThumbstick.xAxis.value, -g.rightThumbstick.yAxis.value]
+        guard zip(now, axes).contains(where: { abs($0 - $1) > 0.01 }) else { return }
+        axes = now
+        send(["type": "axis", "lx": now[0], "ly": now[1], "rx": now[2], "ry": now[3]])
+    }
+}
+
+extension Notification.Name {
+    static let pagePresented = Notification.Name("ThreeRT.pagePresented")
+}
+
+/// The HUD's web view: transparent, never a drop target, no context menu.
+final class HUDView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.removeAllItems() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) {}
+
+    /// Blocks every request outside the title's hosts (Resources.allowed in spirit; CSP already limits schemes).
+    static func rules(for scope: Resources.Scope, done: @escaping (WKContentRuleList?) -> Void) {
+        let hosts: [String]
+        switch scope {
+        case .hosted(let base): hosts = [base.host ?? "", "cdn.meshy.ai"]
+        case .package(let origin, _): hosts = [origin.host ?? ""]
+        }
+        var list: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
+        for host in hosts where !host.isEmpty {
+            let escaped = NSRegularExpression.escapedPattern(for: host)
+            list.append(["trigger": ["url-filter": "^https://\(escaped)/"], "action": ["type": "ignore-previous-rules"]])
+        }
+        for scheme in ["data:", "blob:", "about:"] {
+            list.append(["trigger": ["url-filter": "^\(scheme)"], "action": ["type": "ignore-previous-rules"]])
+        }
+        let id = "hud-" + hosts.joined(separator: ",")
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: id, encodedContentRuleList: json(list)) { rules, error in
+            if let error { NSLog("ThreeRT HUD rules: %@", error.localizedDescription) }
+            done(rules)
+        }
+    }
+}
+
+/// macOS virtual key codes → DOM KeyboardEvent.code.
+enum Keys {
+    static let code: [UInt16: String] = {
+        var m: [UInt16: String] = [:]
+        let letters: [(UInt16, String)] = [(0, "A"), (11, "B"), (8, "C"), (2, "D"), (14, "E"), (3, "F"), (5, "G"), (4, "H"), (34, "I"), (38, "J"), (40, "K"), (37, "L"), (46, "M"),
+                                           (45, "N"), (31, "O"), (35, "P"), (12, "Q"), (15, "R"), (1, "S"), (17, "T"), (32, "U"), (9, "V"), (13, "W"), (7, "X"), (16, "Y"), (6, "Z")]
+        for (k, l) in letters { m[k] = "Key" + l }
+        let digits: [(UInt16, String)] = [(29, "0"), (18, "1"), (19, "2"), (20, "3"), (21, "4"), (23, "5"), (22, "6"), (26, "7"), (28, "8"), (25, "9")]
+        for (k, d) in digits { m[k] = "Digit" + d }
+        let pad: [(UInt16, String)] = [(82, "0"), (83, "1"), (84, "2"), (85, "3"), (86, "4"), (87, "5"), (88, "6"), (89, "7"), (91, "8"), (92, "9"),
+                                       (65, "Decimal"), (67, "Multiply"), (69, "Add"), (75, "Divide"), (76, "Enter"), (78, "Subtract"), (81, "Equal")]
+        for (k, d) in pad { m[k] = "Numpad" + d }
+        let fn: [(UInt16, Int)] = [(122, 1), (120, 2), (99, 3), (118, 4), (96, 5), (97, 6), (98, 7), (100, 8), (101, 9), (109, 10), (103, 11), (111, 12)]
+        for (k, n) in fn { m[k] = "F\(n)" }
+        let rest: [(UInt16, String)] = [
+            (36, "Enter"), (48, "Tab"), (49, "Space"), (51, "Backspace"), (53, "Escape"), (117, "Delete"),
+            (115, "Home"), (119, "End"), (116, "PageUp"), (121, "PageDown"),
+            (123, "ArrowLeft"), (124, "ArrowRight"), (125, "ArrowDown"), (126, "ArrowUp"),
+            (24, "Equal"), (27, "Minus"), (30, "BracketRight"), (33, "BracketLeft"), (39, "Quote"), (41, "Semicolon"),
+            (42, "Backslash"), (43, "Comma"), (44, "Slash"), (47, "Period"), (50, "Backquote"),
+            (56, "ShiftLeft"), (60, "ShiftRight"), (59, "ControlLeft"), (62, "ControlRight"),
+            (58, "AltLeft"), (61, "AltRight"), (55, "MetaLeft"), (54, "MetaRight"), (57, "CapsLock"),
+        ]
+        for (k, c) in rest { m[k] = c }
+        return m
+    }()
+
+    static let modifier: [UInt16: NSEvent.ModifierFlags] = [56: .shift, 60: .shift, 59: .control, 62: .control, 58: .option, 61: .option, 55: .command, 54: .command, 57: .capsLock]
+
+    static let names: [String: String] = [
+        "Enter": "Enter", "NumpadEnter": "Enter", "Tab": "Tab", "Space": " ", "Backspace": "Backspace", "Escape": "Escape", "Delete": "Delete",
+        "Home": "Home", "End": "End", "PageUp": "PageUp", "PageDown": "PageDown",
+        "ArrowLeft": "ArrowLeft", "ArrowRight": "ArrowRight", "ArrowDown": "ArrowDown", "ArrowUp": "ArrowUp",
+        "ShiftLeft": "Shift", "ShiftRight": "Shift", "ControlLeft": "Control", "ControlRight": "Control",
+        "AltLeft": "Alt", "AltRight": "Alt", "MetaLeft": "Meta", "MetaRight": "Meta", "CapsLock": "CapsLock",
+    ]
+
+    /// KeyboardEvent.key: the character typed, or the key's name.
+    static func key(_ event: NSEvent) -> String {
+        guard let code = code[event.keyCode] else { return "Unidentified" }
+        if let name = names[code] { return name }
+        if code.hasPrefix("F"), code.count <= 3, Int(code.dropFirst()) != nil { return code }
+        let typed = event.modifierFlags.contains(.option) ? event.charactersIgnoringModifiers : event.characters
+        guard let typed, !typed.isEmpty, typed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && !(0xF700...0xF8FF).contains($0.value) }) else { return "Unidentified" }
+        return typed
+    }
+}

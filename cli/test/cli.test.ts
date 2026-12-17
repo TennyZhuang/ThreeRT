@@ -10,6 +10,7 @@ import { resolveDevPath } from "../src/dev.ts";
 import { init, titleOf, idOf } from "../src/init.ts";
 import { parseArgs } from "../threert.ts";
 import { desktopArgs } from "../src/desktop.ts";
+import { packageProject } from "../src/package.ts";
 
 test("desktop markup resolves relative to the project and still needs an application", () => {
   const root = project({ "src/main.ts": "", "ui/page.html": "" });
@@ -185,4 +186,45 @@ test("bundled and catalog games have one normalized quality contract", () => {
   assert.match(validateManifest({ ...m, resolution: 720, quality }).join(), /disagree/);
   assert.match(validateManifest({ ...m, graphics: { auto: "rapid" } }).join(), /unknown field graphics/);
   assert.equal("quality" in shellConfig({ ...m, quality: { maxResolution: 900 } }), false);
+});
+
+test("projects for the desktop clients describe a hybrid renderer, a web page and a package", () => {
+  const root = project({ "web/main.ts": "", "web/page.html": "", "web/scene/a.bin": "", "poster.webp": "" });
+  const problems = (extra: Record<string, unknown>) => validateManifest({ name: "G", id: "com.example.g", version: "1", build: 1, entry: "web/main.ts", input, ...extra }, root);
+  assert.deepEqual(problems({ description: "A street.", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid",
+    hybrid: { quality: "balanced", renderScale: 0.75 }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
+  assert.match(problems({ renderer: "webgl2" }).join(), /renderer/);
+  assert.match(problems({ hybrid: { quality: "balanced" } }).join(), /hybrid/);
+  assert.match(problems({ renderer: "hybrid", hybrid: { sparkle: 1 } }).join(), /hybrid\.sparkle/);
+  assert.match(problems({ web: "http://example.com/" }).join(), /https/);
+  assert.match(problems({ package: "ftp://example.com/" }).join(), /https/);
+  assert.match(problems({ root: "web", assets: "poster.webp" }).join(), /inside root|root/);
+  assert.match(problems({ description: "" }).join(), /description/);
+});
+
+test("package bundles one module, keeps assets under the site root and lists every file", async () => {
+  const root = project({
+    "web/main.ts": "import * as THREE from 'three';\nconst r = await fetch('/scene/a.bin');\nconsole.log(new THREE.Vector3(), r);\n",
+    "web/page.html": "<!doctype html><title>Street</title>",
+    "web/scene/a.bin": "abc",
+    "web/scene/.hidden": "x",
+  }, { entry: "web/main.ts", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid", hybrid: { quality: "balanced" } });
+  const m = loadManifest(root);
+  const result = await packageProject(root, m);
+  const plan = JSON.parse(readFileSync(join(result.out, "files.json"), "utf8"));
+  assert.deepEqual(Object.keys(plan.files).sort(), ["game.js", "index.html", "scene/a.bin"]);
+  assert.equal(plan.renderer, "hybrid");
+  assert.deepEqual(plan.hybrid, { quality: "balanced" });
+  assert.equal(plan.files["scene/a.bin"].sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const code = readFileSync(join(result.out, "game.js"), "utf8");
+  assert.equal(plan.modules["game.js"].length, code.length);
+  assert.doesNotMatch(code, /from\s*["']three["']/);
+  assert.equal(readFileSync(join(result.out, "index.html"), "utf8"), "<!doctype html><title>Street</title>");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("package refuses an entry that exports", async () => {
+  const root = project({ "src/main.ts": "export const x = 1;\n" });
+  await assert.rejects(packageProject(root, loadManifest(root)), /entry must be the game itself/);
+  rmSync(root, { recursive: true, force: true });
 });
