@@ -1101,6 +1101,8 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
       casterMask = shadowMask(i);
       radius = params.radii[i];
     }
+    // Keep shadow masks and custom direct models independent of RGB.
+    if (all(energy.rgb == vec3f(0))${physicalFlags & modelLighting ? " && model != SHADOW_MASK && model != DIRECT_MODEL" : ""}) { continue; }
     let delta = source.xyz - p * min(1.0,source.w);
     let dist = max(length(delta), 0.0001);
     var l = delta / dist;

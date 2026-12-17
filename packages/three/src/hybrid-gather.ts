@@ -175,6 +175,10 @@ export class SceneDraws {
         isDirectLight(o) &&
         !o.shadow.shadowNode
       ) {
+        // Custom lights (including photometric profiles) can use a
+        // different cone or attenuation law. Keep their full masks.
+        if (o.constructor !== THREE.DirectionalLight && o.constructor !== THREE.PointLight &&
+            o.constructor !== THREE.SpotLight) params[59] = 1;
         params[95] |= hits.shadowLayers.light(o) << (lights.length * 8);
         lights.push(o);
       }
@@ -318,6 +322,12 @@ export class SceneDraws {
           hits.alphaIssue(material, o.geometry, layer, copies, batch, discards, colorMorph));
       const diagnostic = inspector?.record(effect ?? o, material, group, start, count, reason);
       if (!shadowOnly && !reason && o.receiveShadow && this.input.shadows && !layer && !decal && !transmits(m)) {
+        // A shadow catcher or a custom node can read a shadow mask even
+        // where the standard BRDF multiplies it by zero. The unused
+        // ground.w lane disables light culling for those views.
+        if ((material.constructor !== THREE.MeshStandardMaterial &&
+             material.constructor !== THREE.MeshPhysicalMaterial) ||
+            m.receivedShadowNode || m.receivedShadowPositionNode) params[59] = 1;
         if (typeof m.receivedShadowNode === "function") diagnostic?.compiled.push("receivedShadowNode");
         if (m.receivedShadowPositionNode) {
           if (view.origins || !this.input.reflections?.reuse || hits.textures.reserveOrigin()) {

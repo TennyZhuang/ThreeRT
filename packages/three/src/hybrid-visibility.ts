@@ -24,6 +24,7 @@ struct Params {
   // normal bias, AO strength, shadow distance, secondary light count
   settings: vec4f,
   intensities: array<vec4f, 3>,
+  // ground.w preserves unrestricted masks for custom shadow consumers.
   // up.xyz is the hemisphere axis, up.w is the secondary segment limit.
   sky: vec4f, ground: vec4f, up: vec4f, eye: vec4f,
   bounce: vec4f,
@@ -65,6 +66,19 @@ fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, light: vec4f, radius: f32, p
   let dir = toLight / lengthToLight;
   let limit = select(params.settings.z, lengthToLight, light.w > 0.5);
   if (dot(normal, dir) <= 0.0) { return vec3f(0); }
+  // Cull zero-energy lights before scheduling samples. Leave a guard
+  // band beyond the range and cone so a filtered shadow near the edge
+  // can still use samples from just outside the illuminated footprint.
+  if (params.ground.w == 0.0) {
+    let energy = params.intensities[lightIndex];
+    if (energy.w == 0.0 || all(energy.rgb == vec3f(0))) { return vec3f(1); }
+    if (light.w > 0.5) {
+      let f = params.falloff[lightIndex];
+      if (f.x > 0.0 && lengthToLight >= 1.5 * f.x) { return vec3f(1); }
+      // Double the cone angle without acos. A point light stores -1.
+      if (f.z > 0.0 && dot(dir,params.spotDirections[lightIndex].xyz) < 2.0*f.z*f.z - 1.0) { return vec3f(1); }
+    }
+  }
   ${sampler.shadow}
   let casterMask = shadowMask(lightIndex);
   if (radius == 0.0) { return lightVisibility(origin,dir,limit,casterMask); }
