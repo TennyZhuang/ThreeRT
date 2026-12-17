@@ -78,31 +78,14 @@ fn luminance(c: Vec3) -> f32 {
 }
 
 /// Intel Open Image Denoise (RT filter, albedo + normal guided). `None` if unavailable at runtime.
-#[cfg(feature = "oidn")]
+#[cfg(all(feature = "oidn", not(target_arch = "wasm32")))]
 pub fn oidn(w: usize, h: usize, color: &[Vec3], albedo: &[Vec3], normal: &[Vec3], exposure: f32) -> Option<Vec<Vec3>> {
-    thread_local! {
-        static DEVICE: Option<oidn::Device> = oidn::Device::new().ok();
-    }
-    DEVICE.with(|dev| {
-        let dev = dev.as_ref()?;
-        let flat = |v: &[Vec3]| -> Vec<f32> { v.iter().flat_map(|c| [c.x, c.y, c.z]).collect() };
-        let (c, a, n) = (flat(color), flat(albedo), flat(normal));
-        let mut out = vec![0f32; c.len()];
-        let mut f = oidn::RayTracing::new(dev);
-        f.srgb(false).hdr(true).hdr_scale(exposure).image_dimensions(w, h).albedo_normal(&a, &n).filter_quality(oidn::Quality::High);
-        if let Err(e) = f.filter(&c, &mut out) {
-            eprintln!("oidn failed: {e:?}");
-            return None;
-        }
-        if let Err(e) = dev.get_error() {
-            eprintln!("oidn error: {e:?}");
-            return None;
-        }
-        Some(out.chunks(3).map(|p| Vec3::new(p[0], p[1], p[2])).collect())
-    })
+    let flat = |v: &[Vec3]| -> Vec<f32> { v.iter().flat_map(|c| [c.x, c.y, c.z]).collect() };
+    let out = threert_reconstruction::offline::oidn(w, h, &flat(color), Some((&flat(albedo), &flat(normal))), exposure)?;
+    Some(out.chunks_exact(3).map(Vec3::from_slice).collect())
 }
 
-#[cfg(not(feature = "oidn"))]
+#[cfg(any(not(feature = "oidn"), target_arch = "wasm32"))]
 pub fn oidn(_w: usize, _h: usize, _c: &[Vec3], _a: &[Vec3], _n: &[Vec3], _e: f32) -> Option<Vec<Vec3>> {
     None
 }

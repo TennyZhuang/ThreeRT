@@ -160,29 +160,7 @@ impl Reconstruction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReconstructionSize {
-    /// The traced image (the render resolution).
-    pub input: [u32; 2],
-    /// The view.
-    pub output: [u32; 2],
-    /// Dynamic resolution: `input` changes from frame to frame.
-    pub dynamic: bool,
-}
-
-/// What a provider's `prepare` answers.
-pub enum Prepared {
-    /// It runs at this size. Its input textures are `capacity` (at least `size.input`; larger for a provider that
-    /// takes a varying input in fixed textures); each frame's input is their top-left `size.input`.
-    Ready { capacity: [u32; 2] },
-    /// It does not run here; the reason goes to the status (e.g. "input 639 x 360 is below DLSS's 640 x 360").
-    Unsupported(String),
-}
-
-impl Prepared {
-    /// Ready, with input textures exactly the input's size.
-    pub fn ready(size: ReconstructionSize) -> Self { Self::Ready { capacity: size.input } }
-}
+pub use threert_reconstruction::{ReconstructionSize, Prepared, JointGuides, Skip};
 
 /// The signals both contracts share. Textures are on the live device, top-left origin, valid for this encode only.
 pub struct ReconstructionFrame<'a> {
@@ -211,25 +189,6 @@ pub struct ReconstructionFrame<'a> {
     pub world_to_view: [f32; 16],
     /// Column-major, reversed infinite Z with near 0.01 m (`depth`'s projection), unjittered.
     pub view_to_clip: [f32; 16],
-}
-
-/// What a joint denoiser reads besides [`ReconstructionFrame`], at the same size.
-pub struct JointGuides<'a> {
-    /// RGBA16Float, radiance that has no noise to remove (emitters and sky seen directly, or through a mirror or
-    /// clear glass), in `radiance_unit`; alpha 1 where the pixel is entirely that. Composite over the result.
-    pub overlay: &'a TextureView,
-    /// R8Unorm, 1 = do not denoise this pixel (the overlay's).
-    pub bypass: &'a TextureView,
-    /// RGBA8Unorm, the diffuse reflectance seen at the pixel (the virtual surface's through a mirror).
-    pub diffuse_albedo: &'a TextureView,
-    /// RGBA8Unorm, the specular reflectance (directional albedo of the specular lobe).
-    pub specular_albedo: &'a TextureView,
-    /// RGBA16Float, world-space unit normal (xyz).
-    pub normal: &'a TextureView,
-    /// R16Float, linear roughness, 0 = mirror.
-    pub roughness: &'a TextureView,
-    /// R16Float, metres from the surface to what its specular ray hit (0 where unknown).
-    pub specular_hit_distance: &'a TextureView,
 }
 
 /// Replaces the upscale stage; reads ThreeRT's denoised image. ThreeRT still denoises and runs its post chain.
@@ -261,6 +220,41 @@ pub trait JointProvider: Send {
     /// Display whites a unit of `color` and of the overlay is (`radiance_unit` = this / exposure, in nits per unit):
     /// 1 = lighting near display white, the scale a denoiser is commonly trained on. Upscalers take 32.
     fn white_units(&self) -> f32 { 1.0 }
+}
+
+// Keep the original custom-provider API. Native implementations receive just
+// the shared GPU context, linear signal and guides, independent of LiveCore.
+#[cfg(any(dlss, metalfx))]
+impl<'a> ReconstructionFrame<'a> {
+    fn native(self) -> threert_reconstruction::ReconstructionFrame<'a> {
+        threert_reconstruction::ReconstructionFrame {
+            gpu: &self.gpu.context, size: self.size, color: self.color, depth: self.depth,
+            motion: self.motion, reactive: self.reactive, output: self.output,
+            radiance_unit: self.radiance_unit, jitter: self.jitter, reset: self.reset,
+            world_to_view: self.world_to_view, view_to_clip: self.view_to_clip,
+        }
+    }
+}
+
+#[cfg(any(dlss, metalfx))]
+impl<T: threert_reconstruction::UpscaleProvider> UpscaleProvider for T {
+    fn prepare(&mut self, gpu: &gpu::Gpu, size: ReconstructionSize) -> Result<Prepared> { self.prepare(&gpu.context, size) }
+    fn encode(&mut self, frame: ReconstructionFrame<'_>, encoder: &mut CommandEncoder) -> Result<Option<CommandBuffer>> {
+        self.encode(frame.native(), encoder)
+    }
+    fn scale_range(&self) -> Option<[f32; 2]> { self.scale_range() }
+    fn invalidate(&mut self) { self.invalidate() }
+}
+
+#[cfg(any(dlss, metalfx))]
+impl<T: threert_reconstruction::JointProvider> JointProvider for T {
+    fn prepare(&mut self, gpu: &gpu::Gpu, size: ReconstructionSize) -> Result<Prepared> { self.prepare(&gpu.context, size) }
+    fn encode(&mut self, frame: ReconstructionFrame<'_>, guides: JointGuides<'_>, encoder: &mut CommandEncoder) -> Result<Option<CommandBuffer>> {
+        self.encode(frame.native(), guides, encoder)
+    }
+    fn scale_range(&self) -> Option<[f32; 2]> { self.scale_range() }
+    fn invalidate(&mut self) { self.invalidate() }
+    fn white_units(&self) -> f32 { self.white_units() }
 }
 
 enum Provider {
@@ -366,30 +360,6 @@ impl Active {
 
     pub(super) fn skips(self, pass: &str) -> bool {
         (self.external() && upscale_pass(pass)) || (self.raw_signal() && denoise_pass(pass))
-    }
-}
-
-/// Why a method in the request did not run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Skip {
-    /// Not in this build or on this platform, or no such provider registered.
-    Unavailable,
-    /// The device, the OS or this size is outside what it supports.
-    Unsupported,
-    /// It failed (at prepare or encode).
-    ProviderError,
-    /// A view mode (base colour, normals, ...) is on: those are ThreeRT's own buffers.
-    DiagnosticView,
-}
-
-impl Skip {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Unavailable => "unavailable",
-            Self::Unsupported => "unsupported",
-            Self::ProviderError => "provider-error",
-            Self::DiagnosticView => "diagnostic-view",
-        }
     }
 }
 

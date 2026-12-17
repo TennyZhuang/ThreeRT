@@ -1,7 +1,7 @@
 //! The kernel's sampler on the CPU (shaders/sample.wgsl, the same numbers): shuffled, Owen-scrambled Sobol (Burley
 //! 2020). For tests: the sequence's properties here, and the shader held to this.
 
-/// Direction numbers of Sobol dimensions 1-3 (Joe & Kuo), bit-reversed: `SOBOL_REV` in sample.wgsl.
+/// Direction numbers of Sobol dimensions 1-3 (Joe & Kuo), bit-reversed: `SOBOL_REV` in sequence.wgsl.
 const SOBOL_REV: [[u32; 32]; 3] = {
     const fn dirs(s: usize, a: u32, m0: [u32; 3]) -> [u32; 32] {
         let mut m = [0u32; 32];
@@ -86,10 +86,10 @@ pub fn rng4(pixel_seed: u32, index: u32, d: u32) -> [f32; 4] {
 mod tests {
     use super::*;
 
-    /// The table is sample.wgsl's, and Cycles' (`sobol_burley_table`, its last entries).
+    /// The table is sequence.wgsl's, and Cycles' (`sobol_burley_table`, its last entries).
     #[test]
     fn the_directions_are_the_shaders() {
-        let wgsl = include_str!("../shaders/sample.wgsl");
+        let wgsl = include_str!("../../gpu/shaders/sequence.wgsl");
         for row in SOBOL_REV {
             for v in &row[..16] {
                 assert!(wgsl.contains(&format!("0x{v:08x}u")), "{v:#010x}");
@@ -135,12 +135,12 @@ mod tests {
         };
         let d = &g.device;
         let seeds = [0u32, 0x1234_5678, hash_hp(99)];
-        let src = format!("{}\noverride LIVE: bool = false;\nvar<private> cur_depth: u32;\n@group(0) @binding(0) var<storage, read_write> out: array<u32>;\nconst SEEDS = array<u32, 3>({}u, {}u, {}u);\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n    let i = id.x;\n    RNG_SEED = SEEDS[i % 3u];\n    RNG_INDEX = i;\n    let r = rng4(7u + i % 5u);\n    for (var k = 0u; k < 4u; k++) {{ out[i * 4u + k] = bitcast<u32>(r[k]); }}\n}}\n", include_str!("../shaders/sample.wgsl"), seeds[0], seeds[1], seeds[2]);
+        let src = format!("{}\noverride LIVE: bool = false;\nvar<private> cur_depth: u32;\n@group(0) @binding(0) var<storage, read_write> out: array<u32>;\nconst SEEDS = array<u32, 3>({}u, {}u, {}u);\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n    let i = id.x;\n    RNG_SEED = SEEDS[i % 3u];\n    RNG_INDEX = i;\n    let r = rng4(7u + i % 5u);\n    let pair = rng2(7u + i % 5u);\n    out[i * 6u + 4u] = bitcast<u32>(pair.x);\n    out[i * 6u + 5u] = bitcast<u32>(pair.y);\n    for (var k = 0u; k < 4u; k++) {{ out[i * 6u + k] = bitcast<u32>(r[k]); }}\n}}\n", concat!(include_str!("../../gpu/shaders/sequence.wgsl"), include_str!("../shaders/sample.wgsl")), seeds[0], seeds[1], seeds[2]);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
         let n = 256u32;
-        let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &vec![0u8; n as usize * 16], usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC });
-        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: n as u64 * 16, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &vec![0u8; n as usize * 24], usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC });
+        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: n as u64 * 24, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
         let mut enc = d.create_command_encoder(&Default::default());
         {
@@ -149,15 +149,20 @@ mod tests {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(n / 64, 1, 1);
         }
-        enc.copy_buffer_to_buffer(&buf, 0, &read, 0, n as u64 * 16);
+        enc.copy_buffer_to_buffer(&buf, 0, &read, 0, n as u64 * 24);
         g.queue.submit([enc.finish()]);
         read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let words: Vec<u32> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().unwrap()).to_vec();
         for i in 0..n {
+            let pair = rng2(seeds[(i % 3) as usize], i, 7 + i % 5);
+            for (k, expected) in pair.into_iter().enumerate() {
+                let got = f32::from_bits(words[(i * 6 + 4) as usize + k]);
+                assert!((got - expected).abs() <= 1.2e-7, "pair {i} component {k}");
+            }
             let want = rng4(seeds[(i % 3) as usize], i, 7 + i % 5);
             for k in 0..4 {
-                let got = f32::from_bits(words[(i * 4 + k) as usize]);
+                let got = f32::from_bits(words[(i * 6 + k) as usize]);
                 assert!((got - want[k as usize]).abs() <= 1.2e-7, "index {i} component {k}: {got} on the GPU, {} here", want[k as usize]);
             }
         }

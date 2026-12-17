@@ -1,0 +1,3 @@
+# Keep the shader fragments concatenated by both backends LF-delimited.
+renderer/shaders/**/*.wgsl text eol=lf
+gpu/shaders/**/*.wgsl text eol=lf

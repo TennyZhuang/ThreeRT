@@ -1,0 +1,9 @@
+[package]
+name = "threert-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+sha2 = "0.10"

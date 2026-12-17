@@ -1590,8 +1590,10 @@ fn volumes_come_and_go_in_place() {
     check("the scene's first volume", &mut live, &mut w, &[40]);
     assert_ne!(live.sc.up.kernel.features & gpu::F_MEDIA, 0);
     // A homogeneous sphere that glows; its function before the first by name.
+    // media_homogeneous reads albedo, extinction and emission from p[0..2]
+    // without executing the volume function. Supply both paths the same values.
     w.set_volume_fn("aglow", function("aglow", "o.extinction = 1.0; o.albedo = vec3<f32>(0.2); o.emission = vec3<f32>(0.2, 1.5, 3.0);"), String::new());
-    w.set_object(41, "glow".into(), None, volume("aglow", 1, 1.0, true, vec![]), true, false).unwrap();
+    w.set_object(41, "glow".into(), None, volume("aglow", 1, 1.0, true, vec![0.2, 0.2, 0.2, 1.0, 0.2, 1.5, 3.0, 0.0]), true, false).unwrap();
     w.set_transform(41, Vec3::new(0.6, -0.3, 1.0), glam::Quat::IDENTITY, Vec3::splat(0.7)).unwrap();
     check("a second volume, homogeneous", &mut live, &mut w, &[40, 41]);
     assert_ne!(live.sc.up.kernel.features & gpu::F_HMEDIA, 0);

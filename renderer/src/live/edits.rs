@@ -2383,9 +2383,7 @@ impl LiveCore {
             (o[0], o[1], o[2]) = (pivot.x, pivot.y, pivot.z);
             scene::set_object_space(&mut self.sc.tables.objects, p.object as usize * st, st, w);
             if let Some(accel) = self.sc.up.accel.as_mut() {
-                if let Some(t) = accel.tlas[i].as_mut() {
-                    t.transform = gpu::tlas_rows(w);
-                }
+                accel.tlas.update(i, gpu::tlas_rows(w), None);
             }
             self.inst_moving.push(i as u32);
         }

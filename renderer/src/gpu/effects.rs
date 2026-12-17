@@ -655,7 +655,7 @@ impl Gpu {
         // (The translucent systems' meshes are among the stateless ones': their own TLAS with the scene's.)
         let layered = up.translucent.as_ref().filter(|_| stateless).map(|t| &t.tlas);
         if !meshes.is_empty() {
-            e.build_acceleration_structures(mesh_entries(accel, &meshes).iter(), std::iter::once(&accel.tlas).chain(layered));
+            e.build_acceleration_structures(mesh_entries(accel, &meshes).iter(), std::iter::once(accel.tlas.handle()).chain(layered));
         }
     }
 

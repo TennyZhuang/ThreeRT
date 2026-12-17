@@ -1,12 +1,15 @@
 # wgpu 31.0.1 and wgpu-core 31.0.1, patched for ThreeRT
 
 These are wgpu 31.0.1 (`third_party/wgpu`), wgpu-core 31.0.1 (this directory) and wgpu-hal 31.0.1 (`third_party/wgpu-hal`)
-from crates.io (MIT OR Apache-2.0, the licenses beside each) with two changes:
+from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes three changes.
 1. **a TLAS build writes only the instances that changed since the last one** (below);
 2. **display-compositor timed presentation** (`src/present.rs` `Surface::present_after`, `Queue::present_after` and
-   `Surface::supports_timed_present`; see `../wgpu-hal/PATCH.md`).
+   `Surface::supports_timed_present`, see `../wgpu-hal/PATCH.md`).
+3. Android releases outstanding acquisitions on presentation and discard after device loss in
+   `src/present.rs`. Errors on a valid device still reach the normal error handler.
+   wgpu-core 31 already defers destruction of resources until the queue is idle.
 
-`renderer/Cargo.toml` uses them through `[patch.crates-io]`.
+The renderer and native host workspaces select the same patches through `[patch.crates-io]`.
 
 ## Why
 

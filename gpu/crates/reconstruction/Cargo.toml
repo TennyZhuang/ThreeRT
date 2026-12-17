@@ -1,0 +1,30 @@
+[package]
+name = "threert-reconstruction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+threert-gpu = { path = "../core" }
+wgpu.workspace = true
+anyhow = "1"
+
+[features]
+hybrid = []
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
+oidn = ["dep:oidn"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+oidn = { version = "2.5", optional = true }
+
+# DLSS Super Resolution (Vulkan). This wgpu 31 release is not published on crates.io.
+[target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))'.dependencies]
+dlss_wgpu = { git = "https://github.com/bevyengine/dlss_wgpu.git", rev = "23a49d236017212a7ebdca2df915c61d4518e3e2", optional = true }
+uuid = { version = "1", optional = true }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
+pollster = "0.4"

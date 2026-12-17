@@ -31,6 +31,8 @@ pub(super) fn tonemap_lut(p: &crate::desc::PostPreset) -> Vec<u16> {
 pub(crate) fn live_source() -> &'static str {
     concat!(
         include_str!("../../shaders/records.wgsl"),
+        include_str!("../../../gpu/shaders/brdf.wgsl"),
+        include_str!("../../../gpu/shaders/reflection.wgsl"),
         include_str!("../../shaders/live/common_refl.wgsl"),
         include_str!("../../shaders/live/denoise.wgsl"),
         include_str!("../../shaders/live/compose_upscale.wgsl"),

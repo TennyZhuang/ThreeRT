@@ -1,0 +1,530 @@
+//! HDR reconstruction for a texture-backed renderer. The caller records the
+//! returned command buffer directly after the packing encoder on the same queue.
+use crate::{
+    Context, JointGuides, JointProvider, Prepared, ReconstructionFrame, ReconstructionSize,
+    UpscaleProvider, fsr,
+};
+use anyhow::{Result, ensure};
+use wgpu::{
+    Buffer, CommandBuffer, CommandEncoder, Texture, TextureFormat::*, TextureUsages as Usage,
+    TextureView, util::DeviceExt,
+};
+
+const FSR_IO: &str = "
+struct Params { isz: vec2u, size: vec2u, misc: vec4f }
+@group(0) @binding(0) var<uniform> L: Params;
+@group(0) @binding(1) var hdr: texture_2d<f32>;
+@group(0) @binding(2) var result: texture_storage_2d<rgba16float,write>;
+fn fsr_read(q: vec2u) -> vec3f { return max(vec3f(0),textureLoad(hdr,q,0).rgb); }
+fn fsr_write(q: vec2u, color: vec3f) { textureStore(result,q,vec4f(color,1)); }
+";
+
+/// Input textures are owned by the renderer. All signals are in linear HDR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inputs {
+    pub color: Texture,
+    pub output: Texture,
+    pub depth: Texture,
+    pub velocity: Option<Texture>,
+    pub normal_id: Texture,
+    pub movement: Option<Buffer>,
+    pub specular: Option<Texture>,
+}
+
+pub struct Camera {
+    pub view: [f32; 16],
+    pub projection: [f32; 16],
+    pub jitter: [f32; 2],
+    pub reset: bool,
+}
+
+impl Inputs {
+    fn check(&self, size: ReconstructionSize, temporal: bool) -> Result<()> {
+        let valid = |t: &Texture, dim: [u32; 2]| {
+            t.dimension() == wgpu::TextureDimension::D2
+                && t.depth_or_array_layers() == 1
+                && t.sample_count() == 1
+                && [t.width(), t.height()] == dim
+                && t.usage().contains(Usage::TEXTURE_BINDING)
+        };
+        ensure!(
+            valid(&self.color, size.input) && self.color.format() == Rgba16Float,
+            "expected single-sample RGBA16F color input"
+        );
+        ensure!(
+            valid(&self.output, size.output)
+                && self.output.format() == Rgba16Float
+                && self
+                    .output
+                    .usage()
+                    .contains(Usage::STORAGE_BINDING | Usage::COPY_DST)
+                && self.output != self.color,
+            "expected a distinct, writable RGBA16F output"
+        );
+        if temporal {
+            ensure!(
+                valid(&self.depth, size.input)
+                    && matches!(
+                        self.depth.format(),
+                        Depth16Unorm | Depth24Plus | Depth32Float
+                    ),
+                "invalid depth input"
+            );
+            let rgba = |t: &Texture| {
+                valid(t, size.input) && t.format() == Rgba16Float && t != &self.output
+            };
+            ensure!(
+                rgba(&self.normal_id)
+                    && self.velocity.as_ref().is_some_and(rgba)
+                    && self.specular.as_ref().is_none_or(rgba),
+                "invalid motion, normal or reflection input"
+            );
+            ensure!(
+                self.movement
+                    .as_ref()
+                    .is_some_and(
+                        |b| b.usage().contains(wgpu::BufferUsages::STORAGE) && b.size() >= 64
+                    ),
+                "invalid movement storage"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn constants(g: &Context, values: &[u32]) -> Buffer {
+    let data: Vec<u8> = values.iter().flat_map(|x| x.to_le_bytes()).collect();
+    g.device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reconstruction constants"),
+            contents: &data,
+            usage: wgpu::BufferUsages::UNIFORM,
+        })
+}
+
+fn view(t: &Texture) -> TextureView {
+    t.create_view(&wgpu::TextureViewDescriptor {
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
+fn tex(binding: u32, v: &TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(v),
+    }
+}
+
+fn spatial(g: &Context, size: ReconstructionSize, t: &Inputs) -> fsr::Fsr {
+    let [w, h] = size.input;
+    let [ow, oh] = size.output;
+    let uniform = constants(g, &[w, h, ow, oh, 1.0f32.to_bits(), 0, 0, 0]);
+    let l = wgpu::BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    };
+    fsr::Fsr::new(
+        g,
+        [FSR_IO, fsr::KERNEL].concat(),
+        &[l.clone(), tex(1, &view(&t.color))],
+        &[l, tex(2, &view(&t.output))],
+        size.output,
+    )
+}
+
+struct Pack {
+    pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+    signals: Vec<TextureView>,
+}
+
+impl Pack {
+    fn new(
+        g: &Context,
+        module: &wgpu::ShaderModule,
+        entry: &str,
+        formats: &[wgpu::TextureFormat],
+        size: [u32; 2],
+        entries: &[wgpu::BindGroupEntry],
+    ) -> Self {
+        let targets: Vec<_> = formats.iter().map(|&format| Some(format.into())).collect();
+        let pipeline = g
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("triangle"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: g.cache(),
+            });
+        let group = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(entry),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries,
+        });
+        let signals = formats
+            .iter()
+            .map(|&format| {
+                view(&g.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(entry),
+                    format,
+                    usage: Usage::TEXTURE_BINDING | Usage::RENDER_ATTACHMENT,
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                }))
+            })
+            .collect();
+        Self {
+            pipeline,
+            group,
+            signals,
+        }
+    }
+
+    fn encode(&self, encoder: &mut CommandEncoder) {
+        let colors: Vec<_> = self
+            .signals
+            .iter()
+            .map(|v| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view: v,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            })
+            .collect();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("reconstruction signals"),
+            color_attachments: &colors,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+struct Signals {
+    z: [f32; 2],
+    base: Pack,
+    guides: Option<Pack>,
+    output: TextureView,
+}
+
+impl Signals {
+    fn new(g: &Context, size: ReconstructionSize, t: &Inputs, z: [f32; 2], joint: bool) -> Self {
+        let module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Three.js reconstruction"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("pack.wgsl").into()),
+        });
+        let uniform = constants(
+            g,
+            &[
+                z[0].to_bits(),
+                z[1].to_bits(),
+                0,
+                if t.specular.is_some() {
+                    1.0f32.to_bits()
+                } else {
+                    0
+                },
+            ],
+        );
+        let params = wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        };
+        let color = view(&t.color);
+        let depth = view(&t.depth);
+        let motion = view(t.velocity.as_ref().unwrap());
+        let normal = view(&t.normal_id);
+        let movements = wgpu::BindGroupEntry {
+            binding: 5,
+            resource: t.movement.as_ref().unwrap().as_entire_binding(),
+        };
+        let mut entries = vec![
+            params.clone(),
+            tex(1, &color),
+            tex(2, &depth),
+            tex(3, &motion),
+        ];
+        let mut formats = vec![Rgba16Float, R32Float, Rg16Float, R8Unorm];
+        let guides = joint.then(|| {
+            entries.extend([tex(4, &normal), movements.clone()]);
+            formats.extend([Rgba16Float, R8Unorm]);
+            Pack::new(
+                g,
+                &module,
+                "guides",
+                &[Rgba8Unorm, Rgba8Unorm, Rgba16Float, R16Float, R16Float],
+                size.input,
+                &[
+                    params,
+                    tex(4, &normal),
+                    movements,
+                    tex(6, &view(t.specular.as_ref().unwrap_or(&t.color))),
+                ],
+            )
+        });
+        let base = Pack::new(
+            g,
+            &module,
+            if joint { "joint" } else { "upscale" },
+            &formats,
+            size.input,
+            &entries,
+        );
+        Self {
+            base,
+            guides,
+            output: view(&t.output),
+            z,
+        }
+    }
+}
+
+#[cfg_attr(not(any(dlss, metalfx)), allow(dead_code))]
+enum Provider {
+    Upscale(Box<dyn UpscaleProvider>),
+    Joint(Box<dyn JointProvider>),
+    Spatial,
+}
+
+impl Provider {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Upscale(_) => {
+                if cfg!(metalfx) {
+                    "metalfx"
+                } else {
+                    "dlss"
+                }
+            }
+            Self::Joint(_) => {
+                if cfg!(metalfx) {
+                    "metalfx-denoised"
+                } else {
+                    "dlss-rr"
+                }
+            }
+            Self::Spatial => "fsr",
+        }
+    }
+
+    fn create(g: &Context, size: &mut ReconstructionSize, method: &str) -> Result<Self> {
+        let mut p = match method {
+            #[cfg(dlss)]
+            "dlss" | "auto" => Self::Upscale(Box::<crate::dlss::Dlss>::default()),
+            #[cfg(dlss)]
+            "dlss-rr" => {
+                let mut rr = Box::<crate::dlss::DlssRr>::default();
+                match rr.prepare_view(g, size)? {
+                    Prepared::Ready { capacity } if capacity == size.input => {
+                        return Ok(Self::Joint(rr));
+                    }
+                    Prepared::Ready { .. } => anyhow::bail!("unsupported dynamic RR input size"),
+                    Prepared::Unsupported(why) => anyhow::bail!("{why}"),
+                }
+            }
+            #[cfg(metalfx)]
+            "metalfx" | "auto" => Self::Upscale(Box::new(crate::metalfx::MetalFx::upscaler())),
+            #[cfg(metalfx)]
+            "metalfx-denoised" => Self::Joint(Box::new(crate::metalfx::MetalFx::denoiser())),
+            "fsr" => Self::Spatial,
+            #[cfg(not(any(dlss, metalfx)))]
+            "auto" => Self::Spatial,
+            _ => anyhow::bail!("{method} is not available in this build on this platform"),
+        };
+        let state = match &mut p {
+            Self::Spatial => return Ok(p),
+            Self::Upscale(s) => s.prepare(g, *size)?,
+            Self::Joint(s) => s.prepare(g, *size)?,
+        };
+        match state {
+            Prepared::Ready { capacity } if capacity == size.input => Ok(p),
+            Prepared::Ready { .. } => anyhow::bail!("unsupported dynamic input size"),
+            Prepared::Unsupported(why) => anyhow::bail!("{why}"),
+        }
+    }
+}
+
+pub struct View {
+    requested: String,
+    requested_size: ReconstructionSize,
+    size: ReconstructionSize,
+    provider: Provider,
+    reason: Option<String>,
+    inputs: Option<Inputs>,
+    fsr: Option<fsr::Fsr>,
+    signals: Option<Signals>,
+}
+
+impl View {
+    pub fn new(g: &Context, size: ReconstructionSize, method: &str) -> Result<Self> {
+        for i in 0..2 {
+            ensure!(
+                size.input[i] > 0
+                    && size.input[i] <= size.output[i]
+                    && size.output[i] <= g.device.limits().max_texture_dimension_2d,
+                "invalid reconstruction dimensions"
+            );
+        }
+        let requested_size = size;
+        let mut size = size;
+        let (provider, reason) = match Provider::create(g, &mut size, method) {
+            Ok(v) => (v, None),
+            Err(err) => {
+                size = requested_size;
+                (Provider::Spatial, Some(format!("{err:#}")))
+            }
+        };
+        Ok(Self {
+            requested: method.into(),
+            requested_size,
+            size,
+            provider,
+            reason,
+            inputs: None,
+            fsr: None,
+            signals: None,
+        })
+    }
+
+    pub fn matches(&self, size: ReconstructionSize, method: &str) -> bool {
+        self.requested_size == size && self.requested == method
+    }
+    pub fn input_size(&self) -> [u32; 2] {
+        self.size.input
+    }
+    pub fn status(&self) -> (&'static str, Option<&str>) {
+        (self.provider.name(), self.reason.as_deref())
+    }
+
+    /// Keep a failed provider out of the loop until a resize or method change.
+    /// The current HDR input is still valid and can be resolved immediately.
+    pub fn encode(
+        &mut self,
+        g: &Context,
+        t: Inputs,
+        camera: Camera,
+        encoder: &mut CommandEncoder,
+    ) -> Result<Option<CommandBuffer>> {
+        let temporal = !matches!(self.provider, Provider::Spatial);
+        t.check(self.size, temporal)?;
+        if self.inputs.as_ref() != Some(&t) {
+            self.fsr = None;
+            self.signals = None;
+            self.inputs = Some(t.clone());
+        }
+        if temporal {
+            match self.native(g, &t, camera, encoder) {
+                Ok(buffer) => return Ok(buffer),
+                Err(err) => {
+                    self.reason = Some(format!("{err:#}"));
+                    self.provider = Provider::Spatial;
+                    self.signals = None;
+                }
+            }
+        }
+        self.fsr
+            .get_or_insert_with(|| spatial(g, self.size, &t))
+            .encode(encoder);
+        Ok(None)
+    }
+
+    fn native(
+        &mut self,
+        g: &Context,
+        t: &Inputs,
+        camera: Camera,
+        encoder: &mut CommandEncoder,
+    ) -> Result<Option<CommandBuffer>> {
+        let z = [camera.projection[10], camera.projection[14]];
+        ensure!(
+            z[1] < 0.0 && camera.projection[11] == -1.0,
+            "a perspective camera is required"
+        );
+        let fresh = self.signals.as_ref().is_none_or(|s| s.z != z);
+        if fresh {
+            self.signals = Some(Signals::new(
+                g,
+                self.size,
+                t,
+                z,
+                matches!(self.provider, Provider::Joint(_)),
+            ));
+        }
+        let s = self.signals.as_ref().unwrap();
+        s.base.encode(encoder);
+        let b = &s.base.signals;
+        let mut projection = camera.projection;
+        projection[10] = 0.0;
+        projection[14] = 0.01;
+        let frame = ReconstructionFrame {
+            gpu: g,
+            size: self.size,
+            color: &b[0],
+            depth: &b[1],
+            motion: &b[2],
+            reactive: &b[3],
+            output: &s.output,
+            radiance_unit: 1.,
+            jitter: camera.jitter,
+            reset: fresh || camera.reset,
+            world_to_view: camera.view,
+            view_to_clip: projection,
+        };
+        match &mut self.provider {
+            Provider::Spatial => unreachable!(),
+            Provider::Upscale(p) => p.encode(frame, encoder),
+            Provider::Joint(p) => {
+                let guides = s.guides.as_ref().unwrap();
+                guides.encode(encoder);
+                let a = &guides.signals;
+                p.encode(
+                    frame,
+                    JointGuides {
+                        overlay: &b[4],
+                        bypass: &b[5],
+                        diffuse_albedo: &a[0],
+                        specular_albedo: &a[1],
+                        normal: &a[2],
+                        roughness: &a[3],
+                        specular_hit_distance: &a[4],
+                    },
+                    encoder,
+                )
+            }
+        }
+    }
+}
