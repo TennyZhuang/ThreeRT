@@ -66,7 +66,14 @@ test('heavy procedural base layers retain the authored mask, overlay and emissio
   assert.equal(view.colorNode.cNode,mask);
   assert.equal(view.emissiveNode,source.emissiveNode);
   assert.notEqual(view.colorNode,source.colorNode);
-  for(const change of [{transparent:true},{maskNode:{}},{positionNode:{}},{map:{}},{emissiveNode:null}])
+  // Emission and the exact shape of the base subtree are independent of its cost.
+  const plain={...source,emissiveNode:null,colorNode:TSL.mix(source.colorNode.mul(.5),top,mask)};
+  assert.ok(simplifyBaseLayer(plain,object));
+  assert.equal((plain.colorNode as any).aNode,paint);
+  assert.equal(plain.emissiveNode,null);
+  const sampled=TSL.mix(source.colorNode.add(TSL.texture(new THREE.Texture())),top,mask);
+  assert.equal(simplifyBaseLayer({...source,colorNode:sampled},object),false);
+  for(const change of [{transparent:true},{maskNode:{}},{positionNode:{}},{map:{}}])
     assert.equal(simplifyBaseLayer({...source,...change},object),false);
 });
 

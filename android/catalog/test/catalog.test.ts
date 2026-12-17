@@ -86,7 +86,7 @@ test("no legacy tuning scripts or game-specific conditionals remain in generic r
   // Derive signatures for new entries too. Avoid generic one-word aliases like "open".
   const names = new Set(["PrevCar", "NextCar", "sb-touch", "_hinge", "8-seconds", "pulseMuzzle", "isGlowMapLight", "coatLength", "coatColour"]);
   for (const manifest of readSources().manifests) {
-    for (const name of [manifest.id, manifest.origin?.slug, manifest.name]) {
+    for (const name of [manifest.id, manifest.origin?.slug, manifest.origin?.entrySha256, manifest.name]) {
       if (!name) continue;
       names.add(name);
       names.add(name.replace(/[ _]/g, "-"));
@@ -96,7 +96,9 @@ test("no legacy tuning scripts or game-specific conditionals remain in generic r
   const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const forbidden = new RegExp([...names].map(escape).join("|"), "i");
   const genericFiles = [
-    ...["runtime", "tools", "native/src", "app/src", "../raster/js", "../runtime/js", "../webgpu/js"].flatMap(root =>
+    ...["runtime", "optimizer", "tools", "native/src", "app/src", "../raster/js", "../raster/src",
+         "../runtime/js", "../runtime/dom", "../webgpu/js", "../webgpu/src",
+         "../runtime/crates/canvas2d/src", "../runtime/crates/canvas2d-core/src"].flatMap(root =>
       readdirSync(join(androidRoot, root), { recursive: true, encoding: "utf8" })
         .filter(f => /\.(?:ts|rs|js|java)$/.test(f))
         .map(f => join(androidRoot, root, f))),
@@ -108,6 +110,7 @@ test("no legacy tuning scripts or game-specific conditionals remain in generic r
     join(androidRoot, "ui/art.ts"),
     join(androidRoot, "ui/library.ts"),
     join(androidRoot, "bench/reference.ts"),
+    join(androidRoot, "bench/portable.ts"),
   ];
 
   for (const file of genericFiles) {

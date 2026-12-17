@@ -264,6 +264,7 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
       configureDisplay(renderer);
       installAsyncLivePipelines(renderer);
       if(typeof __DEVELOPMENT__!=='undefined'&&__DEVELOPMENT__){
+        if(sessionBoot?.optimize&&host.__portable?.renderer(renderer))post({type:'optimizer'});
         observeCompilation(renderer,sessionBoot);
         observeWork(renderer,sessionBoot);
       }
@@ -417,7 +418,10 @@ export function installRenderer(post:Notify=(m)=>host.__androidPost?.(JSON.strin
       ['isMeshPhysicalNodeMaterial','MeshPhysicalNodeMaterial'],
     ] as const)if(host.THREE[key])shade(marker,host.THREE[key]);
   }
-  host.__threeRTGraph=composition(sessionBoot,post);
+  const observeGraph=composition(sessionBoot,post);
+  host.__threeRTGraph=typeof __DEVELOPMENT__!=='undefined'&&__DEVELOPMENT__&&sessionBoot?.optimize
+    ? (node:any)=>{observeGraph(node);host.__portable?.graph(node);}
+    : observeGraph;
   if(sessionBoot?.adaptive)host.__threeRTEnvironment=installEnvironment;
   const cpuAttributes=sessionBoot?.generic||sessionBoot?.tune==='stock'?undefined:sessionBoot?.game?.quality?.geometry?.packedAttributes;
   if (host.__native?.mesh?.vertexNormals && sessionBoot?.tune !== 'stock') {

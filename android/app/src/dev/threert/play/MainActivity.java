@@ -252,6 +252,10 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
         int targetFps=adaptive?mode.target:0;
         boolean fixed=!adaptive&&(bench?!"adaptive".equals(baseline):game.has("entry"));
+        // The portable comparison has one opt-in, only on fixed development
+        // runs. Keep it separate from adaptive presets and project packages.
+        boolean optimize=direct&&development()&&bench&&!appMode&&fixed&&game.has("entry")
+            &&"original".equals(preset)&&getIntent().getBooleanExtra("optimize",false);
         // A manifest can lower the launcher's ceiling. A direct development
         // run may deliberately override it for a paired resolution trial.
         boolean forceSize=direct&&development()&&getIntent().hasExtra("resolution");
@@ -281,7 +285,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             "deviceProfile",deviceProfile!=null?deviceProfile.toJson():null,
             "calibration",calibration,
             "quality",adaptive?mode.key:"","generic",generic,
-            "fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
+            "optimize",optimize,"fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
             "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log")),
             "warmup",option("warmup",3000,0,30000),"duration",option("duration",12000,1000,120000),
             "frameLatency",direct&&development()?option("frameLatency",defaultLatency,1,3):defaultLatency,

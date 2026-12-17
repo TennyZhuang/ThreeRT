@@ -152,6 +152,16 @@ fn native_catalog_trial() {
     if let Ok(preset) = std::env::var("THREERT_TRIAL_PRESET") {
         config["preset"] = preset.into();
     }
+    let portable = std::env::var_os("THREERT_TRIAL_OPTIMIZE").is_some();
+    if portable {
+        assert!(
+            target_fps.is_none(),
+            "Use a fixed-size trial for the portable policy"
+        );
+        config["preset"] = "original".into();
+        config["fixed"] = true.into();
+        config["optimize"] = true.into();
+    }
     if let Some(fps) = target_fps {
         let mode = match fps {
             30 => "quality",
@@ -195,6 +205,21 @@ fn native_catalog_trial() {
         console[level]=(...a)=>__androidPost(JSON.stringify({type:"log",level,info:a.map(v=>String(v)).join(" ").slice(0,1300)}));
       }
     "#,"bridge-log.js").unwrap();
+    if portable {
+        c.eval(&file("portable.js"), "portable.js").unwrap();
+        c.eval(
+            r#"{
+              const install=__portable.renderer;
+              __portable.renderer=(r)=>{
+                const attached=install(r);
+                globalThis.portableStats=()=>JSON.stringify(__portable.stats(r));
+                return attached;
+              };
+            }"#,
+            "observe.js",
+        )
+        .unwrap();
+    }
     let compare = std::env::var_os("THREERT_TRIAL_COMPARE").is_some();
     if compare {
         // Test harness only. Rerender the last submitted pose A/A/B without
@@ -342,6 +367,14 @@ fn native_catalog_trial() {
         "Active frames: {frames}. Requests: {requests}. Errors: {errors}. Fallbacks: {fallbacks}."
     );
     assert!(frames >= target_frames && errors == 0 && fallbacks == 0);
+    if portable {
+        let raw = c.eval("portableStats()", "stats.js").unwrap().to_string(c);
+        let stats: Json = serde_json::from_str(&raw).unwrap();
+        eprintln!("Portable {stats}");
+        assert_eq!(stats["geometry"]["native"], true);
+        assert_eq!(stats["geometry"]["ready"], true);
+        assert_eq!(stats["geometry"]["errors"], 0);
+    }
     // Read the actual last presented frame, including the publisher's
     // postprocessing graph. The pose comparisons below re-render the scene.
     if let Some(dir) = std::env::var_os("THREERT_TRIAL_IMAGES") {

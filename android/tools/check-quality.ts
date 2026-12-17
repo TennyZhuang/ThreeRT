@@ -10,9 +10,13 @@ export function checkQuality(author: unknown, catalog: ThreeRTManifest[]) {
   const errors = validateManifestSchema(author);
   if (errors.length) throw Error(errors.join('\n'));
   const project = author as ThreeRTManifest;
-  const entries = catalog.filter(m => m.id === project.id);
+  // A hosted release can use the store's own ID. Accept its explicit slug
+  // only when already advertised by the author and unique in this catalog.
+  const direct = catalog.filter(m => m.id === project.id);
+  const entries = direct.length ? direct : catalog.filter(m =>
+    !!m.origin?.slug && project.aliases?.includes(m.origin.slug));
   if (entries.length !== 1) throw Error(`Expected one catalog entry for ${project.id}, found ${entries.length}`);
-  // IDs and quality settings follow the source project. The catalog owns
+  // Quality settings follow the source project. The catalog owns
   // release metadata, pinned URLs and the byte digest of the published entry.
   try {
     deepStrictEqual(normalizeQuality(entries[0]), normalizeQuality(project));

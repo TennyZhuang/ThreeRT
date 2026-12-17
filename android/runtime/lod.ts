@@ -1,5 +1,5 @@
 import {unpackTriples} from './geometry.ts';
-import {reducedLighting} from './budget.ts';
+import {reducedLighting} from './lighting-state.ts';
 // Optional mobile detail preset for the Three r187 WebGPU backend. Retain the
 // original geometry (including raycasts, bounds and animation) and swap only
 // the index stream that Geometries supplies to the GPU. Shadows share it too.
@@ -175,6 +175,17 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
   // Keep a single stream for meshes sharing a source at one level.
   // A reduced index (or a rejection) must not survive a change of budget.
   const cache = new WeakMap<object, Map<number, Level | null>>();
+  // A newly added attribute can carry data that was absent from the error
+  // metric. Check the full layout without allocating a key array per draw.
+  function sameChannels(g: any, level: Level) {
+    let count = 0;
+    for (const key in g.attributes) if (key !== 'position') count++;
+    if (count !== level.channels.length) return false;
+    for (const [key, attribute, previous] of level.channels) {
+      if (g.attributes[key] !== attribute || version(attribute) !== previous) return false;
+    }
+    return true;
+  }
   function build(g: any, object: any, budget?:GeometryBudget): Level | null {
     const extra=packedChannel(g,renderer);
     if (!eligible(g, mobile, policy?.indexedAttributes, budget?.minimumIndices, extra)) return null;
@@ -234,7 +245,7 @@ function attach(renderer: any, opt: Optimizer|null, IndexAttribute: Index, data:
     if(level.reducedOnly&&!reducedLighting(renderer))return original.call(this,ro);
     if (g.index === level.index && version(g.index) === level.iv &&
         g.attributes.position === level.position && version(level.position) === level.pv &&
-        level.channels.every(([key,a,v])=>g.attributes[key]===a&&version(a)===v)) return level.reduced;
+        sameChannels(g, level)) return level.reduced;
     // Some skinned assets bake their bind pose after the first render. The
     // mobile tier allows exactly one rebuild on that first position update.
     // Streaming edits, further changes or new topology revert to the source.
@@ -297,7 +308,7 @@ export function installLOD(renderer: any, boot: any, source?: IndexSource) {
       catch (e) { failure(e); }
     }
   };
-  if (source) return install();
+  if (source || renderer.hasInitialized?.()) return install();
   const init = renderer.init;
   renderer.init = async function(...args: any[]) {
     const result = await init.apply(this, args);

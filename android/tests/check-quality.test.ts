@@ -19,3 +19,12 @@ test('a release snapshot compares normalized quality independently of packaging'
   assert.throws(() => checkQuality(game, [{...game, id: 'org.test.other'}]), /found 0/);
   assert.throws(() => checkQuality(game, [game, game]), /found 2/);
 });
+
+test('hosted IDs can differ only through an unambiguous published alias', () => {
+  const author = {...game, aliases:['demo']};
+  const hosted = {...game, id:'org.store.demo', origin:{slug:'demo'}} as ThreeRTManifest;
+  assert.equal(checkQuality(author, [hosted]), author.id);
+  assert.throws(() => checkQuality(author, [hosted, {...hosted,id:'org.store.other'}]), /found 2/);
+  assert.throws(() => checkQuality({...author,aliases:['other']}, [hosted]), /found 0/);
+  assert.throws(() => checkQuality(author, [hosted, {...game,resolution:720}]), /quality differs/);
+});

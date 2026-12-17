@@ -526,7 +526,7 @@ function indexedProbes(native:any,counts:Stats,versioned:boolean) {
       const pair=pairs[ids[i]&0xffff],mask=ids[i]>>>16;
       if(!subsets||mask===(1<<targets.length)-1){out[i]=pair;continue;}
       // Preserve order, duplicates, endpoint identity and guest-owned pairs.
-      const selected=[];
+      const selected:any[]=[];
       for(let j=0;j<targets.length;j++)if(mask&(1<<j))selected.push(targets[j]);
       const row=[pair[0],pair[1]];
       subsets.set(row,selected);

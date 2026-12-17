@@ -36,8 +36,7 @@ Adapt the selector or label to the project. Call `drawSpeed(currentSpeed)` from 
 
 Check labels at the original 960 by 540 logical coordinates. Run `npm --prefix android test` and use `android/ui/preview.ts` for launcher changes. Compare moving scenes on the Mac before grouping device checks into one signed preview. Follow the device-specific display and cooldown guidance when available.
 
-For a Retroid catalog test, use `python3 -B android/bench/run.py --preview -s SERIAL --games coast --variants auto pace30 pace60 --heights 720 --rounds 1 --display --battery --cooldown 10 --timeout 210 --warmup 1000 --duration 10000`. Substitute the selected device and trial. The last two CLI variants correspond to Quality and Performance. Avoid frame rate claims based on a target. Report SurfaceFlinger FPS and frame intervals, effective resolution, real gameplay evidence and any visual tradeoffs. Inspect `activitySamples` for stopped clocks. Include the whole trial and distinguish parked or post-race frames from motion.
-
+For a Retroid catalog test, use `python3 -B android/bench/run.py --preview -s SERIAL --games GAME --variants auto pace30 pace60 --heights 720 --rounds 1 --display --battery --cooldown 10 --timeout 210 --warmup 1000 --duration 10000`. Substitute the selected device and game alias. The last two CLI variants correspond to Quality and Performance. Avoid frame rate claims based on a target. Report SurfaceFlinger FPS and frame intervals, effective resolution, real gameplay evidence and any visual tradeoffs. Inspect `activitySamples` for stopped clocks. Include the whole trial and distinguish parked or post-race frames from motion.
 
 ## Check an editable game before release
 

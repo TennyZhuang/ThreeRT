@@ -243,6 +243,7 @@ function diagnostic(message: string) {
 host.__referenceViewport = (value: any) => {
   renderer = value;
   pinViewport(value, boot);
+  if((globalThis as any).__portable?.renderer(value))emit('optimizer');
 };
 
 function listen(target: EventTarget, type: string, fn: (e: any) => void) {

@@ -16,6 +16,9 @@ else:
     import run as bench
 
 
+DEFAULT_LABELS = ("snowball", "coast")
+
+
 def options(*args):
     return bench.options(["--duration", "1000", "--warmup", "0", "--cooldown", "0", *args])
 
@@ -80,11 +83,35 @@ def timeline(case, durations, sizes=None, goals=None):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_default_frontends_survive_catalog_reordering_and_renaming(self):
+        catalog, _ = bench.load_catalog(bench.CATALOG)
+        for i, game in enumerate(catalog["games"]):
+            game.update(id=str(i), slug="new-" + str(i), aliases=[])
+        catalog["games"].reverse()
+        rows = bench.plan(options("--variants", "web", "--rounds", "1"), catalog)
+        self.assertEqual([r["sourceRenderer"] for r in rows], ["webgl", "webgpu"])
+        self.assertTrue(all(r["game"].startswith("new-") for r in rows))
+
+    def test_portable_comparisons_require_renderer_receipts(self):
+        for name, control in [("web-opt", "web"), ("original-opt", "original")]:
+            case, base = sample(name), sample(control)
+            for key in ("renderer", "preset", "tune", "width", "height", "seed"):
+                self.assertEqual(case[key], base[key])
+            self.assertIn("--ez optimize true", " ".join(bench.intent(case)))
+            self.assertNotIn("optimize", bench.intent(base))
+            with self.assertRaisesRegex(bench.Failure, "optimizerAttached"):
+                bench.validate(report(case), case)
+            received = dict(report(case), optimizerAttached=True)
+            bench.validate(received, case)
+            with self.assertRaisesRegex(bench.Failure, "optimizerAttached"):
+                bench.validate(received, base)
+
+
     def test_solo_titles_counterbalanced_with_one_seed_per_round(self):
         schedule = cases("--rounds", "4", "--heights", "540", "720", "900", "1080")
-        self.assertEqual(len(schedule), len(bench.GAMES) * 4 * 4 * 4)
+        self.assertEqual(len(schedule), len(DEFAULT_LABELS) * 4 * 4 * 4)
         for height in bench.HEIGHTS:
-            for game in bench.GAMES:
+            for game in DEFAULT_LABELS:
                 orders = []
                 for r in range(1, 5):
                     group = [s for s in schedule if s["height"] == height and s["game"] == game and s["round"] == r]
@@ -132,7 +159,7 @@ class ScheduleTests(unittest.TestCase):
     def test_auto_and_stock_control_are_paired_opt_ins(self):
         self.assertEqual(bench.VARIANTS, ("web", "stock", "original", "handheld"))
         runs = cases("--variants", "auto", "handheld-stock", "handheld", "--passes", "--rounds", "1")
-        for game in bench.GAMES:
+        for game in DEFAULT_LABELS:
             group = [s for s in runs if s["game"] == game]
             self.assertEqual(len(group), 6)
             self.assertEqual(len({(s["preset"], s["revision"], s["seed"]) for s in group}), 1)
@@ -157,7 +184,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_bridge_controls_hold_each_graphics_preset_fixed(self):
         runs = cases("--variants", "original", "bridge", "handheld", "handheld-bridge", "--rounds", "1")
-        for game in bench.GAMES:
+        for game in DEFAULT_LABELS:
             by_name = {s["variant"]: s for s in runs if s["game"] == game}
             for base, control in (("original", "bridge"), ("handheld", "handheld-bridge")):
                 case = by_name[control]

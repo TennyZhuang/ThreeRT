@@ -154,6 +154,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     library?asset(activity,"ui.js"):null,null,null));
                 started=true;
                 if(!library) {
+                    if(boot.optBoolean("optimize"))check(NativeHost.eval(asset(activity,"portable.js"),"portable.js"));
                     String id=boot.optJSONObject("game").optString("slug");
                     boolean project=id.equals("open")||id.equals("app");
                     if (id.equals("showcase") || project || boot.optJSONObject("game").optString("renderer").equals("webgl")) {
@@ -269,6 +270,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     activity.store.edit().putString(boot.optString("url"),msg.optString("value")).apply();
                 break;
             case "passes": metrics.passes(msg);break;
+            case "optimizer": metrics.optimizerAttached=boot.optBoolean("optimize");break;
             case "activity": metrics.activity(msg);break;
             case "presentation":
                 if(hints!=null && !started){

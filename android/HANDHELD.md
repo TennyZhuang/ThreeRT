@@ -12,6 +12,8 @@ All three work without a profile. [DeviceProfile](app/src/dev/threert/play/Devic
 
 The adaptive controls apply to native catalog entries running with handheld tuning. Local files and the publisher browser path have different launch options.
 
+The optional [portable optimizer](optimizer/README.md) runs in JavaScript. Its browser ESM and the fixed-size development comparison share one implementation. Auto, Quality and Performance keep the manifest contract below.
+
 ## What changes automatically
 
 [FrameBudget](app/src/dev/threert/play/FrameBudget.java) observes CPU work, asynchronous GPU timestamps, missed display deadlines and thermal state. Internal budgets guide scheduling. On entry-level devices Auto starts at 30 Hz and can move to 60 Hz with sustained headroom; on high-tier devices Auto starts at 60 Hz immediately and can promote to 120 Hz on high-refresh panels when CPU and GPU frame times stay comfortably under budget, stepping back to 60 Hz before lowering resolution. Quality prioritizes crisp internal resolution on high-tier hardware (stepping 60 Hz down to 30 Hz before dropping below 720p). Performance prioritizes frame rate subject to thermal and refresh limits. These are internal preferences and imply no frame rate certification.
@@ -28,7 +30,7 @@ An inline step must still produce a valid fragment output for each visible mater
 
 Put per-game decisions in [`threert.json`](catalog/manifest.ts). The CLI and the catalog share validation and resolution normalization. Set `resolution` at the top level. Existing projects may supply `quality.maxResolution` as a legacy input. A conflicting pair fails validation. Hardware tiers, display modes, frame budgets and thermal limits belong to the host. A new hardware tier should work with all games. A new game should work without edits to the host.
 
-The game project owns these steps. When publishing an editable game, copy its reviewed quality settings into the catalog snapshot and run `node android/tools/check-quality.ts PATH_TO_GAME` from the repository root. This compares the normalized resolution and both ladders by application ID. It ignores release packaging and metadata. Build standalone browser defaults from the same manifest and consume the live step objects when a host supplies them.
+The game project owns these steps. When publishing an editable game, copy its reviewed quality settings into the catalog snapshot and run `node android/tools/check-quality.ts PATH_TO_GAME` from the repository root. This compares the normalized resolution and both ladders. An exact project ID wins. If the store assigns its own ID, exactly one catalog slug must match an existing project alias. It ignores release packaging and metadata. Build standalone browser defaults from the same manifest and consume the live step objects when a host supplies them.
 
 A minimal fragment for a game with one optional rendering reduction and an audio budget looks like this.
 

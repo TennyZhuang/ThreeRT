@@ -61,7 +61,8 @@ await Promise.all([
     js('hud','runtime/hud.ts'),
     js('ui','ui/index.ts',{target:'es2019'}),
     js('player','catalog/player.ts'),
-    ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts')]:[]),
+    ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts'),
+      js('portable','bench/portable.ts',{define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__ANDROID_HOST__:'false',__DEVELOPMENT__:'true'}})]:[]),
     js('showcase','runtime/showcase.ts'),
   ]),
 ]);

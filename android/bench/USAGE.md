@@ -16,11 +16,13 @@ python3 android/bench/run.py --games snowball --variants handheld-stock handheld
 python3 -B -m unittest discover -s android/bench -p 'test_*.py'
 ```
 
-Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coast` at 720p across four variants for two rounds; `--games lockdown siege` adds Lockdown and Brick Siege. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
+Omit `-s SERIAL` with one connected device. The default plan samples one solo title per source renderer at 720p across four variants for two rounds. It prefers declarative trials. Use `--games` to select an explicit list. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
 
 | Variant | Runtime | Preset | Tuning | Size |
 | --- | --- | --- | --- | --- |
 | `web` | Publisher's three.js in WebView | original | stock | fixed |
+| `web-opt` (opt in) | WebView with the portable optimizer | original | stock | fixed |
+| `original-opt` (opt in) | ThreeRT Vulkan with the same optimizer | original | handheld | fixed |
 | `stock` | ThreeRT Vulkan | original | stock | fixed |
 | `original` | ThreeRT Vulkan | original | handheld | fixed |
 | `handheld` | ThreeRT Vulkan | rapid if the last GPU step requests performance rasterization, otherwise mobile | handheld | fixed |
@@ -31,6 +33,12 @@ Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coa
 | `generic` (opt in) | ThreeRT Vulkan | mobile | handheld with profiles bypassed | same controller as Auto |
 | `pace30` (opt in) | ThreeRT Vulkan | quality or mobile | handheld with matching profile | adaptive, internal 30 Hz budget |
 | `pace60` (opt in) | ThreeRT Vulkan | performance or mobile | handheld with matching profile | adaptive, internal 60 Hz budget |
+
+Compare the [portable optimizer](../optimizer/README.md) at a matched drawing-buffer size. The collector requires an explicit `optimizerAttached` receipt for each opt-in sample. A renderer may still use the full pipeline. Check the rendered scene, interaction and size before comparing frame times.
+
+```sh
+python3 -B android/bench/run.py --preview --dry-run --variants web web-opt original original-opt --rounds 2
+```
 
 Use `stock` vs `original` or `handheld-stock` vs `handheld` to isolate host tuning at matched graphics and size. The latter pair uses the same fixed handheld preset at both tuning levels. Use `--variants` with other native presets listed by `--help`. Keep changes in quality, shadows or effects separate from host speedups. The WebView reference may use WebGL2 or WebGPU. Record the actual backend.
 

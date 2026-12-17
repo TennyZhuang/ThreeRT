@@ -4,7 +4,7 @@ Meshy Land is the default source of hosted projects in the Android library: it s
 
 ## Selection and controls
 
-[`land.json`](./land.json) records a snapshot of the [public home page](https://meshy.land/) at **2026-12-13 12:21:29.564 UTC**. Discovery found 112 unique linked listings across the displayed categories. Two lacked a seven-day count. The script sorts by descending `playersLast7Days`, breaking ties by ascending slug, and inspects the leading titles until it finds seven verified Three.js projects. Paws Clash had 525 players and used Unity, so it was excluded from this ranking. The counts describe that snapshot of the home page. The app does not rerank at launch.
+The reviewed [project manifests](./games/) supply the ordering, version and controller bindings. The library does not rerank at launch. The optional discovery tool reports upstream metadata for review.
 
 | Order | Published title | Version | Players | Source | First steps on the handheld |
 | ---: | --- | --- | ---: | --- | --- |
@@ -52,13 +52,13 @@ node android/catalog/test/browser.ts --live --both
 node android/catalog/test/browser.ts --live --rapid --check-lod-pixels
 ```
 
-`--check-batch-pixels` and `--check-anatomy` checked the ENT scene, which is no longer in the catalog; they stop with "No matching single-player workload".
+Use `--check-batch-pixels` only for projects declaring static batching. Offline fixtures cover [rotation kernels](../tests/rotation.test.ts) and [batching](../tests/batching.test.ts) independently of the current roster.
 
 The library's Y action tests the native renderer. The publisher baseline is a separate developer tool. A debuggable build can run the published entry in an instrumented Android WebView. Browser `--both` checks the published entry and the migrated plan in turn. Browser `--webgl-reference` hides WebGPU only in the reference context to exercise the publisher's GL path. The release build omits the reference launcher and its instrumentation.
 
-Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./trial.ts). A trial waits for a changed dip counter, consumed boost, snowball charge and release, an advancing timeline after model preparation, a live ride after the gate opens, or a running race clock with positive speed in Neon Coast. Manual input interrupts automation. The reference records intervals between drawn frames, backend and actual canvas size. It has no native GPU timer. Exclude diagnostic probes and mismatched or changing backing sizes from fixed-size comparisons.
+Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./trial.ts). An active trial requires a guest signal or the conditions declared in the manifest. Manual input interrupts automation. The reference records intervals between drawn frames, backend and actual canvas size. It has no native GPU timer. Exclude diagnostic probes and mismatched or changing backing sizes from fixed-size comparisons.
 
-### Verified scope
+### Historical checks on earlier releases
 
 | Environment | Checks that passed | Limits |
 | --- | --- | --- |
@@ -68,4 +68,4 @@ Both hosts use [the same controller adapter](./pad.ts) and [trial sequence](./tr
 
 ## Refreshing the snapshot
 
-`node android/catalog/discover.ts` prints a fresh ranking. After reviewing the public versions and controls, use `node android/catalog/discover.ts --write` to refresh the catalog. Review the entries, plan generation and optional adapters before running `node android/tools/prepare.ts --update-lock`. Review both changes together. Use `--check` for online verification without writes, `--ensure` to fill missing or invalid cached plans, or `--offline` to check an existing cache. Discovery stops for incomplete counts across linked cards, unknown engines, missing controller profiles, changed versions or changed solo availability. Check [profiles.ts](./profiles.ts), the launch steps, the title's `input` ([Input capabilities](../INPUT.md)) and the active-play signal before admitting a new revision. Re-run the checks above after refreshing.
+`node android/catalog/discover.ts` prints metadata for matching listings. Review each published version, entry digest, controls, [input capabilities](../INPUT.md), quality steps and active-play signal before editing the corresponding manifest. Run `node android/tools/prepare.ts --update-lock` and review the manifest and plan changes together. Use `--check` for online verification without writes, `--ensure` to fill missing or invalid cached plans, or `--offline` to check an existing cache. Re-run the checks above after refreshing.

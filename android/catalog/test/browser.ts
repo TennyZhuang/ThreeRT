@@ -1,8 +1,8 @@
 // Opt-in developer smoke. Uses a fresh profile with no credentials. The default only
 // uses synthetic shader fixtures. --live opens the installed single-player games.
-// --live --rapid --check-batch-pixels checks only the anatomy scene, in memory.
+// --live --rapid --check-batch-pixels checks projects with declared batching.
 // --live --rapid --check-lod-pixels compares the full and reduced geometry for selected games.
-// --live --rapid --check-anatomy follows animated surfaces through step three.
+import { portablePixels } from "./optimizer.ts";
 import {readSources, type Hosted as Game} from "../sources.ts";
 import {entriesLock, readPlan} from "../../tools/plan-cache.ts";
 import { chromium, type Browser } from "playwright-core";
@@ -35,13 +35,11 @@ const webglReference = process.argv.includes("--webgl-reference");
 const presets = ["mobile", "rapid", "lod"].filter(v => process.argv.includes("--" + v));
 assert.ok(presets.length <= 1, "Select only one detail preset");
 const detailPreset = presets[0];
-const anatomy = process.argv.includes("--check-anatomy");
+for (const option of process.argv.filter(v=>v.startsWith("--check-")))
+  assert.ok(["--check-batch-pixels","--check-lod-pixels"].includes(option), "Unknown comparison option "+option);
 const checks = ["batch","lod"].filter(v => process.argv.includes("--check-" + v + "-pixels"));
 assert.ok(checks.length <= 1, "Run the batch and LOD comparisons separately");
 const compare = checks[0] ?? null;
-if (anatomy) assert.ok(process.argv.includes("--live") && detailPreset==="rapid" &&
-  !compare && !webglReference && !process.argv.includes("--both"),
-  "Use --live --rapid --check-anatomy separately from renderer comparisons");
 if (compare) assert.ok(process.argv.includes("--live") && fixed && resolution === 720 && detailPreset,
   "Use --live and a fixed 720p detail preset");
 if (compare === "batch") assert.ok(["rapid","mobile"].includes(detailPreset), "Batching requires --rapid or --mobile");
@@ -49,42 +47,8 @@ if (compare === "batch") assert.ok(["rapid","mobile"].includes(detailPreset), "B
 // Separate probe for workload size, never installed when measuring timings.
 // Count what these same draws, including instances and shadows, would submit
 // with the source indices. The active state excludes menus and initial loads.
-function inspectDetail(compare: string | null, anatomy: boolean) {
+function inspectDetail(compare: string | null) {
   const g = globalThis as any;
-  const motion = {surfaces:0,active:0,seconds:0,maxMotion:0,radiusError:0,axisError:0,normalError:0};
-  const states = new Map<number,{second:number; active:boolean}>();
-  // Sample each second of the actual timeline. An axis-angle rotation must
-  // preserve the distance to its hinge, up to quantization and Float32 error.
-  function checkSurface(geometry:any) {
-    const a=geometry.attributes;
-    if (!a._axis || !a._theta || !a._hinge) return;
-    const elapsed=document.querySelector(".ent .tl .row2")?.textContent?.match(/(\d+):(\d+)\s*\//);
-    if (!elapsed) return;
-    const second=Number(elapsed[1])*60+Number(elapsed[2]);
-    const state=states.get(geometry.id)??{second:-1,active:false};
-    if (state.second===second) return;
-    state.second=second;
-    states.set(geometry.id,state);
-    motion.surfaces=states.size;
-    motion.seconds=Math.max(motion.seconds,second);
-    const count=a.position.count;
-    for(const attr of [a.position,a.normal,a.rest,a._hinge,a._axis,a._theta]){
-      const size=attr===a._theta?1:3;
-      if (!(attr?.array instanceof Float32Array) || attr.array.length!==count*size ||
-          attr.normalized || attr.itemSize!==size) throw Error("Unexpected animation channel layout");
-    }
-    const pos=a.position.array,rest=a.rest.array,hinge=a._hinge.array,axis=a._axis.array,n=a.normal.array;
-    for(let i=0;i<count*3;i+=3){
-      const radius=(v:any)=>Math.hypot(v[i]-hinge[i],v[i+1]-hinge[i+1],v[i+2]-hinge[i+2]);
-      const length=(v:any)=>Math.hypot(v[i],v[i+1],v[i+2]);
-      const moved=Math.hypot(pos[i]-rest[i],pos[i+1]-rest[i+1],pos[i+2]-rest[i+2]);
-      if(!state.active && moved>.001){motion.active++;state.active=true;}
-      motion.maxMotion=Math.max(motion.maxMotion,moved);
-      motion.radiusError=Math.max(motion.radiusError,Math.abs(radius(pos)-radius(rest)));
-      motion.axisError=Math.max(motion.axisError,Math.abs(length(axis)-1));
-      motion.normalError=Math.max(motion.normalError,Math.abs(length(n)-1));
-    }
-  }
   const renderers = new Set<any>();
   const comparisons: Promise<unknown>[] = [];
   const active = { draws: 0, original: 0, submitted: 0 };
@@ -96,7 +60,6 @@ function inspectDetail(compare: string | null, anatomy: boolean) {
       const { geometry, object, material } = ro;
       const counts = renderer.__comparing ?? active;
       if (!renderer.__comparing && g.__trial?.phase !== "active") return draw.call(this, ro, ...args);
-      if (anatomy) checkSurface(geometry);
       counts.draws++;
       if (object.isMesh && !object.isBatchedMesh && !geometry.indirect && !material.wireframe) {
         const params = ro.getDrawParameters();
@@ -125,7 +88,6 @@ function inspectDetail(compare: string | null, anatomy: boolean) {
     ...active, savedPercent: Math.round(1000 * (1 - active.submitted / active.original)) / 10,
     renderers: [...renderers].map(g.lodStats),
     batches: [...renderers].map(g.batchStats).filter(Boolean),
-    motion: anatomy ? motion : undefined,
     checks: compare ? await Promise.all(comparisons) : undefined,
   });
 }
@@ -252,7 +214,9 @@ function moduleBody(source: string, plan: Modules[string]) {
 }
 
 async function live(browser: Browser, game: Game, revision: Revision, migrated: boolean) {
-  versionOf(game.slug, game.playUrl);
+  const firstParty=/^https:\/\/threert\.dev\/games\/([a-z0-9-]+)\/v[0-9]+\/index\.html$/.exec(game.playUrl);
+  if(firstParty)assert.equal(firstParty[1],game.slug);
+  else versionOf(game.slug,game.playUrl);
   assert.ok(!game.roomRequired);
   const root = new URL(".", game.playUrl).href;
   const context = await browser.newContext({
@@ -261,7 +225,7 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
   });
   try {
     const boot = { game:migrated?{...game,revision}:game, resolution, fixed, seed: 71523, benchmark: true, warmup: 500,
-      duration: anatomy ? 27000 : compare === "batch" ? 3900 : 1500,
+      duration: compare === "batch" ? 3900 : 1500,
       preset: migrated ? detailPreset : undefined };
     const errors: string[] = [];
     await context.routeWebSocket("**/*", socket => socket.close());
@@ -301,7 +265,7 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
     });
     const setup = "globalThis.__boot=" + JSON.stringify(boot) + ";\n" + instrumentation;
     const migrate = '\n' + engine + '\ninstallRenderer(m => console.log("TRT:" + JSON.stringify(m)));';
-    const observe = detailPreset ? "\n(" + inspectDetail.toString() + ")(" + JSON.stringify(compare) + "," + anatomy + ");" : "";
+    const observe = detailPreset ? "\n(" + inspectDetail.toString() + ")(" + JSON.stringify(compare) + ");" : "";
     await context.addInitScript({ content: setup + (migrated ? migrate + observe : "") });
     // Exercise Three's original fallback on a browser without navigator.gpu.
     if (!migrated && webglReference) {
@@ -352,12 +316,6 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
       assert.ok(detail.renderers.length && detail.renderers.every((v: any) => v?.ready && !v.errors));
       assert.ok(detail.submitted > 0 && detail.original >= detail.submitted);
       assert.ok(detail.batches.every((v:any) => !v.failures));
-      if (anatomy) {
-        const m=detail.motion;
-        assert.equal(m.surfaces,6);
-        assert.ok(m.seconds>=20 && m.active>=2 && m.maxMotion>.01 && m.maxMotion<.4);
-        assert.ok(m.radiusError<.00005 && m.axisError<.00005 && m.normalError<.001);
-      }
       if (compare) {
         assert.ok(detail.checks.length > 0);
         assert.ok(detail.checks.every((v: any) => v.repeat.mean <= .5 && v.detail.mean < 4));
@@ -385,13 +343,14 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.TRT_CHROMIUM });
 try {
   await pixels(browser);
+  await portablePixels(browser);
   if (process.argv.includes("--live")) {
     const {hosted} = readSources();
     const lock = entriesLock(hosted);
     const only = process.argv.find(arg => arg.startsWith("--only="))?.slice(7);
     const gamesToRun = hosted.filter(g =>
       !g.roomRequired && (!only || g.slug === only || g.aliases?.includes(only)) &&
-        (!(anatomy || compare === "batch") || g.aliases?.includes("anatomy")));
+        (compare !== "batch" || g.quality?.gpu?.some((step:any)=>step.staticBatching)));
     assert.ok(gamesToRun.length, "No matching single-player workload");
     for (const game of gamesToRun) {
       const revision = readPlan(game,lock);

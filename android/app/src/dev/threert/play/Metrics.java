@@ -24,6 +24,7 @@ final class Metrics {
         return true;
     }
     private int width,height;
+    volatile boolean optimizerAttached;
     private JSONObject materials;
     private int rounds;
     private int target,thermal=-1;
@@ -145,6 +146,7 @@ final class Metrics {
                 put(report,"profileMaxGpuLevel",profileMaxGpu);
                 put(report,"profileMaxCpuLevel",profileMaxCpu);
             }
+            put(report,"optimizerAttached",optimizerAttached);
             put(report,"rounds",rounds);
             put(report,"signal",signal);
             put(report,"entryToActiveMs",activeAt>begin?(activeAt-begin)/1000000L:0);
