@@ -241,6 +241,23 @@ export interface ThreeRTManifest {
   quality?: QualityLadderSpec;
   trial?: TrialSpec | "guest";
   pgo?: string;
+  /** One or two sentences for a library card (the desktop clients' GitHub projects). */
+  description?: string;
+  /** The folder served as the site root, inside the project (default: the project itself). */
+  root?: string;
+  /** The page's markup and styles: an HTML file inside the project (default: an empty page). */
+  html?: string;
+  /** "webgpu" (default), or "hybrid": three.js WebGPURenderer with ThreeRT's ray-traced
+   * lighting in the desktop clients (webgpu/HYBRID.md); raster where there are no ray queries. */
+  renderer?: "webgpu" | "hybrid";
+  /** Ray tracing settings for "hybrid" (packages/three/src/hybrid.ts RayTracingOptions). */
+  hybrid?: Record<string, string | number | boolean>;
+  /** A 16:9 picture for libraries: a PNG, JPEG or WebP inside the project, or an https URL. */
+  poster?: string;
+  /** The project's own web build, for browsers. */
+  web?: string;
+  /** Where `threert package` output is published: the https URL of its folder (or its files.json). */
+  package?: string;
 }
 
 const ID_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -252,6 +269,11 @@ const KNOWN_FIELDS = new Set([
   "$schema", "schemaVersion", "id", "aliases", "name", "shortName", "author", "genre", "badge",
   "version", "build", "entry", "assets", "icon", "cover", "splash", "resolution", "origin",
   "input", "limits", "controls", "guide", "companion", "quality", "trial", "pgo",
+  "description", "root", "html", "renderer", "hybrid", "poster", "web", "package",
+]);
+const HYBRID_FIELDS = new Set([
+  "quality", "effects", "raySampling", "denoiser", "upscaler", "renderScale", "reflectionMode", "reflectionSamples",
+  "reflectionBounces", "maxTransparentLayers", "maxTransmissionCrossings", "ambientOcclusion", "reflections", "globalIllumination",
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -415,6 +437,32 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
 
   for (const key of Object.keys(m)) {
     if (!KNOWN_FIELDS.has(key)) problems.push(`unknown field ${key}`);
+  }
+  if (m.description !== undefined && (typeof m.description !== "string" || !m.description.trim() || m.description.length > 400)) {
+    problems.push("description must be 1 to 400 characters");
+  }
+  if (m.renderer !== undefined && m.renderer !== "webgpu" && m.renderer !== "hybrid") {
+    problems.push('renderer must be "webgpu" or "hybrid"');
+  }
+  if (m.hybrid !== undefined) {
+    if (!isRecord(m.hybrid)) problems.push("hybrid must be an object of ray tracing settings");
+    else {
+      if (m.renderer !== "hybrid") problems.push('hybrid needs renderer "hybrid"');
+      for (const [key, value] of Object.entries(m.hybrid)) {
+        if (!HYBRID_FIELDS.has(key)) problems.push(`unknown field hybrid.${key}`);
+        else if (!["string", "number", "boolean"].includes(typeof value)) problems.push(`hybrid.${key} must be a string, number or boolean`);
+      }
+    }
+  }
+  for (const key of ["web", "package"] as const) {
+    const value = m[key];
+    if (value === undefined) continue;
+    let ok = false;
+    try { const u = new URL(String(value)); ok = typeof value === "string" && u.protocol === "https:" && !u.username && !u.password; } catch {}
+    if (!ok) problems.push(`${key} must be an https URL`);
+  }
+  for (const key of ["root", "html", "poster"] as const) {
+    if (m[key] !== undefined && (typeof m[key] !== "string" || !(m[key] as string).trim())) problems.push(`${key} must be a path`);
   }
   if (m.schemaVersion !== undefined && m.schemaVersion !== 1) {
     problems.push("schemaVersion must be 1");

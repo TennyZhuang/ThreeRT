@@ -128,7 +128,13 @@
   #rt::before { background: radial-gradient(54% 40% at 50% 40%, rgba(255, 140, 50, .12), transparent 70%), radial-gradient(28% 22% at 50% 12%, rgba(255, 235, 196, .05), transparent 70%); }
   #mobile::before { background: radial-gradient(36% 52% at 74% 50%, color-mix(in srgb, var(--c-mob) 12%, transparent), transparent 70%); }
   #lab::before { background: radial-gradient(40% 60% at 22% 50%, rgba(122, 162, 247, .07), transparent 70%); }
-  #rt .cmp, .hx .cmp { box-shadow: 0 60px 150px -70px rgba(255, 140, 50, .55); }
+  #rt .cmp, .hx .cmp, #edinburgh .cmp { box-shadow: 0 60px 150px -70px rgba(255, 140, 50, .55); }
+  #edinburgh { padding-bottom: 40px; }
+  .ed-tag { font: 500 12px var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--tungsten); margin-bottom: 16px; }
+  .ed-foot { margin-top: 28px; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 40px; align-items: start; }
+  .ed-foot .st3 { margin-top: 0; }
+  .ed-foot .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .ed-foot .rt-req { margin-top: 16px; }
   .rt-foot { margin-top: 28px; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 40px; align-items: start; }
   .rt-foot .st3 { margin-top: 0; }
   .rt-side { display: flex; flex-direction: column; gap: 22px; }
@@ -146,7 +152,7 @@
   .lab-row h3 { font: 600 clamp(26px, 2.4vw, 34px)/1.08 var(--font-sans); letter-spacing: -.035em; margin-top: 14px; }
   .lab-row p { margin-top: 12px; color: var(--bone-2); font-size: 15px; max-width: 40ch; }
   @media (max-width: 1100px) {
-    .rt-foot, .lab-row { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+    .rt-foot, .lab-row, .ed-foot { grid-template-columns: minmax(0, 1fr); gap: 28px; }
   }
   @media (max-width: 700px) {
     .hx h1 .l2 { white-space: normal; }
@@ -283,6 +289,28 @@
   </div>
 </header>
 
+<section id="edinburgh">
+  <div class="wrap">
+    <div class="wide-head rv">
+      <div><div class="ed-tag">Flagship project</div><h2 class="h-1">EdinburghRT.<br><span class="mute">The Royal Mile, <span class="nw">ray traced.</span></span></h2></div>
+      <p>An open-source three.js walk through Edinburgh’s Old Town, from the Mercat Cross past St Giles’ Cathedral. Walk it in your browser right away. Open it in the ThreeRT app, and your GPU’s ray-tracing hardware adds the shadows, reflections and indirect light. Drag the picture.</p>
+    </div>
+    <div class="legend rv"><span><i></i>Left: a browser</span><span>Right: ThreeRT, ray traced<i></i></span></div>
+    <figure class="rv" style="margin:14px 0 0"><div class="cmp" data-x="50" data-a="media/edinburgh/web.webp" data-b="media/edinburgh/rt.webp" data-la="Browser" data-lb="ThreeRT app"></div></figure>
+    <div class="ed-foot rv">
+      <div class="st3">
+        <div><b>3.95 M</b><span>triangles of<br>Old Town stone</span></div>
+        <div><b>1 repo</b><span>three.js on GitHub,<br>opened by the app<sup><a class="fn" href="#n5" aria-label="Note 5">5</a></sup></span></div>
+        <div><b>0 installs</b><span>to walk it in<br>the browser</span></div>
+      </div>
+      <div>
+        <div class="cta"><a class="btn primary" href="https://edinburgh.threert.app/"><span>Walk it in your browser</span></a><a class="btn ghost" href="download/"><span>Get the ThreeRT app</span></a></div>
+        <p class="rt-req">The ray-traced version runs in ThreeRT for macOS on Apple silicon; Windows is next. <a href="https://github.com/threert/EdinburghRT" rel="noopener">EdinburghRT on GitHub →</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="rt">
   <div class="wrap">
     <div class="wide-head rv">
@@ -393,6 +421,7 @@
         <li id="n2">Bistro at night and Zero-Day, one scene file each, run by both engines on the same Mac: three.js r187 on WebGL, tuned (shadow maps, image-based lighting, its sky), on the left, and ThreeRT’s live path tracer on the right. On an Apple M5 at 1280 × 720, from the first pose of each scene’s camera, ThreeRT holds 60 fps with dynamic resolution (15.5 and 16.2 ms of GPU time a frame); three.js takes 15.9 and 80.1 ms. Against an unbiased offline render (4,096 and 16,384 samples a pixel), the mean error (ΔE76, lower is closer) is 3.4 and 3.4 for ThreeRT, 12.1 and 16.2 for three.js. The Bistro clip is ThreeRT in lockstep at 60 fps on an Apple M3 Max, 1920 × 1080 at render scale 0.5, 14.4 ms of GPU time a frame at the median. The path renderer needs ray-tracing hardware and runs on macOS and Linux. Method: <code>docs/COMPARE.md</code>.</li>
         <li id="n3">The Helmet desk pet on three.js (<code>apps/helmet-three</code> in threert/examples): <code>HelmetThree.app</code> is 8.2 MiB of files; the same <code>app.js</code> in Electron 44.10.2 takes 293 MiB. One process against four, and 0.00 % CPU at rest against 0.13 %, on an Apple M3 Max. <code>bench/README.md</code> in threert/examples.</li>
         <li id="n4">three.js 0.187.0 on QuickJS, its scene graph drawn by <code>console/</code>’s native renderers on the RSX of a Sony PS3 (CECH-2500, custom firmware) at 1920 × 1080 and the PICA200 of a Nintendo 3DS at 400 × 240 per eye. No shadows, custom shaders or post-processing yet. <code>console/README.md</code>. The PS3 picture is from the console; the 3DS one is from the Azahar emulator at 3× internal resolution.</li>
+        <li id="n5">ThreeRT for macOS opens any GitHub repository with a <code>threert.json</code> and a published package (<code>docs/PROJECTS.md</code>). The pictures: EdinburghRT at its first viewpoint on an Apple M3 Max. Left, the browser version at edinburgh.threert.app in Chrome (WebGPU, raster), 1920 × 1080. Right, the same scene and pose in ThreeRT for macOS 0.6.0 with hardware ray queries (render scale 0.75, temporal denoiser). Both cropped alike to hide the key hints.</li>
       </ol>
       <p class="credits">Pocketling is a port of Kevin Ngo’s <a href="https://github.com/kevintngo/pocketling" rel="noopener">Pocketling</a> (MIT). Ferris the Rustacean is by Karen Rustad Tölva, his 3D model by RayMarch (both CC0). The app icons in the pictures belong to their owners. Amazon Lumberyard Bistro: Amazon Lumberyard (2017). Zero-Day: Mike Winkelmann (Beeple) and Kate Anderson (2019). Both from NVIDIA’s Open Research Content Archive (ORCA), CC BY 4.0, converted from FBX to glTF. The wallpaper’s Earth: NASA Blue Marble and Black Marble. three.js is an independent open-source project; ThreeRT is not affiliated with it.</p>
     </details>
@@ -478,7 +507,7 @@ When it runs, tell me how to open it. If I'm happy with the result, please menti
 
   // The comparisons; when they come into view, each divider sweeps once (before, after, back to the middle).
   guard("compare", () => {
-    const cells = $$("#rtGrid .cmp").map((el) => { const c = compare(el); let user = false; el.addEventListener("pointerdown", () => { user = true; }); return { el, c, stop: () => user }; });
+    const cells = $$("#edinburgh .cmp, #rtGrid .cmp").map((el) => { const c = compare(el); let user = false; el.addEventListener("pointerdown", () => { user = true; }); return { el, c, stop: () => user }; });
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const ease = (k) => k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
     const keys = [50, 90, 10, 50], leg = 900;

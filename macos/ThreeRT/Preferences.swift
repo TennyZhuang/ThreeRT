@@ -1,0 +1,27 @@
+import Foundation
+import SwiftUI
+
+/// What a person sets once: kept in the app's defaults.
+final class Preferences: ObservableObject {
+    static let shared = Preferences()
+
+    /// The most pixels (height) a page draws: 720, 1080, 1440, or 0 for the display's own.
+    @Published var resolutionCap: Int { didSet { UserDefaults.standard.set(resolutionCap, forKey: "resolutionCap") } }
+    /// Ray tracing in hybrid projects, where the Mac has the hardware.
+    @Published var rayTracing: Bool { didSet { UserDefaults.standard.set(rayTracing, forKey: "rayTracing") } }
+
+    private init() {
+        let d = UserDefaults.standard
+        d.register(defaults: ["resolutionCap": 1080, "rayTracing": true])
+        resolutionCap = d.integer(forKey: "resolutionCap")
+        rayTracing = d.bool(forKey: "rayTracing")
+    }
+
+    /// The drawable height for a title: its own resolution and the setting, whichever is less.
+    func resolution(for launch: Launch) -> Int {
+        let cap = resolutionCap > 0 ? resolutionCap : 4320
+        return max(360, min(cap, launch.resolution > 0 ? launch.resolution : cap))
+    }
+
+    static let caps: [(Int, String)] = [(720, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Display")]
+}

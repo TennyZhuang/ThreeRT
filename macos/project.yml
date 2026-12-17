@@ -1,0 +1,82 @@
+# ThreeRT for macOS: xcodegen spec. `node macos/build.ts` stages build/ (the page's
+# JavaScript, the native page as a static library, the icon) and builds from it.
+name: ThreeRT
+options:
+  bundleIdPrefix: ai.meshy.threert
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+# Sparkle: updates from threert.dev/releases/appcast.xml (Updates.swift; build.ts --release writes the feed).
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
+targets:
+  ThreeRT:
+    type: application
+    platform: macOS
+    sources:
+      - path: ThreeRT
+        excludes: ["Resources/**", "Info.plist", "ThreeRT.entitlements"]
+      - path: ThreeRT/Resources/fonts
+        type: folder
+        buildPhase: resources
+      - path: ThreeRT/Resources/brand
+        type: folder
+        buildPhase: resources
+      - path: ThreeRT/Resources/featured
+        type: folder
+        buildPhase: resources
+      # The page's JavaScript (android/build.ts --js-only) and the catalog's plans.
+      - path: build/page
+        type: folder
+        buildPhase: resources
+      - path: build/AppIcon.icns
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.meshy.threert.client
+        PRODUCT_NAME: ThreeRT
+        # The name earlier releases had: Sparkle replaces the bundle, scripts start it by this name.
+        EXECUTABLE_NAME: threert-client
+        INFOPLIST_FILE: ThreeRT/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: ${THREERT_VERSION}
+        CURRENT_PROJECT_VERSION: ${THREERT_BUILD}
+        SWIFT_OBJC_BRIDGING_HEADER: ThreeRT/Bridging-Header.h
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/build/lib
+        OTHER_LDFLAGS: ["-lthreert_android", "-lc++", "-liconv", "-lresolv", "-lcompression"]
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: YES
+        DEAD_CODE_STRIPPING: YES
+        CODE_SIGN_ENTITLEMENTS: ThreeRT/ThreeRT.entitlements
+        # The hardened runtime comes with the release signature (build.ts --release): ad hoc, Sparkle would not load.
+        ENABLE_HARDENED_RUNTIME: NO
+        # Signed for this Mac here; build.ts --release signs again with the Developer ID.
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+    dependencies:
+      - package: Sparkle
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: AppKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+      - sdk: ImageIO.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: GameController.framework
+      - sdk: WebKit.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CFNetwork.framework
+      - sdk: IOKit.framework
+      - sdk: IOSurface.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework

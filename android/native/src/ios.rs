@@ -38,6 +38,8 @@ fn init() {
         std::panic::set_hook(Box::new(|panic| log::error!("native panic: {panic}")));
         webgpu::gpu::set_error_log(|kind, message| log::error!("WebGPU {kind:?}: {message}"));
         // fontdb does not search iOS. The simulator's system lives under its runtime root.
+        #[cfg(target_os = "ios")]
+        {
         let root = std::env::var("SIMULATOR_ROOT").unwrap_or_default();
         let core = std::path::PathBuf::from(format!("{root}/System/Library/Fonts/Core"));
         canvas2d::fonts::with_font_system(|fs| {
@@ -49,6 +51,7 @@ fn init() {
                 db.load_fonts_dir(&core);
             }
         });
+        }
     });
 }
 
@@ -91,7 +94,13 @@ impl MetalWindow {
         if layer.is_null() {
             return Err("CAMetalLayer missing".into());
         }
-        let gpu = webgpu::init(&webgpu::GpuOptions::default())?;
+        // The Mac client also opens hybrid projects: ask for ray queries where the
+        // GPU has them (the device is created once per process).
+        #[cfg(target_os = "macos")]
+        let options = webgpu::GpuOptions { extra_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY, ..Default::default() };
+        #[cfg(not(target_os = "macos"))]
+        let options = webgpu::GpuOptions::default();
+        let gpu = webgpu::init(&options)?;
         // SAFETY: the shell passes a CAMetalLayer it owns for the surface's lifetime.
         let surface = unsafe { gpu.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }
             .map_err(|e| format!("Metal surface: {e}"))?;

@@ -5,14 +5,14 @@ use jsc::{Ctx, Value};
 use pocket_host::{HostConfig, UiHost};
 use std::cell::{Cell, RefCell};
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 mod acquire;
 #[cfg(any(target_os = "android", test))]
 mod present;
 #[cfg(target_os = "android")]
 mod android;
-// The same page in the iOS shell (ios/README.md).
-#[cfg(target_os = "ios")]
+// The same page in the iOS shell (ios/README.md) and the desktop client for macOS (macos/README.md).
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 mod ios;
 #[cfg(any(target_os = "android", test))]
 mod cache;

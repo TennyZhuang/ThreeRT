@@ -31,9 +31,10 @@ export function validateManifest(raw: unknown, root?: string): string[] {
   if (!isObj) return problems;
 
   if (!isHosted && root) {
-    for (const [key, kind] of [["entry", "file"], ["assets", "dir"], ["icon", "file"], ["pgo", "file"]] as const) {
+    for (const [key, kind] of [["entry", "file"], ["assets", "dir"], ["icon", "file"], ["pgo", "file"], ["root", "dir"], ["html", "file"], ["poster", "file"]] as const) {
       const value = m[key];
       if (value === undefined) continue;
+      if (key === "poster" && typeof value === "string" && value.startsWith("https://")) continue;
       if (typeof value !== "string" || !value) continue;
       const path = resolve(root, value);
       const inside = relative(root, path);
@@ -49,6 +50,11 @@ export function validateManifest(raw: unknown, root?: string): string[] {
         problems.push(`${key} ${value} must be a ${kind === "dir" ? "folder" : "file"}`);
       }
     }
+  }
+  if (typeof m.root === "string" && root) {
+    const inRoot = (value: unknown) => typeof value !== "string" || !relative(resolve(root, m.root as string), resolve(root, value)).startsWith("..");
+    if (!inRoot(m.assets)) problems.push("assets must be inside root");
+    if (!inRoot(m.entry)) problems.push("entry must be inside root");
   }
   if (typeof m.icon === "string" && !m.icon.toLowerCase().endsWith(".png")) {
     problems.push("icon must be a PNG");

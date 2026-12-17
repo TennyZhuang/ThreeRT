@@ -6,6 +6,7 @@
 //   threert run android|ios          build, install and launch the standalone app
 //   threert build android|ios        an installable app: .apk, or .app for the simulator
 //   threert bundle                   only the game's script and files (.threert/bundle)
+//   threert package                  the desktop clients' download of a GitHub project (.threert/package)
 //   threert doctor                   what this machine has for each platform
 //
 // Options: --project <dir> (default: the current folder), --release, --device <serial|udid>, --port <n>,
@@ -22,6 +23,9 @@ const HELP = `threert: package a three.js game for mobile or desktop
   threert build android|ios      build an installable app (.apk, or .app for the iOS simulator)
   threert build [app.ts] --renderer hybrid [--analyze]   build a native desktop WebGPURenderer game
   threert bundle                 bundle the game's script and stage its files
+  threert package                stage what ThreeRT for macOS and Windows download to play the project
+                                 (index.html, game.js, the assets, files.json); publish it and name its URL
+                                 in threert.json "package"
   threert doctor                 check this machine's tools for each platform
 
 Options
@@ -90,6 +94,15 @@ async function main(argv: string[]) {
       const m = loadManifest(project);
       const out = await bundle(project, m, { release, out: str(args, "out") });
       console.log(`${out.out}  ·  game.js ${(out.size / 1024).toFixed(0)} KiB  ·  ${out.files} files`);
+      return;
+    }
+    case "package": {
+      const m = loadManifest(project);
+      const { packageProject } = await import("./src/package.ts");
+      const out = await packageProject(project, m, { out: str(args, "out"), release: !args.flags.has("debug") });
+      console.log(`${out.out}  ·  game.js ${(out.script / 1024).toFixed(0)} KiB  ·  ${out.files} files, ${(out.bytes / 1048576).toFixed(1)} MiB`);
+      if (m.package) console.log(`Publish the folder at ${m.package} (threert.json "package").`);
+      else console.log('Publish the folder on https and name its URL in threert.json "package".');
       return;
     }
     case "build": case "run": case "dev": {
