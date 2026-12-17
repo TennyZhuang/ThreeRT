@@ -4,6 +4,7 @@
 import * as THREE from "three/webgpu";
 import { instanceIndex, uniform, vec2, vec3, vec4 } from "three/tsl";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
+import { LightHistory } from "./hybrid-light-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
 import { Rows } from "./hybrid-surface.ts";
 
@@ -493,7 +494,7 @@ export class TemporalFilter {
   private camera?: THREE.Camera;
   private scene?: THREE.Scene;
   private target?: THREE.RenderTarget | null;
-  private lightKey = "";
+  private readonly lighting = new LightHistory();
   private projectionScale = 1;
   private parity = 0;
   private frame = 0;
@@ -507,15 +508,14 @@ export class TemporalFilter {
 
   reset() { this.frame = 0; }
 
-  prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[]) {
-    const key = lights.map(l => l.id).join(",");
+  prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[]) {
+    const cut = this.lighting.update(params, scene, lights, sceneLights);
     camera.getWorldPosition(this.position);
     camera.getWorldQuaternion(this.current);
     const scale = camera.projectionMatrix.elements[5]!;
-    if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target || key !== this.lightKey ||
+    if (cut || this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target ||
       Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
       Math.abs(1 - scale / this.projectionScale) > 0.18) this.reset();
-    this.lightKey = key;
     this.camera = camera;
     this.target = target;
     this.scene = scene;

@@ -314,6 +314,8 @@ export class BounceMaterials {
     return rows;
   }
 
+  get sceneLights() { return this.lightLists?.scene; }
+
   sceneLight(light: THREE.Light) {
     (this.lightLists ??= new MaterialLights(this.evaluateLight,this.shadowLayers)).scene.push(light);
   }

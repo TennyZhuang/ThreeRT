@@ -485,7 +485,7 @@ export class VisibilityPass {
       camera.getWorldPosition(position).toArray(params, 64);
       params[67] = 1;
     }
-    stats.historyFrames = this.temporal?.prepare(params, scene, camera, renderer.getRenderTarget(), lights) ?? 0;
+    stats.historyFrames = this.temporal?.prepare(params, scene, camera, renderer.getRenderTarget(), lights, this.hits.sceneLights) ?? 0;
     const reflections = this.reflections;
     if (this.bounceSamples[1]) stats.reflectionMode = reflections?.mode ?? "hardware";
     if (reflections?.reuse) {
