@@ -1,16 +1,17 @@
 // Unified ThreeRT build CLI.
 //   node tools/build.ts --renderer webgpu [--debug] [--js-only]
-//   node tools/build.ts --renderer hybrid [--entry app.ts] [--html index.html] [--debug] [--js-only]
+//   node tools/build.ts --renderer hybrid [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--debug] [--js-only]
 //   node tools/build.ts --renderer path   [--debug] [--js-only]
 //
 // `--renderer webgpu` builds the clean native runtime + WebGPU renderer (linking zero path-tracer code).
 // `--renderer hybrid` adds ray queries, a Three.js pass and an interactive sample to that host.
 // `--renderer path`   builds the hardware path tracer (`renderer/` + native Three.js host `path/`).
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { bundleHybridEntry } from "./hybrid-entry.ts";
+import type { EntryBundler } from "./hybrid-vite.ts";
 import { windowsJsc } from "./windows-jsc.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -19,6 +20,7 @@ type Settings = { prewarm?: boolean; effects?: string; raySampling?: string; ref
 type BuildOptions = {
   entry?: string;
   html?: string;
+  bundler?: EntryBundler;
   out?: string;
   assets?: string;
   base?: string;
@@ -55,6 +57,10 @@ function parseArgs(argv: string[]) {
     } else if (a === "--entry" || a.startsWith("--entry=")) {
       opts.entry = a === "--entry" ? argv[++i] : a.slice(8);
       if (!opts.entry || opts.entry.startsWith("-")) throw new Error("--entry requires an application source file");
+    } else if (a === "--bundler" || a.startsWith("--bundler=")) {
+      const v = a === "--bundler" ? argv[++i] : a.slice(10);
+      if (v !== "auto" && v !== "vite" && v !== "esbuild") throw new Error("Expected --bundler auto|vite|esbuild");
+      opts.bundler = v;
     } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|html|base)(=|$)/.test(a)) {
       const name = a.slice(2).split("=")[0];
       const v = a.includes("=") ? a.slice(a.indexOf("=")+1) : argv[++i];
@@ -98,7 +104,8 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("--bundler auto|vite|esbuild runs project Vite config and plugins for declared Vite projects by default. Select esbuild to bypass them.");
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${a}`);
@@ -110,6 +117,7 @@ function parseArgs(argv: string[]) {
   if (opts.analyze && !opts.entry) throw new Error("--analyze requires --entry or a project manifest");
   if (opts.html && !opts.entry) throw new Error("--html requires --entry");
   if (opts.assets && !opts.entry) throw new Error("--assets requires --entry");
+  if (opts.bundler && !opts.entry) throw new Error("--bundler requires --entry");
   return { renderer, debug, jsOnly, ...opts };
 }
 
@@ -142,24 +150,39 @@ async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions)
     logLevel: "warning",
   });
   const rtPath = join(outDir, "runtime.js");
-  writeFileSync(rtPath, rtRes.outputFiles[0].text);
 
+  const hudPath = join(outDir, "hud.js");
+  let hud: Uint8Array | undefined;
   if (renderer === "hybrid") {
     // Trusted, application-independent presentation code. Also package it
     // with the demo host, which accepts separately bundled --script entries.
-    await build({
+    const overlay = await build({
       entryPoints: [join(root, "webgpu/entry/hud.ts")],
       bundle: true, format: "iife", platform: "browser", target: "es2020",
-      minify: true, legalComments: "none", outfile: join(outDir, "hud.js"),
+      minify: true, legalComments: "none", write: false,
     });
+    hud = overlay.outputFiles[0].contents;
   }
   if (entry) {
-    const source = await bundleHybridEntry(entry, { defaults, assets, html, base, out: outDir });
-    writeFileSync(join(outDir, "sample.js"), source);
+    const sample = join(outDir, "sample.js");
+    for (const target of [rtPath, sample, hudPath]) {
+      const existing = lstatSync(target, { throwIfNoEntry: false });
+      if (existing && (!existing.isFile() || existing.nlink > 1 || realpathSync(target) === realpathSync(entry))) {
+        throw new Error("Choose a dedicated output directory. Refusing to overwrite " + target);
+      }
+    }
+    const source = await bundleHybridEntry(entry, { defaults, assets, html, base, out: outDir, bundler: opts.bundler });
+    // Publish the matching runtime and application only after the project
+    // build, native linking and asset checks have all succeeded.
+    writeFileSync(rtPath, rtRes.outputFiles[0].text);
+    if (hud) writeFileSync(hudPath, hud);
+    writeFileSync(sample, source);
     console.log("[build] Native WebGPURenderer entry " + entry + " -> " + outDir);
     return outDir;
   }
 
+  writeFileSync(rtPath, rtRes.outputFiles[0].text);
+  if (hud) writeFileSync(hudPath, hud);
   const sampleRes = await build({
     entryPoints: [join(root, "webgpu", "sample", renderer === "hybrid" ? "hybrid.ts" : "scene.ts")],
     loader: { ".glb": "binary" },
