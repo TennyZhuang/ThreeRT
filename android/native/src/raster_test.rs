@@ -43,7 +43,7 @@ fn forward_and_tsl_share_a_depth_buffer() {
           globalThis.ok=0;
           (async()=>{
             const r=await ThreeRT.createRenderer({prefer:['raster'],fallback:'throw'},{quality:'performance'});
-            if(!r.isThreeRTRenderer)throw Error('Missing raster');
+            if(!(r instanceof THREE.WebGPURenderer)||typeof r.rasterStats!=='function')throw Error('Missing native raster');
             r.setSize(320,180,false);
             await r.init();
             const s=new THREE.Scene(),c=new THREE.OrthographicCamera(-1.6,1.6,.9,-.9,.01,8);

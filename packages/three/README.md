@@ -20,7 +20,7 @@ npm install three @threert/three
 | `@threert/three/tsl` | The same renderer with three.js node materials (TSL) compiled. |
 | `@threert/three/hybrid` | Hybrid ray tracing: `enableHybridRayTracing(renderer)` keeps three.js's own `WebGPURenderer` drawing the image and adds ray-traced lighting. |
 
-`PathTracedRenderer` was called `ThreeRTRenderer` before, and `enableHybridRayTracing` was `enableRayTracing` (0.2.0). The old names still work and are marked deprecated.
+For full path tracing, use `PathTracedRenderer` and `PathTracedRendererParameters` from `@threert/three/path`. The renderer exposes `isPathTracedRenderer`. For hybrid lighting, keep your `WebGPURenderer` and check the handle returned by `enableHybridRayTracing` (`stats.active` after a draw).
 
 ## Hybrid ray tracing for WebGPURenderer
 

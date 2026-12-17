@@ -219,8 +219,6 @@ function mergeOverrides(base: Record<string, unknown>, over: Record<string, unkn
 
 export class PathTracedRenderer {
   readonly isPathTracedRenderer = true as const;
-  /** Set by ThreeRT's other renderers too (Android's raster one): a renderer of ThreeRT's, of either kind. */
-  readonly isThreeRTRenderer = true as const;
   readonly domElement: HTMLCanvasElement | OffscreenCanvas;
 
   autoClear = true;
@@ -2053,10 +2051,6 @@ export class PathTracedRenderer {
   }
 }
 
-/** @deprecated The former name of `PathTracedRenderer`, kept so that code written for it still runs. */
-export const ThreeRTRenderer = PathTracedRenderer;
-/** @deprecated The former name of `PathTracedRenderer`, kept so that code written for it still runs. */
-export type ThreeRTRenderer = PathTracedRenderer;
 /** @deprecated An earlier name of `PathTracedRenderer`. */
 export const PathTracingRenderer = PathTracedRenderer;
 /** @deprecated An earlier name of `PathTracedRenderer`. */

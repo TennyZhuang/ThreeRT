@@ -23,7 +23,6 @@ export function installRaster(renderer:any,options:RasterOptions={}){
   const fast=options.quality==='performance';
   if(fast&&renderer.hasInitialized?.())throw Error('Select performance quality before init()');
   const config={preset:fast?'rapid':'original',report:options.report};
-  renderer.isThreeRTRenderer=true;
   installPrograms(renderer);
   installProjection(renderer,config);
   installNodeUpdates(renderer,config);

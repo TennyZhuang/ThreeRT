@@ -30,6 +30,6 @@ rt.registerRenderer({
   },
   create(options?:Record<string,unknown>){
     if(!g.THREE)throw Error('A Three.js scene is required');
-    return new g.THREE.ThreeRTRenderer({canvas:g.__threertGpuCanvas,...options});
+    return new g.THREE.WebGPURenderer({canvas:g.__threertGpuCanvas,...options});
   }
 });

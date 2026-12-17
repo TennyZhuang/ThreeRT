@@ -528,6 +528,3 @@ export interface NodeMaterialContext {
 }
 
 export type NodeMaterialCompiler = (material: import("three").Material, context?: NodeMaterialContext) => CompiledNodeMaterial;
-
-/** @deprecated The former name of `PathTracedRendererParameters`. */
-export type ThreeRTRendererParameters = PathTracedRendererParameters;

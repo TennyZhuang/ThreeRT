@@ -6,7 +6,7 @@
 // The scene graph, its loaders, controls and animation loop stay three.js; every frame is path traced natively, on
 // ray-tracing hardware. `@threert/three` exports the same. Node materials (TSL) are `@threert/three/tsl`; ray-traced
 // lighting added to three.js's own WebGPURenderer is `@threert/three/hybrid`.
-export { PathTracedRenderer, ThreeRTRenderer, PathTracingRenderer } from "./renderer.ts";
+export { PathTracedRenderer, PathTracingRenderer } from "./renderer.ts";
 export {
   PMREMGenerator,
   ThreeRTSkyAtmosphere,
@@ -20,7 +20,6 @@ export {
 export type {
   PathEngine,
   PathTracedRendererParameters,
-  ThreeRTRendererParameters,
   NodeMaterialCompiler,
   NodeMaterialContext,
   CompiledNodeMaterial,
