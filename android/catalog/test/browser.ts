@@ -148,11 +148,17 @@ async function pixels(browser: Browser) {
     const camera = new T.Camera();
     const src = new T.RenderTarget(16, 16);
     const dst = src.clone();
-    const vertexShader = "varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}";
+    const vertexShader = "varying vec2 v; void coords(){v=uv;} void main(){coords();gl_Position=vec4(position.xy,0.,1.);}";
     const gradient = new T.ShaderMaterial({
       vertexShader,
       uniforms: { tint: { value: new T.Color(1, 1, 0) } },
-      fragmentShader: "varying vec2 v;uniform vec3 tint;void main(){gl_FragColor=vec4(vec3(v,1.)*tint,.75);}",
+      fragmentShader: [
+        "varying vec2 v; uniform vec3 tint;",
+        "void fill(inout vec2 pair){pair=vec2(0.,.75);}",
+        "vec2 selectUV(vec2 s){return s;} vec2 selectUV(vec3 s){return s.xy;}",
+        "void main(){vec2 p=v; vec4 color=vec4(vec3(selectUV(p),1.)*tint,0.);",
+        "fill(color.zw); gl_FragColor=color;}",
+      ].join("\n"),
     });
     const quad = new T.Mesh(new T.PlaneGeometry(2, 2), gradient);
     quad.frustumCulled = false;
@@ -160,6 +166,12 @@ async function pixels(browser: Browser) {
     r.setRenderTarget(src);
     await r.compileAsync(scene, camera);
     r.render(scene, camera);
+    const gl = r.getContext();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, r.properties.get(src).__webglFramebuffer);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, r.properties.get(dst).__webglFramebuffer);
+    gl.blitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     const copy = new T.ShaderMaterial({
       vertexShader, uniforms: { source: { value: src.texture }, w: { value: 0 } },
       fragmentShader: [
@@ -180,10 +192,38 @@ async function pixels(browser: Browser) {
     r.setRenderTarget(src);
     r.render(scene, camera);
     const mixed = await r.readRenderTargetPixelsAsync(src, 0, 0, 1, 1);
+    // The translated shader must see a zero -> nonzero -> zero weight change
+    // without a recompile. Exercise both accumulator outputs, a varying read
+    // and both sides of a long, dependent fragment branch.
+    const weights = Array.from({length: 12}, () => new T.Vector4());
+    const masked = new T.ShaderMaterial({
+      uniforms: {weights: {value: weights}, amount: {value: 0}},
+      vertexShader: [
+        "uniform vec4 weights[12]; varying vec2 sums;",
+        "void main(){ vec2 total=vec2(.125, .25); float cap=0.;",
+        "for(int i=0;i<12;i++){vec4 q=weights[i];float k=length(position.xy)*.70710678*q.y;",
+        "if(k>0.){total+=q.xz*k;cap=max(cap,k);}}",
+        "sums=vec2(total.x+cap,total.y);gl_Position=vec4(position.xy,0.,1.);}",
+      ].join("\n"),
+      fragmentShader: [
+        "varying vec2 sums;uniform float amount;void main(){",
+        "vec2 v=sums;float a=.125;if(amount>.5){",
+        "for(int j=0;j<12;j++){if(v.x>.1)v.y+=.015625;else v.y+=.03125;}",
+        "a=v.x;v.x*=.5;}else{a=.75;}gl_FragColor=vec4(v,a,1.);}",
+      ].join("\n"),
+    });
+    quad.material = masked;
+    const states: number[][] = [];
+    for (const value of [0, .25, 0, -.25]) {
+      weights[10].set(.5,value,1,0);
+      masked.uniforms.amount.value = value === 0 ? 0 : 1;
+      r.render(scene, camera);
+      states.push([...(await r.readRenderTargetPixelsAsync(src, 0, 0, 1, 1))]);
+    }
     const validation = (await device.popErrorScope())?.message;
     const stats = g.materialStats(r);
     r.dispose();
-    return { top: [...top], bottom: [...bottom], mixed: [...mixed], stats, validation };
+    return { top: [...top], bottom: [...bottom], mixed: [...mixed], states, stats, validation };
   });
   assert.equal(result.validation, undefined);
   assert.equal(result.stats.fallbacks, 0);
@@ -192,7 +232,11 @@ async function pixels(browser: Browser) {
   near(result.top, [8, 247, 0, 191]);
   near(result.bottom, [8, 8, 0, 191]);
   near(result.mixed, [131, 124, 0, 191]);
-  console.log("WebGPU pixel orientation, readback, alpha and dynamic uniforms passed");
+  near(result.states[0], [32, 64, 191, 255]);
+  near(result.states[1], [64, 175, 128, 255]);
+  near(result.states[2], result.states[0]);
+  near(result.states[3], [16, 112, 32, 255]);
+  console.log("WebGPU pixel orientation, readback, alpha, guarded loops and dynamic uniforms passed");
   await page.close();
 }
 
@@ -202,7 +246,7 @@ type Revision = { modules: Modules; html: string };
 // load the identical plan output through the browser's regular ES module loader.
 function moduleBody(source: string, plan: Modules[string]) {
   return "const __trtNS=Object.create(null),__trtMeta=import.meta," +
-    "__trtLoad=async s=>(await import(new URL(s,import.meta.url))).default;\n" +
+    "__trtLoad=async s=>(await import(s)).default;\n" +
     "const __trtDeps=await Promise.all(" + JSON.stringify(plan.imports ?? []) + ".map(__trtLoad));\n" +
     applyPlan(source, plan) + "\nexport default __trtNS;";
 }
@@ -224,9 +268,10 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
     await context.route("**/*", async route => {
       const req = route.request();
       const url = req.url();
-      if (!url.startsWith(root) || req.method() !== "GET" || req.redirectedFrom()) return route.abort();
-      const path = url.slice(root.length);
+      if (new URL(url).origin !== new URL(root).origin || req.method() !== "GET" || req.redirectedFrom()) return route.abort();
+      const path = url.startsWith(root) ? url.slice(root.length) : url.slice(new URL(root).origin.length);
       const plan = revision.modules[path];
+      if (!url.startsWith(root) && !plan) return route.abort();
       const html = url === game.playUrl;
       if (!html && !plan) return req.resourceType() === "script" ? route.abort() : route.continue();
       // Match the catalog fetch. Asking specifically for text/html adds a CDN
@@ -242,7 +287,7 @@ async function live(browser: Browser, game: Game, revision: Revision, migrated: 
         const body = moduleBody(new TextDecoder().decode(bytes), plan);
         return route.fulfill({ contentType: "text/javascript", body });
       }
-      if (!migrated && fixed && path === game.entry) {
+      if (!migrated && fixed && plan?.referenceOffset !== undefined) {
         const src = new TextDecoder().decode(bytes);
         const offset = plan.referenceOffset ?? -1;
         if (src[offset] !== "}") {

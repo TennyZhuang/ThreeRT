@@ -19,11 +19,16 @@ final class FrameBudget {
     private final long[] gpu=new long[48],cpu=new long[120];
     private int ng,nc,miss,up,fast,gpuUp,cpuUp;
     private long first,last,begin,settle,credit;
+    private long idleSince,early;
     private final int preference;
     private int fps;
     private int lead=5,light;
     private float refresh;
     private int maxGpu,maxCpu,gpuLevel,cpuLevel;
+    // Indexed by the less detailed side of each transition. This history
+    // belongs to a running surface, never to a title or stored calibration.
+    private long[] gpuRetry=new long[1],cpuRetry=new long[1];
+    private int changedGpu,changedCpu;
     private boolean bandwidthConstrained,lastWindowClean;
     long cpu75, gpu75;
     int windows;
@@ -61,6 +66,9 @@ final class FrameBudget {
         gpuLevel=Math.max(0,Math.min(maxGpu,initGpuLevel));
         cpuLevel=Math.max(0,Math.min(maxCpu,initCpuLevel));
         bandwidthConstrained=tileBandwidthConstrained;
+        gpuRetry=new long[maxGpu+1];
+        cpuRetry=new long[maxCpu+1];
+        changedGpu=changedCpu=0;
         gpuUp=cpuUp=0;
     }
 
@@ -77,7 +85,15 @@ final class FrameBudget {
         return stamp<=Long.MAX_VALUE-delay?stamp+delay:0;
     }
     void reset(){
-        first=last=begin=settle=credit=0;
+        // On a fresh attachment or after a real pause, sample the workload
+        // again. A long frame alone must not erase its own switching cost.
+        Arrays.fill(gpuRetry,0);
+        Arrays.fill(cpuRetry,0);
+        changedGpu=changedCpu=0;
+        resetWindow();
+    }
+    private void resetWindow(){
+        first=last=begin=settle=credit=idleSince=early=0;
         ng=nc=miss=up=fast=gpuUp=cpuUp=light=0;
         lastWindowClean=false;
     }
@@ -86,7 +102,14 @@ final class FrameBudget {
     boolean due(long stamp){
         if(last==0||stamp<last)return true;
         double hz=refresh>=24&&refresh<=360?refresh:60;
-        return stamp-last+credit>=1e9/fps-.48e9/hz;
+        return stamp-last+credit+early>=1e9/fps-.48e9/hz;
+    }
+    // Some animation loops only draw every N callbacks. If a due callback
+    // produced no frame, offer the next one earlier by the observed idle
+    // interval. Do not double-throttle these loops or count their idle ticks
+    // as presentations. A continuous loop immediately loses the allowance.
+    void idle(long stamp){
+        if(last>0&&stamp>last&&idleSince==0)idleSince=stamp;
     }
     // Keep the original 30 Hz phase across a single missed display refresh.
     // Leave longer stalls behind. Never queue callbacks or change guest time.
@@ -108,8 +131,10 @@ final class FrameBudget {
     }
     private boolean changeProfile(int next,int rate,int nextGpu,int nextCpu,String why,long stamp){
         level=next;
-        if(fps!=rate)credit=0;
+        if(fps!=rate)credit=idleSince=early=0;
         fps=rate;
+        changedGpu=nextGpu==gpuLevel?0:Math.max(gpuLevel,nextGpu);
+        changedCpu=nextCpu==cpuLevel?0:Math.max(cpuLevel,nextCpu);
         gpuLevel=Math.max(0,Math.min(maxGpu,nextGpu));
         cpuLevel=Math.max(0,Math.min(maxCpu,nextCpu));
         decision=why;
@@ -124,14 +149,30 @@ final class FrameBudget {
      * the original frame of an asynchronous timestamp pair. Zero means missing. */
     boolean frame(long stamp,long work,long device,long gpuToken,int thermal,float hz){
         refresh=hz;
+        // A mode switch may rebuild an entire material graph on its first
+        // frame. A cheap steady state alone cannot justify repeating that
+        // stall. Amortize expensive transitions over 200x the observed time
+        // (0.5% overhead). A transition that consumes more than eight
+        // frame budgets is too disruptive to try again during continuous
+        // play. Do not block pixel recovery or the other quality axis.
+        if((changedGpu!=0||changedCpu!=0)&&work>4_000_000_000L/fps){
+            long retry=work>8_000_000_000L/fps?Long.MAX_VALUE:stamp+work*200;
+            if(changedGpu>0)gpuRetry[changedGpu]=Math.max(gpuRetry[changedGpu],retry);
+            if(changedCpu>0)cpuRetry[changedCpu]=Math.max(cpuRetry[changedCpu],retry);
+        }
+        changedGpu=changedCpu=0;
         long gap=stamp-last;
         if(last==0||gap<=0||gap>750*MS){
-            reset();
+            resetWindow();
             first=begin=last=stamp;
             return false;
         }
         if(first==0)first=stamp;
-        credit=stamp-displaySlot(stamp);
+        long tick=Float.isFinite(hz)&&hz>=24&&hz<=360?Math.round(1e9/hz):0;
+        early=idleSince>last&&tick>0&&gap<=2_000_000_000L/fps?
+            Math.max(0,Math.min(stamp-idleSince,1_000_000_000L/fps-tick)):0;
+        credit=idleSince==0?stamp-displaySlot(stamp):0;
+        idleSince=0;
         last=stamp;
         if(stamp<settle)return false;
         if(begin==0)begin=stamp;
@@ -233,10 +274,10 @@ final class FrameBudget {
                 if(++fast>=2)return change(level,120,"headroom120",stamp);
             }else fast=0;
         }
-        if(cool&&preference!=60&&gpuLevel>0&&level>=normalMin&&gpuTime>0&&gpuTime<goal*52/100&&cpuTime<goal*78/100){
+        if(cool&&preference!=60&&gpuLevel>0&&stamp>=gpuRetry[gpuLevel]&&level>=normalMin&&gpuTime>0&&gpuTime<goal*52/100&&cpuTime<goal*78/100){
             if(++gpuUp>=3)return changeProfile(level,fps,gpuLevel-1,cpuLevel,"gpuDetail",stamp);
         }else gpuUp=0;
-        if(cool&&preference!=60&&cpuLevel>0&&cpuTime>0&&cpuTime<goal*50/100&&(gpuTime==0||gpuTime<goal*80/100)){
+        if(cool&&preference!=60&&cpuLevel>0&&stamp>=cpuRetry[cpuLevel]&&cpuTime>0&&cpuTime<goal*50/100&&(gpuTime==0||gpuTime<goal*80/100)){
             if(++cpuUp>=3)return changeProfile(level,fps,gpuLevel,cpuLevel-1,"cpuDetail",stamp);
         }else cpuUp=0;
         return false;

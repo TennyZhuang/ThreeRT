@@ -4,22 +4,16 @@ import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import {materialStats, prepareMaterials} from '../../runtime/materials.ts';
 
-function host(tune, compactPolicy = false) {
+function host(tune) {
   const boot = {
     tune,
     game: {trial: 'fixture', revision: {modules: {fixture: {sha256: 'a'.repeat(64)}}}, entry: 'fixture'},
   };
-  if (compactPolicy) {
-    boot.renderPolicy = {
-      compactChoices: (material, fragment) => !!material.isMeshPhysicalMaterial &&
-        /\bfor\s*\(/.test(fragment) && /\btexture(?:2D)?\s*\(/.test(fragment),
-    };
-  }
-  Object.assign(globalThis, {THREE, TSL, __boot: boot});
+  Object.assign(globalThis, {THREE, TSL});
   const renderer = new THREE.WebGPURenderer({
     canvas:{width:64,height:64,style:{},addEventListener(){},removeEventListener(){}}
   });
-  prepareMaterials(renderer,null);
+  prepareMaterials(renderer,null,boot);
   return renderer;
 }
 
@@ -39,11 +33,10 @@ test('catalog revisions report translation errors instead of substituting a diff
     assert.equal(materialStats(renderer).fallbacks,0);
     assert.deepEqual(materialStats(renderer).reasons,['call unknownOperation']);
   }
-  delete globalThis.__boot;
 });
 
-test('only the tuned coating material stores shared scalar and vector decisions', () => {
-  const create = () => {
+test('dense conditional graphs share all decisions independent of mode or material identity', () => {
+  const create = iterations => {
     const lit = new THREE.MeshPhysicalMaterial();
     lit.onBeforeCompile = source => {
       source.uniforms.paint = {value:new THREE.Texture()};
@@ -51,7 +44,7 @@ test('only the tuned coating material stores shared scalar and vector decisions'
       source.fragmentShader = 'uniform sampler2D paint; uniform float gate;\n' +
         source.fragmentShader.replace('#include <color_fragment>', [
           'vec4 layer=texture2D(paint,vUv);',
-          'for(int j=0;j<4;j++){',
+          `for(int j=0;j<${iterations};j++){`,
           '  if(layer.r<gate){layer.rgb*=.75;}',
           '  else{layer.rgb*=.5;}',
           '}',
@@ -61,9 +54,9 @@ test('only the tuned coating material stores shared scalar and vector decisions'
     };
     return lit;
   };
-  for (const [mode,useCompact,compact] of [['handheld',true,true],['stock',true,false],['handheld',false,false]]) {
-    const renderer = host(mode,useCompact);
-    const material = renderer.library.fromMaterial(create());
+  for (const mode of ['handheld','stock']) for (const iterations of [4,10]) {
+    const renderer = host(mode);
+    const material = renderer.library.fromMaterial(create(iterations));
     assert.ok(material.isMeshPhysicalNodeMaterial && material.colorNode && material.maskNode);
     assert.equal(materialStats(renderer).patches,1);
     const seen = new Set();
@@ -77,8 +70,7 @@ test('only the tuned coating material stores shared scalar and vector decisions'
     }
     visit(material.colorNode);
     visit(material.maskNode);
-    assert.ok(choices >= 5);
-    assert.equal(variables, compact ? choices : 0);
+    assert.ok(choices > iterations);
+    assert.equal(variables, iterations > 8 ? choices : 0);
   }
-  delete globalThis.__boot;
 });

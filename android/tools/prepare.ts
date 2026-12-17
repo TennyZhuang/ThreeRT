@@ -3,10 +3,9 @@
 import { writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readSources } from '../catalog/sources.ts';
+import { readSources, type Hosted } from '../catalog/sources.ts';
 import { entriesLock, lockPath, readPlan, serialize, writePlan, type Entry } from './plan-cache.ts';
-import { planModule } from './plan.ts';
-import type { Modules } from '../runtime/modules.ts';
+import { planGraph } from './graph.ts';
 import { createHash } from 'node:crypto';
 
 const curl = promisify(execFile);
@@ -34,35 +33,22 @@ async function pinMetadata(game: Entry, base: URL) {
 }
 
 const allowedCatalogHost = (host: string) =>
-  host.endsWith('.meshy.art') || host === 'threert.dev' || host === 'games.threert.dev';
+  host.endsWith('.meshy.art') || host === 'cdn.meshy.ai' || host === 'threert.dev' || host === 'games.threert.dev';
 
-async function prepare(game: Entry) {
+async function prepare(game: Hosted) {
   const base = new URL('.', game.playUrl);
   if (base.protocol !== 'https:' || !allowedCatalogHost(base.hostname)) throw Error('Invalid catalog host');
-  const modules: Modules = {};
-  const work = [game.entry];
   const html = await download(game.playUrl);
-  while (work.length) {
-    const paths = [...new Set(work.splice(0, 4))].filter(k => !Object.hasOwn(modules, k));
-    await Promise.all(paths.map(async path => {
-      const url = new URL(path, base);
-      if (!url.href.startsWith(base.href) || !url.pathname.endsWith('.js')) throw Error('Unexpected module ' + path);
-      const entry = path === game.entry;
-      const { plan, children } = planModule(await download(url.href), entry ? game.renderer : undefined);
-      if (entry && plan.sha256 !== game.entrySha256) throw Error('Catalog digest changed ' + game.slug);
-      modules[path] = plan;
-      for (const child of children) {
-        const dep = new URL(child, url);
-        if (!dep.href.startsWith(base.href)) throw Error('Import escaped version ' + game.slug);
-        work.push(dep.href.slice(base.href.length));
-      }
-    }));
-  }
+  const modules = await planGraph(html.toString('utf8'), game.playUrl, game.entry, download, game.quality?.geometry);
+  const entry = modules[game.entry];
+  if (entry.sha256 !== game.entrySha256) throw Error('Catalog digest changed ' + game.slug);
+  if (entry.path !== (game.renderer === 'webgl' ? 'migrated' : 'webgpu'))
+    throw Error('Catalog renderer changed ' + game.slug);
   console.log(game.slug, modules[game.entry].path, Object.keys(modules).length, 'modules');
   return {
     html: createHash('sha256').update(html).digest('hex'),
     ...await pinMetadata(game, base),
-    modules: Object.fromEntries(Object.entries(modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
+    modules,
   };
 }
 

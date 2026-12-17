@@ -16,6 +16,37 @@ export function nativeThree():Plugin{
         const source=await readFile(path,'utf8');
         return {contents:source.split('\n').filter(line=>!line.includes('/webgl-fallback/')).join('\n')};
       });
+      // A migrated synchronous renderer can draw, export a PNG and dispose
+      // in one turn. r187's only asynchronous initialization work is acquiring
+      // a device. Keep its public promise and managers intact. A secondary
+      // renderer borrowing the ready device skips acquisition and lets the
+      // owner retain the loss/error handlers for the lifetime of the device.
+      build.onLoad({filter:/\/src\/renderers\/common\/Renderer\.js$/},async ({path})=>{
+        const source=await readFile(path,'utf8');
+        const begin=source.indexOf('async init() {');
+        const at=source.indexOf('await backend.init( this );',begin);
+        if(begin<0||at<0||!source.slice(begin,at).includes('new Promise( async')||
+           source.slice(begin,at).includes('await '))throw Error('Review Three initialization order');
+        const fast='if ( backend.__threeRTBorrowed && backend.parameters.device ) { '+
+          'backend.__threeRTBind( this, backend.parameters.device, true ); } else ';
+        return {contents:source.slice(0,at)+fast+source.slice(at)};
+      });
+      build.onLoad({filter:/\/src\/renderers\/webgpu\/WebGPUBackend\.js$/},async ({path})=>{
+        const source=await readFile(path,'utf8');
+        const parent=await readFile(resolve(base,'renderers/common/Backend.js'),'utf8');
+        const bind=source.indexOf('this.compatibilityMode = ! device.features.has');
+        const loss=source.indexOf('device.lost.then(',bind);
+        const assign=source.indexOf('this.device = device;',loss);
+        const end=source.indexOf('this.updateSize();',assign);
+        if(!/async init\( renderer \)\s*\{\s*this\.renderer = renderer;\s*\}/.test(parent)||
+           bind<0||loss<bind||assign<loss||end<assign||source.slice(bind,end).includes('await '))
+          throw Error('Review Three WebGPU device binding before upgrading');
+        return {contents:source.slice(0,bind)+
+          'this.__threeRTBind( renderer, device, false );\n}\n'+
+          '__threeRTBind( renderer, device, borrowed ) {\n'+
+          'if ( borrowed ) this.renderer = renderer;\n'+
+          source.slice(bind,loss)+'if ( ! borrowed ) {\n'+source.slice(loss,assign)+'}\n'+source.slice(assign)};
+      });
       build.onLoad({filter:/\/src\/renderers\/webgpu\/WebGPURenderer\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');
         const begin=source.indexOf('let BackendClass;'),end=source.indexOf('const backend = new BackendClass( parameters );');

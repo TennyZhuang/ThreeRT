@@ -1,15 +1,24 @@
 // The bridge sends a complete inert snapshot when the DOM shape changes.
-// Scores, meters, timers and labels can update in place. No HTML, arbitrary
+// Scores, meters, timers and runs can update in place. No HTML, arbitrary
 // attribute names, selectors or URL-bearing attributes in a patch.
-type Label=[prefix:string,badgeClass:string|null,badgeText:string];
-export type Patch={id:number,text?:string,label?:Label,range?:string,choice?:number,attrs?:Record<string,string|null>};
+// Only text and a class on existing inert inline children can change.
+type Inline = Array<string | [tag:string, cls:string|null, text:string]>;
+const inlineTag = /^(span|b|strong|i|em|small|sub|sup|code|mark|s|u)$/;
+export type Patch={id:number,text?:string,inline?:Inline,range?:string,choice?:number,attrs?:Record<string,string|null>};
 export const patchKey='data-trt-u';
+// These two elements live outside the inert fragment. Carry safe presentation
+// selectors only. Internal bridge IDs, handlers and URL attributes stay local.
+export const rootSelector=(name:string)=>/^(?:lang|dir|id|hidden|role|aria-[a-z0-9_-]+|data-(?!trt-)[a-z0-9_.-]+)$/.test(name);
+export const rootAttributes=(el:Element):Record<string,string> =>
+  Object.fromEntries(Array.from(el.attributes).filter(a=>rootSelector(a.name)).map(a=>[a.name,a.value]));
 export const allowedAttribute=(name:string)=>/^(style|class|hidden|disabled|aria-hidden|aria-pressed|transform|opacity|stroke-dashoffset|d|fill|stroke)$/.test(name);
 export const rangeValue=(s:unknown):s is string=>typeof s==='string'&&s.length<=40&&
   /^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(s)&&Number.isFinite(Number(s));
 
 function singleChoice(select:Element){
   if(select.localName!=='select'||select.hasAttribute('multiple'))return -1;
+  const active=(select as HTMLSelectElement).selectedIndex;
+  if(Number.isInteger(active))return active;
   let index=-1,i=0;
   for(let option=select.firstElementChild;option;option=option.nextElementSibling,i++){
     if(option.localName!=='option')return -1;
@@ -28,17 +37,24 @@ function attribute(el:Element,name:string){
   return !value&&(name==='class'||name==='style')?null:value;
 }
 
-// Replacing a name and its status badge via innerHTML produces fresh nodes
-// even if all that changed was a countdown. Only these two literal children
-// are eligible. A link, additional attribute or nested markup needs a snapshot.
-function label(el:Element):Label|undefined{
-  const first=el.firstChild,span=first?.nextSibling as Element|null;
-  if(el.localName!=='div'||first?.nodeType!==3||!span||span.nextSibling||
-     span.localName!=='span'||span.namespaceURI!=='http://www.w3.org/1999/xhtml'||
-     (span.firstChild&&(span.firstChild!==span.lastChild||span.firstChild.nodeType!==3)))return;
-  for(const a of span.attributes)if(a.name!=='class'&&a.name!==patchKey)return;
-  return [first.nodeValue??'',attribute(span,'class'),span.textContent??''];
+// An innerHTML assignment can replace every node without changing the
+// shape. Diff short flat text runs, never transmit markup or create nodes.
+export function inlineText(el:Element):Inline|undefined {
+  if (!el.firstElementChild || el.childNodes.length > 16 ||
+      !/^(div|p|li|span|section|aside|button|label|h[1-6])$/.test(el.localName)) return;
+  const result:Inline=[];
+  for(let child=el.firstChild;child;child=child.nextSibling){
+    if(child.nodeType===3){ result.push(child.nodeValue??''); continue; }
+    const item=child as Element;
+    if(!inlineTag.test(item.localName)||item.namespaceURI!=='http://www.w3.org/1999/xhtml'||
+       item.firstChild&&(item.firstChild!==item.lastChild||item.firstChild.nodeType!==3))return;
+    for(const a of item.attributes)if(a.name!=='class'&&a.name!==patchKey)return;
+    result.push([item.localName,attribute(item,'class'),item.textContent??'']);
+  }
+  return result;
 }
+
+function tag(run:Inline[number]){return typeof run==='string'?'':run[0];}
 
 export class OverlayChanges {
   private ids=new WeakMap<Element,number>();
@@ -50,8 +66,8 @@ export class OverlayChanges {
   private owners=new WeakMap<Node,Element>();
   private changes=new Map<Element,Set<string>>();
   private previous=new WeakMap<Element,Map<string,string|null>>();
-  private labels=new WeakMap<Element,Label>();
-  private badges=new WeakMap<Element,Element>();
+  private runs=new WeakMap<Element,Inline>();
+  private inlineOwners=new WeakMap<Element,Element>();
   private addedSinceFlush=new WeakSet<Node>();
   private styles=new Map<Element,{attr:Attr,value:string}>();
   private full=true;
@@ -84,8 +100,11 @@ export class OverlayChanges {
   }
   get dirty(){if(!this.changes.size)this.pollStyles();return this.full||this.changes.size>0;}
   invalidate(){this.full=true;this.generation++;}
+  // Live selection can change without a mutation of the default attribute.
+  choices:Patch[]=[];
+  selection(el:HTMLSelectElement){this.note(el,'choice');}
   private note(element:Element|undefined,field:string){
-    const parent=element&&this.badges.get(element);
+    const parent=element&&this.inlineOwners.get(element);
     if(parent){
       if(field&&field!=='class'){this.full=true;return;}
       element=parent;field='';
@@ -98,16 +117,16 @@ export class OverlayChanges {
   private child(node:Node){
     const ephemeral=!node.isConnected&&this.addedSinceFlush.has(node);
     if(node.nodeType!==3){
-      const span=node as Element,parent=span.parentElement,old=this.badges.get(span);
+      const span=node as Element,parent=span.parentElement,old=this.inlineOwners.get(span);
       // Ephemeral layout-measurement nodes inserted after the last snapshot/flush
       // and already detached leave the live DOM identical to before.
       if(ephemeral&&!old&&!parent&&!this.ids.has(span))return;
-      if(span.localName!=='span'||(!old&&this.ids.has(span))||
-         (parent&&(!this.labels.has(parent)||(old&&old!==parent)))||(!old&&!parent)){
+      if(!inlineTag.test(span.localName)||(!old&&this.ids.has(span))||
+         (parent&&(!this.runs.has(parent)||(old&&old!==parent)))||(!old&&!parent)){
         this.full=true;return;
       }
       if(old&&old!==parent)this.note(old,'');
-      if(parent){this.badges.set(span,parent);this.note(parent,'');}
+      if(parent){this.inlineOwners.set(span,parent);this.note(parent,'');}
       return;
     }
     // Linkedom reports the observed root as the childList target and
@@ -161,21 +180,31 @@ export class OverlayChanges {
       this.nodes?.clear();
       this.owners=new WeakMap();
       this.previous=new WeakMap();
-      this.badges=new WeakMap();
-      this.labels=new WeakMap();
+      this.inlineOwners=new WeakMap();
+      this.runs=new WeakMap();
       this.addedSinceFlush=new WeakSet();
       this.styles.clear();
       this.trackStyle(this.root);this.trackStyle(this.body);
+      this.choices=[];
       let index=0;
       for(const el of this.body.querySelectorAll('*')){
         if(/^(?:script|style|meta|link|iframe|object|embed|template|audio|video|foreignobject|textarea|option)$/i.test(el.localName))continue;
         const n=this.nodes?(previousIds.get(el)??++this.nextId):++index;
         this.ids.set(el,n);
         this.nodes?.set(n,el);
+        // A snapshot serializes defaultSelected. Send the current selection
+        // with it, including on a newly created HUD after a reconnect.
+        if(el.localName==='select'&&!el.hasAttribute('multiple')){
+          const choice=(el as HTMLSelectElement).selectedIndex;
+          if(Number.isInteger(choice))this.choices.push({id:n,choice});
+        }
         if(el.getAttribute(patchKey)!==String(n))el.setAttribute(patchKey,String(n));
         this.trackStyle(el);
-        const pair=label(el);
-        if(pair){this.labels.set(el,pair);this.badges.set(el.lastElementChild!,el);}
+        const runs=inlineText(el);
+        if(runs){
+          this.runs.set(el,runs);
+          for(const child of el.children)this.inlineOwners.set(child,el);
+        }
         for(const child of el.childNodes)if(child.nodeType===3)this.owners.set(child,el);
       }
       this.changes.clear();this.full=false;this.generation++;
@@ -203,16 +232,19 @@ export class OverlayChanges {
           patch.choice=index;continue;
         }
         if(field==='style')this.trackStyle(el);
-        if(!field&&this.labels.has(el)){
-          const before=this.labels.get(el)!,next=label(el);
-          if(!next)return null;
-          const span=el.lastElementChild!;
-          // A replaced badge needs a new desktop event target. Android
-          // dispatches by the enclosing control and can reuse the patch.
-          if(this.nodes&&!this.ids.has(span))return null;
-          if(span.hasAttribute(patchKey)&&(!this.ids.has(span)||span.getAttribute(patchKey)!==String(this.ids.get(span))))return null;
-          if(before[0]!==next[0]||before[1]!==next[1]||before[2]!==next[2])patch.label=next;
-          this.labels.set(el,next);
+        if(!field&&this.runs.has(el)){
+          const before=this.runs.get(el)!,next=inlineText(el);
+          if(!next||before.length!==next.length||next.some((v,i)=>tag(v)!==tag(before[i])))return null;
+          for(const item of el.children){
+            // A new desktop event target needs a fresh snapshot and key.
+            if(this.nodes&&!this.ids.has(item))return null;
+            if(item.hasAttribute(patchKey)&&(!this.ids.has(item)||item.getAttribute(patchKey)!==String(this.ids.get(item))))return null;
+          }
+          if(next.some((v,i)=>{
+            const old=before[i];
+            return typeof v==='string'||typeof old==='string'?v!==old:v[1]!==old[1]||v[2]!==old[2];
+          }))patch.inline=next;
+          this.runs.set(el,next);
           continue;
         }
         if(!field&&el.childElementCount!==0)return null;
@@ -222,7 +254,7 @@ export class OverlayChanges {
         else patch.text=value??'';
         last.set(field,value);
       }
-      if(patch.text!==undefined||patch.label||patch.attrs||patch.range!==undefined||patch.choice!==undefined)
+      if(patch.text!==undefined||patch.inline||patch.attrs||patch.range!==undefined||patch.choice!==undefined)
         patches.push(patch);
     }
     this.changes.clear();

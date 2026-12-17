@@ -117,7 +117,11 @@ function lightSet(lights:any,shadows:boolean,simple=false){
       }else fill=l;
     }else if(l.isHemisphereLight&&!hemi)hemi=l;
     else if(l.isAmbientLight&&!ambient)ambient=l;
-    else if(simple&&(l.isPointLight||l.isSpotLight||l.isGlowMapLight))continue;
+    // The opt-in vertex-color program uses ambient and directional light.
+    // Unshadowed auxiliary emitters need no per-addon registration. Leave
+    // shadow casters and node-controlled lighting on the full TSL path.
+    else if(simple&&l.isLight&&!l.castShadow&&!l.colorNode&&!l.targetNode&&
+            !l.isAmbientLight&&!l.isHemisphereLight&&!l.isRectAreaLight&&!l.isLightProbe)continue;
     else return;
   }
   return {sun,fill,hemi,ambient,shadow:shadows&&sun?.castShadow?sun.shadow:null};

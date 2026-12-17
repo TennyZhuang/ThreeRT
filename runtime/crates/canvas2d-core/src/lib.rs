@@ -111,3 +111,26 @@ pub fn insert_image(img: Decoded) -> u32 {
         portable::insert_image(img.width, img.height, img.data)
     }
 }
+
+/// Register immutable, successfully decoded pixels with their original bytes.
+/// Uploaders can release the redundant copy without detaching the image.
+pub fn insert_decoded(img: Decoded, bytes: Vec<u8>) -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        drop(bytes);
+        insert_image(img)
+    }
+    #[cfg(not(target_os = "macos"))]
+    portable::insert_decoded(img, bytes)
+}
+
+/// The uploader must synchronously copy the borrowed pixels on success.
+/// Only successful uploads can demote a recoverable image to its source.
+pub fn with_bitmap_upload<R, E>(id: u32, f: impl FnOnce(&Bitmap) -> Result<R, E>) -> Option<Result<R, E>> {
+    let result = with_bitmap(id, f);
+    #[cfg(not(target_os = "macos"))]
+    if matches!(result, Some(Ok(_))) {
+        portable::uploaded(id);
+    }
+    result
+}

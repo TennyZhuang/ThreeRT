@@ -76,13 +76,15 @@ final class Metrics {
         if(!boot.optBoolean("benchmark")||done||interrupted||!active||vsync-activeAt<boot.optInt("warmup",3000)*1000000L)return;
         if(start==0){previous=start=vsync;return;}
         boolean auto=boot.optBoolean("adaptive");
-        long[] row=Arrays.copyOf(s,s.length+(auto?6:1));
+        long[] row=Arrays.copyOf(s,s.length+(auto?8:1));
         if(auto){
             row[s.length]=width;
             row[s.length+1]=height;
             row[s.length+2]=target;
             row[s.length+3]=thermal;
             row[s.length+4]=adpf?1:0;
+            row[s.length+5]=profileGpu;
+            row[s.length+6]=profileCpu;
         }
         row[row.length-1]=vsync;
         row[0]=vsync-previous;previous=vsync;
@@ -151,7 +153,7 @@ final class Metrics {
             if(Build.VERSION.SDK_INT>=31)put(report,"soc",Build.SOC_MODEL);
             JSONObject full=parse(report.toString());
             put(full,"columns","vsyncDeltaNs,totalHostNs,acquireNs,guestNs,presentNs,draws,writes,writeBytes,submits,bindingNs"+(rows.getJSONArray(0).length()>10?",passes,gpuNs,gpuVsyncNs,blit,pipelines,pipelineNs,cacheBytes,rasterDraws,rasterBatches,rasterStateChanges,rasterStateReused,"+
-                (boot.optBoolean("adaptive")?"width,height,targetFps,thermal,adpf,":"")+"vsyncNs":""));
+                (boot.optBoolean("adaptive")?"width,height,targetFps,thermal,adpf,gpuLevel,cpuLevel,":"")+"vsyncNs":""));
             put(full,"frames",rows);
             if(passSamples.length()>0)put(full,"passSamples",passSamples);
             if(activitySamples.length()>0)put(full,"activitySamples",activitySamples);

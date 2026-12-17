@@ -9,12 +9,14 @@
 //    or `ThreeRT.quality.register(...)` to adapt internal game-engine workloads.
 import { defaults, type DrawLimits } from './budget.ts';
 import type { RenderPolicy } from './policy.ts';
-import type { GpuQualityStep, QualityLadderSpec } from '../catalog/manifest.ts';
+import { MAX_QUALITY_STEPS, type CpuQualityStep, type GpuQualityStep, type GeometryLodSpec, type QualityLadderSpec } from '../catalog/manifest.ts';
 
 export type DeviceTierName = 'low' | 'mid' | 'high';
 export type QualityModeName = 'auto' | 'quality' | 'performance' | 'fixed';
 
 export type ProfileState = {
+  readonly gpu?: Readonly<GpuQualityStep>;
+  readonly cpu?: Readonly<CpuQualityStep>;
   gpuLevel: number;
   cpuLevel: number;
   maxGpuLevel: number;
@@ -49,7 +51,9 @@ export function initialGpuPrior(tier: DeviceTierName, mode: QualityModeName, max
   if (maxLevel <= 0) return 0;
   let wanted = 0;
   if (tier === 'high') {
-    wanted = mode === 'performance' ? 1 : 0;
+    // Start a deep ladder one step below its most expensive effects.
+    // Quality still starts at the top, and small ladders keep their detail.
+    wanted = mode === 'performance' || mode === 'auto' && maxLevel >= 3 ? 1 : 0;
   } else if (tier === 'mid') {
     wanted = mode === 'quality' ? 0 : mode === 'auto' ? 1 : 2;
   } else {
@@ -98,57 +102,45 @@ function applyDeclarativeGpuStep(target: DrawLimits, step: GpuQualityStep | unde
 function createDeclarativePolicy(
   steps: GpuQualityStep[],
   getGpuLevel: () => number,
-  isTileConstrained: () => boolean,
 ): {
   policy: RenderPolicy;
   sync: (level: number) => void;
 } {
   const liveLimits: DrawLimits = { ...defaults };
-  const preserved = [...new Set(steps.flatMap(s => s.geometryLod?.preserveAttributes ?? []))];
   const sync = (level: number) => {
     const step = steps[clampInt(level, 0, steps.length - 1, 0)];
     applyDeclarativeGpuStep(liveLimits, step);
   };
   sync(getGpuLevel());
   const current = () => steps[clampInt(getGpuLevel(), 0, steps.length - 1, 0)];
-  const lowUsesInline = steps[steps.length - 1]?.post === 'inline-tonemap';
   const hasAnyLod = steps.some(s => !!s.geometryLod);
   const hasAnyBatching = steps.some(s => !!s.staticBatching);
-  const hasStableShadows = steps.some(s => s.shadows === 'stable');
   const policy: RenderPolicy = {
+    levels: Object.freeze(steps),
+    get current() { return current(); },
     drawLimits: liveLimits,
-    get directColor() {
-      const s = current();
-      return s?.post === 'inline-tonemap' || (lowUsesInline && isTileConstrained() && getGpuLevel() >= 2);
-    },
+    get directColor() { return current()?.post === 'inline-tonemap'; },
     get exposure() { return current()?.exposure; },
     get shadowsOff() { return current()?.shadows === 'off'; },
-    get stableShadows() {
-      const s = current();
-      return hasStableShadows && s?.shadows !== 'full' && s?.shadows !== 'off';
-    },
+    get stableShadows() { return current()?.shadows === 'stable'; },
     get discardSamples() { return current()?.rasterQuality === 'performance'; },
     get rasterQuality() { return current()?.rasterQuality; },
     get shaderFastMath() { return !!current()?.shaderFastMath; },
     get staticBatching() { return !!current()?.staticBatching; },
-    ...(hasAnyLod || preserved.length || hasAnyBatching ? {
+    ...(hasAnyLod || hasAnyBatching ? {
       geometry: {
+        // Equal index recipes share one meshopt result across lighting/post changes.
+        get level() {
+          const lod=current().geometryLod;
+          return steps.findIndex(step=>step.geometryLod===lod);
+        },
         ...(hasAnyBatching ? {
           exclude: (g: any) => !!g?.__threeRTBatch,
         } : {}),
-        ...(preserved.length ? {
-          indexedAttributes: preserved,
-          stableTopology: (g: any) => preserved.some(attr => !!g?.attributes?.[attr]),
-        } : {}),
-        budget(object: any, g: any) {
+        get indexedAttributes() { return current()?.geometryLod?.preserveAttributes; },
+        budget(_object: any, g: any) {
           const lod = current()?.geometryLod;
-          if (!lod) return undefined;
-          if (lod.unindexedOnly) {
-            const { position, normal, uv, skinWeight, color } = g.attributes ?? {};
-            if (g.index || object?.isInstancedMesh || uv || skinWeight || color || !normal) return undefined;
-            if (lod.minIndices && (position?.count ?? 0) < lod.minIndices) return undefined;
-            return { ratio: lod.ratio, tolerance: lod.tolerance };
-          }
+          if (!lod || lod.unindexedOnly && g.index) return undefined;
           return {
             ratio: lod.ratio,
             tolerance: lod.tolerance,
@@ -162,14 +154,40 @@ function createDeclarativePolicy(
 }
 
 export function installProfileBridge(host: any, post: (msg: unknown) => void) {
+  const boot = host.__boot ?? {};
   let state: ProfileState | null = null;
   let warmHandler: ((s: ProfileState) => Promise<void> | void) | null = null;
   let warmPromise: Promise<void> | null = null;
   let syncDeclarative: ((gpuLevel: number) => void) | null = null;
   const listeners = new Set<(s: ProfileState) => void>();
+  // Capture a private immutable copy. A consumer may keep a state across
+  // changes but cannot mutate a future level or the renderer's draw limits.
+  const manifestQuality: QualityLadderSpec | undefined = !boot.generic ? boot.game?.quality : undefined;
+  const streams = new Map<string, GeometryLodSpec>();
+  function geometryStream(lod: GeometryLodSpec) {
+    const key = JSON.stringify([lod.ratio, lod.tolerance, lod.minIndices, !!lod.unindexedOnly, lod.preserveAttributes]);
+    let stream = streams.get(key);
+    if (!stream) {
+      stream = Object.freeze({
+        ...lod,
+        ...(lod.preserveAttributes && {preserveAttributes: Object.freeze([...lod.preserveAttributes]) as string[]}),
+      });
+      streams.set(key, stream);
+    }
+    return stream;
+  }
+  const gpuSteps = manifestQuality?.gpu?.map(step => Object.freeze({
+    ...step,
+    ...(step.omitObjects && {omitObjects: Object.freeze([...step.omitObjects]) as string[]}),
+    ...(step.geometryLod && {geometryLod: geometryStream(step.geometryLod)}),
+  }));
+  const cpuSteps = manifestQuality?.cpu?.map(step => Object.freeze({...step}));
+  const selected = (gpu: number, cpu: number) => ({
+    ...(gpuSteps && {gpu: gpuSteps[gpu]}),
+    ...(cpuSteps && {cpu: cpuSteps[cpu]}),
+  });
 
   const buildInitialState = (maxGpuLevel: number, maxCpuLevel: number): ProfileState => {
-    const boot = host.__boot ?? {};
     const dev = boot.deviceProfile ?? {};
     const deviceTier = resolveTier(boot);
     const qualityMode = resolveMode(boot);
@@ -200,6 +218,7 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
     }
 
     return Object.freeze({
+      ...selected(gpuLevel, cpuLevel),
       gpuLevel,
       cpuLevel,
       maxGpuLevel,
@@ -235,8 +254,8 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
   };
 
   const activateLevels = (gpuCount: number, cpuCount: number) => {
-    const maxGpuLevel = clampInt(gpuCount, 1, 17, 1) - 1;
-    const maxCpuLevel = clampInt(cpuCount, 1, 17, 1) - 1;
+    const maxGpuLevel = gpuCount - 1;
+    const maxCpuLevel = cpuCount - 1;
     warmPromise = null;
     const initial = buildInitialState(maxGpuLevel, maxCpuLevel);
     state = initial;
@@ -252,23 +271,16 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
   };
 
   // Auto-install declarative quality ladder from threert.json (`__boot.game.quality`) if present.
-  const manifestQuality: QualityLadderSpec | undefined =
-    !host.__boot?.generic ? host.__boot?.game?.quality : undefined;
-  if (manifestQuality && (manifestQuality.gpu?.length || manifestQuality.cpu?.length)) {
-    const gpuSteps = manifestQuality.gpu ?? [{}];
-    const cpuSteps = manifestQuality.cpu ?? [{}];
-    const decl = createDeclarativePolicy(
-      gpuSteps,
-      () => state?.gpuLevel ?? 0,
-      () => state?.tileBandwidthConstrained ?? (resolveTier(host.__boot) === 'low'),
-    );
+  if (gpuSteps?.length) {
+    const decl = createDeclarativePolicy(gpuSteps, () => state?.gpuLevel ?? 0);
     syncDeclarative = decl.sync;
-    if (host.__boot) host.__boot.renderPolicy = decl.policy;
-    activateLevels(gpuSteps.length, cpuSteps.length);
+    boot.renderPolicy = decl.policy;
+  }
+  if (gpuSteps?.length || cpuSteps?.length) {
+    activateLevels(gpuSteps?.length ?? 1, cpuSteps?.length ?? 1);
   }
 
   const getDevice = () => {
-    const boot = host.__boot ?? {};
     const dev = boot.deviceProfile ?? {};
     const tier = resolveTier(boot);
     const caps: readonly string[] = Array.isArray(boot.input?.capabilities) ? boot.input.capabilities : [];
@@ -288,18 +300,34 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
   };
 
   const registerQuality = (nextSpec: GameProfileSpec): ProfileState => {
-    if (!nextSpec || (nextSpec.apply !== undefined && typeof nextSpec.apply !== 'function')) {
+    if (!nextSpec || typeof nextSpec !== 'object' || Array.isArray(nextSpec) ||
+        (nextSpec.apply !== undefined && typeof nextSpec.apply !== 'function') ||
+        (nextSpec.warmup !== undefined && typeof nextSpec.warmup !== 'function')) {
       throw new TypeError('ThreeRT.quality.register requires a valid spec object');
     }
-    const manifestGpu = manifestQuality?.gpu?.length ?? 1;
-    const manifestCpu = manifestQuality?.cpu?.length ?? 1;
-    const gpuCount = clampInt(nextSpec.gpuLevels ?? manifestGpu, 1, 17, manifestGpu);
-    const cpuCount = clampInt(nextSpec.cpuLevels ?? manifestCpu, 1, 17, manifestCpu);
+    // The first handshake defines the axes for this session. Later
+    // registrations subscribe without resetting calibration or live levels.
+    const count = (key: 'gpuLevels'|'cpuLevels', max?: number) => {
+      const n = nextSpec[key] ?? (max === undefined ? 1 : max + 1);
+      if (!Number.isInteger(n) || n < 1 || n > MAX_QUALITY_STEPS)
+        throw new RangeError(`ThreeRT.quality.${key} must be 1..${MAX_QUALITY_STEPS}`);
+      if (max !== undefined && n !== max + 1)
+        throw new RangeError(`ThreeRT.quality.${key} conflicts with the active ladder (${max+1})`);
+      return n;
+    };
+    const gpuCount = count('gpuLevels', state?.maxGpuLevel);
+    const cpuCount = count('cpuLevels', state?.maxCpuLevel);
     if (nextSpec.apply) {
-      host.__hasGuestQuality = true;
       listeners.add(nextSpec.apply);
     }
-    if (nextSpec.warmup) warmHandler = nextSpec.warmup;
+    if (nextSpec.warmup && nextSpec.warmup !== warmHandler) {
+      warmHandler = nextSpec.warmup;
+      warmPromise = null;
+    }
+    if (state) {
+      nextSpec.apply?.(state);
+      return state;
+    }
     const initial = activateLevels(gpuCount, cpuCount);
     notifyAll(initial);
     return initial;
@@ -309,7 +337,8 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
     if (!warmHandler || !state) return Promise.resolve();
     if (!warmPromise || force) {
       const snapshot = state;
-      warmPromise = Promise.resolve().then(() => warmHandler!(snapshot));
+      const handler = warmHandler;
+      warmPromise = Promise.resolve().then(() => handler(snapshot));
     }
     return warmPromise;
   };
@@ -328,13 +357,13 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
     register: registerQuality,
     onChange(listener: (s: ProfileState) => void): () => void {
       if (typeof listener !== 'function') throw new TypeError('ThreeRT.quality.onChange requires a function');
-      host.__hasGuestQuality = true;
       listeners.add(listener);
       if (state) listener(state);
       return () => { listeners.delete(listener); };
     },
     onWarmup(handler: (s: ProfileState) => Promise<void> | void) {
       if (typeof handler !== 'function') throw new TypeError('ThreeRT.quality.onWarmup requires a function');
+      if (handler !== warmHandler) warmPromise = null;
       warmHandler = handler;
     },
     warmup: runWarmup,
@@ -372,7 +401,7 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
     api: rt,
     legacyApi,
     onBudgetEvent(event: any) {
-      if (!state || !host.__boot?.adaptive) return;
+      if (!state || !boot.adaptive) return;
       const nextGpu = Number.isInteger(event.gpuLevel)
         ? clampInt(event.gpuLevel, 0, state.maxGpuLevel, state.gpuLevel)
         : state.gpuLevel;
@@ -388,6 +417,7 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
       const nextReason = typeof event.reason === 'string' && event.reason ? event.reason : 'budget';
       applyIfChanged(Object.freeze({
         ...state,
+        ...selected(nextGpu, nextCpu),
         gpuLevel: nextGpu,
         cpuLevel: nextCpu,
         renderHeight: nextHeight,

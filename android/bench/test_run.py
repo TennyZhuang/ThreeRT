@@ -107,8 +107,12 @@ class ScheduleTests(unittest.TestCase):
 
     def test_handheld_matches_launcher_auto_without_dynamic_scaling(self):
         runs = cases("--variants", "handheld", "--rounds", "1")
-        self.assertEqual({s["game"]:s["preset"] for s in runs}, {
-            "snowball": "rapid", "coast": "mobile"})
+        catalog, _ = bench.load_catalog(bench.CATALOG)
+        games = {g["slug"]: g for g in catalog["games"]}
+        for run in runs:
+            steps = games[run["slug"]]["quality"]["gpu"]
+            expected = "rapid" if steps[-1].get("rasterQuality") == "performance" else "mobile"
+            self.assertEqual(run["preset"], expected)
         self.assertTrue(all(s["tune"] == "handheld" for s in runs))
 
     def test_profile_selection_uses_the_pinned_entry_and_keeps_generic_opt_in(self):
@@ -118,7 +122,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(run["preset"], expected)
             args = bench.intent(run)
             self.assertEqual(args[args.index("baseline") + 1], variant)
-            self.assertEqual(sample(variant, "coast")["preset"], "mobile")
+            self.assertEqual(bench.handheld_preset({"quality": {"gpu": [{}]}}, variant), "mobile")
         catalog, _ = bench.load_catalog(bench.CATALOG)
         for game in catalog["games"]:
             game["quality"] = None
@@ -212,6 +216,38 @@ class ValidationTests(unittest.TestCase):
         bench.validate(dict(r, targetFps=60), dict(case, variant="pace60"))
         with self.assertRaises(bench.Failure):
             bench.validate(dict(r, targetFps=30), dict(case, variant="pace30"))
+
+    def test_auto_accepts_high_refresh_headroom_and_a_later_demotion(self):
+        case = sample("auto")
+        r = timeline(case, [250_000_000] * 4, [540] * 4, [60, 120, 120, 60])
+        r["refreshHz"] = 119.88
+        bench.validate(r, case)
+        summary = bench._summary(r, case, None)
+        self.assertEqual(summary["targetChanges"], 2)
+        self.assertIn("120", summary["misses"])
+
+    def test_auto_tracks_submitted_quality_levels_and_keeps_prior_recordings_readable(self):
+        case = sample("auto")
+        r = timeline(case, [100_000_000, 200_000_000, 300_000_000, 400_000_000], [540]*4, [60]*4)
+        self.assertEqual(bench.summarize(r, case)["profiles"], [])
+        r["columns"] = r["columns"].replace(",vsyncNs", ",gpuLevel,cpuLevel,vsyncNs")
+        for row in r["frames"]:
+            row[-1:-1] = [-1, -1]
+        self.assertEqual(bench.summarize(r, case)["profiles"][0]["gpuLevel"], -1)
+        r.update(profileMaxGpuLevel=3, profileMaxCpuLevel=1, profileGpuLevel=1, profileCpuLevel=0)
+        for row, pair in zip(r["frames"], [(-1,-1), (1,0), (2,1), (1,0)]):
+            row[-3:-1] = pair
+        stats = bench.summarize(r, case)
+        self.assertEqual(stats["profileChanges"], 3)
+        self.assertEqual([g["timePct"] for g in stats["profiles"]], [10,60,30])
+        with self.assertRaisesRegex(bench.Failure, "final measured"):
+            bench.validate(dict(r, profileGpuLevel=2), case)
+        with self.assertRaisesRegex(bench.Failure, "profile frame schema"):
+            bench.validate(dict(r, columns=r["columns"].replace("gpuLevel", "level")), case)
+        for bad in [(-1,-1), (1,-1), (4,0), (1,2)]:
+            r["frames"][2][-3:-1] = bad
+            with self.assertRaisesRegex(bench.Failure, "profile level"):
+                bench.validate(r, case)
 
     def test_auto_accepts_exact_steps_even_when_start_and_end_differ(self):
         case = dict(sample("auto"), width=1920, height=1080)

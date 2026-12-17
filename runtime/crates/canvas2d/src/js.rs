@@ -3,6 +3,7 @@
 //! core's backends (threert-canvas2d-core, lib.rs: they have one face).
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use canvas2d_core::canvas::{composite_from_name, Gradient, GradientKind, LineCap, LineJoin, Mat, Paint, Path, Pattern, Use2, IDENTITY};
 use canvas2d_core::codec::{self, Format};
@@ -113,13 +114,13 @@ fn decode_async(c: Ctx, bytes: Vec<u8>, b64: Option<Vec<u16>>, cb: Value) {
                 },
                 None => bytes,
             };
-            codec::decode(&bytes)
+            codec::decode(&bytes).map(|image| (image, bytes))
         },
         move |c, res| {
             let args = match res {
-                Ok(d) => {
+                Ok((d, bytes)) => {
                     let (w, h) = (d.width, d.height);
-                    let id = registry::insert_image(w, h, d.data);
+                    let id = canvas2d_core::insert_decoded(d, bytes);
                     [c.num(id as f64), c.num(w as f64), c.num(h as f64), c.undefined()]
                 }
                 Err(e) => [c.num(0.0), c.num(0.0), c.num(0.0), c.str(&e)],
@@ -129,6 +130,65 @@ fn decode_async(c: Ctx, bytes: Vec<u8>, b64: Option<Vec<u16>>, cb: Value) {
             }
         },
     );
+}
+
+// A Blob must reflect the pixels at the time of the call. Snapshot here,
+// then encode off the JS thread. Bound both worker count and snapshot size
+// even when a page exports every frame. A busy encoder uses the existing
+// synchronous serialization path, which still delivers the callback later.
+struct BlobSlot;
+static BLOB_BUSY: AtomicBool = AtomicBool::new(false);
+
+impl Drop for BlobSlot {
+    fn drop(&mut self) {
+        BLOB_BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn encode_blob(c: Ctx, a: &[Value]) -> NativeResult {
+    let Some(&callback) = a.get(3).filter(|v| v.is_function(c)) else { return Ok(c.bool(false)) };
+    let Some(owner) = rt::ctx() else { return Ok(c.bool(false)) };
+    let id = uid(c, a, 0);
+    let q = num(c, a, 2);
+    let format = Format::from_mime(&string(c, a, 1), q.is_finite().then_some(q));
+    if BLOB_BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return Ok(c.bool(false));
+    }
+    let slot = BlobSlot;
+    let snapshot = SURFACES.with(|s| {
+        let surfaces = s.borrow();
+        let surface = surfaces.get(&id)?;
+        // A single snapshot of at most 16 MiB, never a deferred image decode.
+        if surface.canvas.is_none() || u64::from(surface.width) * u64::from(surface.height) > 4 * 1024 * 1024 {
+            return None;
+        }
+        let pixels = surface.pixels();
+        if pixels.is_empty() {
+            return None;
+        }
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(pixels.len()).ok()?;
+        copy.extend_from_slice(pixels);
+        Some((surface.width, surface.height, copy))
+    });
+    let Some((w, h, pixels)) = snapshot else { return Ok(c.bool(false)) };
+    let cb = Persistent::new(owner, callback);
+    // The slot follows the expensive data even if navigation drops the JS
+    // continuation before the encoder starts. Only bytes cross the threads.
+    rt::spawn(
+        move || (slot, codec::encode(w, h, &pixels, true, format)),
+        move |c, (slot, bytes)| {
+            drop(slot);
+            let payload = match bytes {
+                Some(data) => c.typed_array(jsc::TypedArrayType::Uint8, data.len(), &data),
+                None => c.undefined(),
+            };
+            if let Err(e) = c.call(cb.get(), None, &[payload, c.str(format.mime())]) {
+                rt::report("canvas blob callback", &e);
+            }
+        },
+    );
+    Ok(c.bool(true))
 }
 
 pub(crate) fn install(c: Ctx, native: Value) {
@@ -583,7 +643,7 @@ pub(crate) fn install(c: Ctx, native: Value) {
     def("copySurface", f!(|c, a| {
         // snapshot of any bitmap as a new immutable image (createImageBitmap(canvas | img))
         let src = uid(c, a, 0);
-        let copy = SURFACES.with(|s| s.borrow().get(&src).map(|s| (s.width, s.height, s.data.clone())));
+        let copy = SURFACES.with(|s| s.borrow().get(&src).map(|s| (s.width, s.height, s.pixels().to_vec())));
         match copy {
             Some((w, h, data)) if !data.is_empty() => Ok(c.num(registry::insert_image(w, h, data) as f64)),
             _ => Ok(c.num(0.0)),
@@ -591,6 +651,7 @@ pub(crate) fn install(c: Ctx, native: Value) {
     }));
 
     // ------------------------------------------------------------------ encoding
+    def("encodeBlob", Box::new(encode_blob));
     def("toDataURL", f!(|c, a| {
         // (id, type, quality) — 2D canvases and images
         let id = uid(c, a, 0);
@@ -602,10 +663,11 @@ pub(crate) fn install(c: Ctx, native: Value) {
             if surf.width == 0 || surf.height == 0 {
                 return Some("data:,".to_string());
             }
-            if surf.data.is_empty() {
+            let pixels = surf.pixels();
+            if pixels.is_empty() {
                 return Some(blank_data_url(surf.width, surf.height, format));
             }
-            codec::encode(surf.width, surf.height, &surf.data, true, format).map(|b| data_url(format, &b))
+            codec::encode(surf.width, surf.height, pixels, true, format).map(|b| data_url(format, &b))
         });
         Ok(c.str(&url.unwrap_or_else(|| "data:,".into())))
     }));

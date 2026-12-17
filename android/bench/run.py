@@ -29,6 +29,7 @@ HEIGHTS = (540, 720, 900, 1080)
 AUTO_HEIGHTS = (324, 360, 414, 468, 540, 594, 648, 720, 810, 900, 990, 1080)
 SPEED_HEIGHTS = (270, 288)
 AUTO_COLUMNS = {"width", "height", "targetFps", "thermal", "adpf"}
+PROFILE_COLUMNS = ("gpuLevel", "cpuLevel")
 GAMES = ("snowball", "coast")
 PRESETS = ("original", "ultra", "high", "lod", "mobile", "rapid")
 VARIANTS = ("web", "stock", "original", "handheld")
@@ -259,6 +260,27 @@ def validate_auto(report, rows, columns, cap):
         raise Failure("invalid refreshHz")
     if type(report.get("changedSize")) is not bool:
         raise Failure("missing or invalid changedSize")
+    # Older builds only reported the final levels. Never infer per-frame
+    # occupancy from them. New recordings carry both axes, or -1 before
+    # a profile has been registered (including the generic baseline).
+    if any(key in columns for key in PROFILE_COLUMNS):
+        if not all(key in columns for key in PROFILE_COLUMNS):
+            raise Failure("incomplete profile frame schema")
+        maxima = [report.get(k, -1) for k in ("profileMaxGpuLevel", "profileMaxCpuLevel")]
+        final = [report.get(k, -1) for k in ("profileGpuLevel", "profileCpuLevel")]
+        if (any(type(x) is not int or x < -1 for x in maxima + final) or
+                (-1 in maxima and maxima != [-1, -1])):
+            raise Failure("invalid profile metadata")
+        registered = False
+        for i, row in enumerate(rows):
+            levels = [row[columns[key]] for key in PROFILE_COLUMNS]
+            if not registered and levels == [-1, -1]:
+                continue
+            registered = True
+            if any(not 0 <= value <= limit for value, limit in zip(levels, maxima)):
+                raise Failure(f"invalid profile level at frame {i}")
+        if levels != final or registered != (maxima[0] >= 0):
+            raise Failure("profile disagrees with final measured frame")
     previous = None
     for i, row in enumerate(rows):
         w, h = row[columns["width"]], row[columns["height"]]
@@ -268,7 +290,7 @@ def validate_auto(report, rows, columns, cap):
         if previous is not None and previous != h and not report["changedSize"]:
             raise Failure("adaptive transition without changedSize")
         previous = h
-        if row[columns["targetFps"]] not in (30, 60):
+        if row[columns["targetFps"]] not in (30, 60, 120):
             raise Failure(f"invalid targetFps at frame {i}")
         if row[columns["thermal"]] not in range(-1, 7) or row[columns["adpf"]] not in (0, 1):
             raise Failure(f"invalid thermal or adpf at frame {i}")
@@ -288,7 +310,7 @@ def validate(report, sample):
     auto = variant in ADAPTIVE
     expected.update(game=sample["slug"], fixed=not auto, active=True)
     if auto:
-        # Zero is the launch preference for automatic 30/60 selection. Each
+        # Zero is the launch preference for automatic 30/60/120 selection. Each
         # measured frame records the actual nonzero goal for that cycle.
         if sample["renderer"] != "native" or sample["tune"] != "handheld" or sample["height"] not in HEIGHTS:
             raise Failure("unexpected auto target")
@@ -327,7 +349,7 @@ def validate(report, sample):
         required.update(("vsyncNs", "gpuVsyncNs", "gpuNs", "totalHostNs", "guestNs"))
     if auto:
         required.update(AUTO_COLUMNS)
-    elif AUTO_COLUMNS.intersection(columns):
+    elif AUTO_COLUMNS.intersection(columns) or set(PROFILE_COLUMNS).intersection(columns):
         raise Failure("unexpected adaptive columns in fixed trial")
     if len(columns) != len(names) or not required.issubset(columns):
         raise Failure("unexpected frame schema")
@@ -421,7 +443,9 @@ def _summary(report, sample, sync):
     sizes = ([(row[columns["width"]], row[columns["height"]]) for row in rows] if auto
              else [(report["backingWidth"], report["backingHeight"])] * n)
     goals = [row[columns["targetFps"]] for row in rows] if auto else []
-    misses = {str(hz): _misses(deltas, [hz] * n) for hz in (30, 60)}
+    levels = ([tuple(row[columns[key]] for key in PROFILE_COLUMNS) for row in rows]
+              if auto and all(key in columns for key in PROFILE_COLUMNS) else [])
+    misses = {str(hz): _misses(deltas, [hz] * n) for hz in (30, 60, 120)}
     misses["target"] = _misses(deltas, goals) if auto else None
 
     def changes(values):
@@ -447,6 +471,7 @@ def _summary(report, sample, sync):
         misses=misses, windows=_windows(deltas), adaptive=auto, capHeight=sample["height"],
         resolutions=_distribution(deltas, sizes, ("width", "height")), resolutionChanges=changes(sizes),
         targets=states("targetFps"), targetChanges=changes(goals),
+        profiles=_distribution(deltas, levels, PROFILE_COLUMNS), profileChanges=changes(levels),
         thermal=states("thermal"), adpf=states("adpf"), refreshHz=report["refreshHz"] if auto else None,
         gpu=gpu, guest=guest)
 

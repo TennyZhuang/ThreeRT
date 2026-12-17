@@ -1,3 +1,4 @@
+import {sessionBoot} from './launch.ts';
 import {mobileTone,findUniform} from '../../raster/js/tone.ts';
 import {instanceSpans,spriteSpans} from '../../raster/js/spans.ts';
 import {clusterIndices} from '../../raster/js/clusters.ts';
@@ -5,7 +6,9 @@ import type {DrawLimits} from './budget.ts';
 import type {HighLimits} from './pressure.ts';
 import {visibleInstances} from '../../raster/js/instances.ts';
 import {simplifyBaseLayer,simplifyProceduralPhysical} from './base-layer.ts';
-import type {RenderPolicy} from './policy.ts';
+import {fastSurfaceNoise} from './materialx.ts';
+import {localLightBudget} from './local-lights.ts';
+import {approximateMaterials,reducedAttributes,renderPolicy} from './policy.ts';
 
 // An instance can only change index if its shading cannot observe that index.
 function instanceSafe(m:any){
@@ -97,11 +100,19 @@ export function primeEffects(renderer:any,scene:any,camera:any,lights:any,rows:a
   });
 }
 
-export function prepareDraws(renderer:any,limits:DrawLimits,material?:RenderPolicy['material']){
+// The full and inline filters are mutually exclusive, but can alternate on
+// the same renderer. The backend has one span callback for its entire life.
+const views=new WeakMap<object,ReturnType<typeof instanceSpans>>();
+function drawSpans(renderer:any){
+  if(!views.has(renderer))views.set(renderer,instanceSpans(renderer));
+  return views.get(renderer);
+}
+
+export function prepareDraws(renderer:any,limits:DrawLimits,boot:any=sessionBoot){
   let active:any,primary:any,auxiliary=false,warmup=false,primed=false;
   const known=new WeakMap<any,boolean>();
   const stats={instances:0,culled:0,instanceWrites:0};
-  const spans=instanceSpans(renderer);
+  const spans=drawSpans(renderer);
   const sprites=spriteSpans(spans);
   const omit=compileOmitMatcher(()=>limits.omitDecorations);
   const visible=visibleInstances(renderer,stats,(_o,g,m)=>{
@@ -114,75 +125,16 @@ export function prepareDraws(renderer:any,limits:DrawLimits,material?:RenderPoli
     }
     return safe;
   },spans);
-  displayMaterials(renderer,()=>!!active,material);
+  displayMaterials(renderer,()=>!!active&&approximateMaterials(boot),boot);
   limitSampling(renderer,()=>!!active&&!auxiliary&&!renderer.getRenderTarget()?.texture?.isCubeTexture);
-  (globalThis as any).__threeRTAttributeBudget?.(renderer,(s:any,c:any)=>s===active&&c===primary&&!auxiliary);
+  (globalThis as any).__threeRTAttributeBudget?.(renderer,(s:any,c:any)=>s===active&&c===primary&&!auxiliary&&reducedAttributes(boot));
   const pipeline=renderer.drawingPipeline;
   const finish=pipeline.finishRenderList;
-  const ranked:{light:any;score:number}[]=[];
-  const pinnedLocal=new WeakMap<object,Set<any>>();
-  const excludedAmbient=new WeakMap<object,WeakSet<any>>();
+  const localLights=localLightBudget();
+  const policy=renderPolicy(boot);
   pipeline.finishRenderList=function(list:any){
-    if(active&&list.scene===active&&list.lightsArray){
-      const lights=list.lightsArray;
-      let keep=pinnedLocal.get(active);
-      let excluded=excludedAmbient.get(active);
-      if(keep){
-        // Prune any pinned light that was removed or exceeds a tightened localLights cap.
-        let present=0;
-        for(let i=0;i<lights.length;i++)if(keep.has(lights[i]))present++;
-        if((present===0&&keep.size>0)||keep.size>limits.localLights)keep=undefined;
-      }
-      if(!keep){
-        let hasActive=false;
-        for(let i=0;i<lights.length;i++)if(lights[i].intensity>0){hasActive=true;break;}
-        if(hasActive){
-          const camPos=primary?.matrixWorld?.elements;
-          const cx=camPos?camPos[12]:0,cy=camPos?camPos[13]:0,cz=camPos?camPos[14]:0;
-          ranked.length=0;
-          excluded=new WeakSet();
-          for(let i=0;i<lights.length;i++){
-            const l=lights[i];
-            if(!limits.probeHz&&l.isLightProbeGrid){
-              excluded.add(l);
-            }else if(l.isPointLight||l.isSpotLight){
-              if(l.intensity<=0)continue;
-              const le=l.matrixWorld?.elements;
-              const dx=le?le[12]-cx:0,dy=le?le[13]-cy:0,dz=le?le[14]-cz:0;
-              const distSq=dx*dx+dy*dy+dz*dz;
-              const score=(l.castShadow?1e6:0)+(l.intensity*100)/(1+distSq*0.05);
-              ranked.push({light:l,score});
-            }else if(l.intensity<=0){
-              excluded.add(l);
-            }
-          }
-          ranked.sort((a,b)=>b.score-a.score);
-          keep=new Set();
-          for(let i=0;i<ranked.length&&keep.size<limits.localLights;i++)keep.add(ranked[i].light);
-          ranked.length=0;
-          pinnedLocal.set(active,keep);
-          excludedAmbient.set(active,excluded);
-        }
-      }
-      let count=0,local=0;
-      for(let i=0;i<lights.length;i++){
-        const light=lights[i];
-        if(!limits.probeHz&&light.isLightProbeGrid)continue;
-        if(light.isPointLight||light.isSpotLight){
-          if(keep){
-            if(!keep.has(light))continue;
-          }else{
-            if(light.intensity<=0||local>=limits.localLights)continue;
-          }
-          local++;
-        }else if(excluded?.has(light)){
-          if(light.intensity>0)excluded.delete(light);
-          else continue;
-        }
-        lights[count++]=light;
-      }
-      lights.length=count;
-    }
+    if(active&&list.scene===active&&list.lightsArray&&policy.current?.localLights===undefined)
+      localLights(list.lightsArray,primary,limits.localLights,list.lightsNode??list.scene);
     return finish.call(this,list);
   };
   const clusters=clusterIndices(renderer);
@@ -228,7 +180,7 @@ export function prepareDraws(renderer:any,limits:DrawLimits,material?:RenderPoli
           if(item)list.push(item);
           continue;
         }
-        if(!secondary&&clusters&&size>=2400&&!clusters.visible(o,g,m,limits.detailPixels*.8))continue;
+        if(!secondary&&clusters&&size>=2400&&!clusters.visible(o,g,m))continue;
         const bound=g.boundingSphere;
         if(bound&&o.frustumCulled&&focal>0){
           const el=o.matrixWorld.elements,b=bound.center;
@@ -262,65 +214,14 @@ export function prepareDraws(renderer:any,limits:DrawLimits,material?:RenderPoli
 
 // Lossless frustum, cluster and span-based instance culling for high-capability
 // devices running the publisher's full RenderPipeline, materials and lights.
-export function prepareHighDraws(renderer:any,limits:HighLimits){
+export function prepareHighDraws(renderer:any,limits:HighLimits,boot:any=sessionBoot){
   let active:any,primary:any;
   const stats={instances:0,culled:0,instanceWrites:0};
-  const omit=compileOmitMatcher(()=>(limits as any).omitDecorations??(globalThis as any).__boot?.renderPolicy?.drawLimits?.omitDecorations);
-  const spans=instanceSpans(renderer);
+  const policy=renderPolicy(boot);
+  const omit=compileOmitMatcher(()=>policy.current?.omitObjects);
+  const spans=drawSpans(renderer);
   const visible=visibleInstances(renderer,stats,()=>false,spans);
   const clusters=clusterIndices(renderer);
-  const pipeline=renderer.drawingPipeline;
-  const finish=pipeline?.finishRenderList;
-  const highLightPlan=new WeakMap<object,{excluded:WeakSet<any>;knownLocal:WeakSet<any>;localCount:number}>();
-  if(typeof finish==='function'){
-    pipeline.finishRenderList=function(list:any){
-      if(active&&list.scene===active&&list.lightsArray){
-        const lights=list.lightsArray;
-        let plan=highLightPlan.get(active);
-        if(!plan){
-          let hasActive=false;
-          for(let i=0;i<lights.length;i++)if(lights[i].intensity>0){hasActive=true;break;}
-          if(hasActive){
-            const excluded=new WeakSet<any>(),knownLocal=new WeakSet<any>();
-            let localCount=0;
-            for(let i=0;i<lights.length;i++){
-              const l=lights[i];
-              const pulseMuzzle=l.isPointLight&&l.distance>0&&l.distance<=2.5;
-              if(l.intensity<=0&&!l.castShadow&&!pulseMuzzle){
-                excluded.add(l);
-              }else if(l.isPointLight||l.isSpotLight){
-                knownLocal.add(l);
-                localCount++;
-              }
-            }
-            plan={excluded,knownLocal,localCount};
-            highLightPlan.set(active,plan);
-          }
-        }
-        if(plan){
-          let count=0;
-          for(let i=0;i<lights.length;i++){
-            const light=lights[i];
-            if(plan.excluded.has(light)){
-              if(light.intensity>0){
-                plan.excluded.delete(light);
-                if(light.isPointLight||light.isSpotLight){plan.knownLocal.add(light);plan.localCount++;}
-              }else continue;
-            }else if((light.isPointLight||light.isSpotLight)&&!plan.knownLocal.has(light)){
-              // Skip transient unpooled flash PointLights in already-dense multi-light scenes
-              // so LightsNode.customCacheKey() never triggers full-scene WGSL rebuilds mid-combat.
-              if(!light.castShadow&&plan.localCount>=6)continue;
-              plan.knownLocal.add(light);
-              plan.localCount++;
-            }
-            lights[count++]=light;
-          }
-          lights.length=count;
-        }
-      }
-      return finish.call(this,list);
-    };
-  }
   const draw=renderer._renderObjects;
   const main:any[]=[],other:any[]=[],shadowList:any[]=[];
   renderer._renderObjects=function(rows:any[],camera:any,scene:any,...args:any[]){
@@ -397,7 +298,7 @@ export function prepareHighDraws(renderer:any,limits:HighLimits){
           if(item)list.push(item);
           continue;
         }
-        if(!secondary&&clusters&&size>=2400&&!clusters.visible(o,g,m,detailCut*.75))continue;
+        if(!secondary&&clusters&&size>=2400&&!clusters.visible(o,g,m))continue;
         const bound=g.boundingSphere;
         if(detailCut>0&&bound&&o.frustumCulled&&focal>0){
           const el=o.matrixWorld.elements,b=bound.center;
@@ -426,21 +327,35 @@ export function prepareHighDraws(renderer:any,limits:HighLimits){
 
 // Local node views leave the source material and its callbacks intact. Only
 // the final color pass uses the cheaper transfer and single specular lobe.
-function displayMaterials(renderer:any,enabled:()=>boolean,material?:RenderPolicy['material']){
+function displayMaterials(renderer:any,enabled:()=>boolean,boot:any){
   const library=renderer.library;
   const from=library?.fromMaterial;
   if(!from)return;
+  // r187 caches the result of setup(), including lighting, before it calls
+  // fromMaterial again. Give the display approximation a separate dynamic
+  // key so a recovered level cannot inherit it. Equal levels share the key.
+  const levels=renderPolicy(boot).levels;
+  const nodes=renderer._nodes,getKey=nodes?.getCacheKey;
+  if(typeof getKey==='function'&&levels?.some(s=>s.shaderFastMath)&&levels.some(s=>!s.shaderFastMath)){
+    nodes.getCacheKey=function(scene:any,lights:any){
+      const key=getKey.call(this,scene,lights);
+      return enabled()&&!renderer.getRenderTarget()?-1-key:key;
+    };
+  }
   let exposure:any,Uniform:any;
   library.fromMaterial=function(m:any){
     const source=from.call(this,m);
     if(!enabled()||!source?.setupOutput||renderer.getRenderTarget()||m.isShadowPassMaterial||
-       Object.hasOwn(source,'setupLightingModel')||(globalThis as any).__hasGuestQuality)return source;
+       Object.hasOwn(source,'setupLightingModel'))return source;
     const node=Object.create(source);
-    if(source.setup&&source.isMeshStandardNodeMaterial&&source.colorNode){
+    const surface=source.isMeshStandardNodeMaterial||source.isMeshLambertNodeMaterial;
+    if(surface&&source.setup&&source.colorNode){
       node.setup=function(builder:any){
-        const fastMath=!!((globalThis as any).__boot?.renderPolicy?.shaderFastMath||(globalThis as any).__boot?.preset==='rapid');
-        if(!material?.(this,builder.object)){
-          if(!(fastMath&&simplifyProceduralPhysical(this))){
+        if(!this.transparent&&this.depthWrite&&this.depthTest&&!this.alphaHash&&!this.alphaTest&&
+           !this.alphaTestNode&&!this.maskNode&&!this.fragmentNode&&!this.depthNode&&!this.outputNode&&
+           !this.transmission&&!this.transmissionNode)fastSurfaceNoise(builder);
+        if(source.isMeshStandardNodeMaterial&&(boot?.renderPolicy?.shaderFastMath??boot?.preset==='rapid')){
+          if(!simplifyProceduralPhysical(this,builder.object)){
             simplifyBaseLayer(this,builder.object);
           }
         }

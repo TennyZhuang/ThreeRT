@@ -13,7 +13,8 @@ function setup(options: object = {}, start = true) {
   class Canvas extends EventTarget {
     isConnected = true; width = 1280; height = 720;
     options: any;
-    getContext(_type: string, attributes?: object) { this.options = attributes; return gl; }
+    context?: GL;
+    getContext(_type: string, attributes?: object) { this.options = attributes; return this.context??gl; }
   }
   const canvas = new Canvas();
   class GL {
@@ -23,6 +24,13 @@ function setup(options: object = {}, start = true) {
     blitFramebuffer(..._args: number[]) {}
     lost = false;
     isContextLost() { return this.lost; }
+    getExtension(key:string) {
+      if(key!=="WEBGL_lose_context")return null;
+      return {loseContext:()=>{
+        this.lost=true;
+        this.canvas.dispatchEvent(new Event("webglcontextlost"));
+      }};
+    }
   }
   const gl = new GL();
   class Context {
@@ -169,6 +177,24 @@ test("loss on the scoring frame aborts before a queued WebGL event arrives", () 
   gl.drawArrays(); tick(60);
   assert.equal(messages.at(-1).type,"error");
   assert.ok(!messages.some(m => m.type === "result"));
+});
+
+test("only an explicitly retired, never-presented detached context can be ignored",()=>{
+  for(const attached of [false,true]){
+    const {canvas,gl,tick,messages,host}=setup();
+    canvas.getContext("webgl2");
+    const temp=new host.HTMLCanvasElement();
+    const other=new host.WebGL2RenderingContext();
+    temp.context=other;
+    other.canvas=temp;
+    temp.isConnected=attached;
+    temp.getContext("webgl2");
+    if(attached){other.drawArrays();tick(10);}
+    temp.isConnected=false;
+    other.getExtension("WEBGL_lose_context").loseContext();
+    for(let i=0;i<10;i++){gl.drawArrays();tick(10);}
+    assert.equal(messages.at(-1).type,attached?"error":"result");
+  }
 });
 
 test("handheld games select coarse touch controls, retaining unrelated media queries", () => {

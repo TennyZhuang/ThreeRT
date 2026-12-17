@@ -2,7 +2,9 @@
 //! input on every call. Animation can change a typed array without bumping
 //! its BufferAttribute version. Never retain a JSC slice over a JSC call.
 
-use super::{Ctx, Kind, MAX_FACES, MAX_SOURCE, Ray, STORE, V3, Value, dot, intersect, js_number, sub};
+use super::{
+    Ctx, Kind, MAX_FACES, MAX_SOURCE, Ray, STORE, V3, Value, dot, intersect, js_number, sub,
+};
 use std::time::Instant;
 
 #[inline]
@@ -84,7 +86,8 @@ fn classify(data: &[u8], m: &[f64; 22], target: Option<&[f64; 22]>) -> Option<Ve
     for (code, vertex) in result.iter_mut().zip(data.chunks_exact(12)) {
         let [x, y, z] = xyz(vertex);
         let w = 1. / (m[3] * x + m[7] * y + m[11] * z + m[15]);
-        let point: V3 = std::array::from_fn(|i| (m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) * w);
+        let point: V3 =
+            std::array::from_fn(|i| (m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) * w);
         if !point.iter().all(|v| v.is_finite()) {
             return None;
         }
@@ -185,102 +188,114 @@ fn rotate(v: V3, pivot: Option<V3>, axis: V3, cos: f64, sin: f64) -> V3 {
     })
 }
 
-#[inline]
-fn shorts(data: &[u8]) -> V3 {
-    std::array::from_fn(|i| i16::from_ne_bytes(data[i * 2..i * 2 + 2].try_into().unwrap()) as f64)
-}
-
 fn weighted(c: Ctx, args: &[Value]) -> Option<()> {
-    let &[dst, dst_normal, src, normal, pivots, axes, angles] = args else {
+    let &[
+        dst,
+        dst_normal,
+        src,
+        normal,
+        pivots,
+        axes,
+        weights,
+        scale,
+        copy_zero,
+    ] = args
+    else {
         return None;
     };
-    const LIMIT: usize = 65536;
     let count = positions(c, src)?;
-    let kind = normal.typed_kind(c);
-    let width = match kind {
-        Kind::Int16 => 2,
-        Kind::Float32 => 4,
-        _ => return None,
-    };
-    if count > LIMIT
-        || positions(c, dst)? != count
-        || positions(c, pivots)? != count
-        || axes.typed_kind(c) != kind
-        || dst_normal.typed_kind(c) != kind
-        || angles.typed_kind(c) != Kind::Float64
+    for view in [dst, normal, dst_normal, pivots, axes] {
+        if positions(c, view)? != count {
+            return None;
+        }
+    }
+    let scale = js_number(c, scale);
+    let copy_zero = copy_zero.to_u32(c) != 0;
+    if !scale.is_finite()
+        || weights.typed_kind(c) != Kind::Float32
+        || weights.bytes(c)?.len() != count * 4
     {
         return None;
     }
-    // The guest works on consecutive raw triples, including when its
-    // interleaved normal buffer has a spare fourth component per vertex.
-    let stride = 3 * width;
-    let size = normal.bytes(c)?.len();
-    let expected = if kind == Kind::Float32 {
-        count * 12
-    } else {
-        count * 8
-    };
-    if size != expected || dst_normal.bytes(c)?.len() != size || axes.bytes(c)?.len() != size {
-        return None;
-    }
-    // Copy inputs before borrowing other JSC views. Only publish results
-    // after checking every argument, including the supplied trig values.
+    // JavaScript writes f32 results after rotating each position and
+    // normal by the same weighted angle. Calculate the pair once in f64,
+    // avoiding a second, expanded trig stream crossing the JS bridge.
     let mut p = src.bytes(c)?.to_vec();
     let mut n = normal.bytes(c)?.to_vec();
     let pivots = pivots.bytes(c)?.to_vec();
     let axes = axes.bytes(c)?.to_vec();
-    let trig = angles.bytes(c)?;
-    if trig.len() != count * 16 && !(kind == Kind::Int16 && trig.len() == count * 32) {
-        return None;
-    }
-    let written = size.min(trig.len() / 16 * stride);
-    for (i, pair) in trig.chunks_exact(16).take(written.div_ceil(stride)).enumerate() {
-        let cos = f64::from_ne_bytes(pair[..8].try_into().unwrap());
-        let sin = f64::from_ne_bytes(pair[8..].try_into().unwrap());
-        if cos == 0. && sin == 0. {
-            continue; // A zero-angle input copies both original triples.
-        }
-        if !(cos.abs() <= 1. && sin.abs() <= 1.) {
+    let weights = weights.bytes(c)?;
+    for (i, value) in weights.chunks_exact(4).enumerate() {
+        let angle = f32::from_ne_bytes(value.try_into().ok()?) as f64 * scale;
+        if !angle.is_finite() {
             return None;
         }
-        let offset = i * stride;
-        if offset + stride > size {
-            // A partial triple reads undefined. The resulting NaNs become
-            // zero when stored through a JavaScript Int16Array.
-            n[offset..].fill(0);
-            break;
+        if copy_zero && angle == 0. {
+            continue;
         }
-        let triple = |bytes: &[u8]| {
-            if kind == Kind::Float32 {
-                xyz(bytes)
-            } else {
-                shorts(bytes)
-            }
-        };
-        let axis = triple(&axes[offset..]);
-        if i < count {
-            let start = i * 12;
-            let pivot = xyz(&pivots[start..]);
-            let local = sub(xyz(&p[start..]), pivot);
-            let result = rotate(local, Some(pivot), axis, cos, sin);
-            for (dst, x) in p[start..start + 12].chunks_exact_mut(4).zip(result) {
+        let (sin, cos) = angle.sin_cos();
+        let start = i * 12;
+        let axis = xyz(&axes[start..]);
+        let pivot = xyz(&pivots[start..]);
+        let local = sub(xyz(&p[start..]), pivot);
+        let point = rotate(local, Some(pivot), axis, cos, sin);
+        let direction = rotate(xyz(&n[start..]), None, axis, cos, sin);
+        for (output, result) in [(&mut p, point), (&mut n, direction)] {
+            for (dst, x) in output[start..start + 12].chunks_exact_mut(4).zip(result) {
                 dst.copy_from_slice(&(x as f32).to_ne_bytes());
-            }
-        }
-        let result = rotate(triple(&n[offset..]), None, axis, cos, sin);
-        for (dst, x) in n[offset..offset + stride].chunks_exact_mut(width).zip(result) {
-            if kind == Kind::Float32 {
-                dst.copy_from_slice(&(x as f32).to_ne_bytes());
-            } else {
-                // The largest possible int16 dot term is below 2^48. ToInt16
-                // first truncates toward zero and then wraps, never saturates.
-                dst.copy_from_slice(&(x as i64 as i16).to_ne_bytes());
             }
         }
     }
     dst.bytes(c)?.copy_from_slice(&p);
-    dst_normal.bytes(c)?[..written].copy_from_slice(&n[..written]);
+    dst_normal.bytes(c)?.copy_from_slice(&n);
     Some(())
+}
+
+// Match BufferGeometry.computeVertexNormals. Arithmetic on Vector3 is f64,
+// but the intermediate accumulator is rounded to f32 after *every* face.
+// Reuse the raycaster's stride, signed normalization and index validation.
+fn normals(c: Ctx, args: &[Value]) -> Option<Value> {
+    let &[position, index, stride, offset, normalized] = args else {
+        return None;
+    };
+    let geo = super::Geometry::from_js(c, position, index, &[stride, offset, normalized])?;
+    let faces = geo.face_count()?;
+    let count = geo.positions.len() / geo.stride;
+    if count > MAX_SOURCE / 12 {
+        return None;
+    }
+    let mut out = vec![[0_f32; 3]; count];
+    for face in 0..faces {
+        let [a, b, c] = geo.triangle(face)?;
+        let cb = sub(c, b);
+        let ab = sub(a, b);
+        let cross: V3 = std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            cb[j] * ab[k] - cb[k] * ab[j]
+        });
+        for k in 0..3 {
+            let normal = out.get_mut(geo.vertex_id(3 * face + k)?)?;
+            for i in 0..3 {
+                normal[i] = if geo.step == 0 {
+                    cross[i] as f32
+                } else {
+                    (normal[i] as f64 + cross[i]) as f32
+                };
+            }
+        }
+    }
+    for normal in &mut out {
+        let v = normal.map(f64::from);
+        let length = dot(v, v).sqrt();
+        if !length.is_finite() {
+            return None;
+        }
+        let scale = if length == 0. { 1. } else { 1. / length };
+        *normal = v.map(|x| (x * scale) as f32);
+    }
+    // SAFETY: [f32; 3] has no padding and JSC copies the initialized bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(out.as_ptr().cast(), count * 12) };
+    Some(c.typed_array(Kind::Float32, count * 3, bytes))
 }
 
 // Count-only intersection batches. The caller has already run the normal
@@ -342,7 +357,9 @@ fn batch_count(c: Ctx, args: &[Value]) -> Option<u32> {
                     continue;
                 };
                 let w = 1. / (m[3] * x + m[7] * y + m[11] * z + m[15]);
-                let world = std::array::from_fn(|i| (m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) * w);
+                let world = std::array::from_fn(|i| {
+                    (m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) * w
+                });
                 let delta = sub([p[6], p[7], p[8]], world);
                 let distance = dot(delta, delta).sqrt();
                 if !distance.is_finite() {
@@ -362,7 +379,37 @@ fn batch_count(c: Ctx, args: &[Value]) -> Option<u32> {
     })
 }
 
+// Decode via the same stride/offset and normalization rules as CPU queries.
+// Return a fresh buffer, never a view into application-owned storage.
+fn unpack(c: Ctx, args: &[Value]) -> Option<Value> {
+    let &[input, stride, offset, normalized] = args else {
+        return None;
+    };
+    let data = super::Geometry::from_js(c, input, c.null(), &[stride, offset, normalized])?;
+    let len = data.positions.len() / data.stride;
+    if len == 0 || len > MAX_SOURCE / 12 || data.positions.len() % data.stride != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len * 12);
+    for i in 0..len {
+        for v in data.vertex(i, 0.)? {
+            out.extend_from_slice(&(v as f32).to_ne_bytes());
+        }
+    }
+    Some(c.typed_array(Kind::Float32, len * 3, &out))
+}
+
 pub(super) fn install(c: Ctx, mesh: Value) {
+    mesh.set(
+        c,
+        "unpackTriples",
+        c.function(|c, _, a| Ok(unpack(c, a).unwrap_or_else(|| c.null()))),
+    );
+    mesh.set(
+        c,
+        "vertexNormals",
+        c.function(|c, _, a| Ok(normals(c, a).unwrap_or_else(|| c.null()))),
+    );
     mesh.set(
         c,
         "batchCount",

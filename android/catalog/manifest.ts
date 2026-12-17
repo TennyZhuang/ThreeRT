@@ -128,7 +128,15 @@ export interface CpuQualityStep {
 }
 
 export interface QualityLadderSpec {
+  /** @deprecated Read-only input alias for top-level resolution. */
   maxResolution?: ResolutionHeight;
+  /** Geometry layout and query invariants apply at every quality level. */
+  geometry?: {
+    packedAttributes?: string[];
+    /** Side-effect-free spatial queries. Position, index and morph
+     * attribute edits must bump their Three.js versions via needsUpdate. */
+    versionedQueries?: boolean;
+  };
   gpu?: GpuQualityStep[];
   cpu?: CpuQualityStep[];
 }
@@ -302,6 +310,101 @@ export function validateSplash(splash: unknown): string[] {
     problems.push('splash.fit must be "contain" or "cover"');
   }
   return problems;
+}
+
+export const MAX_QUALITY_STEPS = 8;
+
+function validateQuality(value: unknown, problems: string[], resolution: unknown) {
+  if (!isRecord(value)) {
+    problems.push("quality must be an object");
+    return;
+  }
+  function fields(record: Record<string,unknown>, path: string, known: string[]) {
+    for (const name of Object.keys(record)) if (!known.includes(name)) problems.push(`unknown field ${path}.${name}`);
+  }
+  function flags(record: Record<string,unknown>, path: string, names: string[]) {
+    for (const name of names) if (record[name] !== undefined && typeof record[name] !== "boolean")
+      problems.push(`${path}.${name} must be boolean`);
+  }
+  function numbers(record: Record<string,unknown>, path: string, names: string[], integer = false) {
+    for (const name of names) {
+      const n = record[name];
+      if (n !== undefined && (typeof n !== "number" || !Number.isFinite(n) || n < 0 || integer && !Number.isSafeInteger(n)))
+        problems.push(`${path}.${name} must be a non-negative ${integer ? "integer" : "finite number"}`);
+    }
+  }
+  function names(list: unknown, path: string, patterns = false) {
+    if (list === undefined) return;
+    if (!Array.isArray(list) || (!patterns && !list.length) || new Set(list).size !== list.length ||
+        !list.every(s => typeof s === "string" && s.trim() && (patterns ? /^[^*]+\*?$/.test(s) : !s.includes("*"))))
+      problems.push(`${path} must contain unique, non-empty names${patterns ? " or prefixes ending in *" : ""}`);
+  }
+
+  fields(value, "quality", ["maxResolution", "gpu", "cpu", "geometry"]);
+  if (value.maxResolution !== undefined) {
+    if (!RESOLUTIONS.includes(value.maxResolution as ResolutionHeight))
+      problems.push(`quality.maxResolution must be one of ${RESOLUTIONS.join(", ")}`);
+    if (resolution !== undefined && value.maxResolution !== resolution)
+      problems.push("resolution and quality.maxResolution disagree");
+  }
+  if (value.geometry !== undefined) {
+    const layout = value.geometry;
+    if (!isRecord(layout)) problems.push("quality.geometry must be an object");
+    else {
+      fields(layout, "quality.geometry", ["packedAttributes", "versionedQueries"]);
+      names(layout.packedAttributes, "quality.geometry.packedAttributes");
+      flags(layout, "quality.geometry", ["versionedQueries"]);
+    }
+  }
+  for (const axis of ["gpu", "cpu"]) {
+    const steps = value[axis];
+    if (steps === undefined) continue;
+    if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_QUALITY_STEPS) {
+      problems.push(`quality.${axis} must be an array of 1 to ${MAX_QUALITY_STEPS} steps`);
+      continue;
+    }
+    steps.forEach((step, idx) => {
+      const path = `quality.${axis}[${idx}]`;
+      if (!isRecord(step)) {
+        problems.push(`${path} must be an object`);
+        return;
+      }
+      if (step.label !== undefined && (typeof step.label !== "string" || !step.label.trim()))
+        problems.push(`${path}.label must be a non-empty string`);
+      if (axis === "cpu") {
+        fields(step, path, ["label", "animDecimation", "audioVoices", "deferBackgroundPreload"]);
+        numbers(step, path, ["animDecimation", "audioVoices"], true);
+        flags(step, path, ["deferBackgroundPreload"]);
+        return;
+      }
+      fields(step, path, ["label", "post", "exposure", "shadows", "rasterQuality", "localLights", "reflectionHz",
+        "probeHz", "detailPixels", "instancePixels", "particleLayers", "omitObjects", "geometryLod", "staticBatching", "shaderFastMath"]);
+      flags(step, path, ["staticBatching", "shaderFastMath"]);
+      numbers(step, path, ["localLights"], true);
+      numbers(step, path, ["reflectionHz", "probeHz", "detailPixels", "instancePixels", "particleLayers"]);
+      if (step.post !== undefined && step.post !== "full" && step.post !== "inline-tonemap")
+        problems.push(`${path}.post must be "full" or "inline-tonemap"`);
+      if (step.exposure !== undefined && (typeof step.exposure !== "number" || !Number.isFinite(step.exposure) || step.exposure < 0.1 || step.exposure > 8))
+        problems.push(`${path}.exposure must be a finite number between 0.1 and 8`);
+      if (step.shadows !== undefined && !["full", "stable", "off"].includes(step.shadows as string))
+        problems.push(`${path}.shadows must be "full", "stable" or "off"`);
+      if (step.rasterQuality !== undefined && !["standard", "performance"].includes(step.rasterQuality as string))
+        problems.push(`${path}.rasterQuality must be "standard" or "performance"`);
+      names(step.omitObjects, path + ".omitObjects", true);
+      const lod = step.geometryLod;
+      if (lod !== undefined) {
+        if (!isRecord(lod) || typeof lod.ratio !== "number" || !(lod.ratio > 0 && lod.ratio <= 1) ||
+            typeof lod.tolerance !== "number" || !Number.isFinite(lod.tolerance) || lod.tolerance <= 0) {
+          problems.push(`${path}.geometryLod requires ratio in (0,1] and tolerance > 0`);
+        } else {
+          fields(lod, path + ".geometryLod", ["ratio", "tolerance", "minIndices", "unindexedOnly", "preserveAttributes"]);
+          flags(lod, path + ".geometryLod", ["unindexedOnly"]);
+          numbers(lod, path + ".geometryLod", ["minIndices"], true);
+          names(lod.preserveAttributes, path + ".geometryLod.preserveAttributes");
+        }
+      }
+    });
+  }
 }
 
 /** Pure schema validation (no filesystem checks). */
@@ -482,55 +585,7 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
     }
   }
 
-  if (m.quality !== undefined) {
-    if (!isRecord(m.quality)) {
-      problems.push("quality must be an object");
-    } else {
-      const q = m.quality;
-      if (q.maxResolution !== undefined && !RESOLUTIONS.includes(q.maxResolution as ResolutionHeight)) {
-        problems.push(`quality.maxResolution must be one of ${RESOLUTIONS.join(", ")}`);
-      }
-      if (q.gpu !== undefined) {
-        if (!Array.isArray(q.gpu) || q.gpu.length < 1 || q.gpu.length > 8) {
-          problems.push("quality.gpu must be an array of 1 to 8 steps");
-        } else {
-          q.gpu.forEach((step, idx) => {
-            if (!isRecord(step)) {
-              problems.push(`quality.gpu[${idx}] must be an object`);
-              return;
-            }
-            if (step.post !== undefined && step.post !== "full" && step.post !== "inline-tonemap") {
-              problems.push(`quality.gpu[${idx}].post must be "full" or "inline-tonemap"`);
-            }
-            if (step.exposure !== undefined && (typeof step.exposure !== "number" || !Number.isFinite(step.exposure) || step.exposure < 0.1 || step.exposure > 8)) {
-              problems.push(`quality.gpu[${idx}].exposure must be a finite number between 0.1 and 8`);
-            }
-            if (step.shadows !== undefined && !["full", "stable", "off"].includes(step.shadows as string)) {
-              problems.push(`quality.gpu[${idx}].shadows must be "full", "stable" or "off"`);
-            }
-            if (step.rasterQuality !== undefined && !["standard", "performance"].includes(step.rasterQuality as string)) {
-              problems.push(`quality.gpu[${idx}].rasterQuality must be "standard" or "performance"`);
-            }
-            if (step.omitObjects !== undefined && (!Array.isArray(step.omitObjects) || !step.omitObjects.every(s => typeof s === "string"))) {
-              problems.push(`quality.gpu[${idx}].omitObjects must be an array of strings`);
-            }
-            if (step.geometryLod !== undefined) {
-              const lod = step.geometryLod;
-              if (!isRecord(lod) || typeof lod.ratio !== "number" || lod.ratio <= 0 || lod.ratio > 1 ||
-                  typeof lod.tolerance !== "number" || lod.tolerance <= 0) {
-                problems.push(`quality.gpu[${idx}].geometryLod requires ratio in (0,1] and tolerance > 0`);
-              }
-            }
-          });
-        }
-      }
-      if (q.cpu !== undefined) {
-        if (!Array.isArray(q.cpu) || q.cpu.length < 1 || q.cpu.length > 8 || !q.cpu.every(isRecord)) {
-          problems.push("quality.cpu must be an array of 1 to 8 step objects");
-        }
-      }
-    }
-  }
+  if (m.quality !== undefined) validateQuality(m.quality, problems, m.resolution);
 
   if (m.trial !== undefined && m.trial !== "guest") {
     if (!isRecord(m.trial) || !Array.isArray(m.trial.boot) || m.trial.boot.length === 0) {
@@ -564,6 +619,14 @@ export function flatControlsSummary(controls?: ControlsSpec): Record<string, str
   return out;
 }
 
+/** Resolve legacy input once at the same boundary for hosted and bundled games.
+ * Both callers validate conflicts before projecting the manifest. */
+export function normalizeQuality(m: Pick<ThreeRTManifest, "resolution" | "quality">) {
+  const { maxResolution, ...quality } = m.quality ?? {};
+  const resolution = m.resolution ?? maxResolution ?? 720;
+  return { resolution, ...(Object.keys(quality).length ? { quality } : {}) };
+}
+
 function deriveGraphicsPresets(quality?: QualityLadderSpec) {
   const gpu = quality?.gpu;
   if (!gpu?.length) return undefined;
@@ -576,7 +639,7 @@ function deriveGraphicsPresets(quality?: QualityLadderSpec) {
 export function manifestToCatalogGame(m: ThreeRTManifest, sourceId: string, slugOverride?: string) {
   const externalLobby = m.origin?.mode === "external-lobby";
   const slug = slugOverride ?? m.origin?.slug ?? m.id;
-  const resolution = m.resolution ?? m.quality?.maxResolution ?? 720;
+  const { resolution, quality } = normalizeQuality(m);
   return {
     id: m.id,
     slug,
@@ -589,7 +652,9 @@ export function manifestToCatalogGame(m: ThreeRTManifest, sourceId: string, slug
     source: sourceId,
     version: m.origin?.upstreamVersion ?? m.version,
     manifestVersion: m.version,
-    resolution,
+    // With no explicit ceiling, hosted games follow the display tier.
+    // Standalone bundles keep the documented 720p project default.
+    ...(!m.origin || m.resolution !== undefined || m.quality?.maxResolution !== undefined ? { resolution } : {}),
     ...(externalLobby ? { roomRequired: true } : {}),
     ...(m.origin?.multiplayer !== undefined ? { multiplayer: m.origin.multiplayer } : {}),
     ...(m.origin?.rank !== undefined ? { rank: m.origin.rank } : {}),
@@ -612,7 +677,7 @@ export function manifestToCatalogGame(m: ThreeRTManifest, sourceId: string, slug
       controlSpec: m.controls,
     } : {}),
     ...(m.companion ? { companion: m.companion } : {}),
-    ...(m.quality ? { quality: m.quality, graphics: deriveGraphicsPresets(m.quality) } : {}),
+    ...(quality ? { quality, graphics: deriveGraphicsPresets(quality) } : {}),
     ...(m.trial === "guest" ? { hasTrial: true, guestTrial: true } : m.trial ? { trialSpec: m.trial, hasTrial: true } : {}),
   };
 }

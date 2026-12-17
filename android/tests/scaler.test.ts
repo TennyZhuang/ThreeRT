@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {installViewport} from '../runtime/scaler.ts';
+import {installViewport,resizeViewport} from '../runtime/scaler.ts';
 import {pinViewport} from '../bench/viewport.ts';
 
 function mock(){
@@ -37,4 +37,22 @@ test('automatic resolution preserves the logical stage and unregisters disposed 
   assert.deepEqual([r.width,r.height,r.ratio],[960,540,414/540]);
   cleanup();
   assert.equal(boot.viewportUpdates.size,0);
+});
+
+test('composers observe one coherent resize after a backing change across renderers',()=>{
+  const boot={adaptive:true,resolution:720,initialHeight:540};
+  const a=mock(),b=mock();
+  installViewport(a,boot);
+  installViewport(b,boot);
+  const host=Object.assign(new EventTarget(),{devicePixelRatio:1,innerWidth:960,innerHeight:540});
+  const targets:number[]=[];
+  host.addEventListener('resize',()=>{
+    assert.equal(a.ratio,b.ratio);
+    assert.equal(host.devicePixelRatio,a.ratio);
+    assert.deepEqual([host.innerWidth,host.innerHeight],[960,540]);
+    targets.push(Math.round(540*a.ratio));
+  });
+  for(const h of [540,414,414,270,0,720,900])resizeViewport(boot,h,host);
+  resizeViewport({...boot,adaptive:false},540,host);
+  assert.deepEqual(targets,[414,270,720]);
 });

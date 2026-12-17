@@ -16,6 +16,7 @@ fn fetch(url: &str, digest: Option<&str>) -> Result<Vec<u8>, String> {
         .args([
             "--retry",
             "2",
+            "--retry-all-errors",
             "--max-time",
             "32",
             "--max-filesize",
@@ -63,16 +64,28 @@ fn native_catalog_trial() {
         });
     let file = |p: &str| std::fs::read_to_string(root.join(p)).expect("Build JS assets first");
     let json_file = |p: &str| serde_json::from_str::<Json>(&file(p)).unwrap();
-    let id = std::env::var("THREERT_TRIAL").unwrap_or("coast".into());
+    let requested = std::env::var("THREERT_TRIAL").ok();
     let catalog = json_file("catalog.json");
     let mut game = catalog["games"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|g| g["trial"] == id && g["roomRequired"] == false)
-        .unwrap()
+        .find(|g| {
+            g["hasTrial"] == true
+                && g["roomRequired"] != true
+                && g["entrySha256"].is_string()
+                && requested.as_ref().is_none_or(|id| {
+                    g["slug"] == *id
+                        || g["id"] == *id
+                        || g["aliases"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v == id))
+                })
+        })
+        .expect("Expected a hosted solo game with a trial")
         .clone();
     let slug = game["slug"].as_str().unwrap();
+    let id = slug.to_owned();
     let digest = game["entrySha256"].as_str().unwrap().to_owned();
     let rev = json_file(&format!("plans/{digest}.json"));
     let base = game["playUrl"]
@@ -81,9 +94,14 @@ fn native_catalog_trial() {
         .strip_suffix("index.html")
         .unwrap()
         .to_string();
-    assert!(base.starts_with(&format!(
-        "https://{slug}.meshy.art/landing-assets/3d-games/{slug}/"
-    )));
+    assert!(
+        base.starts_with(&format!(
+            "https://{slug}.meshy.art/landing-assets/3d-games/{slug}/"
+        )) || base.starts_with(&format!(
+            "https://cdn.meshy.ai/landing-assets/3d-games/{slug}/"
+        )) || base.starts_with(&format!("https://threert.dev/games/{slug}/"))
+    );
+    let origin = base[..base["https://".len()..].find('/').unwrap() + "https://".len()].to_owned();
     game["revision"] = rev.clone();
     // Exercise the actual handheld shaders and culling on the desktop GPU
     // before deploying. No Android pacing or display timing is simulated.
@@ -106,7 +124,10 @@ fn native_catalog_trial() {
         .unwrap();
     if let Ok(scheme) = std::env::var("THREERT_TRIAL_INPUT") {
         assert!(matches!(scheme.as_str(), "touch" | "gamepad"));
-        assert!(game["input"][&scheme].is_object(), "Undeclared input scheme");
+        assert!(
+            game["input"][&scheme].is_object(),
+            "Undeclared input scheme"
+        );
         config["input"] = json!({"mode":scheme, "scheme":scheme});
     }
     let target_frames = std::env::var("THREERT_TRIAL_FRAMES")
@@ -194,13 +215,7 @@ fn native_catalog_trial() {
               const next=render.call(this,s,c);
               if(outer){
                 draw=(general)=>{
-                  if(general){
-                    delete renderer._renderObjectDirect;
-                    if(__boot.renderPolicy?.compactChoices){
-                      __boot.preset="mobile";
-                      renderer.contextNode.needsUpdate=true;
-                    }
-                  }
+                  if(general)delete renderer._renderObjectDirect;
                   try{render.call(renderer,s,c);}
                   finally{renderer._renderObjectDirect=fast;}
                 };
@@ -245,11 +260,13 @@ fn native_catalog_trial() {
                     let url = m["url"].as_str().unwrap().to_string();
                     let path = url.strip_prefix(&base);
                     let digest = path
+                        .or_else(|| url.strip_prefix(&origin))
                         .and_then(|p| rev["modules"].get(p))
                         .and_then(|v| v["sha256"].as_str())
                         .map(String::from);
-                    let allowed =
-                        path.is_some() || url.starts_with("https://cdn.meshy.ai/landing-assets/");
+                    let allowed = path.is_some()
+                        || digest.is_some()
+                        || url.starts_with("https://cdn.meshy.ai/landing-assets/");
                     if !allowed
                         || url.contains("/..")
                         || url.contains('%') && url.to_lowercase().contains("%2e")
@@ -325,6 +342,12 @@ fn native_catalog_trial() {
         "Active frames: {frames}. Requests: {requests}. Errors: {errors}. Fallbacks: {fallbacks}."
     );
     assert!(frames >= target_frames && errors == 0 && fallbacks == 0);
+    // Read the actual last presented frame, including the publisher's
+    // postprocessing graph. The pose comparisons below re-render the scene.
+    if let Some(dir) = std::env::var_os("THREERT_TRIAL_IMAGES") {
+        let path = PathBuf::from(dir).join(format!("{id}-presented.rgba"));
+        std::fs::write(path, off.read_rgba(true).unwrap()).unwrap();
+    }
     if compare {
         let render = |general: bool, tag: &str| {
             c.eval(

@@ -73,16 +73,15 @@
     ]
   },
   "quality": {
-    "maxResolution": 1080,
     "gpu": [
       { "label": "ultra", "post": "full", "shadows": "full", "localLights": 64, "reflectionHz": 30 },
       { "label": "high", "post": "full", "shadows": "stable", "localLights": 64, "reflectionHz": 15 },
-      { "label": "medium", "post": "inline-tonemap", "shadows": "off", "localLights": 3, "reflectionHz": 0 },
-      { "label": "low", "post": "inline-tonemap", "shadows": "off", "rasterQuality": "performance", "localLights": 0, "reflectionHz": 0 }
+      { "label": "medium", "post": "inline-tonemap", "exposure": 1.1, "shadows": "off", "localLights": 3, "reflectionHz": 0 },
+      { "label": "low", "post": "inline-tonemap", "exposure": 1.25, "shadows": "off", "rasterQuality": "performance", "localLights": 0, "reflectionHz": 0 }
     ],
     "cpu": [
-      { "label": "full", "animDecimation": 0, "audioVoices": 32 },
-      { "label": "balanced", "animDecimation": 1, "audioVoices": 16 },
+      { "label": "full", "animDecimation": 0, "audioVoices": 32, "deferBackgroundPreload": true },
+      { "label": "balanced", "animDecimation": 1, "audioVoices": 16, "deferBackgroundPreload": true },
       { "label": "lean", "animDecimation": 2, "audioVoices": 8, "deferBackgroundPreload": true }
     ]
   },

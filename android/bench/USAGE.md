@@ -23,7 +23,7 @@ Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coa
 | `web` | Publisher's three.js in WebView | original | stock | fixed |
 | `stock` | ThreeRT Vulkan | original | stock | fixed |
 | `original` | ThreeRT Vulkan | original | handheld | fixed |
-| `handheld` | ThreeRT Vulkan | mobile for Neon Coast, rapid for the other five | handheld | fixed |
+| `handheld` | ThreeRT Vulkan | rapid if the last GPU step requests performance rasterization, otherwise mobile | handheld | fixed |
 | `handheld-stock` (opt in) | ThreeRT Vulkan | same as handheld | stock | fixed |
 | `bridge` (opt in) | ThreeRT Vulkan | original | bridge | fixed |
 | `handheld-bridge` (opt in) | ThreeRT Vulkan | same as handheld | bridge | fixed |
@@ -53,6 +53,10 @@ Each sample directory contains `sample.json` with the exact launch arguments and
 The runner checks run identity, activity foreground, controller-confirmed gameplay, renderer and material fallback, cadence and requested duration. Fixed samples must match the requested dimensions throughout. Adaptive trials require `adaptive=true`, `fixed=false`, a matching launch preference (`targetFps` of 0, 30 or 60) and per-frame width, height, target, thermal and ADPF fields. When measured GPU work exceeds the frame period and the controller sees missed deadlines at 324p, `pace30` can drop to 288p. `auto` and `pace60` can reach 270p. Every size must be an exact 16∶9 step from `FrameBudget` within the cap. The final backing must match the final measured frame. Changes within the interval require `changedSize=true`.
 
 ## Interpret the summary
+
+`display.windowFps` counts actual presents during the application's timed interval, excluding its left endpoint and including its right endpoint. `windowLongestMs` clips a stall at those boundaries. `display.fps` and `longestMs` retain both complete bracketing intervals. Check `leadMs` and `tailMs` for loading stalls outside the timed window. Both rates require complete SurfaceFlinger coverage.
+
+Adaptive recordings include the GPU and CPU step indices used for each submission. `profiles` groups those pairs by frame count, elapsed time, time share and submission FPS. `profileChanges` counts transitions between measured frames. The pair `(-1, -1)` means no ladder was active. Older recordings without both columns return an empty distribution. Compare step indices only within the same manifest revision and inspect `resolutions`, `targets` and the display capture alongside them.
 
 With `--display`, a complete SurfaceFlinger capture also produces `display.minimumPresents1s`. This is the fewest new buffers presented in any full sliding second inside the timed window. Samples shorter than one second yield null. Use it alongside display FPS and tail latency when checking a minimum rate.
 

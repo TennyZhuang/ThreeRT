@@ -236,3 +236,103 @@ test('a first skin bind-pose correction permits one mobile rebuild, then streame
   g.dispose();
   assert.deepEqual(retired,[first,second]);
 });
+
+test('declaring custom channels preserves their data and never opts moving vertices into a stale index',async()=>{
+  const {renderer,manager}=fixture();
+  const boot:any={adaptive:true,quality:'auto',preset:'high',deviceProfile:{tier:'high'},
+    game:{quality:{gpu:[{geometryLod:{ratio:.32,tolerance:.007,preserveAttributes:['flex']}}]}}};
+  installProfileBridge({__boot:boot},()=>{});
+  installLOD(renderer,boot);
+  await renderer.init();
+  for(const key of ['position','flex','uv']){
+    const g=new T.PlaneGeometry(2,2,64,64);
+    const data=new Int16Array(g.attributes.position.count);
+    for(let i=0;i<data.length;i++)data[i]=i%65<32?0:32767;
+    g.setAttribute('flex',new T.BufferAttribute(data,1,true));
+    const original=data.slice(),index=g.index,ro=renderObject(g);
+    const reduced=manager.getIndex(ro);
+    assert.ok(reduced.count<index!.count);
+    assert.equal(g.index,index);
+    assert.deepEqual(data,original);
+    g.attributes[key].needsUpdate=true;
+    assert.equal(manager.getIndex(ro),index);
+  }
+  assert.equal(lodStats(renderer)?.invalidated,3);
+});
+
+test('mobile keeps atlas boundaries even when repeated geometry requests aggressive reduction',async()=>{
+  const {renderer,manager}=await setup('mobile');
+  const tile=new T.PlaneGeometry(1,1,32,32);
+  const count=tile.attributes.position.count;
+  const g=new T.BufferGeometry();
+  for(const name of ['position','normal','uv']){
+    const a=tile.attributes[name];
+    const data=new Float32Array(2*a.array.length);
+    data.set(a.array);data.set(a.array,a.array.length);
+    const copy=new T.BufferAttribute(data,a.itemSize);
+    for(let i=0;i<count;i++){
+      if(name==='position')copy.setX(count+i,a.getX(i)+1);
+      if(name==='uv'){
+        copy.setX(i,a.getX(i)*.2);
+        copy.setX(count+i,.8+a.getX(i)*.2);
+      }
+    }
+    g.setAttribute(name,copy);
+  }
+  g.setIndex([...tile.index!.array,...Array.from(tile.index!.array,i=>i+count)]);
+  const ro=renderObject(g,new T.InstancedMesh(g,new T.MeshStandardMaterial(),12));
+  const reduced=manager.getIndex(ro);
+  assert.ok(reduced.count<g.index!.count);
+  for(let i=0;i<reduced.count;i+=3){
+    const left=reduced.getX(i)<count;
+    assert.equal(reduced.getX(i+1)<count,left);
+    assert.equal(reduced.getX(i+2)<count,left);
+  }
+  assert.ok(lodStats(renderer)!.maxError<=.005);
+});
+
+test('a level without geometryLod restores the original stream, including high tier switching both ways',async()=>{
+  const host:any={__boot:{adaptive:true,quality:'auto',preset:'high',deviceProfile:{tier:'high'},
+    game:{quality:{gpu:[{label:'full'},
+      {geometryLod:{ratio:.45,tolerance:.01,minIndices:90}},
+      {geometryLod:{ratio:.18,tolerance:.01,minIndices:90}}]}}}};
+  const bridge=installProfileBridge(host,()=>{});
+  const {renderer,manager,retired}=fixture();
+  const g=new T.PlaneGeometry(2,2,42,42);
+  const ro=renderObject(g);
+  installLOD(renderer,host.__boot);
+  await renderer.init();
+  assert.equal(manager.getIndex(ro),g.index);
+  bridge.onBudgetEvent({gpuLevel:1});
+  const medium=manager.getIndex(ro);
+  assert.ok(medium.count<g.index!.count);
+  bridge.onBudgetEvent({gpuLevel:2});
+  const low=manager.getIndex(ro);
+  assert.ok(low.count<medium.count);
+  bridge.onBudgetEvent({gpuLevel:0});
+  assert.equal(manager.getIndex(ro),g.index);
+  bridge.onBudgetEvent({gpuLevel:1});
+  assert.equal(manager.getIndex(ro),medium);
+  assert.equal(lodStats(renderer)?.checked,2);
+  g.dispose();
+  assert.deepEqual(retired,[medium,low]);
+});
+
+test('a ready draw-index provider shares LOD validation and disposal without renderer.init', async()=>{
+  const {manager,retired}=fixture();
+  const renderer={};
+  const g=new T.PlaneGeometry(2,2,64,64);
+  const ro=renderObject(g);
+  const original=g.index!;
+  await installLOD(renderer,{preset:'mobile'},manager);
+  const index=manager.getIndex(ro);
+  assert.ok(index.count<original.count);
+  assert.equal(g.index,original);
+  assert.equal(Object.hasOwn(renderer,'init'),false);
+  assert.equal(manager.getIndex({...ro,group:{start:0,count:18}}),original);
+  g.attributes.position.needsUpdate=true;
+  assert.equal(manager.getIndex(ro),original);
+  g.dispose();
+  assert.deepEqual(retired,[index]);
+  assert.equal(lodStats(renderer)?.invalidated,1);
+});

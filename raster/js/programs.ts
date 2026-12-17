@@ -68,7 +68,15 @@ export function installPrograms(renderer:any) {
     words[2]=draw.instanceCount;
     words[3]=draw.firstVertex;
     words[4]=0;
-    words[5]=index?this.get(index).buffer._id:0;
+    // A changed LOD can select an index stream that was never bound to
+    // this otherwise cached render object. Use Three's normal upload and
+    // disposal tracking before the first draw with the new stream.
+    let buffer=index&&this.get(index).buffer;
+    if(index&&!buffer&&index.isBufferAttribute){
+      renderer._geometries?.attributes?.update(index,2); // r187 AttributeType.INDEX
+      buffer=this.get(index).buffer;
+    }
+    words[5]=buffer?buffer._id:0;
     if(index&&words[5]===0)throw Error('ThreeRT lost an index buffer before submission');
     words[6]=index&&!(index.array instanceof Uint16Array)?1:0;
     words[7]=groups.length;

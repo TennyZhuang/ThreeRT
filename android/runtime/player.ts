@@ -53,6 +53,11 @@ async function start(modules:Modules, coarsePointer:boolean){
     dom.flush(performance.now());
     checkTrial();
   },84);
+  // The boot record belongs to the host. Publisher pages may legitimately
+  // use the same global for their own startup state.
+  const hasHUD=!!host.__boot.deviceProfile;
+  delete host.__boot;
+  if(hasHUD)await dom.prepareLayout();
   await load(game.entry);
   dom.doc.dispatchEvent(new Event('DOMContentLoaded',{bubbles:true}));
   dom.doc.readyState='complete';

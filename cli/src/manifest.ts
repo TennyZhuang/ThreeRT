@@ -8,6 +8,7 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import {
+  normalizeQuality,
   validateManifestSchema,
   type ThreeRTManifest,
   type ResolutionHeight,
@@ -72,8 +73,8 @@ export function loadManifest(root: string): AppManifest {
   const problems = validateManifest(raw, root);
   if (problems.length) throw new Error(`threert.json:\n  ${problems.join("\n  ")}`);
   const m = raw as ThreeRTManifest;
-  const resolution = m.resolution ?? m.quality?.maxResolution ?? 720;
-  return { ...m, build: m.build!, entry: m.entry!, resolution };
+  const { quality: _legacy, ...app } = m;
+  return { ...app, build: m.build!, entry: m.entry!, ...normalizeQuality(m) };
 }
 
 /** The part of the manifest the shells read at launch (staged as app.json). */
@@ -83,14 +84,13 @@ export function shellConfig(m: AppManifest) {
     id: m.id,
     version: m.version,
     build: m.build,
-    resolution: m.resolution,
+    ...normalizeQuality(m),
     input: m.input,
     ...(m.shortName ? { shortName: m.shortName } : {}),
     ...(m.limits ? { limits: m.limits } : {}),
     ...(m.controls ? { controls: m.controls } : {}),
     ...(m.guide ? { guide: m.guide } : {}),
     ...(m.companion ? { companion: m.companion } : {}),
-    ...(m.quality ? { quality: m.quality } : {}),
     ...(m.trial ? { trial: m.trial } : {}),
     ...(m.cover ? { cover: m.cover } : {}),
     // The bundle stages a splash image as splash.png beside app.json.

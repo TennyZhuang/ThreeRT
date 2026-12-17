@@ -56,6 +56,10 @@ fn alloc_pixels(w: u32, h: u32) -> (u32, u32, Vec<u8>) {
 }
 
 impl Surface {
+    pub fn pixels(&self) -> &[u8] {
+        &self.data
+    }
+
     /// A 2D canvas of its own, in no page's table: transparent, the default state. (Without pixels when it is empty
     /// or too large to allocate: every draw on it is then a no-op.)
     pub fn canvas(w: u32, h: u32) -> Surface {

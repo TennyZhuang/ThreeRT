@@ -125,3 +125,60 @@ export class CanvasPreviews {
     }
   }
 }
+
+// The game and the inert HUD live in different URL registries. Resolve only
+// image handles issued in this realm and actually referenced by the HUD.
+// JSC uses blob:threert/<n>. A browser-hosted guest has an origin and UUID.
+export function installHudBlobs(g:any,invalidate:()=>void) {
+  const rawHudBlobs=new Map<string,any>();
+  const pendingHudBlobs=new Set<string>();
+  const blobDataUrls=new Map<string,string>();
+  if(g.URL?.createObjectURL&&!g.URL.createObjectURL.__trtHud){
+    const origCreate=g.URL.createObjectURL.bind(g.URL);
+    const origRevoke=g.URL.revokeObjectURL?.bind(g.URL);
+    const wrappedCreate=function(blob:any){
+      const u=origCreate(blob);
+      if(blob&&typeof blob.type==='string'&&/^image\/[a-z0-9.+-]+$/i.test(blob.type)&&
+         (typeof blob.size!=='number'||blob.size<=512*1024)&&
+         typeof blob.arrayBuffer==='function'&&typeof g.btoa==='function'){
+        rawHudBlobs.set(u,blob);
+      }
+      return u;
+    };
+    (wrappedCreate as any).__trtHud=true;
+    g.URL.createObjectURL=wrappedCreate;
+    if(origRevoke)g.URL.revokeObjectURL=(u:string)=>{
+      const k=String(u);
+      rawHudBlobs.delete(k);pendingHudBlobs.delete(k);blobDataUrls.delete(k);
+      return origRevoke(u);
+    };
+  }
+  const ensureHudBlob=(u:string)=>{
+    const ready=blobDataUrls.get(u);
+    if(ready)return ready;
+    const blob=rawHudBlobs.get(u);
+    if(blob&&!pendingHudBlobs.has(u)){
+      pendingHudBlobs.add(u);
+      blob.arrayBuffer().then((buf:ArrayBuffer)=>{
+        pendingHudBlobs.delete(u);
+        if(rawHudBlobs.get(u)!==blob)return;
+        rawHudBlobs.delete(u);
+        if(buf.byteLength>512*1024)return;
+        const bytes=new Uint8Array(buf);
+        let bin='';
+        for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+        if(blobDataUrls.size>=128){const first=blobDataUrls.keys().next().value;if(first)blobDataUrls.delete(first);}
+        blobDataUrls.set(u,`data:${blob.type};base64,${g.btoa(bin)}`);
+        invalidate();
+      }).catch(()=>{pendingHudBlobs.delete(u);});
+    }
+    return u;
+  };
+  const stripHugeDataUrls=(s:string)=>s.length>262144&&s.includes('data:image/')
+    ?s.replace(/url\((["']?)data:image\/[^"')\s]{196608,}\1\)/g,'none'):s;
+  return (s:string)=>{
+    const out=(blobDataUrls.size||rawHudBlobs.size)&&s.includes('blob:')
+      ?s.replace(/blob:(?:threert\/\d+|https?:\/\/[^"')\s,]+)/g,ensureHudBlob):s;
+    return stripHugeDataUrls(out);
+  };
+}

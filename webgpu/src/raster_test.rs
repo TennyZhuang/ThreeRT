@@ -311,6 +311,23 @@ fn raster_jsc_pixels_and_validation() {
         let (_, _, pixels) = crate::image::read_rgba(&gpu.device, &gpu.queue, texture, true, false).unwrap();
         assert!(pixels.chunks_exact(4).all(|p| p == expected));
     }
+    // Retiring old uniforms must not split an independent upload batch.
+    // A destroy of the upload destination itself must still order it.
+    if crate::submit_mode() == crate::SubmitMode::Batch {
+        js(r#"
+            const fresh = device.createBuffer({size:256, usage:72});
+            for(let i=0;i<64;i++) {
+                const old = device.createBuffer({size:4,usage:72});
+                device.queue.writeBuffer(fresh,4*i,new Uint32Array([i+1]));
+                old.destroy();
+            }
+        "#);
+        assert_eq!(crate::stats().submits, 0);
+        js("fresh.destroy()");
+        assert_eq!(crate::take_stats().submits, 1);
+        js("nativeDraw(view); device.createBuffer({size:4,usage:72}).destroy()");
+        assert_eq!(crate::take_stats().submits, 1);
+    }
     assert!([color, uniform, wrong_usage, no_copy].into_iter().all(release));
     assert!(!upload(uniform, 0, &red));
     check_long_stream(c);

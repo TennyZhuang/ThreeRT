@@ -3,7 +3,7 @@
 //! `cosmic-text` + `image` elsewhere). The core's bitmaps, codecs and fonts are this crate's too, as they were.
 use jsc::{Ctx, Value};
 
-pub use canvas2d_core::{bitmap_version, codec, decode_image, encode_png, ensure_fonts, fonts, insert_image, set_font_dir, textblock, with_bitmap, Bitmap, Decoded};
+pub use canvas2d_core::{bitmap_version, codec, decode_image, encode_png, ensure_fonts, fonts, insert_image, set_font_dir, textblock, with_bitmap, with_bitmap_upload, Bitmap, Decoded};
 
 mod js;
 

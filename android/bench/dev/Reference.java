@@ -49,9 +49,18 @@ final class Reference extends WebLayer {
             if(!boot.optBoolean("fixed")){loadReference(new String(data,StandardCharsets.UTF_8));return;}
             // One instrumentation call after construction locks the stock renderer's DPR.
             // Leave all original GPU code, shaders and backend selection untouched.
-            String entry=game.optString("entry");
-            entryUrl=java.net.URI.create(boot.optString("url")).resolve(entry).toString();
-            int offset=game.optJSONObject("revision").optJSONObject("modules").optJSONObject(entry).optInt("referenceOffset",-1);
+            JSONObject modules=game.optJSONObject("revision").optJSONObject("modules");
+            String owner=null;
+            for(java.util.Iterator<String> names=modules.keys();names.hasNext();){
+                String path=names.next();
+                if(modules.optJSONObject(path).has("referenceOffset")){
+                    if(owner!=null){parent.problem("Ambiguous reference renderer");return;}
+                    owner=path;
+                }
+            }
+            if(owner==null){parent.problem("Missing reference renderer");return;}
+            entryUrl=java.net.URI.create(boot.optString("url")).resolve(owner).toString();
+            int offset=modules.optJSONObject(owner).optInt("referenceOffset",-1);
             resources.request(json("id",2,"url",entryUrl),(meta,bytes)->{
                 if(bytes==null||meta.optInt("status")!=200){post(()->{if(!closed)parent.problem("Reference module unavailable");});return;}
                 String js=new String(bytes,StandardCharsets.UTF_8);
@@ -65,7 +74,7 @@ final class Reference extends WebLayer {
     }
     private void loadReference(String html) {
         String init="<meta name='viewport' content='width=960,user-scalable=no'>"+script("window.__boot="+boot+";")
-            +script(text(parent,"reference.js"))+script(text(parent,"pad.js"));
+            +script(text(parent,"reference.js"))+script(text(parent,"pad.js"))+script("delete window.__boot;");
         String clean=html.replaceAll("(?is)<meta[^>]*name=[\"']?viewport[^>]*>","");
         int at=clean.toLowerCase(java.util.Locale.ROOT).indexOf("<head");
         at=at<0?0:clean.indexOf('>',at)+1;

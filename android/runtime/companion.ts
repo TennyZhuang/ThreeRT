@@ -122,7 +122,7 @@ function targetAt(x: number, y: number) {
   const b = bridge();
   const captured = b?.captures.get(MOUSE);
   if (captured?.isConnected) return captured;
-  return b?.pick(x, y) ?? doc.querySelector('canvas') ?? doc.body ?? g;
+  return b?.pick(x, y) ?? doc.querySelector?.('canvas') ?? doc.body ?? g;
 }
 
 function fire(target: any, type: string, x: number, y: number, extra: Record<string, unknown>) {

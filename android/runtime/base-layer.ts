@@ -33,27 +33,16 @@ export function simplifyBaseLayer(local:any,object:any){
   return true;
 }
 
-const proceduralTint=(n:any)=>n?.op==='*'&&n.bNode?.method==='mix'&&n.bNode.aNode?.value===1&&
-  (n.aNode?.isUniformNode&&n.aNode?.value?.isColor||n.aNode?.node?.isVertexColorNode)?n.aNode:null;
-
-// Generic fast-math simplification for procedural two-sided / multi-cell physical
-// TSL graphs whose duplicated height derivatives can exceed mobile tile GPU TDR limits.
-export function simplifyProceduralPhysical(local:any){
-  if(!local?.isMeshPhysicalNodeMaterial||local.transparent||local.map)return false;
-  const node=local.colorNode;
-  const face=node?.condNode;
-  if(face?.type==='FrontFacingNode'){
-    const front=proceduralTint(node.ifNode),rear=proceduralTint(node.elseNode);
-    if(!front||!rear)return false;
-    local.colorNode=new node.constructor(face,front,rear);
-  }else if(local.vertexColors&&local.side===2&&node?.op==='*'&&node.aNode?.node?.isVertexColorNode&&local.normalNode){
-    local.colorNode=node.aNode;
-  }else{
-    const t=proceduralTint(node);
-    if(!t)return false;
-    local.colorNode=t;
-  }
+// An opt-in display material may shade its opaque base using the original
+// mesh normals. Leave authored colors, masks, roughness, face selection,
+// texture maps and displacement intact, regardless of the TSL graph shape.
+export function simplifyProceduralPhysical(local:any,object:any){
+  const normal=object?.geometry?.attributes?.normal;
+  if(!object?.isMesh||normal?.itemSize!==3||!local?.isMeshPhysicalNodeMaterial||!local.normalNode||
+     local.flatShading||local.normalMap||local.bumpMap||local.displacementMap||local.map||
+     local.transparent||!local.depthWrite||!local.depthTest||local.alphaTest||local.alphaTestNode||
+     local.transmission||local.transmissionNode||local.vertexNode||local.fragmentNode||
+     local.maskNode||local.outputNode||local.depthNode)return false;
   local.normalNode=null;
-  if(!local.vertexColors)local.roughnessNode=null;
   return true;
 }

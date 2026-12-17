@@ -322,7 +322,16 @@ fn buffer_destroy(c: Ctx, a: &[Value]) -> NativeResult {
     let g = gpu()?;
     let id = u(c, a, 0);
     with(|st| {
-        flush_writes_now(st, g.as_ref());
+        // A material change can retire hundreds of old uniform buffers
+        // interleaved with writes to their replacements. An unrelated
+        // staged write cannot observe this destroy. Preserve every real
+        // queue boundary, including previously encoded draws, uploads and
+        // writes to this buffer. Bound the scan for very large batches.
+        if !st.tuned || st.pending_uploads || st.frame.is_some() || !st.finished.is_empty()
+            || st.writes.ops.len() > 1024 || st.writes.ops.iter().any(|op| op.0 == id)
+        {
+            flush_writes_now(st, g.as_ref());
+        }
         st.history.forget(id);
         if let Ok(b) = st.slab.buffer_mut(id) {
             if b.map != MapState::Unmapped && !b.destroyed {
@@ -1145,7 +1154,7 @@ fn copy_external(c: Ctx, a: &[Value]) -> NativeResult {
     };
     let upload = |source: image::Source<'_>| image::upload_source(&g.queue, &dst, mip, origin, &source, &params, format, tuned);
     let result = match kind {
-        1 => canvas2d::with_bitmap(u(c, a, 1), |bm| {
+        1 => canvas2d::with_bitmap_upload(u(c, a, 1), |bm| {
             upload(image::Source { width: bm.width, height: bm.height, stride: bm.stride, data: bm.data, premultiplied: true })
         }),
         2 => {

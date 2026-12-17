@@ -47,6 +47,7 @@ export class Trial {
   running = false;
   private raf = 0;
   private step = 0;
+  private readonly scheme = (globalThis as any).__boot?.input?.scheme;
   private stepTime = 0;
   private stepExecuted = false;
   private wake = 0;
@@ -166,7 +167,7 @@ export class Trial {
   }
 
   private executeStepActions(step: TrialBootStep): boolean {
-    if (step.requireTouchControls?.length && (globalThis as any).__boot?.input?.scheme !== "gamepad") {
+    if (step.requireTouchControls?.length && this.scheme !== "gamepad") {
       if (step.requireTouchControls.some(sel => !visible(sel))) {
         this.finish("Required on-screen touch controls unavailable", "unavailable");
         return false;

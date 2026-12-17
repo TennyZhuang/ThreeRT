@@ -2,12 +2,12 @@
 // meshes sharing node materials. Operates purely on renderer._renderObjects so
 // scene graph nodes, transforms and raycast targets remain untouched.
 import { renderPolicy } from './policy.ts';
-import { simplifyProceduralPhysical } from './base-layer.ts';
+import { bakeStatic } from './geometry.ts';
 import { vertexRanges, type VertexRanges } from '../../raster/js/programs.ts';
 
 type Stats = {
   plans: number; groups: number; objects: number; vertices: number; bytes: number; buildMs: number;
-  sourceDraws: number; submitted: number; failures: number; lifted: number; message?: string;
+  nativeParts: number; sourceDraws: number; submitted: number; failures: number; lifted: number; message?: string;
 };
 const stats = new WeakMap<object, Stats>();
 export function batchStats(renderer: any) {
@@ -192,6 +192,18 @@ function merge(renderer: any, items: any[], surface: Surface, stat: Stats): Batc
   let cursor = 0, used = 0;
   for (let j = 0; j < parts.length; j++) {
     const { matrix: e, p, n, x, y, z } = parts[j];
+    const packedPart = bakeStatic((globalThis as any).__native?.mesh, p, n, indices[j], e, used,
+      vector ? [x!,y!,z!] : undefined);
+    if (packedPart) {
+      index.set(packedPart.indices, cursor);
+      pos.set(packedPart.position, used * 3);
+      normal.set(packedPart.normal, used * 3);
+      if (vector) vector.set(packedPart.vector!, used * 3);
+      used += packedPart.position.length / 3;
+      cursor += packedPart.indices.length;
+      stat.nativeParts++;
+      continue;
+    }
     const ax = e[5] * e[10] - e[6] * e[9], ay = e[6] * e[8] - e[4] * e[10], az = e[4] * e[9] - e[5] * e[8];
     const bx = e[9] * e[2] - e[10] * e[1], by = e[10] * e[0] - e[8] * e[2], bz = e[8] * e[1] - e[9] * e[0];
     const cx = e[1] * e[6] - e[2] * e[5], cy = e[2] * e[4] - e[0] * e[6], cz = e[0] * e[5] - e[1] * e[4];
@@ -225,7 +237,13 @@ function merge(renderer: any, items: any[], surface: Surface, stat: Stats): Batc
   if (vector) geometry.setAttribute('threeRTVector', packed(vector));
   const packedIndex = used <= 65535 && index.BYTES_PER_ELEMENT > 2 ? Uint16Array.from(index) : index;
   geometry.setIndex(new AttrCtor(packedIndex, 1));
-  geometry.computeBoundingSphere();
+  const sphere = (globalThis as any).__native?.mesh?.sphere?.(geometry.attributes.position.array);
+  const bounds = first.geometry.boundingSphere;
+  if (sphere && bounds?.isSphere) {
+    geometry.boundingSphere = bounds.clone();
+    geometry.boundingSphere.center.set(sphere[0],sphere[1],sphere[2]);
+    geometry.boundingSphere.radius = sphere[3];
+  } else geometry.computeBoundingSphere();
   const original = first.object;
   const mesh = new original.constructor(geometry, surface.material);
   mesh.renderOrder = original.renderOrder;
@@ -264,16 +282,15 @@ function merge(renderer: any, items: any[], surface: Surface, stat: Stats): Batc
 }
 
 export function installStaticBatching(renderer: any, boot: any) {
-  if (!['mobile', 'rapid'].includes(boot?.preset) ||
-      typeof renderer?._renderObjects !== 'function' || stats.has(renderer)) return;
   const policy = renderPolicy(boot);
+  if ((!['mobile', 'rapid'].includes(boot?.preset) && !(boot?.adaptive && policy.levels?.some(s=>s.staticBatching))) ||
+      typeof renderer?._renderObjects !== 'function' || stats.has(renderer)) return;
   const stat: Stats = {
     plans: 0, groups: 0, objects: 0, vertices: 0, bytes: 0, buildMs: 0,
-    sourceDraws: 0, submitted: 0, failures: 0, lifted: 0,
+    nativeParts: 0, sourceDraws: 0, submitted: 0, failures: 0, lifted: 0,
   };
   stats.set(renderer, stat);
-  const parts = new WeakMap<object, Part>();
-  const simplified = new WeakSet<object>();
+  let parts = new WeakMap<object, Part>();
   const groups: Batch[] = [];
   const original = renderer._renderObjects;
   const contexts = new WeakMap<object, any>();
@@ -299,6 +316,17 @@ export function installStaticBatching(renderer: any, boot: any) {
     };
   }
   let frame = 0, peak = 0, busy = false, disabled = false, reports = 0;
+  // A merged draw contains the *selected* indices. Retire the derived
+  // geometry before projection if a different LOD is now in force. Equal
+  // full-detail steps reuse the same plan, even when lighting changes.
+  let stream = policy.current?.geometryLod;
+  function syncStream() {
+    if (busy || stream === policy.current?.geometryLod) return;
+    stream = policy.current?.geometryLod;
+    for (const group of groups) group.dispose();
+    groups.length = peak = 0;
+    parts = new WeakMap();
+  }
   const report = () => {
     if (boot.diagnostic) (globalThis as any).__androidPost?.(JSON.stringify({ type: 'diagnostic', batches: batchStats(renderer) }));
   };
@@ -322,10 +350,6 @@ export function installStaticBatching(renderer: any, boot: any) {
           typeof o.raycast !== 'function' || Object.hasOwn(o, 'raycast') ||
           !Object.hasOwn(g.constructor.prototype, 'setAttribute')) continue;
       if (!surfaces.has(m)) {
-        if ((policy.shaderFastMath || boot?.preset === 'rapid') && m && typeof m === 'object' && !simplified.has(m)) {
-          simplified.add(m);
-          if (simplifyProceduralPhysical(m)) m.needsUpdate = true;
-        }
         surfaces.set(m, describe(m, renderer));
       }
       const surface = surfaces.get(m);
@@ -363,6 +387,7 @@ export function installStaticBatching(renderer: any, boot: any) {
   }
 
   renderer.__trtPrepareProject = function (scene: any, camera: any, rootOrder: number, rootClip: any) {
+    syncStream();
     if (!policy.staticBatching || disabled || busy || !groups.length || !scene?.isScene || scene.overrideMaterial ||
         this._compilationPromises || this._currentRenderBundle || this.getRenderObjectFunction?.() ||
         !this._geometries?.getIndex || !this._currentRenderObjectFunction) {
@@ -433,6 +458,7 @@ export function installStaticBatching(renderer: any, boot: any) {
   };
 
   renderer._renderObjects = function (list: any[], camera: any, scene: any, lights: any, pass: any = null) {
+    syncStream();
     if (!policy.staticBatching) {
       return original.call(this, list, camera, scene, lights, pass);
     }
@@ -450,6 +476,7 @@ export function installStaticBatching(renderer: any, boot: any) {
       return original.call(this, list, camera, scene, lights, pass);
     }
     const stamp = ++frame;
+    let canMerge = hasCollapsed;
     try {
       if (peak === 0 || effectiveInput > peak + Math.max(24, peak / 2)) {
         peak = effectiveInput;
@@ -458,7 +485,7 @@ export function installStaticBatching(renderer: any, boot: any) {
       for (let i = 0; i < list.length; i++) {
         const item = list[i], obj = item.object;
         if (obj.__trtBatch) continue;
-        const part = obj.__trtPart;
+        const part = parts.get(obj);
         if (!part) continue;
         const group = part.batch!;
         if (group.frame !== stamp) {
@@ -469,7 +496,7 @@ export function installStaticBatching(renderer: any, boot: any) {
         if (part.frame === stamp) group.valid = false;
         const reason = group.valid ? mismatch(part, item, group) : 'invalid';
         part.ready = !reason;
-        if (part.ready) group.count++;
+        if (part.ready && ++group.count > 1) canMerge = true;
         part.frame = stamp;
       }
     } catch (e) {
@@ -477,7 +504,10 @@ export function installStaticBatching(renderer: any, boot: any) {
       return original.call(this, list, camera, scene, lights, pass);
     }
 
-    if (!groups.length) {
+    // A fullscreen quad can synchronously render a whole scene through a
+    // PassNode. It owns no batch state. Keep the reentrancy guard free for
+    // the inner draw list, even after a previous pass populated groups.
+    if (!canMerge) {
       return original.call(this, list, camera, scene, lights, pass);
     }
     busy = true;
@@ -498,7 +528,7 @@ export function installStaticBatching(renderer: any, boot: any) {
           }
           continue;
         }
-        const part: Part | undefined = obj.__trtPart, group = part?.batch;
+        const part = parts.get(obj), group = part?.batch;
         if (group?.valid && part?.ready && group.count > 1) {
           if (group.sent) continue;
           group.sent = true;

@@ -55,6 +55,7 @@ class Presentations:
         self.layer = None
         self.rows = {}
         self.period = None
+        self.refresh_changes = []
         self.gaps = self.polls = 0
         self.issue = None
         self.stop = threading.Event()
@@ -74,7 +75,11 @@ class Presentations:
             return
         self.polls += 1
         if self.period is not None and self.period != period:
-            self.issue = "Display refresh period changed"
+            # A launcher can switch refresh rates before the first frame. Use
+            # the latest observed present as a conservative boundary, including
+            # the entire poll in which we first saw the new refresh period.
+            through = max((r[1] for r in rows), default=0)
+            self.refresh_changes.append([max(through, max(self.rows, default=0)), self.period, period])
         self.period = period
         if rows and self.rows and not any(x[1] in self.rows for x in rows):
             self.gaps += 1
@@ -100,7 +105,7 @@ class Presentations:
             return dict(rows=[], issue="SurfaceFlinger did not return in time", refreshNs=None,
                         gaps=self.gaps, polls=self.polls)
         return dict(rows=[self.rows[t] for t in sorted(self.rows)], issue=self.issue,
-                    refreshNs=self.period, gaps=self.gaps, polls=self.polls)
+                    refreshNs=self.period, refreshChanges=self.refresh_changes, gaps=self.gaps, polls=self.polls)
 
 
 def summarize_presents(report, capture):
@@ -138,6 +143,8 @@ def summarize_presents(report, capture):
     first, last = bisect_right(times, start)-1, bisect_left(times, end)
     if first < 0 or last >= len(times):
         return reject("Display data do not cover the measurement")
+    if any(t >= times[first] for t, _, _ in capture.get("refreshChanges", [])):
+        return reject("Display refresh period changed")
     window = times[first:last+1]
     gaps = [y-x for x, y in zip(window, window[1:])]
     ordered = sorted(gaps)
@@ -155,6 +162,12 @@ def summarize_presents(report, capture):
         thresholds[str(hz)] = dict(lateCount=late, latePct=100*late/len(gaps),
                                    thresholdMs=threshold*1e-6)
     duration = window[-1]-window[0]
+    # Keep the full edge intervals above as evidence of starvation. Also
+    # count only presentations in (start, end] over exactly the same elapsed
+    # time as the app. A previous buffer may predate asset loading by seconds.
+    timed = window[1:bisect_right(window, end)]
+    clipped = [start, *timed, end]
+    longest = max(b-a for a, b in zip(clipped, clipped[1:]))
     # Count actual buffers in (t, t+1s] inside the timed interval. Each
     # minimum starts at the left boundary or just as a present falls out.
     # A stall lasting a full second correctly contributes zero presents.
@@ -163,6 +176,8 @@ def summarize_presents(report, capture):
     minimum = min((bisect_right(window, t + second) - bisect_right(window, t)
                    for t in starts if t + second <= end), default=None)
     return dict(complete=True, count=len(gaps), fps=len(gaps)*1e9/duration, ms=duration*1e-6,
+                windowCount=len(timed), windowFps=len(timed)*1e9/(end-start),
+                windowMs=(end-start)*1e-6, windowLongestMs=longest*1e-6,
                 minimumPresents1s=minimum,
                 p50Ms=percentile(50), p95Ms=percentile(95), p99Ms=percentile(99),
                 longestMs=ordered[-1]*1e-6, misses=thresholds, refreshNs=period,

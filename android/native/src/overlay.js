@@ -51,7 +51,8 @@
   let input;
   // In touch mode (android/INPUT.md) a button is a plain tap target. Its controller button
   // still presses it, but a glyph would point at a controller the player has put down.
-  const touch = () => globalThis.__boot?.input?.scheme === "touch";
+  const inputScheme = globalThis.__boot?.input?.scheme;
+  const touch = () => inputScheme === "touch";
   function button(x, y, width, key, text, activate, accent = 0xff995c) {
     const bg = panel(x, y, width, 52, 0x252936, 14, .96);
     const plain = touch();

@@ -1,6 +1,6 @@
 // Bundled into the real JSC test host by tests::native_mesh_matches_three.
+import './center-tree.ts';
 import './geometry.ts';
-import {installQueries} from '../../runtime/geometry.ts';
 import {
   BackSide, BoxGeometry, BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, FrontSide, InterleavedBuffer,
   InterleavedBufferAttribute, Mesh, MeshBasicMaterial,
@@ -89,7 +89,7 @@ active.morphTargetInfluences![0] = .5;
 const original = (Mesh.prototype as any)._computeIntersections;
 installRaycast({Mesh}, {tune:'stock'});
 check((Mesh.prototype as any)._computeIntersections === original, 'stock wrapper');
-const options = {diagnostic:true,renderPolicy:{raycast:installQueries},game:{revision:{}}};
+const options = {diagnostic:true,game:{revision:{}}};
 installRaycast({Mesh, REVISION}, options);
 installRaycast({Mesh}, {diagnostic:true});
 for (let i = 0; i < meshes.length; i++) {
@@ -306,9 +306,12 @@ const wideFaces = native.query(...args);
 const packed = native.queryCompact(...args);
 check(wideFaces.length === 2 && packed > 2 ** 32 &&
   packed === wideFaces[0]+1 + (wideFaces[1]+1) * (1 << 20), 'large packed face IDs');
+check(native.querySnapshot(...args.slice(0,7),Infinity)===packed,'unbounded snapshot');
+check(native.querySnapshot(...args.slice(0,7),5)===0,'bounded snapshot');
 args[1] = 11;
 check(native.queryCompact(...args) === 0, 'compact miss');
 native.release(id);
+check(native.querySnapshot(...args.slice(0,7),Infinity)===null,'released snapshot');
 wide.dispose();
 check(raycastStats().active === 0 && raycastStats().bytes === 0, 'compact test leaked a tree');
 
@@ -385,4 +388,44 @@ if (g.__measureRays) {
     geometry.dispose();
   }
   g.__androidPost(JSON.stringify(results));
+}
+
+// Exercise a second registered Three class without touching the default
+// unversioned tests above. Array identity can change even at version zero.
+{
+  class VersionedMesh extends Mesh {}
+  (VersionedMesh.prototype as any)._computeIntersections=original;
+  const snapshot=native.querySnapshot;
+  let seen=0;
+  native.querySnapshot=(...a:any[])=>{seen++;return snapshot(...a);};
+  installRaycast({Mesh:VersionedMesh,REVISION},{game:{quality:{geometry:{versionedQueries:true}}}});
+  const surface=new PlaneGeometry(4,4,48,48);
+  const p=surface.attributes.position;
+  const object=new VersionedMesh(surface,material);
+  const r=new Raycaster(new Vector3(.02,.01,10),new Vector3(0,0,-1));
+  const hit=()=>r.intersectObject(object,false)[0]?.distance;
+  check(hit()===10&&seen===1,'versioned ray');
+  const buffer=p.array.slice();
+  for(let i=2;i<buffer.length;i+=3)buffer[i]=-2;
+  p.array=buffer;
+  check(hit()===12,'replaced position buffer');
+  const index=surface.index!, indices=index.array;
+  index.array=new Uint16Array(indices.length);
+  check(hit()===undefined,'replaced topology');
+  index.array=indices;
+  for(let i=2;i<buffer.length;i+=3)buffer[i]=1;
+  p.needsUpdate=true;
+  check(hit()===9,'versioned position edit');
+  const delta=new BufferAttribute(new Float32Array(buffer.length),3);
+  surface.morphAttributes.position=[delta];
+  surface.morphTargetsRelative=true;
+  object.morphTargetInfluences=[1];
+  check(hit()===9,'versioned morph');
+  delta.array=delta.array.slice();
+  for(let i=2;i<buffer.length;i+=3)delta.array[i]=2;
+  check(hit()===7,'replaced morph buffer');
+  object.morphTargetInfluences[0]=.5;
+  check(hit()===8,'changed weight');
+  surface.dispose();
+  native.querySnapshot=snapshot;
 }

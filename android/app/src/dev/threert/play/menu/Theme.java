@@ -208,7 +208,7 @@ public final class Theme {
         };
     }
 
-    /** Human words for a binding target: "KeyM" → "M", "Mouse0" → "Click", "PrevCar" → "Prev car". */
+    /** Human words for a binding target: "KeyM" → "M", "Mouse0" → "Click", "NextPage" → "Next page". */
     public static String action(String code) {
         if (code == null || code.isEmpty()) return "";
         switch (code) {
