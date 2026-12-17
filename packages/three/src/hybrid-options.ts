@@ -45,6 +45,9 @@ export interface HybridOptions {
   rayScale?: 1 | 0.5;
   /** Optional one-bounce samples. Defaults to zero. */
   diffuseSamples?: number;
+  /** Opt into cosine-weighted diffuse paths, including visibility to the scene
+   * environment. Omit for the default additive single-hit estimate over PMREM. */
+  diffuseBounces?: 1 | 2 | 3 | 4;
   reflectionSamples?: number;
   /** First specular segment. Both reuse paths fall back to hardware. */
   reflectionMode?: ReflectionMode;
@@ -93,6 +96,10 @@ export interface HybridStats {
    * coverage and reconstruction provider fallback have separate counters. */
   rasterReason: RasterReason | null;
   bounce: boolean;
+  /** Diffuse ray segment limit. Zero when no diffuse rays are scheduled. */
+  diffuseBounces: number;
+  /** Scene environment visibility is part of the diffuse path estimate. */
+  tracedSky: boolean;
   raySampling: RaySampling | null;
   reflectionMode: ReflectionMode | null;
   /** A validated previous color view is available. Per-hit validation still applies. */
@@ -172,6 +179,8 @@ export const emptyStats = (): HybridStats => ({
   pipelineSource: null,
   active: false,
   bounce: false,
+  diffuseBounces: 0,
+  tracedSky: false,
   raySampling: null,
   reflectionMode: null,
   reflectionHistory: false,
@@ -243,6 +252,7 @@ export function checkHybridOptions(options: HybridOptions) {
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
   for (const [name, max] of [
+    ["diffuseBounces", 4],
     ["reflectionBounces", 4],
     ["maxTransparentLayers", 16],
     ["maxTransmissionCrossings", 16],

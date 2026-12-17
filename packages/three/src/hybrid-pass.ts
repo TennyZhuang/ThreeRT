@@ -12,6 +12,7 @@ import {
   type Builder,
 } from "./three-compat.ts";
 import {
+  Fn,
   clearcoat,
   clearcoatNormalView,
   clearcoatRoughness,
@@ -51,6 +52,7 @@ import { SceneDraws, type Preview } from "./hybrid-gather.ts";
 export type Draw = NonNullable<ReturnType<THREE.WebGPURenderer["getRenderObjectFunction"]>>;
 
 export class VisibilityPass {
+  private readonly diffuseBounces?: number;
   private gbuffer = normalTarget();
   private origins = false;
   private vertexMotion = false;
@@ -178,6 +180,7 @@ export class VisibilityPass {
         countRays
       );
       this.bounceSamples[0] = Math.floor(clamp(options.diffuseSamples ?? 0, 0, 64));
+      if (this.bounceSamples[0]) this.diffuseBounces = options.diffuseBounces;
       this.bounceSamples[1] = Math.floor(clamp(options.reflectionSamples ?? 0, 0, 64));
       this.bounceSamples[2] = options.reflectionBounces ?? 1;
       // Unused w channels in the direction vectors. LightWriter only
@@ -305,7 +308,7 @@ export class VisibilityPass {
       Number(!!this.probe);
     if (buffers > limits.maxStorageBuffersPerShaderStage || hits.maxBytes > limits.maxStorageBufferBindingSize)
       return false;
-    hits.assemble(groups);
+    hits.assemble(groups, this.diffuseBounces);
     return true;
   }
 
@@ -604,6 +607,8 @@ export class VisibilityPass {
     ].join(",");
     if (!this.lighting || original !== this.previousContext || this.lightKey !== key) {
       const [mask, diffuse, specular] = this.outputs.map(t => textureLoad(t, ivec2(screenCoordinate)));
+      const traceSky = !!this.diffuseBounces && tracedEnvironment;
+      const traceSpecular = traceSky && !!this.bounceSamples[1];
       const lights = this.shadows ? this.lights.slice() : [];
       const channels = [mask.r, mask.g, mask.b].map((energy, i) => {
         if (!this.colored || i >= lights.length) return vec3(energy);
@@ -629,7 +634,25 @@ export class VisibilityPass {
             if (!accepts(builder)) return input;
             // Three multiplies all indirect diffuse by AO. The traced term
             // has already accounted for visibility at both ends.
-            const gi = diffuse.rgb.div(mask.a.max(0.01));
+            let gi = diffuse.rgb.div(mask.a.max(0.01));
+            if (traceSky) {
+              const mat = builder.material as THREE.MeshStandardMaterial & THREE.MeshStandardNodeMaterial;
+              if (mat.envMap || mat.envNode || builder.scene.environmentNode) return input;
+              if (mat.isMeshStandardMaterial) {
+                // getGI runs before LightingContextNode exists. Defer this
+                // replacement until the environment has registered its lobes.
+                const traced = gi;
+                gi = Fn((b) => {
+                  const ctx = b.context as unknown as { iblIrradiance: THREE.Node<"vec3">; radiance: THREE.Node<"vec3"> };
+                  ctx.iblIrradiance.assign(traced);
+                  // Correct only the prefiltered environment, before Three
+                  // applies its BRDF. A blocked ray must never cancel direct
+                  // light, diffuse radiance or the material's own emission.
+                  if (traceSpecular) ctx.radiance.assign(ctx.radiance.add(specular.rgb).max(0));
+                  return vec3(0);
+                })();
+              }
+            }
             return input ? input.add(gi) : gi;
           },
           getOutput(input: THREE.Node<"vec4">, builder: Builder) {
@@ -643,6 +666,7 @@ export class VisibilityPass {
               return result;
             };
             if (
+              traceSpecular ||
               !accepts(builder) ||
               !mat.isMeshStandardMaterial ||
               mat.envMap ||
@@ -744,6 +768,8 @@ export class VisibilityPass {
       if (reason) return reason;
     }
     stats.bounce = !!this.bounce;
+    stats.diffuseBounces = this.bounceSamples[0] ? this.diffuseBounces ?? 1 : 0;
+    stats.tracedSky = !!this.diffuseBounces && this.params[96] !== 0;
     if (this.particles.active) {
       const version = this.hits.version;
       this.particles.dispatch(this.hits.prepareParticles(this.device));

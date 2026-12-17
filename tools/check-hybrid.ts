@@ -62,6 +62,7 @@ if (application) {
 }
 for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],["--reflection-samples"],
                                     ["--transparent-layers","0"],["--transparent-layers","17"],["--transmission-crossings","2.5"],["--bounces","5"],
+                                    ["--diffuse-bounces"],["--diffuse-bounces","0"],["--diffuse-bounces","5"],
                                     ["--reflection-samples","-1"],["--reflection-samples","1.5"],["--reflection-samples","65"]]) {
   const invalid = spawnSync(bin,["--frames","1",flag,...value],{cwd:root,encoding:"utf8",timeout:10_000,windowsHide:true});
   assert.equal(invalid.status,1);
@@ -598,6 +599,25 @@ if (!log.includes("hardware ray queries: true")) {
       assert.ok(area(x,300)[0]-narrow(x,300)[0]>85 && narrow(x,300)[0]>20,"rectangle size");
       assert.deepEqual(back(x,300),[0,0,0]);
     }
+  }
+  await runFixture("diffuse-path", /diffuse path checks passed/);
+  {
+    // Only the skylight can light the red surface behind the camera.
+    const center = (name: string) => {
+      const { data, width, height } = PNG.sync.read(readFileSync(file("diffuse-" + name)));
+      const rgb = [0, 0, 0];
+      for (let y = -16; y <= 16; y++) for (let x = -16; x <= 16; x++) {
+        const i = ((Math.floor(height/2) + y) * width + Math.floor(width/2) + x) * 4;
+        for (let c = 0; c < 3; c++) rgb[c] += data[i + c] / (33 * 33);
+      }
+      return rgb;
+    };
+    assert.ok(center("sky").every(x => x > 210), "unblocked sky is visible");
+    assert.ok(center("blocked").every(x => x < 75), "one segment stops at the occluder");
+    const [r, g, b] = center("red");
+    assert.ok(r > 160 && g < 75 && b < 75, "a second segment returns red light");
+    assert.ok(center("night").every(x => x < 2), "no residual skylight after a cut");
+    equivalent("diffuse-red", "diffuse-return");
   }
   await runFixture("path-budget",/path budget checks passed/);
   {
@@ -1185,19 +1205,19 @@ if (!log.includes("hardware ray queries: true")) {
   const cli = spawnSync(process.execPath, [join(root, "cli/threert.ts"), "build", "--renderer", "hybrid",
     "--project", project, "--assets", "assets", "--entry", "src/main.ts", "--quality", "balanced",
     "--upscaler", "fsr", "--reflection-mode", "hit-reuse", "--ray-sampling", "adaptive",
-    "--reflection-samples", "3", "--render-scale", "0.75", "--js-only"], { encoding: "utf8", cwd: root });
+    "--reflection-samples", "3", "--diffuse-bounces", "2", "--render-scale", "0.75", "--js-only"], { encoding: "utf8", cwd: root });
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);
   const app = join(project, ".threert/desktop/sample.js");
   const loaded = run(["--script", app, "--frames", "4", "--shot", file("model")], true);
   assert.match(loaded, /local texture decoded/);
   assert.partialDeepStrictEqual(readings(loaded).at(-1), {
     instances: 2, skippedMeshes: 0, sampledTextures: 3, preparedVertexBytes: 0, blasBuilds: 0,
-    raySampling: "adaptive", reflectionMode: "hit-reuse", reflectionHistory: true,
+    raySampling: "adaptive", reflectionMode: "hit-reuse", reflectionHistory: true, diffuseBounces: 2,
     instanceUpdates: 0, tlasBuilt: false, upscaler: "fsr", renderWidth: 481, renderHeight: 301,
   });
   const native = run(["--script", app, "--frames", "4", "--upscaler", "off",
-    "--reflection-mode", "screen-first", "--ray-sampling", "sobol", "--shot", file("nativeModel")], true);
-  assert.partialDeepStrictEqual(readings(native).at(-1), { raySampling: "sobol", reflectionMode: "screen-first", reflectionHistory: true,
+    "--reflection-mode", "screen-first", "--diffuse-bounces", "3", "--ray-sampling", "sobol", "--shot", file("nativeModel")], true);
+  assert.partialDeepStrictEqual(readings(native).at(-1), { diffuseBounces: 3, raySampling: "sobol", reflectionMode: "screen-first", reflectionHistory: true,
     upscaler: "off", renderWidth: 641, renderHeight: 401 });
   compare("nativeModel", "model");
   if (process.argv.includes("--window")) {

@@ -239,6 +239,14 @@ renderer.setAnimationLoop(() => {
 
 Use `light.castShadow`, `mesh.castShadow` and `mesh.receiveShadow` as in three.js. `available` describes hardware support. The explicit pass also exposes `bounceAvailable`. Read `stats.active` after each draw. Copy `stats` if you need to retain it. It reports `instances`, `skippedMeshes`, `blasBuilds` (all BLAS commands), `blasRebuilds`, `blasRefits`, `blasReused`, `instanceUpdates`, `tlasBuilt`, `tlasRefit`, position and material upload counts, texture fallbacks, render and ray dimensions, `historyFrames`, `upscaler`, `denoiser` and `reconstructionFallback`. Create a new pass to change options. The automatic adapter and the per-instance API leave nested rendering alone.
 
+## Diffuse paths and changing light
+
+Set `diffuseBounces: 2` on a hybrid pass or use `--diffuse-bounces 2` when building or launching a native application. Each diffuse sample can travel up to two segments. A ray that hits a wall can pick up the wall's emission and direct light, then sample the sky or another surface from that wall. One segment measures sky visibility and first-hit light. The allowed range is 1 to 4. Extra segments increase traversal and shading cost. This setting leaves the specular `--bounces` budget and the independent glass and transparent-layer limits unchanged.
+
+With a supported scene environment, the traced diffuse estimate replaces the unoccluded prefiltered diffuse sky on standard and physical materials. The camera still evaluates Three's BRDF. If reflections are enabled, blocked rays correct the prefiltered specular radiance before that BRDF, preserving direct light and emission. Material-local environment overrides and custom sky nodes keep their own shading. The diffuse continuation is a cosine-weighted approximation for opaque diffuse surfaces. It does not sample every material lobe. Leave `diffuseBounces` unset to retain the original single-hit addition over the prefiltered sky. Disabling global illumination still schedules zero diffuse rays.
+
+Inspect `stats.diffuseBounces` and `stats.tracedSky` on a live pass. A large change in sky or light energy, or a jump in a shadow light's direction, restarts history even if the same light objects stay in the scene. Gradual animation keeps the previous frame. For a transition driven solely by a custom shader, call `pass.resetHistory()` at the cut.
+
 ## Ray sampling
 
 Sampling and the [reflection path](#reflection-paths) are independent. Use `--ray-sampling` and `--reflection-samples 0..64` at build time or launch. The latter sets the number of first-segment samples per ray cell. Zero disables reflections. A launch flag wins over the bundled default. F9 recreates the pass and resets its history.

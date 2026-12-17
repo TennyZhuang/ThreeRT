@@ -14,7 +14,7 @@ interface EntryOptions {
   html?: string;
   assets?: string;
   out?: string;
-  defaults?: { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
+  defaults?: { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; diffuseBounces?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
 }
 
 const types: Record<string, string> = {

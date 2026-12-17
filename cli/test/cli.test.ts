@@ -21,9 +21,9 @@ test("desktop markup resolves relative to the project and still needs an applica
 test("desktop builds forward the project entry, staged assets and render options", () => {
   const root = project({ "src/main.ts": "", "museum/horse.glb": "" }, { assets: "museum" });
   const args = desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--project", root,
-    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
+    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--diffuse-bounces", "2", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
   assert.deepEqual(args, ["--renderer", "hybrid", "--quality", "ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3",
-    "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
+    "--diffuse-bounces", "2", "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
     "--render-scale", "0.75", "--upscaler", "fsr", "--js-only", "--base", root, "--entry", join(root, "src/main.ts"),
     "--out", join(root, ".threert/desktop"), "--assets", join(root, "museum")]);
   assert.throws(() => desktopArgs(parseArgs(["build", "android", "--renderer", "hybrid"])), /desktop/);

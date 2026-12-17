@@ -390,6 +390,22 @@ test("quality presets share sample counts, explicit effect switches take precede
   assert.throws(() => rayTracingOptions({ quality: "__proto__" as never }), RangeError);
 });
 
+test("diffuse path transport is opt-in with an independent segment budget", () => {
+  const renderer = { backend: {} } as THREE.WebGPURenderer;
+  assert.equal(rayTracingOptions({ quality: "ultra" }).diffuseBounces, undefined);
+  for (const diffuseBounces of [1, 2, 3, 4] as const) {
+    const opts = rayTracingOptions({ diffuseBounces, reflectionBounces: 3 });
+    assert.equal(opts.diffuseBounces, diffuseBounces);
+    assert.equal(opts.reflectionBounces, 3);
+    assert.equal(rayTracingOptions({ diffuseBounces, globalIllumination: false }).diffuseSamples, 0);
+  }
+  for (const invalid of [0, 1.2, 5, NaN, Infinity]) {
+    const options = { diffuseBounces: invalid as never };
+    assert.throws(() => rayTracingOptions(options), /diffuseBounces/);
+    assert.throws(() => createHybridPass(renderer, options), /diffuseBounces/);
+  }
+});
+
 test("sampling budgets and sample counters are independently opt-in", async () => {
   const renderer = { backend: {} } as THREE.WebGPURenderer;
   const invalid = { raySampling: "random" as never };

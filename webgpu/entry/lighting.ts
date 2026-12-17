@@ -1,7 +1,7 @@
 // Translate native build and command-line flags using the public quality profiles.
 import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@threert/three/hybrid";
 
-export type LightingFlags = Pick<RayTracingOptions, "prewarm" | "effects" | "quality" | "raySampling" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
+export type LightingFlags = Pick<RayTracingOptions, "prewarm" | "effects" | "quality" | "raySampling" | "diffuseBounces" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
 declare const __THREERT_HYBRID_OPTIONS__: LightingFlags;
 declare const __native: { sys: LightingFlags & {
   mode: string; balanced: number; live: number; interactive: number; samplingCounters?: number; reflectionCounters?: number; bounces?: 1 | 2 | 3 | 4;
@@ -43,6 +43,7 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
     aoSamples: full || mode === "ao" || mode === "visibility" ? preset.aoSamples : 0,
     diffuseSamples: full || mode === "indirect" ? preset.diffuseSamples : 0,
     reflectionSamples: full || mode === "reflection" ? sys.reflectionSamples ?? defaults.reflectionSamples ?? preset.reflectionSamples : 0,
+    diffuseBounces: sys.diffuseBounces ?? defaults.diffuseBounces,
     reflectionBounces: sys.bounces ?? defaults.reflectionBounces ?? (quality ? preset.reflectionBounces : bounces),
     maxTransparentLayers: sys.maxTransparentLayers ?? defaults.maxTransparentLayers ?? preset.maxTransparentLayers,
     maxTransmissionCrossings: sys.maxTransmissionCrossings ?? defaults.maxTransmissionCrossings ?? preset.maxTransmissionCrossings,

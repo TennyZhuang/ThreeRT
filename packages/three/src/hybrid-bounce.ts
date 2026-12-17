@@ -771,7 +771,7 @@ export class BounceMaterials {
   }
 
   // Code generation needs the table layout, never a BLAS, upload or draw.
-  assemble(groups = this.parts > 0) {
+  assemble(groups = this.parts > 0, diffuseBounces = 0) {
     if (this.visibilityOnly && !this.candidates) {
       this.program = this.coverage = this.code = "";
       return;
@@ -784,7 +784,7 @@ export class BounceMaterials {
     }
     const listed = !!this.lightLists?.rows.bytes;
     const mediumLayout = Math.min(2,this.media.count);
-    const key = [listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
+    const key = [diffuseBounces, listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
       this.physicalFlags, !!attributes.bytes, this.channels, this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, this.functions.finish(), "vol", ...this.volumeSlots, "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, ...Array.from(this.coverageSlots).sort((a,b)=>a-b)].join(",");
     const variant = key + ",light," + Array.from(this.lightSlots).sort((a,b)=>a-b).join(",") + ",storage," + this.storage.length;
     if (this.program === variant) return;
@@ -805,7 +805,7 @@ export class BounceMaterials {
     if (!this.visibilityOnly) {
       this.code = tables + inputs + bounceWGSL(functions.cases(false),functions.cases(true),this.reflection,
         this.candidates,this.decals,this.layers,this.physicalFlags,this.media.fog,mediumLayout,listed,functions.cases(false,this.volumeSlots),this.soft,this.solidCandidates,functions.outputCases(),
-        this.physicalFlags & directLighting ? functions.directCases() : "",functions.cases(false,this.lightSlots));
+        this.physicalFlags & directLighting ? functions.directCases() : "",functions.cases(false,this.lightSlots),diffuseBounces);
     }
   }
 
@@ -991,7 +991,7 @@ fn ${name}(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
 const bounceWGSL = (cases: string, decalCases: string,
     reflection: ReturnType<typeof reflectionWGSL>, candidates: boolean, decals: boolean, layers: boolean, physicalFlags: number,
     sceneFog: boolean, localMedia: number, listed: boolean, volumes: string, soft: boolean, solidCandidates: boolean,
-    outputCases: string, directCases: string, lightCases: string) => /* wgsl */ `
+    outputCases: string, directCases: string, lightCases: string, diffuseBounces: number) => /* wgsl */ `
 @group(0) @binding(7) var diffuseOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var specularOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var diffuseIn: texture_2d<f32>;
@@ -1194,6 +1194,7 @@ ${decals ? decalsWGSL : ""}
 ${reflection.code}
 ${sceneFog || localMedia ? mediaWGSL(sceneFog,localMedia,volumes,listed) : ""}
 ${physicalFlags & spectral ? "var<private> splitSpectrum: bool;" : ""}
+${diffuseBounces > 1 ? "var<private> diffuseSeed: u32;" : ""}
 fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band: f32) -> vec4f {${reflection.before}
   var result = vec3f(0);
   var throughput = vec3f(1);
@@ -1225,13 +1226,14 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let endpoint = origin+d*select(hit.t,params.up.w,hit.kind==0u);
     let air = mediumSegment(origin,endpoint,travelled,${sceneFog ? "inFog" : "false"});
     result += throughput * air.rgb;
-    if (hit.kind == 0u && ix == 0u && params.env.x != 0.0) { result -= throughput * (1.0-air.w) * environment(d); }
+    if (hit.kind == 0u && ix == 0u ${diffuseBounces ? "&& specularRay " : ""}&& params.env.x != 0.0) { result -= throughput * (1.0-air.w) * environment(d); }
     throughput *= air.w;` : ""}
     if (hit.kind == 0u) {
-      // Three already provides the first surface's environment lighting.
+      // The additive estimator and reflections retain Three's first
+      // environment lobe. A complete diffuse path also counts sky misses.
       if (localFallback.w > 0.0) {
         result += throughput * localFallback.xyz;
-      } else if (ix > 0u && params.env.x != 0.0) {
+      } else if (${diffuseBounces ? "(!specularRay || ix > 0u)" : "ix > 0u"} && params.env.x != 0.0) {
         result += throughput * environment(d);
       }
       break;
@@ -1349,6 +1351,23 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       continue;
     }
     step++;
+    ${diffuseBounces > 1 ? `if (!specularRay && step < segments) {
+      // Cosine density cancels the Lambertian factor and projected area.
+      // Glass crossings and blend layers above keep their own budgets.
+      ${physicalFlags & modelLighting ? `let model = u32(fx.model.x);
+      if (model != 0u && model != LAMBERT && model != PHONG && model != SSS) { break; }` : ""}
+      let weight = baseWeight * (1.0 - m.metallic) * saturate(fx.ao) * (1.0 - fx.backdrop.a);
+      throughput *= weight * saturate(m.base) * (1.0 - saturate(f0));
+      if (all(abs(throughput) < vec3f(0.001))) { break; }
+      let pair = sobol_pair(u32(params.radii.w), hash_hp(diffuseSeed ^ step));
+      let phi = 2.0 * PI * pair.y;
+      let xy = sqrt(pair.x) * vec2f(cos(phi), sin(phi));
+      d = basis(m.normal) * vec3f(xy, sqrt(max(0.0, 1.0 - pair.x)));
+      if (dot(ng, d) <= 0.0) { break; }
+      origin = p + ng * params.settings.x;
+      localFallback = vec4f(0);
+      continue;
+    }` : ""}
     // One continuation ray shared by the two lobes. At the final segment
     // a local probe supplies only the unresolved specular term.
     let baseSpec = baseWeight * reflectedColor(f0,mix(m.specular,1.0,m.metallic),nov,fx.film) * saturate(fx.ao) * (1.0-saturate(m.roughness));
@@ -1414,10 +1433,11 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
       d = reflect(-view, h);
       if (dot(n,d) <= 0.0) { continue; }
     } else {
+      ${diffuseBounces > 1 ? "diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (ray * 0x9e3779b9u));" : ""}
       let xy = disk(ray, samples, phase, cell, 4u);
       d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     }
-    let hit = incoming(origin, d, select(1u,u32(params.bounce.z),mirror), mirror);
+    let hit = incoming(origin, d, select(${diffuseBounces || 1}u,u32(params.bounce.z),mirror), mirror);
     if (!mirror) {
       diffuse += limitRadiance(hit.rgb, 6.0);
     } else {
