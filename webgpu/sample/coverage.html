@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThreeRT · 发光环移出画面之后</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; --mint: #84efd6; --warm: #ffb160; --rule: #2a3545 }
+  body { margin: 0; background: #0b0e14; color: #f6f8fc; font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif }
+  main { width: min(1240px, 94%); margin: 32px auto 60px }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--mint); font: 600 13px/1.6 monospace; letter-spacing: .12em }
+  h1 { margin: 12px 0 5px; line-height: 1.3; font-size: clamp(25px, 3.3vw, 44px) }
+  p { margin: 6px 0 18px; color: #b7c5d6 }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px }
+  figure { margin: 0; overflow: hidden; background: #111925; border: 1px solid var(--rule); border-radius: 12px }
+  figcaption, .count { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 16px; gap: 4px 12px }
+  figcaption { font-weight: 600 }
+  small, .count { color: #afc0d4; font-size: 14px; font-weight: 400 }
+  b, output { color: var(--mint); font-variant-numeric: tabular-nums }
+  .count b { font-size: 20px }
+  strong, #rtCount, #height { color: var(--warm) }
+  img { display: block; width: 100%; height: auto; aspect-ratio: 16/9; background: #050913 }
+  .controls, .slider { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+  .controls { margin: 18px 0 12px }
+  .slider { margin: 0 0 12px }
+  button { border: 1px solid #3a4b60; padding: 8px 16px; font: inherit; color: inherit; cursor: pointer; background: #151f2d; border-radius: 8px }
+  button:hover { border-color: var(--mint) }
+  button[aria-pressed="true"] { background: var(--mint); color: #0b1420; border-color: var(--mint) }
+  button:focus-visible, input:focus-visible { outline: 2px solid white; outline-offset: 3px }
+  #hide { margin-left: auto }
+  input { flex: 1; min-width: 70px; height: 28px; margin: 0 4px; cursor: pointer; accent-color: var(--warm) }
+  #height { min-width: 4ch; text-align: right }
+  #note { min-height: 1.7em; color: #ecf1f8 }
+  .wide { position: relative }
+  .wide::after { content: ""; position: absolute; inset: var(--inset); border: 1px solid var(--mint); box-shadow: 0 0 0 100vmax #05091332; clip-path: inset(-60%) }
+  footer { border-top: 1px solid var(--rule); padding-top: 16px; margin-top: 22px; font-size: 14px }
+  @media (max-width: 740px) {
+    main { margin-top: 14px }
+    body { font-size: 14px }
+    .pair { grid-template-columns: 1fr; gap: 10px }
+    figcaption, .count { padding: 5px 10px }
+    .count b { font-size: 16px }
+    .controls { gap: 6px }
+    #hide { margin-left: 0 }
+    button { padding: 7px 10px }
+  }
+</style>
+<main>
+  <header><span>ThreeRT / REFLECTIONS</span><span>1280 × 720　/　41 个位置</span></header>
+  <h1>发光环移出画面之后</h1>
+  <p>拖动滑块，观察地面右侧的<strong>橙色倒影</strong>。左边的蓝环始终留在镜头里，供你对照。</p>
+  <div class="pair">
+    <figure>
+      <figcaption>Three.js 屏幕空间反射 <small>SSR · 当前帧</small></figcaption>
+      <img id="ssr" alt="由主相机的颜色和深度生成的倒影">
+      <div class="count">相对隐藏橙环时的变化 <b id="ssrCount"></b></div>
+    </figure>
+    <figure>
+      <figcaption>ThreeRT 硬件光追反射 <small>RT · 一次反射</small></figcaption>
+      <img id="rt" alt="对场景几何做硬件光线查询得到的倒影">
+      <div class="count">相对隐藏橙环时的变化 <b id="rtCount"></b></div>
+    </figure>
+  </div>
+  <div class="controls">
+    <button id="play">播放</button>
+    <button data-pose="inside">画面内</button>
+    <button data-pose="edge">跨过上沿</button>
+    <button data-pose="outside">画面外</button>
+    <button id="hide">隐藏橙环</button>
+  </div>
+  <div class="slider">
+    <label for="pos">橙环高度</label>
+    <input id="pos" type="range" min="0" step="1">
+    <output id="height" for="pos"></output>
+  </div>
+  <p id="note"></p>
+  <div class="pair">
+    <figure>
+      <figcaption>主相机 · 关闭反射 <small id="baseCount"></small></figcaption>
+      <img id="base" alt="当前高度下没有反射的主视图">
+    </figure>
+    <figure>
+      <figcaption>广角参照 · 固定在最高点 <small>绿框为主相机范围</small></figcaption>
+      <div class="wide"><img id="overview" alt="扩大视野后可见橙环位于主视图上方，倒影仍在框内"></div>
+    </figure>
+  </div>
+  <footer>
+    <p>每张图都与同一种算法隐藏橙环后的结果比较。任一 RGB 通道相差超过 2 级（共 256 级）就计入一个像素。环在画面内时，数字还包括环本身。两种算法的亮度和模糊程度不同，像素数仅表示受影响的范围。</p>
+    <p>这是原生渲染器截帧回放。SSR 只用当前视角的数据。光追反射每像素采样 48 次。两者都关闭阴影、间接光和历史累积。本页用于验证可见范围，不比较运行速度。</p>
+  </footer>
+</main>
+<script>
+  const { report, images } = __CAPTURE__;
+  const $ = id => document.getElementById(id);
+  const slider = $("pos");
+  const positions = report.positions;
+  const last = positions.length - 1;
+  slider.max = last;
+  slider.value = last;
+  $("overview").src = images.overview;
+  const ratio = Math.tan(46 * Math.PI / 360) / Math.tan(73 * Math.PI / 360);
+  document.documentElement.style.setProperty("--inset", (1 - ratio) * 50 + "%");
+  let hidden = false;
+  let timer;
+  function render() {
+    const [name, y] = positions[Number(slider.value)];
+    const key = hidden ? "hidden" : name;
+    $("height").textContent = y.toFixed(2);
+    for (const method of report.methods) {
+      const capture = key + "-" + method;
+      $(method).src = images[capture];
+      const count = hidden ? 0 : report.comparisons[capture].over2;
+      $(method + "Count").textContent = count.toLocaleString("zh-CN") + " 像素";
+    }
+    for (const button of document.querySelectorAll("[data-pose]")) {
+      button.setAttribute("aria-pressed", !hidden && button.dataset.pose === name);
+    }
+    $("hide").setAttribute("aria-pressed", hidden);
+    $("hide").textContent = hidden ? "显示橙环" : "隐藏橙环";
+    $("note").textContent = hidden ? "橙环已从场景中隐藏，两种倒影都消失了。"
+      : report.comparisons[name + "-base"].changed === 0
+        ? "橙环已完全出画。SSR 找不到它，光追仍能从地面追到橙环。"
+        : "主相机还能看到橙环。继续升高，观察屏幕边缘如何截断倒影。";
+  }
+  function stop() {
+    clearInterval(timer);
+    timer = undefined;
+    $("play").textContent = "播放";
+  }
+  for (const button of document.querySelectorAll("[data-pose]")) button.onclick = () => {
+    stop();
+    hidden = false;
+    slider.value = positions.findIndex(([name]) => name === button.dataset.pose);
+    render();
+  };
+  slider.oninput = () => { stop(); hidden = false; render(); };
+  $("hide").onclick = () => { stop(); hidden = !hidden; render(); };
+  $("play").onclick = () => {
+    if (timer) return stop();
+    hidden = false;
+    if (Number(slider.value) === last) slider.value = 0;
+    render();
+    $("play").textContent = "暂停";
+    timer = setInterval(() => {
+      slider.stepUp();
+      render();
+      if (Number(slider.value) === last) stop();
+    }, 110);
+  };
+  render();
+</script>
+</html>
