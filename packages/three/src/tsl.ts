@@ -776,9 +776,3 @@ export class PathTracedRenderer extends PathRenderer {
     super({ nodeMaterials: compileNodeMaterial, ...parameters });
   }
 }
-
-/** @deprecated The former name of `PathTracedRenderer`, kept so that code written for it still runs. */
-export const ThreeRTRenderer = PathTracedRenderer;
-
-/** @deprecated The former name of `PathTracedRenderer`, kept so that code written for it still runs. */
-export type ThreeRTRenderer = PathTracedRenderer;

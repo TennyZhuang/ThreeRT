@@ -59,8 +59,6 @@ interface ThreeRTTrialDriver {
   stop?: (reason: string, status?: any, pad?: any) => void;
 }
 
-type ThreeRTRenderer = import("three/webgpu").WebGPURenderer;
-
 declare const ThreeRT: {
   readonly version: 1;
   readonly device: {
@@ -72,7 +70,7 @@ declare const ThreeRT: {
   createRenderer(
     options: { prefer: ("raster")[]; fallback: "throw" },
     settings?: { antialias?: boolean },
-  ): Promise<ThreeRTRenderer>;
+  ): Promise<import("three/webgpu").WebGPURenderer>;
   extensions: { get(name: "pocket"): { hooks: PocketHooks } | undefined };
   quality: {
     getState(): ThreeRTQualityState;

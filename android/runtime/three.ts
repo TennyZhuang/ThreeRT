@@ -6,13 +6,13 @@ import * as TSL from 'three/tsl';
 // at construction, including when a project uses Three's familiar spelling.
 const host=globalThis as any;
 if(host.__threeRTRaster){
-  class ThreeRTRenderer extends THREE.WebGPURenderer {
+  class WebGPURenderer extends THREE.WebGPURenderer {
     constructor(options:any={}){
       const {context,getFallback,forceWebGL,quality,...settings}=options;
       super({...settings,canvas:settings.canvas??host.__threertGpuCanvas});
       host.__threeRTRaster(this,quality);
     }
   }
-  host.THREE={...THREE,WebGPURenderer:ThreeRTRenderer,ThreeRTRenderer};
+  host.THREE={...THREE,WebGPURenderer};
 }else host.THREE=THREE; // Browser reference and offline material tests.
 host.TSL=TSL;

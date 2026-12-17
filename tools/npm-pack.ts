@@ -201,15 +201,15 @@ function checkThree(threeDir: string): void {
   mkdirSync(join(project, "node_modules/@types"), { recursive: true });
   symlinkSync(join(root, "node_modules/@types/three"), join(project, "node_modules/@types/three"), dirLink);
   writeFileSync(join(project, "use-three.ts"), `import * as THREE from "three";
-import { PathTracedRenderer, ThreeRTSkyAtmosphere, PMREMGenerator } from "@threert/three/path";
-import { PathTracedRenderer as RootRenderer, ThreeRTRenderer } from "@threert/three";
+import { PathTracedRenderer, type PathTracedRendererParameters, ThreeRTSkyAtmosphere, PMREMGenerator } from "@threert/three/path";
+import { PathTracedRenderer as RootRenderer } from "@threert/three";
 import { MeshStandardNodeMaterial } from "three/webgpu";
 import { float, fwidth, positionWorld, sin, uv } from "three/tsl";
-import { compileNodeMaterial } from "@threert/three/tsl";
+import { PathTracedRenderer as TSLPathTracedRenderer, compileNodeMaterial } from "@threert/three/tsl";
 import { rayTraced } from "@threert/three/nodes";
 import { createHybridPass, enableHybridRayTracing, enableRayTracing, rayTracingOptions } from "@threert/three/hybrid";
 
-if (RootRenderer !== PathTracedRenderer || ThreeRTRenderer !== PathTracedRenderer) throw new Error("@threert/three and its ./path entry export different renderers");
+if (RootRenderer !== PathTracedRenderer) throw new Error("@threert/three and its ./path entry export different renderers");
 if (typeof createHybridPass !== "function" || typeof enableHybridRayTracing !== "function" || enableRayTracing !== enableHybridRayTracing || rayTracingOptions({ quality: "ultra" }).rayScale !== 1) throw new Error("Missing @threert/three/hybrid entry point");
 
 const calls: string[] = [];
@@ -235,7 +235,9 @@ const engine = {
   settings() { calls.push("settings"); },
 };
 
-const renderer = new PathTracedRenderer({ engine });
+const parameters: PathTracedRendererParameters = { engine };
+const renderer = new PathTracedRenderer(parameters);
+if (!renderer.isPathTracedRenderer) throw new Error("Missing path tracer marker");
 renderer.setSize(640, 360);
 const pmrem = new PMREMGenerator(renderer);
 pmrem.dispose();
@@ -259,7 +261,7 @@ if (calls.includes("shader")) throw new Error("@threert/three sent a material fu
 const banded = new MeshStandardNodeMaterial();
 banded.roughnessNode = sin(positionWorld.y.mul(8)).mul(0.4).add(0.5);
 scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), banded));
-const nodes = new PathTracedRenderer({ engine, nodeMaterials: compileNodeMaterial });
+const nodes = new TSLPathTracedRenderer(parameters);
 nodes.render(scene, camera);
 if (!calls.includes("shader")) throw new Error("@threert/three/tsl did not compile a node material into a material function");
 
