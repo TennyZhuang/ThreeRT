@@ -90,7 +90,7 @@ class WebLayer extends WebView {
     WebResourceResponse intercept(String url){return null;}
     void bridge(JSONObject msg)throws JSONException{
         String type=msg.optString("type");
-        if(type.equals("layout")||type.equals("touch")||type.equals("form")||type.equals("hud-ready"))
+        if(type.equals("layout")||type.equals("touch")||type.equals("form")||type.equals("hud-ready")||type.equals("fonts"))
             parent.input(msg);
     }
     void overlay(JSONObject message) {
