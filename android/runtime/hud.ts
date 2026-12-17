@@ -1,7 +1,7 @@
 // A transparent CSS view with no game script or Java interface. Only styles,
 // text, inert presentation elements and input geometry cross this boundary.
 import {allowedAttribute,patchKey,rangeValue,type Patch} from './changes.ts';
-interface HUD {patches?:Patch[];images?:Array<[number,string]>;head?:string;body:string;cls:string;style?:string;htmlClass?:string;htmlStyle?:string;}
+interface HUD {patches?:Patch[];images?:Array<[number,string]>;probes?:Array<[string,string,string]>;head?:string;body:string;cls:string;style?:string;htmlClass?:string;htmlStyle?:string;}
 const send=(msg:object)=>console.log('TRT:'+JSON.stringify(msg));
 const sheet=document.createElement('style');
 sheet.textContent=[
@@ -113,6 +113,36 @@ function measure(){
     if(last!==key){last=key;send({type:'layout',boxes,covered});}
   });
 }
+// Widths of a sample text in the page's own web fonts, for the realm's text
+// estimates (text-box.ts FontCalibration). Measured once the face has loaded and
+// again whenever more fonts finish. A 1000px block beside the text makes the
+// width independent of any CSS zoom on the page.
+const probes=new Map<string,{font:string;text:string;width:number}>();
+let probeRoot:HTMLElement|null=null;
+function measureProbes(){
+  if(!probes.size)return;
+  if(!probeRoot){
+    probeRoot=document.createElement('div');
+    probeRoot.setAttribute('aria-hidden','true');
+    probeRoot.style.cssText='position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;'+
+      'white-space:pre;letter-spacing:0;word-spacing:0;text-transform:none;font-kerning:auto';
+    document.documentElement.appendChild(probeRoot);
+  }
+  const out:Array<[string,number]>=[];
+  for(const [face,probe] of probes){
+    const text=document.createElement('span'),ref=document.createElement('span');
+    text.style.font=probe.font;
+    text.textContent=probe.text;
+    ref.style.cssText='display:inline-block;width:1000px;height:1px';
+    probeRoot.append(text,ref);
+    const scale=ref.getBoundingClientRect().width;
+    const width=scale>0?text.getBoundingClientRect().width/scale*1000:0;
+    text.remove();ref.remove();
+    if(width>0&&Math.abs(width-probe.width)>0.05){probe.width=width;out.push([face,Math.round(width*100)/100]);}
+  }
+  if(out.length)send({type:'fonts',widths:out});
+}
+document.fonts?.addEventListener?.('loadingdone',()=>measureProbes());
 (globalThis as any).applyHUD=(msg:HUD)=>{
   if(msg.body!==undefined){
   if(msg.head!==undefined&&head!==msg.head){
@@ -208,6 +238,16 @@ function measure(){
       ctx?.drawImage(img,0,0,canvas.width,canvas.height);
     };
     img.src=src;
+  }
+  if(msg.probes?.length){
+    const fresh:Array<{font:string;text:string}>=[];
+    for(const [face,font,text] of msg.probes){
+      if(typeof face!=='string'||typeof font!=='string'||typeof text!=='string'||probes.size>=64&&!probes.has(face))continue;
+      const probe={font,text,width:0};
+      probes.set(face,probe);
+      fresh.push(probe);
+    }
+    Promise.all(fresh.map(p=>document.fonts?.load?.(p.font,p.text).catch(()=>[]))).then(measureProbes,measureProbes);
   }
 };
 addEventListener('resize',measure);

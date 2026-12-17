@@ -5,6 +5,7 @@ import { CanvasPreviews, widgetPixels } from './previews.ts';
 import { installTouch } from './touch.ts';
 import { pick, PRESS_EVENTS } from './hit.ts';
 import { DOMParser } from 'linkedom';
+import { textBox, canvasMeasure, approximate, FontCalibration } from './text-box.ts';
 const g=globalThis as any;
 const post=(m:object)=>g.__androidPost(JSON.stringify(m));
 const set=(o:any,k:string,d:{get?:(this:any)=>any;set?:(this:any,value:any)=>void;value?:any})=>Object.defineProperty(o,k,{configurable:true,...d});
@@ -181,8 +182,29 @@ export function installDocument(html:string, coarse=true) {
   set(doc,'baseURI',{value:g.location.href});
   set(doc,'URL',{value:g.location.href});
   set(doc,'location',{value:g.location});
-  Object.assign(doc,{readyState:'interactive',visibilityState:'visible',hidden:false,hasFocus:()=>true,
-    fonts:{ready:Promise.resolve(),check:()=>true,add:()=>{},load:async()=>[]},
+  // The page's fonts load in the HUD WebView, so loading is done from the start
+  // here. `loadingdone` fires again when the WebView's widths for a face arrive
+  // (text-box.ts), as when a web font finishes in a browser: pages that size
+  // labels from measured text lay them out again.
+  const fontListeners=new Map<string,Set<any>>();
+  const fonts:any={status:'loaded',size:0,check:()=>true,load:async()=>[],add(){return fonts;},delete:()=>false,
+    clear(){},has:()=>false,forEach(){},onloading:null,onloadingdone:null,onloadingerror:null,
+    addEventListener(type:string,cb:any){
+      if(!cb)return;
+      let set=fontListeners.get(type);
+      if(!set)fontListeners.set(type,set=new Set());
+      set.add(cb);
+    },
+    removeEventListener(type:string,cb:any){fontListeners.get(type)?.delete(cb);},
+    dispatchEvent(event:any){
+      const on=fonts['on'+event.type];
+      for(const cb of [...(fontListeners.get(event.type)??[]),...(typeof on==='function'?[on]:[])]){
+        try{typeof cb==='function'?cb.call(fonts,event):cb.handleEvent?.(event);}catch(err){console.error(err);}
+      }
+      return true;
+    }};
+  fonts.ready=Promise.resolve(fonts);
+  Object.assign(doc,{readyState:'interactive',visibilityState:'visible',hidden:false,hasFocus:()=>true,fonts,
     exitPointerLock(){doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));},
     exitFullscreen:async()=>{doc.fullscreenElement=null;}});
   g.navigator.platform='Linux aarch64';
@@ -362,6 +384,10 @@ export function installDocument(html:string, coarse=true) {
   for(const el of doc.body?.querySelectorAll?.('div,main,section')??[]){
     if(!(el.textContent??'').trim())initialMounts.add(el);
   }
+  const nativeText=canvasMeasure(()=>typeof g.OffscreenCanvas==='function'?
+    new g.OffscreenCanvas(1,1).getContext('2d'):doc.createElement('canvas').getContext('2d'));
+  const calibration=new FontCalibration((font,text)=>nativeText(font,text)??approximate(font,text));
+  const measureText=calibration.measure;
   const box=(el:any)=>{
     if(el===doc.body||el===doc.documentElement)return display();
     if(!el.__trtKey&&el.isConnected)track(el);
@@ -369,8 +395,11 @@ export function installDocument(html:string, coarse=true) {
     if(measured)return measured;
     // The app's first tick precedes CSS layout. Empty mount containers in static HTML and canvases span the stage.
     if(el.localName==='canvas'||el.parentElement===doc.body||initialMounts.has(el))return display();
+    // A node the WebView has not drawn yet, such as an off-screen clone a layout
+    // group measures and removes at once: size its text from its styles.
     const px=(v:string,f:number)=>v?.endsWith('px')?parseFloat(v):f;
-    return rect(0,0,px(el.style?.width,Math.min(480,(el.textContent?.length??0)*8+16)),px(el.style?.height,24));
+    const text=textBox(el,measureText);
+    return rect(0,0,px(el.style?.width,text?text.width:16),px(el.style?.height,text?text.height:24));
   };
   const chosen=(x:number,y:number)=>pick(active.values(),el=>boxes.get(el),x,y,covered)||doc.querySelector('canvas')||doc.body;
   doc.elementFromPoint=chosen;
@@ -517,7 +546,7 @@ export function installDocument(html:string, coarse=true) {
     if(time-lastTime<80)return;
     const dueCanvases=smallCanvases.size>0&&time-lastCanvasTime>=160;
     const dueGpu=previews.hasDirtyGpu()&&time-lastGpuTime>=110;
-    if(!mutations.dirty&&!dueCanvases&&!dueGpu&&!previews.pending)return;
+    if(!mutations.dirty&&!dueCanvases&&!dueGpu&&!previews.pending&&!calibration.pending)return;
     lastTime=time;
     const patches=mutations.take();
     if(!patches)mutations.snapshot(()=>{
@@ -568,14 +597,22 @@ export function installDocument(html:string, coarse=true) {
       post({type:'overlay',head:head===sentHead?undefined:head,body,cls,style,htmlClass,htmlStyle,images});
       sentHead=head;sentBody=combined;
     }else if(images.length)post({type:'overlay',images});
+    if(calibration.pending)post({type:'overlay',probes:calibration.take()});
   }
   const touch=installTouch(g,e=>active.get(e.target??0)??chosen(e.x,e.y),captures);
   g.__inputEvent=(e:any)=>{
     if(e.type==='hud-ready'){
       mutations.invalidate();sentHead=undefined;sentBody='';lastTime=-1e3;lastCanvasTime=-1e3;lastGpuTime=-1e3;
       previews.reset();
+      calibration.retry();
       for(const canvas of smallCanvases)bitmaps.delete(canvas);
       flush(performance.now());
+    }else if(e.type==='fonts'){
+      if(Array.isArray(e.widths)&&calibration.apply(e.widths)){
+        let done:any;
+        try{done=new Event('loadingdone');Object.defineProperty(done,'fontfaces',{value:[]});}catch{done??={type:'loadingdone',fontfaces:[]};}
+        fonts.dispatchEvent(done);
+      }
     }else if(e.type==='layout'){
       covered=new Set((e.covered??[]).map((id:number)=>active.get(id)).filter(Boolean));
       for(const [id,x,y,w,h,tx,ty,tw,th] of e.boxes){
