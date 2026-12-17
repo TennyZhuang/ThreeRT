@@ -67,3 +67,19 @@ test('guardShadowToggle preserves stable node cache keys across shadow toggles',
   guardShadowToggle(r);
   assert.equal(nodes.getCacheKey({},{}),true);
 });
+
+test('two bundled copies of directOutput apply one transfer however often a material rebuilds',async()=>{
+  // runtime.js and player.js each carry a copy of output.ts around one renderer.
+  const copy=new URL('../../raster/js/output.ts?second-bundle',import.meta.url).href;
+  const second=await import(copy) as typeof import('../../raster/js/output.ts');
+  assert.notEqual(second.directOutput,directOutput);
+  const renderer:any={library:{fromMaterial:(m:any)=>m},toneMapping:4,outputColorSpace:'srgb',getRenderTarget:()=>null};
+  directOutput(renderer);
+  second.directOutput(renderer);
+  const material=new THREE.MeshStandardNodeMaterial() as any;
+  const layer=(n:number):any=>({n,renderOutput:()=>layer(n+1)});
+  for(let round=1;round<=4;round++){
+    renderer.library.fromMaterial(material);
+    assert.equal(material.setupOutput({renderer},layer(0)).n,1,`round ${round}`);
+  }
+});
