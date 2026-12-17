@@ -1,4 +1,4 @@
-import { TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
+import { packTriangles, TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
 import * as THREE from "three/webgpu";
 
 // Store the three corner normals and face normal in 16 bytes per triangle.
@@ -73,7 +73,7 @@ export class HitNormals extends TriangleTable<Slot> {
     return b;
   }
 
-  protected encode(b: Slot, data: Uint32Array) {
-    write(b.geometry, data, b.offset * 4);
+  protected encode(b: Slot, data: Uint32Array, device: GPUDevice) {
+    if (!packTriangles(device, b.geometry, data, b.offset * 4, b.n)) write(b.geometry, data, b.offset * 4);
   }
 }

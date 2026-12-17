@@ -376,6 +376,8 @@ npm run check:hybrid -- --require-rt --require-dlss --require-oidn --window
 | Shadow layers | Mesh casters follow each light's shadow camera layers. A camera-invisible proxy only casts shadows for matching lights. Up to three distinct shadow camera layer masks can share one TLAS. Additional masks select raster with `shadow-layers`. The [GPU test](sample/shadow-layers-test.ts) checks individual light channels and a mirrored receiver |
 | Accuracy | One diffuse bounce, up to four specular segments and independent limits on thin layers and glass crossings. The private geometry pass suppresses ordinary scene and mesh draw callbacks. Update RT inputs before rendering. Complex transparent ordering, exact primary material parity and unrestricted path tracing are outside this pass |
 
+For large non-indexed geometries, the [native encoder](src/ray_pack.rs) packs hit normals and surface data in bounded chunks. The [triangle tables](../packages/three/src/hybrid-triangles.ts) select it automatically for tightly packed Float32 positions, normals, UVs and RGB. Other layouts and older hosts keep the JavaScript encoder. Both paths share the same record format, dirty tracking and upload ranges.
+
 ## Instance change tracking
 
 The hybrid pass owns its snapshots. The stock three.js modules, prototypes, mesh methods and buffer attributes stay untouched. Use `setMatrixAt`, `setColorAt` and `needsUpdate` as usual. The pass never consumes `updateRanges`. A prior raster draw can clear them, and direct typed-array writes can leave the version unchanged. For ordinary CPU-backed `InstancedMesh` objects the pass compares the active matrix and color words exactly. A raw write is detectable by the ray pass even if the application forgot to request a raster upload.

@@ -1,4 +1,4 @@
-import { TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
+import { packTriangles, TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
 import * as THREE from "three/webgpu";
 import { FieldTextures, isField } from "./hybrid-fields.ts";
 import { HitTextureArray } from "./hybrid-textures.ts";
@@ -252,11 +252,14 @@ export class HitCorners extends TriangleTable<CornerSlot> {
     return b;
   }
 
-  protected encode(b: CornerSlot, data: Uint32Array) {
+  protected encode(b: CornerSlot, data: Uint32Array, device: GPUDevice) {
     const step = b.stride * 4;
-    if (b.wire) encodeEdges(b.geometry,data,b.offset*4+step-4,step);
-    if (b.color) encodeColors(b.geometry, b.color, data, b.offset * 4, step);
-    if (b.uv) encodeUV(b.geometry, b.uv, b.base, data, (b.offset + Number(b.colored)) * 4, step);
+    if (b.wire || b.morphed || b.uv !== b.base ||
+        !packTriangles(device, b.geometry, data, b.offset * 4, undefined, b.uv, b.color)) {
+      if (b.wire) encodeEdges(b.geometry,data,b.offset*4+step-4,step);
+      if (b.color) encodeColors(b.geometry, b.color, data, b.offset * 4, step);
+      if (b.uv) encodeUV(b.geometry, b.uv, b.base, data, (b.offset + Number(b.colored)) * 4, step);
+    }
     // UV and tint are static prototype data. The face dispatch rewrites
     // the tangent and wire metrics independently for each deformed copy.
     const base = b.offset*4, words = b.length*4/b.copies;

@@ -755,6 +755,7 @@ class GPUAdapterInfo {
 export class GPUDevice extends EventTarget {
   /** Present only when the host enabled hardware ray queries. */
   declare readonly createRayScene?: () => GPURayScene;
+  declare readonly packRayTriangles?: (p: Float32Array, normal?: Float32Array, uv?: Float32Array, color?: Float32Array) => Uint32Array | null;
   readonly features: GPUSupportedFeatures;
   readonly limits: GPUSupportedLimits;
   readonly adapterInfo: GPUAdapterInfo;
@@ -767,6 +768,10 @@ export class GPUDevice extends EventTarget {
     super();
     this.features = features; this.limits = limits; this.adapterInfo = info;
     if (N.createRayScene) this.createRayScene = () => new GPURayScene();
+    if (N.packRayTriangles) this.packRayTriangles = (p, n, uv, color) => {
+      const buffer = N.packRayTriangles(p, n, uv, color);
+      return buffer && new Uint32Array(buffer);
+    };
     this.lost = new Promise((r) => (this._lost = r));
     devices.add(this);
   }

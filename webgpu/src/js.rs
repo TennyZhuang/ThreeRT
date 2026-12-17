@@ -110,6 +110,9 @@ pub fn install(c: Ctx, native: Value) {
         o.set(c, "raySections", c.num(1.0));
         o.set(c, "rayRefit", c.num(1.0));
         install_reconstruction(c, o);
+        o.set(c, "packRayTriangles", c.function(|c, _, a| {
+            Ok(crate::ray_pack::encode(c, a).map_or_else(|| c.null(), |bytes| c.array_buffer(bytes)))
+        }));
         o.set(c, "createRayScene", c.function(|c, _, _| {
             let scene = crate::ray::Scene::new(&gpu()?.device);
             Ok(id_val(c, with(|st| st.slab.insert(Res::RayScene(Box::new(scene))))))

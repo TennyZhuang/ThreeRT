@@ -1,4 +1,40 @@
-import type { BufferGeometry } from "three/webgpu";
+import { BufferAttribute, Float32BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute } from "three/webgpu";
+
+type Attribute = BufferAttribute | InterleavedBufferAttribute;
+type PackingDevice = GPUDevice & {
+  packRayTriangles?(p: Float32Array, normal?: Float32Array, uv?: Float32Array, color?: Float32Array): Uint32Array | null;
+};
+
+// Interleaved, normalized, indexed and custom inputs still go through Three's
+// getters. A host without this optional accelerator takes the same route.
+function packedFloat(a: Attribute, width: number, vertices: number): a is BufferAttribute & { array: Float32Array } {
+  return (a.constructor === BufferAttribute || a.constructor === Float32BufferAttribute) &&
+    a.getX === BufferAttribute.prototype.getX && a.getY === BufferAttribute.prototype.getY &&
+    (width === 2 || a.getZ === BufferAttribute.prototype.getZ) &&
+    !a.normalized && a.itemSize === width && a.count === vertices && a.array instanceof Float32Array;
+}
+
+export function packTriangles(device: PackingDevice, g: BufferGeometry, data: Uint32Array, at: number,
+  n?: Attribute, uv?: Attribute, color?: Attribute) {
+  if (!device.packRayTriangles || g.index) return false;
+  const p = g.getAttribute("position");
+  const count = p.count;
+  if (count < 3 * 256 || count % 3 || !packedFloat(p, 3, count) ||
+      (n && !packedFloat(n, 3, count)) || (uv && !packedFloat(uv, 2, count)) ||
+      (color && !packedFloat(color, 3, count))) return false;
+  // Limit both host and JS scratch allocations. A declined chunk leaves
+  // the block dirty for the ordinary encoder, which replaces the full range.
+  const chunk = 3 * (1 << 18);
+  for (let i = 0; i < count; i += chunk) {
+    const end = Math.min(i + chunk, count);
+    const packed = device.packRayTriangles(p.array.subarray(3*i,3*end),
+      n?.array.subarray(3*i,3*end), uv?.array.subarray(2*i,2*end), color?.array.subarray(3*i,3*end));
+    if (!(packed instanceof Uint32Array) || packed.length !== (end-i)/3 * (uv && color ? 8 : 4)) return false;
+    data.set(packed, at);
+    at += packed.length;
+  }
+  return true;
+}
 
 // Hit shaders address 16-byte records. A geometry can appear many times and
 // in a different order each frame. Keep the live blocks in address order.
@@ -97,7 +133,7 @@ export abstract class TriangleTable<T extends TriangleBlock> {
     }
   }
 
-  protected abstract encode(block: T, data: Uint32Array): void;
+  protected abstract encode(block: T, data: Uint32Array, device: GPUDevice): void;
 
   upload(device: GPUDevice) {
     this.uploaded = false;
@@ -137,7 +173,7 @@ export abstract class TriangleTable<T extends TriangleBlock> {
         continue;
       }
       if (b.dirty) {
-        this.encode(b, this.data);
+        this.encode(b, this.data, device);
         b.dirty = false;
       } else if (!full && !b.moved) continue;
       b.moved = false;

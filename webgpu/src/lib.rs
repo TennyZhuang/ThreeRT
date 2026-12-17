@@ -66,6 +66,8 @@ pub mod gpu;
 #[cfg(feature = "ray-query")]
 pub mod ray;
 #[cfg(feature = "ray-query")]
+mod ray_pack;
+#[cfg(feature = "ray-query")]
 mod reconstruction;
 pub mod image;
 mod js;

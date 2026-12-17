@@ -291,6 +291,7 @@ if (!log.includes("hardware ray queries: true")) {
     });
     assert.match(run(["--script",script],true),pass);
   }
+  await runFixture("triangle-pack",/triangle packing exact 24576/);
   function equivalent(a: string, b: string) {
     const x = PNG.sync.read(readFileSync(file(a))), y = PNG.sync.read(readFileSync(file(b)));
     assert.deepEqual([x.width,x.height],[y.width,y.height]);
