@@ -29,12 +29,13 @@ struct Params {
   bounce: vec4f,
   // distance cutoff, decay exponent, outer and inner spot cone cosines
   falloff: array<vec4f, 3>,
-  // w of rows 0 and 1 holds layer and refraction budgets respectively.
+  // w holds the layer budget, refraction budget and packed shadow masks.
   spotDirections: array<vec4f, 3>,
   env: vec4f, envRotation: mat3x3f,
   prevClipFromWorld: mat4x4f, prevWorldFromClip: mat4x4f,
-  history: vec4f, jitter: vec4f,${reuse ? "\n  clipFromWorld: mat4x4f," : ""}
+  history: vec4f, jitter: vec4f,
   ${mediaFields}
+  clipFromWorld: mat4x4f,
 };
 @group(0) @binding(0) var scene: acceleration_structure;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -45,7 +46,7 @@ struct Params {
 ${origins ? "@group(0) @binding(51) var shadowDelta: texture_2d<f32>;" : ""}
 
 ${coverage}
-// Masks 1, 2 and 4 select direct shadows, AO and secondary shading.
+// Mask bits 1/64/128 select shadow cameras, 2 AO and 4 secondary shading.
 ${shadowQuery(!!coverage,tinted)}
 ${colored ? `
 @group(0) @binding(48) var chroma: texture_storage_2d_array<rgba8unorm,write>;
@@ -65,12 +66,13 @@ fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, light: vec4f, radius: f32, p
   let limit = select(params.settings.z, lengthToLight, light.w > 0.5);
   if (dot(normal, dir) <= 0.0) { return vec3f(0); }
   ${sampler.shadow}
-  if (radius == 0.0) { return lightVisibility(origin,dir,limit); }
+  let casterMask = shadowMask(lightIndex);
+  if (radius == 0.0) { return lightVisibility(origin,dir,limit,casterMask); }
   let frame = basis(dir);
   var lit = vec3f(0);
   for (var i = 0u; i < count; i++) {
     let d = normalize(frame * vec3f(disk(i, count, phase, cell, lightIndex) * radius, lengthToLight));
-    lit += lightVisibility(origin,d,limit);
+    lit += lightVisibility(origin,d,limit,casterMask);
   }
   return lit / f32(count);
 }

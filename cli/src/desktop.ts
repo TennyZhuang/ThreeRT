@@ -7,7 +7,7 @@ import { loadManifest } from "./manifest.ts";
 import { REPO } from "./bundle.ts";
 import type { Args } from "../threert.ts";
 
-const values = ["quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
+const values = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
 const toggles = ["prewarm", "with-dlss", "with-oidn", "debug", "js-only", "analyze"];
 
 export function desktopArgs({ flags, _ }: Args) {
@@ -44,7 +44,9 @@ export function desktopArgs({ flags, _ }: Args) {
   const assets = value("assets") ?? manifest?.assets;
   const out = value("out");
   if (entry) {
-    params.push("--base", project, "--entry", resolve(project, entry));
+    // Discover nested app packages unless the caller chose a project boundary.
+    if (flags.has("project") || manifest) params.push("--base", project);
+    params.push("--entry", resolve(project, entry));
     const vendor = flags.has("with-dlss") || flags.has("with-oidn");
     params.push("--out", out ? resolve(out) : join(project, ".threert", vendor ? "desktop-vendor" : "desktop"));
   } else if (out) params.push("--out", resolve(out));

@@ -1,22 +1,57 @@
 // Common to visibility-only node cutouts and fully shaded secondary hits.
 import { particleHit, particleUV, readParticle } from "./hybrid-particles.ts";
 import { physicalSurface, physicalTypes } from "./hybrid-physical.ts";
+import { footprintWGSL } from "./hybrid-footprint.ts";
+
+// 53..68 belong to 3D fields, 69..72 to guides, 73..84 to 2D samplers.
+export const storageBinding = 85;
+
+// Read the actual WebGPU storage bindings, including changes made by
+// renderer.compute(). Three pads vec3 storage attributes to a vec4 stride.
+export function storageWGSL(count:number) {
+  const indices=Array.from({length:count},(_,i)=>i);
+  return /* wgsl */ `
+${indices.map(i=>`@group(0) @binding(${storageBinding+i}) var<storage,read> rtWords${i}: array<u32>;`).join("\n")}
+fn rtStorage(m: Material, k: u32, index: u32, size: u32) -> vec4u {
+  var value = vec4u(0);
+  ${count ? `let stride = select(size,4u,size==3u);
+  switch u32(properties[u32(m.spill.w)].mp[2][k]) {
+    ${indices.map(i=>`case ${i}u: {
+      if (index < arrayLength(&rtWords${i}) / stride) {
+        for (var j=0u; j<size; j++) { value[j]=rtWords${i}[index*stride+j]; }
+      }
+    }`).join("\n")}
+    default: {}
+  }` : ""}
+  return value;
+}
+`;
+}
 export const inputsWGSL = (helpers: string, uv: boolean, physicalFlags: number, extra: boolean, particles = false) => /* wgsl */ `
 @group(0) @binding(11) var<storage, read> triangles: array<vec4u>;
 
+fn rtArrayElement(m: Material, k: u32) -> vec4f {
+  if (k < 8u) { return m.mp[k]; }
+  return properties[u32(m.spill.x)+(k >> 3u)-1u].mp[k & 7u];
+}
+
 // TSL's UV convention flips the V axis at the engine boundary. The bound
 // Three.js views already perform sRGB decoding on color textures.
+fn rtMapId(m: Material, slot: u32) -> f32 {
+  if (slot < 8u) { return m.mt[slot / 4u][slot % 4u]; }
+  return properties[u32(m.spill.w)].mp[(slot-8u)/4u][slot%4u];
+}
 fn msample(m: Material, hit: MatIn, slot: u32, coords: vec2f, density: f32) -> vec4f {
-  return mapAt(m.mt[slot / 4u][slot % 4u], vec2f(coords.x, 1.0-coords.y), false);
+  return mapAt(rtMapId(m,slot), vec2f(coords.x, 1.0-coords.y), false);
 }
 fn msample_color(m: Material, hit: MatIn, slot: u32, coords: vec2f, density: f32) -> vec4f {
   return msample(m, hit, slot, coords, density);
 }
 fn msample_level(m: Material, hit: MatIn, slot: u32, coords: vec2f, level: f32) -> vec4f {
-  return mapLevel(m.mt[slot / 4u][slot % 4u], vec2f(coords.x,1.0-coords.y), false, level);
+  return mapLevel(rtMapId(m,slot), vec2f(coords.x,1.0-coords.y), false, level);
 }
 fn msample_cube(m: Material, slot: u32, direction: vec3f, level: f32) -> vec4f {
-  return cubeAt(m.mt[slot / 4u][slot % 4u], direction, level);
+  return cubeAt(rtMapId(m,slot), direction, level);
 }
 ${extra ? "fn hitAttribute(i: MatIn, k: u32) -> vec4f { return readAttribute(i.object,i.tri,i.bary,i.inst,k); }" : "fn hitAttribute(i: MatIn, k: u32) -> vec4f { return vec4f(0); }"}
 // Vertex color is independent of explicitly declared attribute columns.
@@ -39,6 +74,7 @@ fn object_normal_matrix(i: MatIn) -> mat3x3f {
 // The resident switch may keep a dormant particle case for a later frame.
 ${particleHit}
 ${particles ? particleUV : ""}
+${footprintWGSL}
 ${helpers}
 
 fn unpack(packed: u32) -> vec3f {

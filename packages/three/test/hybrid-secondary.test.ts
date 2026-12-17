@@ -54,6 +54,24 @@ test("secondary programs share generated code without sharing uniforms or closur
   assert.throws(()=>p.use({...a.fn,code:"different"}),/same program name/);
 });
 
+test("storage and 3D texture layouts consider only programs reached by this pass",()=>{
+  const p=new SurfacePrograms();
+  p.begin();
+  const a=p.use({name:"plain",code:"",helpers:""});
+  const b=p.use({name:"mask",code:"rtStorage(m,0u,hit.inst,1u)",helpers:""});
+  p.use({name:"grade",code:"",helpers:"",afterLighting:"sampleField(hit.wp)"});
+  p.finish();
+  assert.equal(p.usesStorage(new Set([a])),false);
+  assert.equal(p.usesStorage(new Set([b])),true);
+  assert.equal(p.usesFields(),true);
+  assert.equal(p.usesFields(new Set([a,b])),false);
+  p.begin();
+  p.use({name:"plain",code:"",helpers:""});
+  p.finish();
+  assert.equal(p.usesStorage(),false);
+  assert.equal(p.usesFields(),false);
+});
+
 test("reordered draws, subsets, decals and streamed programs retain valid bounded slots",()=>{
   const p = new SurfacePrograms();
   const shader = (n:string)=>({ name:n,code:"// "+n,helpers:"" });

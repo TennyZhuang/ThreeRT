@@ -1,8 +1,10 @@
+import { failureDetail } from "./three-compat.ts";
 import * as THREE from "three/webgpu";
 import { vec4 } from "three/tsl";
 import type { HitModel } from "./hybrid-models.ts";
 import type { HybridStats, RasterReason } from "./hybrid.ts";
 import { drawSections, transmits, type Surface } from "./hybrid-sections.ts";
+import { drawInstances } from "./hybrid-attributes.ts";
 import type { CompiledNodeMaterial } from "./types.ts";
 
 export const coverageColors = {
@@ -32,7 +34,7 @@ export interface HybridDraw {
   count: number;
   instances: number;
   coverage: Coverage;
-  role: "surface" | "blend" | "effect" | "volume" | "transmission" | "decal" | "raster" | "overlay";
+  role: "surface" | "shadow" | "blend" | "effect" | "volume" | "transmission" | "decal" | "raster" | "overlay";
   alphaTest: number;
   compiled: string[];
   /** Quality information, independent of which slots were compiled. */
@@ -78,7 +80,7 @@ function action(reason: string) {
   if (reason === "native-sections") return "更新原生宿主及 runtime.js，使两端都支持几何分段。";
   if (reason === "native-library") return "宿主着色器库较旧。去掉 --js-only，重新构建原生程序和脚本。";
   if (reason === "ray-query-unavailable") return "本次设备未提供 ray query，使用支持硬件光追的宿主复测。";
-  if (reason === "storage-limit") return "检查最大存储绑定和可见场景数据量，减少重复几何、贴花或实例。";
+  if (reason === "storage-limit") return "检查设备每阶段的存储缓冲数量和单个缓冲的绑定大小。前者可尝试关闭诊断计数或减少独立材质灯光，后者可减少几何或实例。";
   if (reason === "position-stack") return "检查骨架绑定、蒙皮权重和变形目标。需要可读取的几何属性。";
   if (reason === "instanced-morph") return "实例 morph 需要至少两个实例、相对位置目标和 setMorphAt 写入的浮点权重。支持配套法线，颜色 morph、绝对目标和 GPU 专用权重保留主视图。";
   if (reason === "position-instance") return "实例变形要求有效的实例矩阵和数量。每个实例需有可读取的属性。";
@@ -100,6 +102,12 @@ function action(reason: string) {
   if (reason === "node" || reason === "node-fallback")
     return "查看缺失输入。可用 rayTraced(raster, traced) 为该节点提供只依赖命中点的分支。";
   return "当前绘制保留光栅结果。请检查对应的视图、几何或材质设置。";
+}
+
+// Keep one bounded, single-line cause in reports even if a third-party
+// shader builder throws the full source text or a non-Error value.
+export function failureMessage(stage: string, cause: unknown): string {
+  return stage + ": " + failureDetail(cause);
 }
 
 export function problem(reason: string, slot?: string, needs?: string[]): HybridIssue {
@@ -146,7 +154,7 @@ export class HybridInspector {
       object: o.name || o.type, objectId: o.id, path: objectPath(o),
       material: m.name || m.type, materialId: m.id, materialType: m.type,
       group: group < 0 ? null : group, materialIndex: group < 0 ? null : o.geometry.groups[group]?.materialIndex ?? null,
-      start, count, instances: (o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1,
+      start, count, instances: drawInstances(o),
       coverage, role: overlay ? "overlay" : reason ? "raster" :
         transmits(m) ? "transmission" : "surface",
       alphaTest: m.alphaTest, compiled: [], packedTextures: [], issues: reason ? [problem(reason)] : [],

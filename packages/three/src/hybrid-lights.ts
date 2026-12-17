@@ -1,7 +1,57 @@
 import * as T from "three/webgpu";
+import type { SunLight } from "three/addons/lights/SunLight.js";
 import { Rows } from "./hybrid-surface.ts";
 
-export type DirectLight = T.DirectionalLight | T.PointLight | T.SpotLight;
+export type DirectLight = T.DirectionalLight | T.PointLight | T.SpotLight | SunLight;
+
+// The addon can live in a game's own bundle. It has no target and its
+// world position already gives the direction from the surface to the sun.
+function isSun(light: T.Object3D): light is SunLight {
+  return light instanceof T.Light && (light as SunLight).isSunLight === true && !!(light as SunLight).shadow;
+}
+
+export function isDirectLight(light: T.Object3D): light is DirectLight {
+  return light instanceof T.DirectionalLight || light instanceof T.PointLight ||
+    light instanceof T.SpotLight || isSun(light);
+}
+
+// Ray masks are eight bits. AO, reflection, decals and the two path-budget
+// filters occupy bits 1..5. Share each remaining bit across all lights with
+// the same shadow camera layers, including lights in material-local lists.
+const shadowBits = [1,64,128] as const;
+export class ShadowLayers {
+  private readonly masks: number[] = [];
+  private camera = 1;
+  overflow = false;
+
+  begin(camera: T.Camera) {
+    this.camera = camera.layers.mask;
+    this.masks.length = 0;
+    this.overflow = false;
+  }
+
+  light(light: DirectLight) {
+    // ShadowNode temporarily inherits the view when no higher layer is set.
+    const layers = light.shadow.camera.layers.mask;
+    const mask = layers & ~1 ? layers : this.camera;
+    let index = this.masks.indexOf(mask);
+    if (index === -1) {
+      if (this.masks.length === shadowBits.length) {
+        this.overflow = true;
+        return 0;
+      }
+      index = this.masks.push(mask)-1;
+    }
+    return shadowBits[index]!;
+  }
+
+  caster(object: T.Object3D) {
+    const layers = object.layers.mask;
+    let bits = 0;
+    for (let i=0;i<this.masks.length;i++) if (layers & this.masks[i]!) bits |= shadowBits[i]!;
+    return bits;
+  }
+}
 
 // Scene lighting uses three SoA slots in Params. Material-local lighting
 // uses the same four vectors per light in a compact, variable-length list.
@@ -12,8 +62,9 @@ export class LightWriter {
 
   write(light: DirectLight, data: Float32Array, source: number, energy: number, falloff: number, spot: number) {
     const pos = light.getWorldPosition(this.position);
-    const distant = light instanceof T.DirectionalLight;
-    if (distant) pos.sub(light.target.getWorldPosition(this.target)).normalize();
+    const distant = light instanceof T.DirectionalLight || isSun(light);
+    if (light instanceof T.DirectionalLight) pos.sub(light.target.getWorldPosition(this.target));
+    if (distant) pos.normalize();
     pos.toArray(data,source);
     data[source+3] = distant ? 0 : 1;
     this.color.copy(light.color).multiplyScalar(light.intensity).toArray(data,energy);
@@ -32,10 +83,18 @@ export class LightWriter {
 }
 
 type List = { offset: number; missing: string[]; area?: boolean };
+export type LightTerm = {program:number; properties:number; direct:boolean};
+export type LightResult = LightTerm[] | { missing: string } | undefined;
 
 // One header per distinct lights([...]) node. Index zero denotes scene
 // lights. Empty lists are meaningful and must not fall back to the scene.
 export class MaterialLights {
+  private readonly custom?: (light: T.Light) => LightResult;
+  private readonly layers?: ShadowLayers;
+  constructor(custom?: (light: T.Light) => LightResult, layers?: ShadowLayers) {
+    this.custom = custom;
+    this.layers = layers;
+  }
   readonly rows = new Rows(16,true);
   private readonly writer = new LightWriter();
   private readonly lists = new Map<T.LightsNode,List>();
@@ -130,12 +189,21 @@ export class MaterialLights {
         this.position.setFromMatrixColumn(this.axes,0).multiplyScalar(light.width*.5).toArray(row,8);
         this.position.setFromMatrixColumn(this.axes,1).multiplyScalar(light.height*.5).toArray(row,12);
         result.area = true;
-      } else if (light instanceof T.DirectionalLight || light instanceof T.PointLight || light instanceof T.SpotLight) {
+      } else if (isDirectLight(light)) {
         if (light.shadow.shadowNode) missing.push("light.shadow.shadowNode");
         if (light instanceof T.SpotLight && light.map) missing.push("SpotLight.map");
         this.writer.write(light,row,0,4,8,12);
+        if (row[7]! > 0) row[15] = this.layers?.light(light) ?? 1;
       } else {
-        missing.push(light?.type || "custom LightingNode");
+        const terms = light instanceof T.Light ? this.custom?.(light) : undefined;
+        if (terms && "missing" in terms) {
+          missing.push(light.type + " (" + terms.missing + ")");
+        } else if (terms) {
+          for (const term of terms) {
+            row.set([term.program,term.properties,0,term.direct ? -3 : -2]);
+            this.rows.set(this.next++,row);
+          }
+        } else missing.push(light?.type || "custom LightingNode");
         continue;
       }
       this.rows.set(this.next++,row);

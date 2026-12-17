@@ -38,12 +38,17 @@ renderer.setAnimationLoop(() => pipeline.render());
 | --- | --- |
 | `renderer.render(scene, camera)` 画到主画布 | 可用时直接启用 |
 | 最终屏幕四边形引用唯一的当前帧彩色 `PassNode` 或它的 `output` | 在该次呈现内识别，首帧可以生效 |
-| 手动将场景绘制到全尺寸 HDR 纹理再采样显示 | 首次成功展示后记住该目标、场景和相机，下次匹配的绘制可以生效。仅考虑带深度缓冲的主颜色纹理 |
+| 手动将场景绘制到全尺寸 HDR 纹理再采样显示 | 首次成功展示后记住该目标、场景和相机，下次匹配的绘制可以生效。仅考虑带深度缓冲的主颜色纹理。支持 `QuadMesh` 的 `fragmentNode`、`outputNode`、`colorNode` 和普通基础材质的 `map`。命名为 `output` 的附件可以排在第二位 |
+| 前景与主视图合成 | 识别 `mix(bg, fg, fg.a)` 和预乘形式 `fg + bg * (1 - fg.a)`。颜色和透明度必须来自同一次采样。独立遮罩、叠加和转场仍需明确主视图 |
 | 同时合成多个场景、只读深度或历史、输入藏在任意 TSL 闭包中 | 无法唯一判断时保留原有绘制。给明确的目标设置 `target.texture.userData.threeRTMainView = true`，给辅助目标设为 `false`，也可以直接调用 `createHybridPass` |
 | 主视图有多个颜色附件 | 目标和 MRT 图都要有 `output`。Three 写各附件，光追参与主颜色。单颜色重建器会跳过，`reconstructionFallback` 为 `"multiple-render-targets"`。没有可用的前帧颜色时，屏幕复用也会受限 |
 | 数组相机、局部视口、裁剪、立方体面、反向或对数深度、覆盖材质、自定义绘制钩子 | 保留普通绘制。已进入混合通道的视图可从 `stats.rasterReason` 查原因 |
 
 [识别代码](../packages/three/src/hybrid-views.ts) 只遍历公开节点关系，按根节点和版本缓存。它不会执行未知的 TSL 闭包来猜输入。手动画到同一纹理的多个相机或多次叠加最好显式指定。
+
+手动目标尺寸改变、裁剪、切到另一个 mip 或立方体面、提交抛错时，之前判断的主视图不再适用。材质切换贴图时读取当前绑定。更新节点图后照常设置 `material.needsUpdate` 或 `pipeline.needsUpdate`。法线预绘制会暂时屏蔽场景和对象的常规绘制回调，结束时还原回调、背景、清屏标志和输出状态。影响光追场景的变换和参数应在调用 `render` 前更新，在相机绘制回调里才做的改动可能到下一帧才进入光追。
+
+通过 `enableHybridRayTracing` 安装后，可以读取返回句柄的 `viewFailure`。如果自定义节点在枚举子节点或读取纹理时抛错，这里会记录出错阶段和一行原因。原有的 Three.js 绘制仍会执行。下一次分析全屏合成时，旧错误会清除。没有错误也可能因为存在多个候选视图而保留光栅结果。
 
 ## 材质和投影
 
@@ -63,7 +68,9 @@ renderer.setAnimationLoop(() => pipeline.render());
 | `receivedShadowNode` | 相机着色中按灯调用接收回调。任意回调不会自动在二次命中点再跑一遍 |
 | `receivedShadowPositionNode` | 世界坐标，改变接收面的直接阴影起点。用到时才增加预通道附件 |
 | `castShadowPositionNode` | 局部坐标。投影几何单独进入阴影查询，镜面和 AO 保留原形。按不同材质的顶点程序拆分位置缓冲和加速结构。支持普通骨骼、morph、实例矩阵和可计算的局部变形，资源消耗取决于分组数和顶点数 |
-| `lights([...])` | 二次命中可读独立的方向光、点光、聚光灯、环境光、半球光和矩形面光源列表，支持空列表。矩形灯使用单面投影立体角近似。主视图直接阴影仍限 3 盏。自定义光照程序、投影纹理和任意阴影节点无法保证等价 |
+| `lights([...])` | 二次命中可读独立的方向光、`SunLight`、点光、聚光灯、环境光、半球光和矩形面光源列表，支持空列表。矩形灯使用单面投影立体角近似。主视图直接阴影仍限 3 盏 |
+| 注册灯光和材质过滤 | 支持 `LightProbe` 和能归结为辐照度累加或直接光颜色、方向的 `AnalyticLightNode`。支持只过滤场景灯列表后交给继承光照模型的 `setupLighting`。自定义阴影、额外上下文、任意光照方程可能降级 |
+| TSL 数据和离屏图集 | [材质输入和边界](HYBRID-MATERIALS.zh-CN.md#混合命中的数据和导数) 介绍 `uniformArray`、只读存储缓冲、独立的渲染目标以及表面导数的适用范围 |
 | `backdropNode`、`backdropAlphaNode` | 在受支持的命中着色里混合漫反射分量，保留独立的镜面分量 |
 | `contextNode`、`mrtNode` | 保留相机上下文和额外附件。无法在射线上重放的自定义输出和材质上下文可能降级 |
 | `geometryNode`、`vertexNode`、`depthNode` | 相机仍可显示。通用任意几何、裁剪空间和深度程序缺少可供加速结构使用的三角形描述。可表达为局部变形的情况优先用 `positionNode` |
@@ -72,9 +79,13 @@ renderer.setAnimationLoop(() => pipeline.render());
 
 场景光照与主视图的投影灯分开收集。反射和间接光会读取普通方向光、点光、聚光灯、环境光和半球光，包括不投影和超过三盏的情况。`lights([])` 明确关闭场景灯光。每条射线的直接光开销会随参与的光源数量增加。
 
+投影物按每盏灯的 `light.shadow.camera.layers` 过滤。与 Three r187 一致，阴影相机没有开启第 1 至 31 层时沿用当前视图的图层。只有阴影相机能看到的 `castShadow` 网格会标为 `role: "shadow"`，只参与相应灯光的投影，不进入反射或环境遮蔽。仍需保证它自身及祖先的 `visible` 为真。主视图、二次命中和体积照明共用三种阴影图层组合，灯光可以复用同一组合。超过上限时保留 Three 绘制，`stats.rasterReason` 为 `"shadow-layers"`。可用[逐灯投影测试](../webgpu/sample/shadow-layers-test.ts)验证透明裁剪、图层切换及镜中的受光。
+
 [GPU 粒子与体积](HYBRID-VFX.zh-CN.md) 介绍 `--effects marked|world`、`HybridOptions.effects`、`secondaryDistance` 和每批次上传统计，并提供镜面、软粒子、三维纹理与重复几何的验证方法。
 
 更多材质、透明层、光栅特效和逐对象提示见[材质与特效兼容性](HYBRID-MATERIALS.zh-CN.md)。兼容性报告只覆盖所采样的状态，零提示不能证明全部材质逐像素等价。
+
+开启 `setDiagnostics("report")` 后，在 `diagnostics.draws[].issues[].needs` 查看灯光初始化、更新和材质绑定的失败原因。注册灯光的初始化或更新、材质的灯光选择如果临时抛错，下次收集场景时会重试。成功后，新报告会清除对应错误。对无法表达的节点结构，仍会沿用已有判断，直到相关输入发生变化。
 
 ## 运动历史与动态几何
 
@@ -89,9 +100,13 @@ renderer.setAnimationLoop(() => pipeline.render());
 沿用 [Renderer.compileAsync](https://threejs.org/docs/pages/Renderer.html) 的初始化、重载、进度和异常。进度事件来自 Three，不计后续光追工作。传入另外的 `targetScene` 时保留原有编译语义。已有应用无需专门调用预编译，缺少可复用结果时仍会按需创建管线。
 
 1. `await renderer.compileAsync(scene, camera)` 或 `await scenePass.compileAsync(renderer)` 完成 Three 的准备，再按材质布局准备光追、粒子放置、顶点变形和三角形法线计算管线。预览阶段无需上传顶点或重建加速结构。直接管理低层通道时使用 `await pass.compileAsync(scene, camera)`，可绑定普通离屏目标。
-2. 光追预编译不提交隐藏绘制，不推进运动和时域历史，不构建场景加速结构。它复用材质程序，保留当前和一个待用变体。第一次命中已准备变体时 `stats.pipelineSource` 为 `"compileAsync"`，重复使用为 `"cache"`，临时创建为 `"render"`，未执行为 `null`。
+2. 光追预编译不提交隐藏绘制，不推进运动和时域历史，不构建场景加速结构。它复用材质程序，保留当前变体、至多三个最近用过的变体和一个待用变体。第一次命中已准备变体时 `stats.pipelineSource` 为 `"compileAsync"`，重复使用为 `"cache"`，临时创建为 `"render"`，未执行为 `null`。
 3. 原生宿主将设备级异步渲染和计算管线创建排入页级工作线程。JS 线程仍要整理场景、构造着色器模块和处理回调。首帧仍可能发生纹理上传、加速结构构建和新的光栅管线创建。
 4. `--prewarm` 是独立选项，会在相机首次真实绘制时，用零顶点提交提前触发符合条件的材质构建。延迟出现的资源和新变体仍可能卡顿。预热无法补足缺少的着色输入。
+
+原生打包应用在交互窗口中通过 `renderer.setAnimationLoop` 连续绘制时，可以边显示光栅画面边编译。循环已经运行时，入口适配器的 `renderer.compileAsync` 会等 Three 准备好，再由实际绘制触发附加光追编译。这样可跳过加载过程中只出现过一次的临时材质组合。需要在加载阶段同时等光追准备好时可启用 `--prewarm`。循环开始前、单次绘制、离屏抓帧和直接调用库的 `pass.compileAsync` 仍等待光追准备完成。
+
+首次绘制需要的光追管线会立即开始准备。已有可用管线后，若接连出现新材质，会等变体连续两个主视图绘制间隔保持相同再提交编译，最多等四个间隔。这个上限只约束合并请求的等待时间。驱动编译期间会报告 `pipeline-compiling`，失败时报告 `pipeline-error`。失败后可显式调用 `compileAsync` 重试。
 
 ## 实测方法
 
@@ -135,6 +150,12 @@ node tools/profile-hybrid-compile.ts --out out/hybrid --trials 7
 ```
 
 ## 升级 Three.js 时如何检查
+
+先检查 [Three.js 渲染器接口](../packages/three/src/three-compat.ts)和 [WGSL 构建器接口](../packages/three/src/tsl-compat.ts)。[场景收集](../packages/three/src/hybrid-gather.ts)与 [GPU 绘制](../packages/three/src/hybrid-pass.ts)共用同一套材质判断。预编译会跳过当前无法光追的视图，例如分屏视口。它不会提交实例或推进运动历史。
+
+构建原生混合宿主后，运行 `npm run check:hybrid:parity`。也可指定 `npm run check:hybrid:parity -- --out out/hybrid --browser msedge`。需要本机已安装对应的 Chromium 浏览器并能使用 WebGPU。工具在浏览器中运行原版 Three，在原生端运行同一入口的光栅模式，核对相机绘制、MRT、Bloom、全屏拷贝、尺寸与裁剪变化、4 倍多重采样、分屏及自定义绘制回调、透明精灵，还会比对回调次数和小矩形像素读回。两端截图和误差记录在输出目录的 `test/parity`。这项检查不评价光追质量。
+
+光追另用 `npm run check:hybrid -- --require-rt`。其中[材质与灯光测试](../webgpu/sample/render-alignment-test.ts)把输入放在相机背后，通过镜中像素检查计算写入、图集重绘、独立透明遮罩、实例数变化和受光结果。[后处理测试](../webgpu/sample/pass-node-test.ts)检查主颜色变化时法线附件和前景的像素是否保持一致。
 
 - [节点材质清单](../packages/three/test/hybrid-models.test.ts) 逐类检查 `three/webgpu` 的 17 个节点材质导出，合并同名槽位后共 61 个。相对物理材质多出的 16 个字段中，8 个为 Phong 和 SSS 输入，另外 8 个涉及线条、粒子与体积。后者在对应的绘制类型和节点上下文中分别检查，另见[粒子与特效用例](../packages/three/test/hybrid-vfx.test.ts)。检查字段存在、走哪条渲染路径和验证像素效果是三项独立检查。
 - `npm test` 包含 [API 清单和行为用例](../packages/three/test/hybrid-api.test.ts)。它核对 `REVISION`、6 个类的公开原型成员、方法的 `length` 与属性的读写方式，以及 `MeshPhysicalNodeMaterial` 实例上全部 45 个以 `Node` 结尾的字段。35 个用简单节点测试编译，另 10 个按位置、光照、上下文与 MRT、相机专用接口分别检查。清单不能识别所有签名和视觉语义的变化。

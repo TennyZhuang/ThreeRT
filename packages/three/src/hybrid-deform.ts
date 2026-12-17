@@ -3,11 +3,13 @@
 import * as T from "three/webgpu";
 import { ComputePrograms } from "./hybrid-pipelines.ts";
 import { InstanceVertices, instanceNormalWGSL } from "./hybrid-instance-vertices.ts";
+import { drawInstances } from "./hybrid-attributes.ts";
 import { morphView } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
 import { DeformationInputs } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
-import { compileNodeMaterial } from "./tsl.ts";
+import { compileNodeMaterial, withPositionVaryings } from "./tsl.ts";
+import { sourceGraph } from "./hybrid-source.ts";
 import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
 import type { BounceMaterials } from "./hybrid-bounce.ts";
 
@@ -31,15 +33,23 @@ function samplerInfo(t: T.Texture): GPUSamplerDescriptor {
     magFilter: t.magFilter === T.NearestFilter ? "nearest" : "linear", mipmapFilter: mip ? "linear" : "nearest" };
 }
 
+export function placedVertex(o:T.Mesh, vertex:Vertex) {
+  return o instanceof T.InstancedMesh || drawInstances(o) > 1 || !!vertex.attributes?.some(a=>a.instanced);
+}
+
 export function deformationIssue(o: T.Mesh, m: T.Material, vertex: Vertex | null | undefined) {
   // In Three r187 positionNode runs after skinning, morphs and instancing.
   // positionLocal and positionGeometry can then be different inputs.
   if (!vertex) return (m as Surface).displacementMap ? "displacementMap" : "positionNode";
   if (o instanceof T.SkinnedMesh && !o.skeleton) return "position-stack";
+  const instances = drawInstances(o);
+  if (!Number.isSafeInteger(instances) || instances<1) return "position-instance";
   if (o instanceof T.InstancedMesh) {
-    if (!Number.isSafeInteger(o.count) || o.count<1 || o.count>o.instanceMatrix.count ||
+    if (instances>o.instanceMatrix.count ||
         !(o.instanceMatrix.array instanceof Float32Array)) return "position-instance";
-  } else if (vertex.attributes?.some(a=>a.instanced)) return "position-instance";
+  } else if (placedVertex(o,vertex) && (o instanceof T.SkinnedMesh || o.morphTargetInfluences?.length)) {
+    return "position-stack";
+  }
   const count = o.geometry.getAttribute("position").count;
   for (const [channel, width] of [["normal",3],["uv",2]] as const) {
     if (!(channel === "normal" ? /vert\.(n|restN|displacementAxis)\b/.test(vertex.code) : vertex.code.includes("vert.uv"))) continue;
@@ -56,11 +66,11 @@ fn packed(v: vec3f) -> u32 {
   return u.x | (u.y << 10u) | (u.z << 20u);
 }
 `;
-const inputs = /* wgsl */ `
+const inputs = (slots:number) => /* wgsl */ `
 ${packNormal}
 struct Source { posU: vec4f, normalV: vec4f }
 struct VertIn { p: vec3f, n: vec3f, uv: vec2f, time: f32, id: u32, restP: vec3f, restN: vec3f, displacementAxis: vec3f, copy: u32 }
-struct Motion { params: array<vec4f,8>, clock: f32, count: u32, copies: u32 }
+struct Motion { params: array<vec4f,${slots}>, clock: f32, count: u32, copies: u32 }
 @group(0) @binding(0) var<storage,read> source: array<Source>;
 @group(0) @binding(1) var<storage,read_write> result: array<f32>;
 @group(0) @binding(2) var<uniform> motion: Motion;
@@ -72,7 +82,8 @@ function positionShader(v: Vertex, layoutInfo: VertexLayout) {
 @group(0) @binding(${3+2*k}) var vertexMap${k}: texture_2d<f32>;
 @group(0) @binding(${4+2*k}) var vertexSampler${k}: sampler;
 `).join("") ?? "";
-  const layout = extras.length ? inputs.replace("normalV: vec4f", "normalV: vec4f, extra: array<vec4f,"+extras.length+">") : inputs;
+  const input = inputs(layoutInfo.slots);
+  const layout = extras.length ? input.replace("normalV: vec4f", "normalV: vec4f, extra: array<vec4f,"+extras.length+">") : input;
   const poseBinding = 3+2*(v.textures?.length ?? 0);
   const placement = placed ? /* wgsl */ `
 struct Placement { matrix: mat4x4f, ${width ? "extra: array<vec4f,"+width+">" : ""} }
@@ -83,7 +94,7 @@ ${instanceNormalWGSL}
 fn poseMatrix(i: u32) -> mat4x4f { return mat4x4f(pose[i],pose[i+1u],pose[i+2u],pose[i+3u]); }
 ` : "";
   return layout + maps + placement + v.helpers + /* wgsl */ `
-fn position(i: VertIn, mp: array<vec4f,8>) -> vec3f {
+fn position(i: VertIn) -> vec3f {
   var p = i.p;
 ${v.code}
   return p;
@@ -115,7 +126,7 @@ ${v.code}
   let displacement = (m * vec4f(axis,0)).xyz;` : `let current = local;
   let normal = authored;
   let displacement = axis;`}
-  let p = position(VertIn(current,normal,uv,motion.clock,k,restP,restN,displacement,copy),motion.params);
+  let p = position(VertIn(current,normal,uv,motion.clock,k,restP,restN,displacement,copy));
   ${layoutInfo.track ? `// Each invocation owns both records for one vertex. Save its
   // displacement before overwriting the previous pose in place.
   let previous = ${layoutInfo.resultWidth}u * motion.count * motion.copies + 3u*id.x;
@@ -262,10 +273,11 @@ class Deformed {
   readonly total: number;
   private source?: GPUBuffer;
   readonly motion: GPUBuffer;
-  readonly data = new Float32Array(36);
+  readonly data: Float32Array<ArrayBuffer>;
   readonly layout = new Uint32Array(16);
   images: ImageBinding[] = [];
   readonly views = new Map<T.Material,T.Material>();
+  varyingSource?: T.Node;
   frame = 0;
   revision = 0;
   changed = false;
@@ -279,7 +291,7 @@ class Deformed {
   facesDirty = true;
 
   readonly stride: number;
-  constructor(device: GPUDevice, count: number, allocate: ReadStorage, stride: number, copies: number, {width,words,resultWidth,track}: VertexLayout) {
+  constructor(device: GPUDevice, count: number, allocate: ReadStorage, stride: number, copies: number, {width,words,resultWidth,track,slots}: VertexLayout) {
     this.resultWidth = resultWidth;
     if (words) this.pose = new MeshPose(device,words);
     this.stride = stride;
@@ -292,8 +304,9 @@ class Deformed {
     this.output = new T.StorageBufferAttribute(floats, 1);
     this.buffer = allocate(this.output);
     this.track = track;
+    this.data = new Float32Array(slots*4+4);
     this.motion = uniform(device,this.data.byteLength);
-    new Uint32Array(this.data.buffer).set([count,copies||1],33);
+    new Uint32Array(this.data.buffer).set([count,copies||1],slots*4+1);
   }
 
   update(device: GPUDevice, g: T.BufferGeometry, pipeline: GPUComputePipeline, params: number[], clock: number,
@@ -324,7 +337,8 @@ class Deformed {
       this.changed = true;
     }
     // A new palette or morph weight alone leaves the dispatch uniforms intact.
-    const uniformChanged = this.revision === 0 || this.data[32] !== Math.fround(clock) ||
+    const clockOffset = this.data.length-4;
+    const uniformChanged = this.revision === 0 || this.data[clockOffset] !== Math.fround(clock) ||
       params.some((n,i) => this.data[i] !== Math.fround(n));
     this.changed ||= !!edited || uniformChanged;
     // When animation stops there is no dispatch. Never replay the last
@@ -333,7 +347,7 @@ class Deformed {
     if (!this.changed) return 0;
     if (uniformChanged) {
       this.data.set(params);
-      this.data[32] = clock;
+      this.data[clockOffset] = clock;
       device.queue.writeBuffer(this.motion,0,this.data);
     }
     this.revision++;
@@ -355,9 +369,13 @@ class Deformed {
     if (a?.textured || a?.wire || a?.morphed) this.corners[Number(a.textured)+2*Number(a.colored)+4*Number(a.wire)] = a;
   }
 
-  dispose() {
+  clearViews() {
     for (const view of this.views.values()) view.dispatchEvent({ type: "dispose" });
     this.views.clear();
+  }
+
+  dispose() {
+    this.clearViews();
     this.pose?.buffer.destroy();
     this.instances?.dispose();
     this.output.dispose();
@@ -389,7 +407,7 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   // CPU-prepared poses need explicit rest streams. GPU poses begin with
   // the original attributes and keep them separate from the local result.
   const animated = o instanceof T.SkinnedMesh || g.morphAttributes.position?.length || g.morphAttributes.normal?.length;
-  const placed = o instanceof T.InstancedMesh;
+  const placed = placedVertex(o,vertex);
   const original = (name:string,field:string) => {
     const a = g.getAttribute(name);
     return !pose && !placed && animated && a && vertex.code.includes(field) ? extras.push(a)-1 : -1;
@@ -400,7 +418,7 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   if (skin >= 0) extras.push(g.getAttribute("skinIndex"),g.getAttribute("skinWeight"));
   const words = pose ? poseWords(o) : 0;
   const targets = pose ? o.morphTargetInfluences?.length ?? 0 :
-    placed && o.morphTexture ? g.morphAttributes.position?.length ?? 0 : 0;
+    o instanceof T.InstancedMesh && o.morphTexture ? g.morphAttributes.position?.length ?? 0 : 0;
   const relative = !targets || g.morphTargetsRelative;
   const morphP = extras.length;
   if (targets) extras.push(...g.morphAttributes.position!);
@@ -410,14 +428,15 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   const alpha = colors?.[0]?.itemSize === 4;
   const baseColor = colors && g.hasAttribute("color") ? extras.push(g.getAttribute("color"))-1 : -1;
   // Three multiplies the base color by instanceColor BEFORE morphing.
-  const tint = colors && placed && o.instanceColor ? columns.push(o.instanceColor)-1 : -1;
+  const tint = colors && o instanceof T.InstancedMesh && o.instanceColor ? columns.push(o.instanceColor)-1 : -1;
   const morphC = colors ? extras.length : -1;
   if (colors) extras.push(...colors);
   const width = columns.length+Math.ceil(targets/4);
-  const variant = [vertex.name,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
+  const slots = vertex.parameterSlots ?? 8;
+  const variant = [vertex.name,slots,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
   const resultWidth = morphC >= 0 ? 8 : placed || pose ? 4 : 3;
   return {restP,restN,extras,columns,variant,placed,width,targets,morphP,morphN,morphC,baseColor,alpha,tint,
-    skin,words,relative,resultWidth,track};
+    skin,words,relative,resultWidth,track,slots};
 }
 
 // Three refreshes storage bindings when their attribute changes. Use the
@@ -529,13 +548,13 @@ export class DeformationPass {
     const max = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
     const indices = g.index?.count ?? count;
     let layout=vertexLayout(o,vertex,pose,track);
-    if (track && count*(o instanceof T.InstancedMesh ? o.count : 1)*(layout.resultWidth+3)*4 > max) {
+    if (track && count*drawInstances(o)*(layout.resultWidth+3)*4 > max) {
       // Keep rendering, with conservative invalidation on every pose edit.
       track = false;
       layout = vertexLayout(o,vertex,pose,track);
     }
     const {extras,columns,width,variant,words,resultWidth}=layout;
-    const copies = o instanceof T.InstancedMesh ? o.count : 0;
+    const copies = layout.placed ? drawInstances(o) : 0;
     const total = count * (copies || 1), corners = indices * (copies || 1);
     const stride = 8 + extras.length*4;
     if (copies*parts > (limits.maxBlasGeometryCount ?? 4096) || corners/3 > (limits.maxBlasPrimitiveCount ?? Infinity) ||
@@ -551,7 +570,7 @@ export class DeformationPass {
       this.shadowKeys.set(source,key);
     }
     let d = group.get(key);
-    if (!d || d.count !== count || d.stride !== stride || d.track !== track || (d.instances?.count ?? 0) !== copies ||
+    if (!d || d.count !== count || d.stride !== stride || d.track !== track || d.data.length !== layout.slots*4+4 || (d.instances?.count ?? 0) !== copies ||
         (d.instances?.width ?? 0) !== (copies ? width : 0) || (d.pose?.words ?? 0) !== words || d.resultWidth !== resultWidth) {
       d?.dispose();
       group.set(key,d = new Deformed(this.device,count,this.allocate,stride,copies,layout));
@@ -563,7 +582,7 @@ export class DeformationPass {
       let params: number[];
       try { params = vertex.params(this.params); }
       catch { return; }
-      if (!params.every(Number.isFinite)) return;
+      if (params.length !== layout.slots*4 || !params.every(Number.isFinite)) return;
       const images: ImageBinding[] = [];
       for (const texture of vertex.textures ?? []) {
         const entry = this.image(texture);
@@ -577,7 +596,7 @@ export class DeformationPass {
       }
       const instances = d.instances;
       if (instances) {
-        const bytes = instances.update(this.device,o as T.InstancedMesh,g,columns);
+        const bytes = instances.update(this.device,o,g,columns);
         this.bytes += bytes;
         if (bytes) d.changed = true;
       }
@@ -591,6 +610,11 @@ export class DeformationPass {
       this.live.push(d);
     }
     if (!shadow) {
+      const varyingSource = vertex.writesVaryings ? (m as Surface).positionNode ?? undefined : undefined;
+      if (d.varyingSource !== varyingSource) {
+        d.clearViews();
+        d.varyingSource = varyingSource;
+      }
       if (Array.isArray(o.material)) {
         let views = this.draws.get(o);
         if (!(views instanceof Map)) this.draws.set(o,views=new Map());
@@ -705,7 +729,10 @@ export class DeformationPass {
         (o instanceof T.InstancedMesh && o.morphTexture))) {
       let view = d.views.get(output);
       if (!view) {
-        const node = d.node;
+        // Preserve authored varying writes for both the camera and cutout
+        // prepass while keeping their positions identical to the BLAS.
+        const writer = d.varyingSource && sourceGraph(source,d.varyingSource);
+        const node = writer ? withPositionVaryings(writer,d.node) : d.node;
         // EventDispatcher lazily stores an enumerable _listeners object.
         // Isolate dispose handlers from the original and other buffers.
         const listeners = {};

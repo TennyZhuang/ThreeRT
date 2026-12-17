@@ -318,13 +318,82 @@ if (!log.includes("hardware ray queries: true")) {
   }
   await runFixture("pipeline-api",/pipeline API checks passed true/);
   await runFixture("compile-api",/compile API checks passed/);
+  // Exercise the native entry policy without needing an OS window. Both
+  // variants still call Three's compileAsync and finish with active RT.
+  for (const prewarm of [false, true]) {
+    const script = join(out, "test/loop-compile-" + prewarm + ".js");
+    writeFileSync(script, "__native.sys.backgroundCompile = 1;\n" + await bundleHybridEntry(
+      join(root, "webgpu/tests/entries/loop-compile.ts"), { defaults: { quality: "balanced", reflectionSamples: 1, prewarm } }));
+    const states = readings(run(["--script", script, "--frames", "2", "--mode", "hybrid",
+      "--shot", file("loop-compile-" + prewarm)], true));
+    assert.equal(states[0].active, prewarm);
+    assert.equal(states[0].rasterReason, prewarm ? null : "pipeline-compiling");
+    assert.equal(states.at(-1).active, true);
+    assert.equal(states.at(-1).pipelineSource, prewarm ? "cache" : "compileAsync");
+  }
+  equivalent("loop-compile-true","loop-compile-false");
+  await runFixture("render-alignment",/render alignment checks passed/);
+  // Sample the three reflected panels well inside their edges. They use
+  // a texture-backed irradiance node, an analytic direct light and both.
+  const panels = (name:string) => {
+    const p=PNG.sync.read(readFileSync(file("alignment-"+name)));
+    return [105,320,530].map(x=>[0,1,2].map(c=>Number(p.data[(200*p.width+x)*4+c])));
+  };
+  const [field, both, uniform, fill, off] = ["field","both","uniform","fill","off"].map(panels);
+  assert.ok(field[0][0]>150 && field[0][1]<5 && field[1].every(x=>x<5));
+  assert.ok(fill[1][1]>150 && fill[1][0]<5 && fill[0].every(x=>x<5));
+  assert.ok(both[2][0]>60 && both[2][1]>60 && both[2][2]<5);
+  assert.ok(uniform[2][0]>both[2][0]+45 && uniform[2][1]>both[2][1]+45);
+  assert.deepEqual(uniform.slice(0,2),both.slice(0,2));
+  assert.ok(off.flat().every(x=>x<5));
+  const [instances,shift,shrink,empty] = ["instances","shift","shrink","empty"].map(panels);
+  assert.ok(instances.every((row,i)=>row.every((c,j)=>i===j ? c>150 : c<5)));
+  assert.ok(shift[0][2]>150 && shift[1].every(x=>x<5) && shift[2][2]>150);
+  assert.ok(shrink[0][0]>15 && shrink[0][0]<120 && shrink[2].every(x=>x<5));
+  assert.ok(empty.flat().every(x=>x<5));
+  const gradient = panels("footprint")[1];
+  assert.ok(gradient[0]>220 && Math.abs(gradient[0]-gradient[1])<5 && gradient[2]<5);
+  const cut=PNG.sync.read(readFileSync(file("alignment-cutout")));
+  const solid=PNG.sync.read(readFileSync(file("alignment-uncut")));
+  for (const x of [250,320,390]) {
+    const pixel=(200*cut.width+x)*4;
+    assert.ok(solid.data[pixel]>220);
+    assert.ok(x===320 ? cut.data[pixel]>220 : cut.data[pixel]<5);
+  }
+  const firstColor = panels("storage")[1], nextColor = panels("compute")[1];
+  assert.ok(firstColor[0]>220 && firstColor[1]<5 && firstColor[2]>220);
+  assert.ok(nextColor[0]<5 && nextColor[1]>220 && nextColor[2]>220);
+  for (const [name,i] of [["atlas",0],["repaint",1],["swap",2],["packed",2],["packed-update",0]] as const) {
+    const image=PNG.sync.read(readFileSync(file("alignment-"+name)));
+    for (const x of [250,390]) for (let c=0;c<3;c++) {
+      const level=image.data[(200*image.width+x)*4+c];
+      assert.ok(x===390 && c===i ? level>220 : level<5,name+" cutout at "+x);
+    }
+  }
   equivalent("compile-first","compile-cold");
   equivalent("compile-return","compile-cold");
   equivalent("compile-manual","compile-cold");
+  await runFixture("shadow-layers",/shadow layer checks passed/);
+  // The left half of the shadow proxy is cut out. On the right half
+  // only the lights selecting its layers should be blocked. Reverse the
+  // material's light list for the reflected receiver.
+  for (const [name,blocked] of [["red","r"],["green","g"],["both","rg"],
+    ["none",""],["blue","b"],["mirror","r"]] as const) {
+    const shot=PNG.sync.read(readFileSync(file("layers-"+name)));
+    for (const x of [190,440]) for (const [c,channel] of ["r","g","b"].entries()) {
+      const level=shot.data[(200*shot.width+x)*4+c];
+      assert.ok(x===440 && blocked.includes(channel) ? level<5 : level>170,
+        name+" shadow layer at "+x+" "+channel+"="+level);
+    }
+  }
   await runFixture("pass-node",/pass node checks passed/);
   split("pass-reference","pass-traced",true,false);
   split("pass-mirror","pass-mrt-mirror",false,true);
   split("pass-mrt-dark","pass-mrt-mirror",true,false);
+  split("pass-map-first","pass-map-next",true,false);
+  split("pass-mirror","pass-map-next",false,false);
+  split("pass-mirror","pass-overlay",false,true);
+  split("pass-overlay-dark","pass-overlay",true,false);
   equivalent("pass-traced","pass-steady");
   equivalent("pass-manual-first","pass-optout");
   equivalent("pass-manual-next","pass-automatic");

@@ -2,7 +2,7 @@ import { customBlendWGSL } from "./hybrid-blend.ts";
 
 // A fully opaque frame still uses one Proceed with ForceOpaque. Mixed
 // frames visit only the BLAS geometries marked non-opaque at build time.
-export function traceQuery(query: string, mask: string, distance: string, direction: string, candidates: boolean, any = false, skipLayers = false) {
+export function traceQuery(query: string, mask: string, distance: string, direction: string, candidates: boolean, any = false, skipLayers = false, coverageMask = mask) {
   const flags = (any ? 4 : 0) | Number(!candidates);
   const init = `rayQueryInitialize(&${query}, scene, RayDesc(${flags}u, ${mask}, 0.0, ${distance}, origin, ${direction}));`;
   if (!candidates) return init + `\n    rayQueryProceed(&${query});`;
@@ -11,7 +11,7 @@ export function traceQuery(query: string, mask: string, distance: string, direct
       let c = rayQueryGetCandidateIntersection(&${query});
       let candidate = hitRow(c.instance_custom_data, c.geometry_index);
       ${skipLayers ? "if (sheets >= layerBudget && candidate.optics.z >= 2.0) { continue; }" : ""}
-      if (covered(candidate, c.primitive_index, c.barycentrics, c.front_face, ${mask}, origin+${direction}*c.t, ${direction}, c.object_to_world, c.world_to_object)) {
+      if (covered(candidate, c.primitive_index, c.barycentrics, c.front_face, ${coverageMask}, origin+${direction}*c.t, ${direction}, c.object_to_world, c.world_to_object)) {
         rayQueryConfirmIntersection(&${query});
       }
     }`;
@@ -179,17 +179,17 @@ fn covered(row: MaterialRow, triangle: u32, b: vec2f, front: bool, mask: u32, p:
       (mask == 16u && row.optics.z > 0.0 && row.optics.z < 2.0)) { return false; }
   // A shadow-specific mask has priority over the material mask only on light rays.
   ${layers ? `if (row.optics.z >= 2.0 && !acceptsFace(row,front)) { return false; }` : ""}
-  ${spatial ? `if ((u32(row.inputs.w) & 448u) != 0u) {
+  // One dispatch for all programmable coverage. Drivers inline this
+  // material switch into each query. Keep the constant mask test so
+  // translucent-only programs disappear from opaque shadow and AO paths.
+  ${spatial || layers || custom ? `if (${[
+    spatial && "(u32(row.inputs.w) & 448u) != 0u",
+    layers && "customLayer(row.optics.z)",
+    custom && "("+(solidCoverage ? "" : "mask >= 4u && ")+"(u32(row.inputs.w) & select(1u,41u,mask==1u)) != 0u)",
+  ].filter(Boolean).join(" || ")}) {
     let a = candidateColor(row,triangle,b,front,p,d,model,inverse,mask==1u).a;
     return a > 0.0 || (a == 0.0 && customLayer(row.optics.z));
   }` : ""}
-  ${layers ? `if (customLayer(row.optics.z)) {
-    return candidateColor(row,triangle,b,front,p,d,model,inverse,false).a >= 0.0;
-  }` : ""}
-  // When only translucent layers run a coverage program, a constant
-  // mask eliminates that whole dispatch from AO, depth and opaque shadow
-  // queries. Tinted shadows query their own layer program explicitly.
-  ${custom ? `if (${solidCoverage ? "" : "mask >= 4u && "}(u32(row.inputs.w) & select(1u,41u,mask==1u)) != 0u) { return candidateColor(row,triangle,b,front,p,d,model,inverse,mask==1u).a > 0.0; }` : ""}
   let m = coverageOf(row);
   // Fully invisible texels must not consume a scarce compositing layer.
   ${layers ? `if (row.optics.z >= 2.0) {
@@ -222,11 +222,16 @@ fn nextOpaqueDistance(origin: vec3f, d: vec3f) -> f32 {
 // BVH traversal order. Any opaque blocker still terminates the ray early.
 export function shadowQuery(candidates: boolean, tinted: boolean) {
   return /* wgsl */ `
-fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
+// Three 8-bit instance masks fit exactly in a float. Candidate shading
+// still uses the logical shadow flag 1, independent of the TLAS bit.
+fn shadowMask(i: u32) -> u32 {
+  return (u32(params.spotDirections[2].w) >> (i*8u)) & 255u;
+}
+fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32, casterMask: u32) -> vec3f {
   var query: ray_query;
   ${tinted ? `
   var through = vec3f(1);
-  rayQueryInitialize(&query, scene, RayDesc(4u,1u,0.0,distance,origin,direction));
+  rayQueryInitialize(&query, scene, RayDesc(4u,casterMask,0.0,distance,origin,direction));
   while (rayQueryProceed(&query)) {
     let c = rayQueryGetCandidateIntersection(&query);
     let row = hitRow(c.instance_custom_data, c.geometry_index);
@@ -247,7 +252,7 @@ fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
     } else if (covered(row,c.primitive_index,c.barycentrics,c.front_face,1u,origin+direction*c.t,direction,c.object_to_world,c.world_to_object)) {
       rayQueryConfirmIntersection(&query);
     }
-  }` : traceQuery("query", "1u", "distance", "direction", candidates, true)}
+  }` : traceQuery("query", "casterMask", "distance", "direction", candidates, true, false, "1u")}
   return select(${tinted ? "through" : "vec3f(1)"}, vec3f(0), rayQueryGetCommittedIntersection(&query).kind != 0u);
 }
 `;

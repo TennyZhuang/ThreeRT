@@ -1,0 +1,386 @@
+// Map Three's built-in nodes onto the inputs available at a hit, a vertex
+// or a particle. These maps are per compilation, never shared between runs.
+import * as THREE from "three/webgpu";
+import { T, type Node } from "./tsl-compat.ts";
+import type { HitBuilder } from "./tsl-builder.ts";
+
+/**
+ * The vertex attributes a hit carries (`hit` is the function's `i`). The engine keeps a mesh's uv with v down (it
+ * turns three.js's over when it takes the mesh in, and a texture with it): three.js's own is 1 - v of it.
+ */
+export const ATTRIBUTES: Record<string, [code: string, type: string]> = {
+  uv: ["vec2<f32>(hit.uv.x, 1.0 - hit.uv.y)", "vec2"],
+  // The mesh's own position and normal: the hit's, taken back to the object's space by the object's matrix (the
+  // kernel's `object_local_...`; a scene with a function that calls them keeps each object's matrix).
+  position: ["object_local_position(hit)", "vec3"],
+  normal: ["object_local_normal(hit)", "vec3"],
+  // The geometry's vertex colours (the kernel's `vertex_color`; the renderer has the mesh carry them).
+  color: ["vertex_color(hit)", "vec3"],
+};
+
+/** three.js's texture coordinate -> the engine's, for a lookup (a helper of the function that samples a texture). */
+export const TO_ENGINE_UV = "fn engine_uv ( uv : vec2<f32> ) -> vec2<f32> { return vec2<f32>( uv.x, 1.0 - uv.y ); }\n";
+
+/**
+ * Where a point of a `THREE.Points` is in its object's space: the particle's centre (the pivot the engine gives a
+ * hit on a particle) taken back by the object's matrix. A helper of the function that reads it, as the kernel's
+ * `object_local_position` is of the hit's own place.
+ */
+export const POINT_PLACE = "fn point_place ( i : MatIn ) -> vec3<f32> { return object_local_point( i, i.op ); }\n";
+
+/** three.js's standard surface inputs -> what the path tracer knows at a hit. */
+export function hitInputs(builder: HitBuilder, afterLighting = false): [Node, () => Node][] {
+  const e = (code: string, type: string) => () => T.expression(code, type);
+  const list: [string, () => Node][] = [
+    // (A point of a `THREE.Points` is one vertex: what three.js has of it is the same all over its quad, and its
+    // place the particle's centre, which the engine gives a hit on a particle as the object's pivot.)
+    ["positionWorld", e(builder.vertices === true ? "hit.op" : "hit.wp", "vec3")],
+    ["normalWorld", e("hit.n", "vec3")],
+    ...(builder.hybrid
+      ? ([
+          ["screenSize", e("vec2f(textureDimensions(depth))", "vec2")],
+          ["viewportSize", e("vec2f(textureDimensions(depth))", "vec2")],
+          ["reflectVector", e("reflect(-hit.view, hit.n)", "vec3")],
+          ["TBNViewMatrix", e("mat3x3f(hit.t, hit.b, hit.n)", "mat3")],
+          ["tangentViewFrame", e("hit.t", "vec3")],
+          ["bitangentViewFrame", e("hit.b", "vec3")],
+          ["normalFlat", e("hit.ng", "vec3")],
+          [
+            "positionGeometry",
+            e(
+              builder.translated
+                ? "object_local_position(hit) - object_local_point(hit,hit.op)"
+                : builder.carries
+                  ? builder.vertices
+                    ? "object_local_point(hit,hit.op)"
+                    : "vec3f(hit.uv.x-0.5,0.5-hit.uv.y,0)"
+                  : "object_local_position(hit)",
+              "vec3"
+            ),
+          ],
+          ["normalGeometry", e("object_local_normal(hit)", "vec3")],
+          ["modelDirection", e("normalize(object_matrix(hit)[2].xyz)", "vec3")],
+        ] as [string, () => Node][])
+      : []),
+    ["normalWorldGeometry", e("hit.ng", "vec3")],
+    // There is no one view space for a ray that has bounced. Directions are given in the world's axes, which keeps
+    // every product of two of them (a Fresnel term, a matcap's coordinates) what it was; what reads one axis of view
+    // space (depth as positionView.z) is not this.
+    ["normalView", e("hit.n", "vec3")],
+    ["normalViewGeometry", e("hit.ng", "vec3")],
+    ["positionViewDirection", e("hit.view", "vec3")],
+    [
+      "positionWorldDirection",
+      e(builder.hybrid ? "normalize(hit.wp - object_matrix(hit)[3].xyz)" : "(-hit.view)", "vec3"),
+    ],
+    [
+      "positionView",
+      () => {
+        builder.approx("positionView has the world's axes (its direction is right, its z is not depth)");
+        return T.expression("hit.wp", "vec3").sub(T.cameraPosition);
+      },
+    ],
+    ["tangentWorld", e("hit.t", "vec3")],
+    ["bitangentWorld", e("hit.b", "vec3")],
+    ["tangentView", e("hit.t", "vec3")],
+    ["bitangentView", e("hit.b", "vec3")],
+    ["time", e("hit.time", "float")],
+    // Which copy of an instanced mesh the hit is on is the engine's to say (three.js would carry it from the vertices).
+    ["instanceIndex", () => T.expression(builder.getInstanceIndex(), "uint")],
+    ...["vertexIndex", "drawIndex"].map((name): [string, () => Node] => [
+      name,
+      () => {
+        if (name === "vertexIndex" && builder.vertices && builder.hybrid) return T.expression("hit.tri", "uint");
+        builder.missing(`${name} (a rasterizer's count)`);
+        return T.expression("0u", "uint");
+      },
+    ]),
+    // Only the hybrid pass has an explicit per-hit lighting result.
+    [
+      "output",
+      () => {
+        if (afterLighting) return T.expression("litOutput", "vec4");
+        builder.missing("the lit colour (output)");
+        return T.expression("vec4<f32>(0.0)", "vec4");
+      },
+    ],
+    // What three.js keeps for each object: the object's matrix is the engine's own (`object_matrix`), its position
+    // the object's pivot, its scale the lengths of the matrix's columns.
+    ["modelWorldMatrix", e("object_matrix(hit)", "mat4")],
+    // (At a hit on a particle the pivot is the particle's own centre: its object's place is the matrix's.)
+    ["modelPosition", e(builder.carries === true ? "object_matrix(hit)[3].xyz" : "hit.op", "vec3")],
+    [
+      "modelScale",
+      e(
+        "vec3<f32>(length(object_matrix(hit)[0].xyz), length(object_matrix(hit)[1].xyz), length(object_matrix(hit)[2].xyz))",
+        "vec3"
+      ),
+    ],
+    ["modelWorldMatrixInverse", e("object_matrix_inverse(hit)", "mat4")],
+    // (three.js's takes a normal to view space, which here has the world's axes.)
+    ["modelNormalMatrix", e("object_normal_matrix(hit)", "mat3")],
+    // The others are made with the camera's matrix.
+    [
+      "modelViewMatrix",
+      () => {
+        builder.missing("modelViewMatrix (a matrix made with the camera's)");
+        return T.expression("mat4x4<f32>()", "mat4");
+      },
+    ],
+    ...(builder.hybrid ? ["modelViewPosition"] : ["modelDirection", "modelViewPosition"]).map(
+      (name): [string, () => Node] => [
+        name,
+        () => {
+          builder.missing(`${name} (a value of each object)`);
+          return T.expression("vec3<f32>(0.0)", "vec3");
+        },
+      ]
+    ),
+  ];
+  return list.filter(([name]) => T[name] !== undefined && T[name] !== null).map(([name, f]) => [T[name], f]);
+}
+
+/** The vertex attributes a vertex function is given (`vert` is the function's `i`: skin.wgsl `VertIn`). */
+export const VERTEX_ATTRIBUTES: Record<string, [code: string, type: string]> = {
+  position: ["vert.p", "vec3"],
+  normal: ["vert.n", "vec3"],
+  uv: ["vec2<f32>(vert.uv.x, 1.0 - vert.uv.y)", "vec2"],
+};
+
+/**
+ * three.js's inputs -> what a vertex function knows: the corner in the mesh's own space, and the clock. The mesh's
+ * current transform is available to the hybrid dispatch before placement.
+ */
+export function vertexInputs(builder: HitBuilder, material: THREE.Material): [Node, () => Node][] {
+  let transform: Node, inverse: Node;
+  // Hybrid geometry arrives with current skin/morph already evaluated.
+  // Attribute nodes still read the original, undeformed mesh. A built-in
+  // displacement modifies positionLocal before a custom positionNode runs.
+  let local: Node;
+  const current = () => {
+    if (local) return local;
+    local = T.expression("vert.p", "vec3");
+    const map = (material as THREE.MeshStandardMaterial).displacementMap;
+    if (map) {
+      const scale = T.uniform(1).onObjectUpdate(
+        ({ material: m }: { material: THREE.MeshStandardMaterial }) => m.displacementScale ?? 1
+      );
+      const bias = T.uniform(0).onObjectUpdate(
+        ({ material: m }: { material: THREE.MeshStandardMaterial }) => m.displacementBias ?? 0
+      );
+      local = local.add(T.expression("vert.displacementAxis", "vec3").mul(T.texture(map).r.mul(scale).add(bias)));
+    }
+    return local;
+  };
+  const world = (name: string, type: string, zero: string): [string, () => Node] => [
+    name,
+    () => {
+      if (builder.hybrid) {
+        // Object uniforms use the same frame and version logic as user
+        // parameters. Only allocate the columns an expression actually uses.
+        const matrix = () =>
+          (transform ??= T.uniform(new THREE.Matrix4()).onObjectUpdate(
+            ({ object }: { object: THREE.Object3D }) => object.matrixWorld
+          ));
+        if (name === "modelWorldMatrix") return matrix();
+        if (name === "modelWorldMatrixInverse") {
+          const inv = new THREE.Matrix4();
+          return (inverse ??= T.uniform(inv).onObjectUpdate(({ object }: { object: THREE.Object3D }) =>
+            inv.copy(object.matrixWorld).invert()
+          ));
+        }
+        if (name === "positionWorld") return matrix().mul(T.vec4(current(), 1)).xyz;
+        if (name === "modelPosition") return matrix().element(3).xyz;
+        if (name === "modelScale") return T.vec3(...[0, 1, 2].map(i => matrix().element(i).xyz.length()));
+      }
+      builder.missing(`${name} (a vertex function is given the mesh's own space, not its place in the world)`);
+      return T.expression(zero, type);
+    },
+  ];
+  const list: [string, () => Node][] = [
+    ["time", () => T.expression("vert.time", "float")],
+    // The hybrid compute dispatch has the original vertex number. The
+    // shared path skinning interface has no such field.
+    ...(builder.hybrid
+      ? ([
+          ["vertexIndex", () => T.expression("vert.id", "uint")],
+          ["instanceIndex", () => T.expression("vert.copy", "uint")],
+          ["positionLocal", current],
+          ["normalLocal", () => T.expression("vert.n", "vec3")],
+        ] as [string, () => Node][])
+      : []),
+    ...(builder.hybrid ? ["drawIndex"] : ["instanceIndex", "vertexIndex", "drawIndex"]).map(
+      (name): [string, () => Node] => [
+        name,
+        () => {
+          builder.missing(name === "instanceIndex" ? "the instance's index" : `${name} (a rasterizer's count)`);
+          return T.expression("0u", "uint");
+        },
+      ]
+    ),
+    ...[
+      "positionWorld",
+      "normalWorld",
+      "normalWorldGeometry",
+      "normalView",
+      "normalViewGeometry",
+      "positionView",
+      "positionViewDirection",
+      "positionWorldDirection",
+      "tangentWorld",
+      "bitangentWorld",
+      "tangentView",
+      "bitangentView",
+      "modelPosition",
+      "modelScale",
+      "modelDirection",
+      "modelViewPosition",
+    ].map(name => world(name, "vec3", "vec3<f32>(0.0)")),
+    ...["modelWorldMatrix", "modelWorldMatrixInverse", "modelViewMatrix"].map(name =>
+      world(name, "mat4", "mat4x4<f32>()")
+    ),
+    world("modelNormalMatrix", "mat3", "mat3x3<f32>()"),
+  ];
+  return list.filter(([name]) => T[name] !== undefined && T[name] !== null).map(([name, f]) => [T[name], f]);
+}
+
+/** A particle function's input and parameters as the compiled code names them (three.js names a loop's counter `i`). */
+export const PART = "threert_i";
+
+export const PART_PARAMS = "threert_p";
+
+/**
+ * three.js's inputs -> what a particle function knows: which of the object's quads it places, the object's matrix,
+ * the camera, and the clock. It places a quad whole, so what differs from one corner to the next is not its.
+ */
+export function particleInputs(builder: HitBuilder): [Node, () => Node][] {
+  const e = (code: string, type: string) => () => T.expression(code, type);
+  const corner = (name: string, type: string, zero: string): [string, () => Node] => [
+    name,
+    () => {
+      builder.missing(`${name} (a value of each corner: a particle function places the quad whole)`);
+      return T.expression(zero, type);
+    },
+  ];
+  // (The quads of a `THREE.Points` are its vertices: where one is in the object's space is a row of its data.)
+  const vertex = (name: string): [string, () => Node] =>
+    builder.vertices === true
+      ? [
+          name,
+          () => (builder.hybrid ? builder.extra("position") : T.expression(builder.row("position", "vec3"), "vec3")),
+        ]
+      : corner(name, "vec3", "vec3<f32>(0.0)");
+  const list: [string, () => Node][] = [
+    ["time", e(`${PART}.time`, "float")],
+    ["instanceIndex", e(builder.hybrid && builder.vertices ? "0u" : `${PART}.index`, "uint")],
+    ...(builder.hybrid && builder.vertices
+      ? [["vertexIndex", e(`${PART}.index`, "uint")] as [string, () => Node]]
+      : []),
+    ...(builder.hybrid && builder.vertices ? ["drawIndex"] : ["vertexIndex", "drawIndex"]).map(
+      (name): [string, () => Node] => [
+        name,
+        () => {
+          builder.missing(`${name} (a rasterizer's count)`);
+          return T.expression("0u", "uint");
+        },
+      ]
+    ),
+    ["modelWorldMatrix", e(`${PART}.matrix`, "mat4")],
+    ["modelPosition", e(`${PART}.pivot`, "vec3")],
+    [
+      "modelScale",
+      e(
+        `vec3<f32>(length(${PART}.matrix[0].xyz), length(${PART}.matrix[1].xyz), length(${PART}.matrix[2].xyz))`,
+        "vec3"
+      ),
+    ],
+    ["cameraPosition", e(`${PART}.cam`, "vec3")],
+    // (The camera's matrix is one of three.js's uniforms: a parameter.)
+    ["modelViewMatrix", () => T.cameraViewMatrix.mul(T.expression(`${PART}.matrix`, "mat4"))],
+    ...["positionLocal", "positionGeometry"].map(vertex),
+    ...[
+      "positionWorld",
+      "positionView",
+      "positionViewDirection",
+      "positionWorldDirection",
+      "normalLocal",
+      "normalGeometry",
+      "normalWorld",
+      "normalWorldGeometry",
+      "normalView",
+      "normalViewGeometry",
+      "tangentWorld",
+      "bitangentWorld",
+      "tangentView",
+      "bitangentView",
+    ].map(name => corner(name, "vec3", "vec3<f32>(0.0)")),
+    ...["modelWorldMatrixInverse"].map((name): [string, () => Node] => [
+      name,
+      () => {
+        builder.missing(`${name} (a particle function is given the object's matrix, not its inverse)`);
+        return T.expression("mat4x4<f32>()", "mat4");
+      },
+    ]),
+    ...["modelDirection", "modelViewPosition"].map((name): [string, () => Node] => [
+      name,
+      () => {
+        builder.missing(`${name} (a value a particle function is not given)`);
+        return T.expression("vec3<f32>(0.0)", "vec3");
+      },
+    ]),
+  ];
+  return list.filter(([name]) => T[name] !== undefined && T[name] !== null).map(([name, f]) => [T[name], f]);
+}
+
+/** A value the surface reads of an instance or of the object, among the particle's four custom floats. */
+export interface Carried {
+  source: Node;
+  type: string;
+  at: number;
+  size: number;
+}
+
+/** An attribute that is a value of each instance, among a particle's rows of data. */
+export interface Row {
+  source: Node | string;
+  row: number;
+  at: number;
+  size: number;
+}
+
+/** Floats a value of a type takes where it is carried or kept in a row; an integer of 32 bits is two halves, kept whole. */
+export const FLOATS: Record<string, number> = {
+  float: 1,
+  bool: 1,
+  int: 2,
+  uint: 2,
+  vec2: 2,
+  vec3: 3,
+  color: 3,
+  vec4: 4,
+  ivec2: 2,
+  ivec3: 3,
+  ivec4: 4,
+  uvec2: 2,
+  uvec3: 3,
+  uvec4: 4,
+};
+
+/** The WGSL that reads a value of `type` from floats (`f`: a float or a vector of the type's `FLOATS`). */
+export function fromFloats(type: string, f: string): string {
+  if (type === "uint") return `(u32((${f}).x) | (u32((${f}).y) << 16u))`;
+  if (type === "int") return `bitcast<i32>(u32((${f}).x) | (u32((${f}).y) << 16u))`;
+  if (type === "bool") return `((${f}) != 0.0)`;
+  const n = /^([iu])vec([234])$/.exec(type);
+  return n ? `vec${n[2]}<${n[1]}32>(${f})` : f;
+}
+
+/** The floats of a value `v` of `type`, each as WGSL. */
+export function toFloats(type: string, v: string): string[] {
+  if (type === "uint") return [`f32((${v}) & 0xffffu)`, `f32((${v}) >> 16u)`];
+  if (type === "int") return [`f32(bitcast<u32>(${v}) & 0xffffu)`, `f32(bitcast<u32>(${v}) >> 16u)`];
+  if (type === "bool") return [`select(0.0, 1.0, ${v})`];
+  if (type === "float") return [v];
+  const n = FLOATS[type]!;
+  return [..."xyzw".slice(0, n)].map(c => (/^[iu]vec/.test(type) ? `f32((${v}).${c})` : `(${v}).${c}`));
+}

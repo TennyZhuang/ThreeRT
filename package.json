@@ -14,6 +14,7 @@
     "build:hybrid": "node tools/build.ts --renderer hybrid",
     "check:hybrid": "node tools/check-hybrid.ts",
     "check:hybrid:dom": "node tools/check-hybrid-dom.ts",
+    "check:hybrid:parity": "node tools/check-hybrid-parity.ts",
     "capture:hybrid": "node tools/capture-hybrid.ts",
     "reel:hybrid:reflections": "node tools/reel-hybrid-reflections.ts",
     "reel:hybrid": "node tools/reel-hybrid.ts",

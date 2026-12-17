@@ -108,7 +108,42 @@ async function main() {
   check(rt.stats.active && rt.stats.instances===2,"MRT specular");
   rt.enabled=false;
   await draw(dual,"mrt-dark");
+  rt.enabled=true;
+  // A manually managed MRT can store the beauty output in a later slot.
+  // Present that slot as a regular QuadMesh map with no fragmentNode.
+  const target = new T.RenderTarget(innerWidth,innerHeight,{type:T.HalfFloatType,count:2});
+  target.texture.name="normal";
+  target.textures[1]!.name="output";
+  const reversed = mrt({normal:normalView,output});
+  const mapMaterial = new T.MeshBasicNodeMaterial({map:target.textures[1]});
+  const blit = new T.QuadMesh(mapMaterial);
+  for (const name of ["first","next"]) {
+    await next();
+    r.setRenderTarget(target);
+    r.setMRT(reversed);
+    r.render(mirror,lens);
+    check(r.getMRT()===reversed && r.getRenderTarget()===target,"manual MRT state lost");
+    r.setMRT(null);
+    r.setRenderTarget(null);
+    blit.render(r);
+    __native.sys.shot(__THREERT_SHOT_DIR__+"/pass-map-"+name+".png");
+  }
+  check(rt.stats.active && rt.stats.instances===2,"missed manual MRT beauty");
+  const hud = new T.Scene();
+  const badge = new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({color:0x1866fe}));
+  badge.position.x=1.6;
+  hud.add(badge);
+  r.setClearColor(0,0);
+  const foreground = pass(hud,lens);
+  const overlay = foreground.getTextureNode();
+  const composite = new T.RenderPipeline(r,overlay.add(one.getTextureNode().mul(overlay.a.oneMinus())));
+  await draw(composite,"overlay");
+  check(rt.stats.active && rt.stats.instances===2,"foreground replaced the main view");
+  rt.enabled=false;
+  await draw(composite,"overlay-dark");
   await next();
+  composite.dispose();foreground.dispose();target.dispose();mapMaterial.dispose();
+  badge.geometry.dispose();badge.material.dispose();
   single.dispose();dual.dispose();one.dispose();two.dispose();
   rt.dispose();color.dispose();beauty.dispose();show.dispose();pipeline.dispose();multi.dispose();manual.dispose();
   console.log("pass node checks passed");

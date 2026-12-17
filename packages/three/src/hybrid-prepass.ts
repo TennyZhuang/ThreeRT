@@ -6,6 +6,25 @@ import type { MotionTable } from "./hybrid-temporal.ts";
 
 type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
 
+// Three invokes these callbacks for every renderer.render/renderObject.
+// The geometry pass is internal: a second call can advance simulation,
+// render a portal recursively, or hand a game's uniforms a normal material.
+// Restore even inherited properties and their exact descriptors on failure.
+export function mutePrepassCallbacks(object: THREE.Object3D) {
+  const proto = THREE.Object3D.prototype;
+  if (object.onBeforeRender === proto.onBeforeRender && object.onAfterRender === proto.onAfterRender) return;
+  const restore: (()=>void)[] = [];
+  for (const key of ["onBeforeRender","onAfterRender"] as const) {
+    if (object[key] === proto[key]) continue;
+    const d = Object.getOwnPropertyDescriptor(object,key);
+    if (d && !d.configurable && !d.writable) continue;
+    if (!d && !Object.isExtensible(object)) continue;
+    Object.defineProperty(object,key,{value:proto[key],configurable:d?.configurable ?? true,writable:true});
+    restore.push(()=>{ if (d) Object.defineProperty(object,key,d); else Reflect.deleteProperty(object,key); });
+  }
+  return () => { for (const reset of restore) reset(); };
+}
+
 // Store a delta rather than a world position to preserve precision away
 // from the origin. Only direct shadow queries sample the second attachment.
 const shadowOrigins = mrt({output,shadowDelta:vec4(0)});

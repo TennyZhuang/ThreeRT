@@ -4,10 +4,11 @@ import * as T from "three/webgpu";
 import type { HitTextures } from "./hybrid-surface.ts";
 import type { CompiledNodeMaterial } from "./types.ts";
 
-export type HitModel = "standard" | "physical" | "lambert" | "phong" | "toon" | "matcap" | "sss" | "normal" | "shadow" | "unlit" | "fallback";
-const tags = { standard:0, physical:0, lambert:1, phong:2, toon:3, matcap:4, sss:5, normal:6, shadow:7, unlit:0, fallback:0 } as const;
+export type HitModel = "standard" | "physical" | "lambert" | "phong" | "toon" | "matcap" | "sss" | "normal" | "shadow" | "direct" | "unlit" | "fallback";
+const tags = { standard:0, physical:0, lambert:1, phong:2, toon:3, matcap:4, sss:5, normal:6, shadow:7, direct:8, unlit:0, fallback:0 } as const;
 // Shader variant bit, distinct from the map and dispersion bits in hybrid-physical.
 export const modelLighting = 16;
+export const directLighting = 32;
 
 type ModelFields = T.Material & {
   isMeshBasicMaterial?: boolean; isMeshStandardMaterial?: boolean; isMeshPhysicalMaterial?: boolean;
@@ -26,10 +27,19 @@ const lightingModels = new Set([
   T.MeshPhysicalNodeMaterial, T.MeshSSSNodeMaterial, T.ShadowNodeMaterial,
 ].map(C => C.prototype.setupLightingModel));
 
-export function hitModel(material: T.Material, fn?: CompiledNodeMaterial): HitModel {
-  if (fn?.shown) return "unlit";
+// Only the model hook can be evaluated independently of Three's camera
+// lighting stack. An overridden setupLighting can replace that stack.
+export function customLighting(material: T.Material) {
   const base = material instanceof T.NodeMaterialInstance ? material.nodeMaterial : material;
-  if (base instanceof T.NodeMaterial && (base.setupLighting !== T.NodeMaterial.prototype.setupLighting ||
+  return base instanceof T.NodeMaterial && base.lights && base.setupLighting === T.NodeMaterial.prototype.setupLighting &&
+    !lightingModels.has(base.setupLightingModel) ? base : undefined;
+}
+
+export function hitModel(material: T.Material, fn?: CompiledNodeMaterial, delegated = false): HitModel {
+  if (fn?.shown) return "unlit";
+  if (fn?.directLighting) return "direct";
+  const base = material instanceof T.NodeMaterialInstance ? material.nodeMaterial : material;
+  if (base instanceof T.NodeMaterial && ((!delegated && base.setupLighting !== T.NodeMaterial.prototype.setupLighting) ||
       !lightingModels.has(base.setupLightingModel))) return "fallback";
   const m = material as ModelFields;
   if (m.isMeshBasicMaterial || m.isSpriteMaterial || m.isPointsMaterial) return "unlit";
@@ -69,7 +79,7 @@ export function modelProperties(model: HitModel, material: T.Material, p: Float3
     p[97] = textures.add(map);
     p[99] = Number(map.magFilter === T.NearestFilter);
   }
-  return modelLighting;
+  return modelLighting | (model === "direct" ? directLighting : 0);
 }
 
 export const modelSurface = /* wgsl */ `
@@ -89,6 +99,7 @@ const SSS = ${tags.sss}u;
 
 const NORMAL_VIEW = ${tags.normal}u;
 const SHADOW_MASK = ${tags.shadow}u;
+const DIRECT_MODEL = ${tags.direct}u;
 
 fn hitNormalView(n: vec3f, v: vec3f) -> vec3f {
   let right = unitOr(cross(params.worldFromClip[1].xyz, v), basis(v)[0]);

@@ -266,6 +266,9 @@ export class HitCorners extends TriangleTable<CornerSlot> {
 
 const wrap = (v: THREE.Wrapping) => v === THREE.RepeatWrapping ? 1 : v === THREE.MirroredRepeatWrapping ? 2 : 0;
 
+// 53..68 are volume textures and samplers, 69..72 are motion/guide inputs.
+export const mapSamplerBinding = 73;
+
 // Preserve full resolution when all textures fit. Larger views share one
 // array binding for the remaining textures, leaving scene UVs intact.
 export class HitTextures {
@@ -273,14 +276,14 @@ export class HitTextures {
   private readonly textures: GPUTexture[] = [];
   private readonly images: THREE.Texture[] = [];
   private readonly bound: GPUTexture[] = [];
+  private readonly filters: GPUSampler[] = [];
+  private readonly boundFilters: GPUSampler[] = [];
   private readonly probes: GPUTexture[] = [];
   private readonly boundProbes: GPUTexture[] = [];
   private readonly bank: HitTextureArray;
   private readonly fields = new FieldTextures();
   private readonly transforms = new Rows(8);
   private readonly values = new Float32Array(8);
-  private sampler?: GPUSampler;
-  private nearest?: GPUSampler;
   private readonly renderer: THREE.WebGPURenderer;
   private readonly device: GPUDevice;
   private readonly view: (t: THREE.Texture) => GPUTexture;
@@ -309,10 +312,27 @@ export class HitTextures {
     this.device = device;
     this.view = get;
     this.bank = new HitTextureArray(device);
-    this.limit = Math.max(0, device.limits.maxSampledTexturesPerShaderStage - 4);
+    // Each direct map and volume uses one sampler. Reserve one more for
+    // cubes and the overflow array. All direct maps share at most 8 states.
+    this.limit = Math.max(0, Math.min(device.limits.maxSampledTexturesPerShaderStage - 4,
+      (device.limits.maxSamplersPerShaderStage ?? 16) - 1));
+  }
+  private filter(bits: number) {
+    return this.filters[bits] ??= this.device.createSampler({
+      magFilter: bits & 1 ? "nearest" : "linear",
+      minFilter: bits & 2 ? "nearest" : "linear",
+      mipmapFilter: bits & 4 ? "linear" : "nearest",
+    });
   }
   get direct() { return this.count > this.max ? this.max - 1 : this.count; }
   get packed() { return this.count - this.direct; }
+  // LOD and visibility often add or drop a single texture. Grow the
+  // binding layout geometrically, keeping the real table and the exact
+  // array boundary unchanged. No extra textures or copies are allocated.
+  get bindings() {
+    if (!this.count || this.packed) return this.direct;
+    return Math.min(this.max, 2 ** Math.ceil(Math.log2(this.count)));
+  }
   get copies() { return this.bank.copied; }
   status(t: THREE.Texture) {
     const slot = this.seen.get(t);
@@ -336,6 +356,17 @@ export class HitTextures {
     const known = this.seen.get(t);
     if (known !== undefined) return known;
     const skip = () => { this.skipped++; this.seen.set(t, 0); return 0; };
+    // A previously rendered atlas is a regular queue-ordered input. Borrow
+    // its resolved view, never initialize a target or sample our own output.
+    if ((t as THREE.FramebufferTexture).isFramebufferTexture) return skip();
+    if (t.isRenderTargetTexture) {
+      // CubeRenderTarget in r187 replaces its default texture without
+      // populating texture.renderTarget. Check the actual output attachments
+      // for feedback even when the reverse link is missing.
+      const current = this.renderer.getRenderTarget?.();
+      if (current?.textures.includes(t) || (current && t.renderTarget === current)) return skip();
+      if (!(t as THREE.CubeTexture).isCubeTexture && !t.renderTarget?.textures.includes(t)) return skip();
+    }
     if (isField(t)) {
       const remaining = Math.min(12, this.budget - this.cubes - 1);
       const image = t.image as {width?:number;height?:number;depth?:number} | null;
@@ -366,10 +397,10 @@ export class HitTextures {
       return slot;
     }
     const image = t.image as { width?: number; height?: number } | null;
-    if (!this.max || this.count >= this.max + Math.max(0, this.bank.limit - 1) || (!Number.isInteger(t.channel) || t.channel < 0 || t.channel > 3) || t.isRenderTargetTexture ||
+    if (!this.max || this.count >= this.max + Math.max(0, this.bank.limit - 1) || (!Number.isInteger(t.channel) || t.channel < 0 || t.channel > 3) ||
         (t as THREE.VideoTexture).isVideoTexture ||
         (t as THREE.DepthTexture).isDepthTexture || !image?.width || !image?.height) return skip();
-    this.renderer.initTexture(t);
+    if (!t.isRenderTargetTexture) this.renderer.initTexture(t);
     const gpu = this.view(t);
     if (!this.filterable(gpu, 1)) return skip();
     const slot = this.count++;
@@ -385,7 +416,7 @@ export class HitTextures {
     const buffer = this.transforms.buffer;
     this.bank.begin(this.textures, first);
     if (first !== this.bound.length || version !== this.bank.version) this.version++;
-    this.bound.length = first;
+    this.bound.length = this.boundFilters.length = first;
     if (this.boundProbes.length !== this.cubes) this.version++;
     this.boundProbes.length = this.cubes;
     for (let i = 0; i < this.cubes; i++) {
@@ -396,7 +427,6 @@ export class HitTextures {
     }
     if (this.fields.changed()) this.version++;
     if (!this.count && !this.cubes) return 0;
-    this.sampler ??= this.device.createSampler({ minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" });
     if (!this.count) return 0;
     for (let i = 0; i < this.count; ++i) {
       const gpu = this.textures[i], t = this.images[i];
@@ -404,14 +434,19 @@ export class HitTextures {
       if (t.matrixAutoUpdate) t.updateMatrix();
       const m = t.matrix.elements;
       // Preserve pixel-art and flipbook texels, even in the overflow bank.
-      // Bits 0..5 are addressing/channel, 6..8 filtering, 9+ the last mip.
+      // Overflow layers have one mip. Keep their magnification mode in
+      // the table, and bind direct filters independently of the shader.
       const mag = t.magFilter === THREE.NearestFilter;
       const min = t.minFilter === THREE.NearestFilter || t.minFilter === THREE.NearestMipmapNearestFilter ||
         t.minFilter === THREE.NearestMipmapLinearFilter;
       const mip = t.minFilter === THREE.NearestMipmapLinearFilter || t.minFilter === THREE.LinearMipmapLinearFilter;
-      const flags = wrap(t.wrapS) + 4 * wrap(t.wrapT) + 16 * t.channel + 64*Number(mag) + 128*Number(min) +
-        256*Number(mip) + 512*(i < first ? Math.max(0,(gpu.mipLevelCount ?? 1)-1) : 0);
-      const layer = i < first ? 0 : this.bank.add(gpu, t, mag ? this.nearest ??= this.device.createSampler({}) : this.sampler);
+      const flags = wrap(t.wrapS) + 4 * wrap(t.wrapT) + 16 * t.channel + 64*Number(mag) +
+        512*(i < first ? Math.max(0,(gpu.mipLevelCount ?? 1)-1) : 0);
+      let layer = 0;
+      if (i < first) {
+        const sampler = this.filter(Number(mag) + 2*Number(min) + 4*Number(mip));
+        if (this.boundFilters[i] !== sampler) { this.boundFilters[i] = sampler; this.version++; }
+      } else layer = this.bank.add(gpu,t,this.filter(mag ? 3 : 4));
       this.values.set([m[0], m[3], m[6], flags, m[1], m[4], m[7], layer]);
       this.transforms.set(i, this.values);
     }
@@ -423,11 +458,17 @@ export class HitTextures {
   bind(entries: GPUBindGroupEntry[]) {
     this.fields.bind(entries);
     if (!this.count && !this.cubes) return;
-    entries.push({ binding: 15, resource: this.sampler! });
+    if (this.cubes || this.packed) entries.push({ binding: 15, resource: this.filter(4) });
     this.boundProbes.forEach((t, i) => entries.push({ binding: 40+i, resource: t.createView({ dimension: "cube" }) }));
     if (!this.count) return;
     entries.push({ binding: 14, resource: { buffer: this.transforms.buffer! } });
-    this.bound.forEach((t, i) => entries.push({ binding: 16 + i, resource: t.createView() }));
+    const capacity = this.bindings;
+    for (let i=0; i<capacity; i++) {
+      // Unreferenced bindings use a live view. Never retain a disposed map.
+      const slot = i < this.bound.length ? i : 0;
+      entries.push({ binding: 16+i, resource: this.bound[slot].createView() },
+        { binding: mapSamplerBinding+i, resource: this.boundFilters[slot] });
+    }
     if (this.packed) entries.push({ binding: 16 + this.direct, resource: this.bank.view() });
   }
   dispose() {
@@ -435,6 +476,7 @@ export class HitTextures {
     this.fields.dispose();
     this.transforms.buffer?.destroy();
     this.bound.length = this.textures.length = this.images.length = 0;
+    this.filters.length = this.boundFilters.length = 0;
     this.boundProbes.length = this.probes.length = 0;
     this.seen.clear();
   }

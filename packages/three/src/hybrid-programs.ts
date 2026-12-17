@@ -1,6 +1,6 @@
 import type { CompiledNodeMaterial } from "./types.ts";
 
-type Kernel = Pick<CompiledNodeMaterial,"name"|"code"|"helpers"|"afterLighting">;
+type Kernel = Pick<CompiledNodeMaterial,"name"|"code"|"helpers"|"afterLighting"|"directLighting"|"coverageCode">;
 type Program = Kernel & { slot: number; decal: boolean };
 
 // Store executable text only. Per-material closures, object parameters,
@@ -37,16 +37,18 @@ export class SurfacePrograms {
   get programs() { return this.resident.values(); }
 
   use(fn: Kernel, decal = false) {
-    const {name,code,helpers,afterLighting} = fn;
+    const {name,code,helpers,afterLighting,directLighting,coverageCode} = fn;
     let row = this.active.get(name) ?? this.resident.get(name);
-    if (row && (row.code !== code || row.helpers !== helpers || row.afterLighting !== afterLighting)) {
+    if (row && (row.code !== code || row.helpers !== helpers || row.afterLighting !== afterLighting ||
+        row.directLighting !== directLighting || row.coverageCode !== coverageCode)) {
       throw new Error("Different shader functions have the same program name: " + name);
     }
     if (!row || (decal && !row.decal)) {
       // Allocate around the currently resident switch. A long sequence of
       // streamed materials must never exhaust the exact float32 slot range.
       while (this.occupied.has(this.next)) this.next++;
-      row = { name, code, helpers, afterLighting, slot:row?.slot ?? this.next++, decal };
+      row = { name, code, helpers, afterLighting, ...(directLighting && {directLighting}),
+        ...(coverageCode && {coverageCode}), slot:row?.slot ?? this.next++, decal };
       this.changed = true;
     }
     this.active.set(name,row);
@@ -65,9 +67,18 @@ export class SurfacePrograms {
   }
 
   usesFields(subset?: ReadonlySet<number>) {
+    return this.references("sampleField(",subset);
+  }
+
+  usesStorage(subset?: ReadonlySet<number>) {
+    return this.references("rtStorage(",subset);
+  }
+
+  private references(call: string, subset?: ReadonlySet<number>) {
     for (const fn of this.active.values()) {
       if (subset && !subset.has(fn.slot)) continue;
-      if (fn.code.includes("sampleField(") || fn.helpers.includes("sampleField(") || fn.afterLighting?.includes("sampleField(")) return true;
+      if (fn.code.includes(call) || fn.helpers.includes(call) || (!subset &&
+          (fn.afterLighting?.includes(call) || fn.directLighting?.includes(call)))) return true;
     }
     return false;
   }
@@ -77,8 +88,13 @@ export class SurfacePrograms {
       .map(f=>"case " + f.slot + "u: {\n" + f.afterLighting + "\n}").join("\n");
   }
 
-  cases(decals: boolean, subset?: ReadonlySet<number>) {
+  directCases() {
+    return Array.from(this.programs).filter(f=>f.directLighting)
+      .map(f=>"case " + f.slot + "u: {\n" + f.directLighting + "\n}").join("\n");
+  }
+
+  cases(decals: boolean, subset?: ReadonlySet<number>, alphaOnly = false) {
     return Array.from(this.programs).filter(f=>(!decals || f.decal) && (!subset || subset.has(f.slot)))
-      .map(f=>"case " + f.slot + "u: {\n" + f.code + "\n}").join("\n");
+      .map(f=>"case " + f.slot + "u: {\n" + (alphaOnly && f.coverageCode || f.code) + "\n}").join("\n");
   }
 }

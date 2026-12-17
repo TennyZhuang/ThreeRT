@@ -290,6 +290,9 @@ impl Demo {
         sys.set(c, "mode", c.str(&self.mode));
         sys.set(c, "polished", c.num(self.polished as u8 as f64));
         sys.set(c, "interactive", c.num(self.window as u8 as f64));
+        if self.window && !self.smoke && !self.window_bench && !self.bench {
+            sys.set(c, "backgroundCompile", c.num(1.));
+        }
         sys.set(c, "frames", c.num(self.frames as f64));
         if let Some(dir) = &self.sequence {
             sys.set(c, "sequence", c.str(dir));
