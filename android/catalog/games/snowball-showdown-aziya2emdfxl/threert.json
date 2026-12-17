@@ -8,11 +8,11 @@
   "genre": "party",
   "version": "9.0.0",
   "entry": "assets/index-B3GsCHCa.js",
-  "cover": { "motif": "snow" },
+  "cover": "cover.webp",
   "origin": {
     "slug": "snowball-showdown-aziya2emdfxl",
     "upstreamVersion": "v9",
-    "rank": 3,
+    "rank": 4,
     "players": 486,
     "multiplayer": true,
     "pageUrl": "https://meshy.land/games/snowball-showdown-aziya2emdfxl",

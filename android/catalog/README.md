@@ -1,6 +1,6 @@
 # Meshy Land catalog for ThreeRT
 
-Meshy Land is the default source of hosted projects in the Android library: it ships with the app and needs no setup. [`sources.json`](./sources.json) declares it as the build's `default` source next to ThreeRT's own WebGPU games (`Lockdown` and `Brick Siege`) and local files. The packaged `catalog.json` lists the sources, and each title names its source (see [Sources](../MENU.md#sources)). All four hosted titles run in ThreeRT with the native WebGPU renderer. `featured` in `sources.json` puts Lockdown, Neon Coast and Brick Siege at the front of the library, in that order. Local projects work independently of this catalog.
+Meshy Land is the default source of hosted projects in the Android library: it ships with the app and needs no setup. [`sources.json`](./sources.json) declares it as the build's `default` source, next to local files. Every hosted title is a Meshy Land title, Lockdown and Brick Siege included. The packaged `catalog.json` lists the sources, and each title names its source (see [Sources](../MENU.md#sources)). All four hosted titles run in ThreeRT with the native WebGPU renderer. Each manifest's `origin.rank` orders the library: Lockdown, Neon Coast, Brick Siege, then Snowball Showdown. Each title's `cover.webp` is its Meshy Land listing card, cropped to 2:1 and compressed to a 512 × 256 WebP, the largest texture the launcher draws (see [Sources](../MENU.md#sources)). Local projects work independently of this catalog.
 
 ## Selection and controls
 
@@ -8,12 +8,12 @@ Meshy Land is the default source of hosted projects in the Android library: it s
 
 | Order | Published title | Version | Players | Source | First steps on the handheld |
 | ---: | --- | --- | ---: | --- | --- |
-| 1 | Lockdown | v1 | — | ThreeRT | Deploy into a solo sector wave. Move with the left stick, aim with the right stick, fire with RT and reload with X. |
+| 1 | [Lockdown](https://meshy.land/games/lockdown-d55e4ntuy2hc) | v1 | — | Meshy Land | Deploy into a solo sector wave. Move with the left stick, aim with the right stick, fire with RT and reload with X. |
 | 2 | [Neon Coast](https://meshy.land/games/neon-coast-z2eikiyl4tnx) | v2 | — | Meshy Land | A starts a three-lap time attack. Steer with the left stick, accelerate with RT, brake with LT, drift with X and boost with Y. |
-| 3 | Brick Siege | v1 | — | ThreeRT | Aim with the right stick or touch, launch projectiles with RT or A, orbit with the left stick and swap ammo with Y. |
+| 3 | [Brick Siege](https://meshy.land/games/brick-siege-zozr75j4j4cb) | v1 | — | Meshy Land | Aim with the right stick or touch, launch projectiles with RT or A, orbit with the left stick and swap ammo with Y. |
 | 4 | [Snowball Showdown](https://meshy.land/games/snowball-showdown-aziya2emdfxl) | v9 | 486 | Meshy Land | A starts a solo round. Move with the left stick and aim with the right. Hold RT to pack, release to throw. |
 
-Demolition Derby Smash, ENT Neck Dissection and 8 Seconds left the library on 2026-12-18, and the offline Orbit Foundry sample with them. The sample's code stays for the native tests.
+Demolition Derby Smash, ENT Neck Dissection and 8 Seconds left the library on 2026-12-18, and the offline Orbit Foundry sample with them. The sample's code stays for the native tests. Lockdown and Brick Siege still load the WebGPU builds made for ThreeRT (`origin.playUrl` on threert.dev, version v1), not the versions currently on their Meshy Land pages.
 
 Each `threert.json` manifest declares the title's `input` capabilities, declarative `controls` / `guide`, dual-axis `quality` ladder (`gpu` × `cpu`) and `trial` specification. All four hosted solo titles play with a controller or by touch. Snowball Showdown and Lockdown need analog sticks in controller mode, so a D-pad-only device plays them by touch when a touchscreen is present. `node android/catalog/admit.ts` prints the matrix ([Input capabilities](../INPUT.md)). A manifest may set its own `splash` ([cli/README.md](../../cli/README.md#splash)); its `image` is a PNG beside the manifest, and the build packs it as `assets/splash/<slug>.png`. Without one, the title starts with the ThreeRT mark ([Starting a title](../MENU.md#starting-a-title)).
 

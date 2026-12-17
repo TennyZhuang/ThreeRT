@@ -33,7 +33,7 @@ export interface InputState { capabilities: string[]; mode: Scheme }
 export interface Source {
   id: string;
   name: string;
-  kind?: "included" | "builtin" | "local";
+  kind?: "included" | "local";
   /** The source a build ships with to fill the library on first launch (android/catalog/sources.json). */
   default?: boolean;
   url?: string;
@@ -42,8 +42,8 @@ export interface Source {
 export const qualities = ["auto", "quality", "performance"] as const;
 export type Quality = typeof qualities[number];
 
-/** featured: slugs, from any source, that lead the library in this order (android/catalog/sources.json). */
-export interface Catalog { provider?: string; sources?: Source[]; featured?: string[]; games: Game[] }
+/** coverImages: each hosted title's cover as a data: URL, by slug (android/catalog/sources.ts). */
+export interface Catalog { provider?: string; sources?: Source[]; coverImages?: Record<string, string>; games: Game[] }
 
 export function restoreQuality(value: unknown): Quality {
   if (value === "quality" || value === "pace30" || value === "original") return "quality";

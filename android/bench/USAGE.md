@@ -16,7 +16,7 @@ python3 android/bench/run.py --games snowball --variants handheld-stock handheld
 python3 -B -m unittest discover -s android/bench -p 'test_*.py'
 ```
 
-Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coast` at 720p across four variants for two rounds; `--games lockdown siege` selects the ThreeRT WebGPU ports as well. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
+Omit `-s SERIAL` with one connected device. The default plan pairs `snowball coast` at 720p across four variants for two rounds; `--games lockdown siege` adds Lockdown and Brick Siege. Each round shares one seed across every title, height and variant. The order reverses on even rounds and rotates across titles and round pairs. The seed controls `Math.random`. It cannot synchronize game clocks or network loading.
 
 | Variant | Runtime | Preset | Tuning | Size |
 | --- | --- | --- | --- | --- |

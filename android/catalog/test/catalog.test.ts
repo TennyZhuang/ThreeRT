@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -10,18 +10,18 @@ import { entriesLock } from "../../tools/plan-cache.ts";
 
 test("every catalog game has one valid self-contained threert.json manifest and verified plan lock", () => {
   const gamesDir = join(import.meta.dirname, "..", "games");
-  const portsDir = join(import.meta.dirname, "..", "ports");
-  const meshyManifests = loadCatalogManifests(gamesDir);
-  const portManifests = loadCatalogManifests(portsDir);
-  assert.equal(meshyManifests.length, 2);
-  assert.equal(meshyManifests[0].origin?.slug, "neon-coast-z2eikiyl4tnx", "Neon Coast is Meshy Land's first");
-  assert.equal(portManifests.length, 2);
+  assert.equal(loadCatalogManifests(gamesDir).length, 4);
+  assert.equal(existsSync(join(import.meta.dirname, "..", "ports")), false, "every hosted title is a Meshy Land title");
 
   const { catalog, hosted, manifests } = readSources();
   assert.equal(hosted.length, 4);
-  // Lockdown, Neon Coast and Brick Siege lead the library; the rest follow by source.
-  assert.deepEqual(catalog.games.map(g => g.slug),
-    ["lockdown", "neon-coast-z2eikiyl4tnx", "brick-siege", "snowball-showdown-aziya2emdfxl", "open"]);
+  assert.deepEqual(catalog.sources.map(s => s.id), ["meshy.land", "device"]);
+  // Meshy Land lists its titles by rank: Lockdown, Neon Coast and Brick Siege lead.
+  assert.deepEqual(catalog.games.map(g => [g.slug, g.source]), [
+    ["lockdown", "meshy.land"], ["neon-coast-z2eikiyl4tnx", "meshy.land"], ["brick-siege", "meshy.land"],
+    ["snowball-showdown-aziya2emdfxl", "meshy.land"], ["open", "device"],
+  ]);
+  for (const g of hosted) assert.match(g.pageUrl, new RegExp("^https://meshy\\.land/games/"), g.slug);
   const solo = hosted.filter(g => !g.roomRequired);
   assert.equal(solo.length, 4);
 
@@ -41,21 +41,37 @@ test("every catalog game has one valid self-contained threert.json manifest and 
   }
 });
 
-test("featured titles lead the library in their order, from any source, and must be listed", () => {
-  const root = mkdtempSync(join(tmpdir(), "threert-sources-"));
-  const write = (featured: string[]) => writeFileSync(join(root, "sources.json"), JSON.stringify({ featured, sources: [
-    { id: "a", kind: "included", default: true, games: [{ slug: "a1", title: "A1" }, { slug: "a2", title: "A2" }] },
-    { id: "b", kind: "builtin", games: [{ slug: "b1", title: "B1" }, { slug: "b2", title: "B2" }] },
-  ] }));
+test("each hosted title carries its Meshy Land cover, a 2:1 WebP beside its manifest", () => {
+  const { catalog, hosted } = readSources();
+  assert.deepEqual(Object.keys(catalog.coverImages).sort(), hosted.map(g => g.slug).sort());
+  for (const [slug, url] of Object.entries(catalog.coverImages)) {
+    const bytes = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
+    assert.ok(url.startsWith("data:image/webp;base64,"), slug);
+    assert.equal(bytes.subarray(8, 12).toString("latin1"), "WEBP", slug);
+    // VP8 frame header: 14-bit width and height after the start code. 512 × 256 is
+    // what the launcher draws (PocketJS's largest texture), so more is only bytes.
+    const at = bytes.indexOf(Buffer.from([0x9d, 0x01, 0x2a]));
+    assert.deepEqual([bytes.readUInt16LE(at + 3) & 0x3fff, bytes.readUInt16LE(at + 5) & 0x3fff], [512, 256], slug);
+    assert.ok(bytes.length < 48 * 1024, `${slug} cover stays small`);
+  }
+  // A launched game's boot carries its record, never the image.
+  for (const g of catalog.games) assert.equal(JSON.stringify(g).includes("data:image"), false, g.slug);
+});
+
+test("a cover must be an image beside its manifest", () => {
+  const root = mkdtempSync(join(tmpdir(), "threert-cover-"));
   try {
-    write(["b2", "a2"]);
-    const { catalog } = readSources(root);
-    assert.deepEqual(catalog.games.map(g => g.slug), ["b2", "a2", "a1", "b1"]);
-    assert.deepEqual(catalog.featured, ["b2", "a2"]);
-    write(["c1"]);
-    assert.throws(() => readSources(root), /features c1, which no source lists/);
-    write(["a1", "a1"]);
-    assert.throws(() => readSources(root), /Duplicate slug in catalog\/sources.json featured/);
+    const dir = join(root, "games", "t");
+    mkdirSync(dir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(join(import.meta.dirname, "..", "games", "brick-siege", "threert.json"), "utf8"));
+    const write = (cover: string) => writeFileSync(join(dir, "threert.json"), JSON.stringify({ ...manifest, cover, origin: { ...manifest.origin, slug: "t" } }));
+    for (const cover of ["missing.webp", "../cover.webp", "cover.gif"]) {
+      write(cover);
+      assert.throws(() => loadCatalogManifests(join(root, "games")), /must be a WebP, PNG or JPEG/, cover);
+    }
+    writeFileSync(join(dir, "cover.png"), "");
+    write("cover.png");
+    assert.equal(loadCatalogManifests(join(root, "games")).length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
