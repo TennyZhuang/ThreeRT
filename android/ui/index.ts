@@ -24,7 +24,8 @@ function rebuild(next: Partial<Boot>) {
 }
 // Tiles paint the titles' cover images, so the first layout waits for them to decode;
 // a catalog that brings new ones lays out again once they are ready.
-decodeCovers(boot.catalog.coverImages).then(() => rebuild({}));
+const decoded = decodeCovers(boot.catalog.coverImages);
+decoded.then(() => rebuild({}));
 host.addEventListener?.("resize", () => {
   if (boot.width === host.innerWidth && boot.height === host.innerHeight) return;
   rebuild({ width: host.innerWidth, height: host.innerHeight });
@@ -38,7 +39,9 @@ const covers = [...(host.__boot.covers ?? [])];
 function nextCover() {
   const slug = covers.shift();
   if (!slug) return;
-  cover(slug).then(
+  // An event can lay the library out before the images decode; the menu keeps a
+  // cover for the session, so it is painted only once they have.
+  decoded.then(() => cover(slug)).then(
     image => host.__androidPost(JSON.stringify({ type: "cover", slug, image })),
     error => { console.warn(`Cover ${slug}: ${error}`); nextCover(); },
   );
