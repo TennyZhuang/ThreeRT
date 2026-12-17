@@ -2,6 +2,8 @@
 //! the main thread (CADisplayLink ticks there). It is the Android host's page
 //! (android.rs) without JNI and Vulkan: the same JavaScriptCore realm, WebGPU,
 //! raster renderer and PocketJS overlay, presenting into a CAMetalLayer.
+//! The macOS client uses it as is; the Windows client presents into a XAML
+//! SwapChainPanel on DirectX 12 instead (win.rs).
 //!
 //! Every call returns NULL or an error message to free with threert_free. The
 //! messages a call's JS posted (fetch, storage, status…) reach the sink, as
@@ -16,6 +18,11 @@ use std::{
 
 pub type Sink = extern "C" fn(message: *const c_char, context: *mut c_void);
 
+#[cfg(not(windows))]
+const SURFACE: &str = "Metal surface";
+#[cfg(windows)]
+const SURFACE: &str = "DirectX 12 surface";
+
 struct StderrLog;
 impl log::Log for StderrLog {
     fn enabled(&self, m: &log::Metadata<'_>) -> bool {
@@ -23,6 +30,9 @@ impl log::Log for StderrLog {
     }
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
+            #[cfg(windows)]
+            crate::win::log_line(&format!("ThreeRT {}: {}", record.level(), record.args()));
+            #[cfg(not(windows))]
             eprintln!("ThreeRT {}: {}", record.level(), record.args());
         }
     }
@@ -37,6 +47,8 @@ fn init() {
         }
         std::panic::set_hook(Box::new(|panic| log::error!("native panic: {panic}")));
         webgpu::gpu::set_error_log(|kind, message| log::error!("WebGPU {kind:?}: {message}"));
+        #[cfg(windows)]
+        crate::win::init();
         // fontdb does not search iOS. The simulator's system lives under its runtime root.
         #[cfg(target_os = "ios")]
         {
@@ -77,7 +89,7 @@ impl Swapchain {
                 crate::acquire::next(&self.surface)
             },
             webgpu::gpu::is_lost,
-        ).map_err(|e| format!("Metal surface acquire: {e}"))?;
+        ).map_err(|e| format!("{SURFACE} acquire: {e}"))?;
         let Some(frame) = got else { return Ok(None) };
         let texture = frame.texture.clone();
         self.current = Some(frame);
@@ -85,30 +97,35 @@ impl Swapchain {
     }
 }
 
-/// The CAMetalLayer's swapchain. The layer belongs to the shell's view, which
-/// keeps it alive until threert_stop.
+/// The CAMetalLayer's swapchain (Windows: the SwapChainPanel's). The layer belongs
+/// to the shell's view, which keeps it alive until threert_stop.
 struct MetalWindow(Rc<RefCell<Swapchain>>);
 
 impl MetalWindow {
     fn new(layer: *mut c_void, view: Viewport) -> Result<Self, String> {
         if layer.is_null() {
-            return Err("CAMetalLayer missing".into());
+            return Err(format!("{SURFACE} missing"));
         }
-        // The Mac client also opens hybrid projects: ask for ray queries where the
+        // The desktop clients also open hybrid projects: ask for ray queries where the
         // GPU has them (the device is created once per process).
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let options = webgpu::GpuOptions { extra_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY, ..Default::default() };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let options = webgpu::GpuOptions::default();
         let gpu = webgpu::init(&options)?;
-        // SAFETY: the shell passes a CAMetalLayer it owns for the surface's lifetime.
-        let surface = unsafe { gpu.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }
-            .map_err(|e| format!("Metal surface: {e}"))?;
+        // SAFETY: the shell passes a CAMetalLayer (Windows: an ISwapChainPanelNative)
+        // it owns for the surface's lifetime.
+        #[cfg(not(windows))]
+        let target = wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer);
+        #[cfg(windows)]
+        let target = wgpu::SurfaceTargetUnsafe::SwapChainPanel(layer);
+        let surface = unsafe { gpu.instance.create_surface_unsafe(target) }
+            .map_err(|e| format!("{SURFACE}: {e}"))?;
         let [width, height] = view.physical;
         let caps = surface.get_capabilities(&gpu.adapter);
         let mut config = surface
             .get_default_config(&gpu.adapter, width, height)
-            .ok_or("No Metal surface configuration")?;
+            .ok_or_else(|| format!("No {SURFACE} configuration"))?;
         config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
             .into_iter()
             .find(|f| caps.formats.contains(f))
