@@ -11,6 +11,8 @@ import { enableHybridRayTracing, type RayTracingOptions } from '../../packages/t
 const host=globalThis as any;
 const options:RayTracingOptions={quality:'balanced',effects:'world',raySampling:'sobol',denoiser:'temporal',
   ...(host.__boot?.game?.hybrid??{})};
+// Read now: player.js deletes __boot before the game makes its renderer.
+const diagnostic=!!host.__boot?.diagnostic;
 class WebGPURenderer extends THREE.WebGPURenderer {
   rayTracing:ReturnType<typeof enableHybridRayTracing>|undefined;
   constructor(parameters:any={}){
@@ -22,7 +24,17 @@ class WebGPURenderer extends THREE.WebGPURenderer {
     try{this.rayTracing=enableHybridRayTracing(this,options);}
     catch(error){console.warn('Hybrid ray tracing is off: '+String(error));}
     host.__threeRTHybrid=this.rayTracing;
+    if(diagnostic&&!host.__hybridReport)host.__hybridReport=setInterval(report,2000);
   }
+}
+// With the shell's diagnostic switch (THREERT_DIAGNOSTIC=1): whether the main view is ray traced, and if not why
+// (stats.rasterReason), every two seconds in the client's log.
+function report(){
+  const rt=host.__threeRTHybrid;
+  const s=rt?.stats;
+  host.__androidPost?.(JSON.stringify({type:'diagnostic',hybrid:rt?{available:rt.available,enabled:rt.enabled,active:s?.active,
+    rasterReason:s?.rasterReason,size:`${s?.renderWidth}x${s?.renderHeight}`,denoiser:s?.denoiser,upscaler:s?.upscaler,
+    instances:s?.instances,skippedMeshes:s?.skippedMeshes,lights:s?.lights}:'not installed'}));
 }
 host.THREE={...THREE,WebGPURenderer};
 host.TSL=TSL;
