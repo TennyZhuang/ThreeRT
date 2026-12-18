@@ -1,11 +1,19 @@
 import * as THREE from "three/webgpu";
-import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, texture, uniform, vec3, vec4 } from "three/tsl";
-import { packNormal } from "./hybrid-normals.ts";
+import {
+  cameraViewMatrix, context, materialNormal, mrt, negateOnBackSide, normalWorldGeometry,
+  output, positionWorld, subBuild, texture, uniform, vec3, vec4,
+} from "three/tsl";
+import { packNormal, reflectionNormal } from "./hybrid-normals.ts";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
 import { guideRoughness, type MotionTable } from "./hybrid-temporal.ts";
 
-type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
+type Entry = {
+  frame: number;
+  material: THREE.MeshBasicNodeMaterial;
+  extra: THREE.MeshBasicNodeMaterial["mrtNode"];
+  origin?: THREE.Node | null;
+};
 
 // Three invokes these callbacks for every renderer.render/renderObject.
 // The geometry pass is internal: a second call can advance simulation,
@@ -27,22 +35,32 @@ export function mutePrepassCallbacks(object: THREE.Object3D) {
 }
 
 // Store a delta rather than a world position to preserve precision away
-// from the origin. Only direct shadow queries sample the second attachment.
-const shadowOrigins = mrt({output,shadowDelta:vec4(0)});
-const vertexMotion = mrt({output,vertexDelta:vec4(0)});
-const both = mrt({output,shadowDelta:vec4(0),vertexDelta:vec4(0)});
-export function normalMRT(origins:boolean, motion:boolean) {
-  return origins ? motion ? both : shadowOrigins : motion ? vertexMotion : null;
+// from the origin. Only direct shadow queries sample shadowDelta.
+// An octahedral normal is in [-1,1]. Mark ordinary receivers with an
+// out-of-range pair so they continue using their geometric normal.
+const outputs = Array.from({ length: 8 }, (_, mask) => mask === 0 ? null : mrt({
+  output,
+  ...(mask & 1 ? { shadowDelta: vec4(0) } : {}),
+  ...(mask & 2 ? { vertexDelta: vec4(0) } : {}),
+  ...(mask & 4 ? { reflectionNormal: vec4(2) } : {}),
+}));
+export function normalMRT(origins: boolean, motion: boolean, reflections = false) {
+  return outputs[Number(origins) + 2 * Number(motion) + 4 * Number(reflections)];
 }
-export function normalTarget(origins = false, motion = false) {
+export function normalTarget(origins = false, motion = false, reflections = false) {
   const target = new THREE.RenderTarget(1,1,{
-    type:THREE.HalfFloatType, count:1+Number(origins)+Number(motion),
+    type:THREE.HalfFloatType, count:1+Number(origins)+Number(motion)+Number(reflections),
     depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType),
     minFilter:THREE.NearestFilter, magFilter:THREE.NearestFilter,
   });
   target.texture.name = "output";
   if (origins) target.textures[1].name = "shadowDelta";
   if (motion) target.textures[1+Number(origins)].name = "vertexDelta";
+  if (reflections) {
+    const guide = target.textures.at(-1)!;
+    guide.name = "reflectionNormal";
+    guide.format = THREE.RGFormat;
+  }
   return target;
 }
 
@@ -57,7 +75,7 @@ export class NormalMaterials {
 
   begin(origins = false, motion = false) { this.frame++; this.origins = origins; this.attachments = origins || motion; }
 
-  get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">, traceGloss = false) {
+  get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">, traceGloss = false, reflections = false) {
     const mat = source as THREE.MeshStandardMaterial;
     const flat = !!mat.flatShading || !geometry.hasAttribute("normal");
     const cutout = hasCutout(mat) || discards;
@@ -66,11 +84,15 @@ export class NormalMaterials {
     // Custom roughness graphs may depend on lighting or framebuffer state.
     const map = traceGloss && mat.isMeshStandardMaterial && !(source as THREE.MeshStandardNodeMaterial).roughnessNode
       ? mat.roughnessMap : null;
-    const variant = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (this.attachments ? 24 : 0) +
-      (grouped || cutout || origin || map ? 48 * (mat.id + 1) : 0);
+    const mirror = reflections && reflectionNormal(source);
+    const attachments = this.attachments || reflections;
+    const variant = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (attachments ? 24 : 0) +
+      (grouped || cutout || origin || map || mirror ? 48 * (mat.id + 1) : 0);
     const spatialGloss = traceGloss && !motion;
-    const key = delta || map || spatialGloss
-      ? variant+":"+(delta?.id ?? "")+":"+(map?.id ?? "")+":"+Number(spatialGloss) : variant;
+    const graph = (source as Surface).normalNode;
+    const guideKey = mirror ? `:${mat.version}:${graph?.id}:${mat.normalMap?.id}:${mat.bumpMap?.id}` : "";
+    const key = delta || map || spatialGloss || mirror
+      ? variant+":"+(delta?.id ?? "")+":"+(map?.id ?? "")+":"+Number(spatialGloss)+guideKey : variant;
     let entry = this.entries.get(key);
     if (!entry) {
       const normal = new THREE.MeshBasicNodeMaterial({ side: mat.side, fog: false, toneMapped: false });
@@ -90,18 +112,33 @@ export class NormalMaterials {
       });
       const data = motion ? motion.pack(n, group, rough)
         : metal ? vec4(packNormal(n),metal,rough ?? width) : vec4(n, rough ?? width);
-      if (delta) normal.mrtNode = mrt({vertexDelta:vec4(delta,1)});
-      if (cutout || this.attachments) normal.outputNode = data;
+      if (cutout || attachments) normal.outputNode = data;
       else normal.fragmentNode = data;
-      this.entries.set(key, entry = { frame: this.frame, material: normal });
+      const extra: Record<string, THREE.Node> = {};
+      if (delta) extra.vertexDelta = vec4(delta, 1);
+      if (mirror) {
+        // Evaluate implicit texture and scale references against the original
+        // material. A normalNode returns a view-space normal in Three.js.
+        Object.assign(normal, {
+          normalMap: mat.normalMap, normalScale: mat.normalScale, normalMapType: mat.normalMapType,
+          bumpMap: mat.bumpMap, bumpScale: mat.bumpScale,
+        });
+        const bound = context(graph ?? materialNormal, { material: source });
+        const view = vec3(sourceGraph(source, subBuild(bound, "NORMAL", "vec3")) as THREE.Node<"vec3">);
+        const world = view.transformNormalByInverseViewMatrix(cameraViewMatrix);
+        extra.reflectionNormal = vec4(packNormal(world), 0, 0);
+      }
+      if (delta || mirror) normal.mrtNode = mrt(extra);
+      this.entries.set(key, entry = { frame: this.frame, material: normal, extra: normal.mrtNode });
     }
     entry.frame = this.frame;
     const normal = entry.material;
     if ((entry.origin ?? null) !== origin) {
       entry.origin = origin;
-      const outputs = origin ? mrt({shadowDelta:vec4(vec3(sourceGraph(source,origin) as THREE.Node<"vec3">).sub(positionWorld),1)}) : null;
-      const velocity = delta ? mrt({vertexDelta:vec4(delta,1)}) : null;
-      normal.mrtNode = velocity && outputs ? outputs.merge(velocity) : velocity ?? outputs;
+      const shadow = origin ? mrt({
+        shadowDelta: vec4(vec3(sourceGraph(source, origin) as THREE.Node<"vec3">).sub(positionWorld), 1),
+      }) : null;
+      normal.mrtNode = shadow && entry.extra ? shadow.merge(entry.extra) : entry.extra ?? shadow;
       normal.needsUpdate = true;
     }
     if (cutout) {

@@ -388,6 +388,21 @@ if (!log.includes("hardware ray queries: true")) {
         name+" shadow layer at "+x+" "+channel+"="+level);
     }
   }
+  await runFixture("reflection-normal", /reflection normal checks passed/);
+  for (const temporal of [0, 1]) {
+    // The mirror sees only offscreen lights. Check the first frame after
+    // changing the scripted normal or flipping a real normal map.
+    for (const name of ["off", "right", "left", "restored", "texture", "flipped"]) {
+      const shot = "normal-" + temporal + "-" + name;
+      const { data, width, height } = PNG.sync.read(readFileSync(file(shot)));
+      const i = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+      const red = name === "left" || name === "flipped";
+      const cyan = name === "right" || name === "texture";
+      for (const [c, lit] of [red, cyan, cyan].entries()) {
+        assert.ok(lit ? data[i+c] > 160 : data[i+c] < 50, shot + " RGB " + data.subarray(i, i+3).join());
+      }
+    }
+  }
   await runFixture("pass-node",/pass node checks passed/);
   split("pass-reference","pass-traced",true,false);
   split("pass-mirror","pass-mrt-mirror",false,true);

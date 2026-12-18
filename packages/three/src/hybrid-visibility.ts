@@ -8,6 +8,9 @@ import { interleavedPhaseWGSL, samplingWGSL, type RaySampling } from "./hybrid-s
 import { decodeMotion, decodeOctWGSL, temporalWGSL } from "./hybrid-temporal.ts";
 import type { ReflectionMode } from "./hybrid-reflections.ts";
 
+// Direct map samplers occupy slots 73 through 84.
+export const reflectionNormalBinding = 85;
+
 // Three scalar channels live in the temporally filtered visibility mask.
 // Additional lights each take five uniform vectors and one RGB layer.
 export const extraShadowCapacity = 8;
@@ -26,6 +29,7 @@ export interface VisibilityOptions {
   origins?: boolean;
   deformed?: boolean;
   traceGloss?: boolean;
+  reflectionNormals?: boolean;
   extraShadows?: boolean;
   split?: boolean;
 }
@@ -33,7 +37,7 @@ export interface VisibilityOptions {
 export function visibilityWGSL(library: string, options: VisibilityOptions = {}) {
   const {
     bounce = "", coverage = "", half, temporal, reflection = "hardware", sampling = "fixed",
-    counters, colored: colorLayers = false, tinted = colorLayers, origins, deformed, traceGloss, extraShadows, split,
+    counters, colored: colorLayers = false, tinted = colorLayers, origins, deformed, traceGloss, reflectionNormals, extraShadows, split,
   } = options;
   const reuse = reflection !== "hardware";
   const colored = colorLayers || extraShadows;
@@ -79,7 +83,10 @@ ${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
       ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,energy));" : ""}
     }
     result.a = ambient(origin, normal, phase, id.xy, counts.x);` : ""}
-    ${indirect ? `radiance = indirect(origin, normal, phase, material.w, ${metalness}, id.xy, counts.y, counts.z);` : ""}
+    ${indirect && reflectionNormals ? `let mapped = textureLoad(reflectionNormal, pixel, 0).xy;
+    let shading = decodeOct(mapped);
+    let gloss = select(normal, shading, all(abs(mapped) <= vec2f(1.0)) && dot(normal,shading) > 0.0);` : ""}
+    ${indirect ? `radiance = indirect(origin, normal, ${reflectionNormals ? "gloss" : "normal"}, phase, material.w, ${metalness}, id.xy, counts.y, counts.z);` : ""}
   }
   ${direct && colored ? `if (z >= 1.0 || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
@@ -126,6 +133,7 @@ struct Params {
 @group(0) @binding(0) var scene: acceleration_structure;
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var normals: texture_2d<f32>;
+${reflectionNormals ? `@group(0) @binding(${reflectionNormalBinding}) var reflectionNormal: texture_2d<f32>;` : ""}
 @group(0) @binding(3) var visibility: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(4) var<uniform> params: Params;
 @group(0) @binding(5) var raw: texture_2d<f32>;
@@ -209,7 +217,8 @@ fn unproject(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
 }
 
 ${bounce}
-${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed) : traceGloss ? `
+${reflectionNormals && !temporal && !traceGloss ? decodeOctWGSL : ""}
+${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, reflectionNormals) : traceGloss ? `
 ${decodeOctWGSL}
 fn receiver(p: vec2i) -> vec4f {
   let v = textureLoad(normals,p,0);

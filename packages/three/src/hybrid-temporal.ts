@@ -359,7 +359,7 @@ fn receiver(p: vec2i) -> vec4f {
 // The integer guide preserves the previous device depth and identity exactly.
 // motion.xy is current-to-previous displacement in render pixels (no jitter).
 export const motionBinding = 72;
-export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false) => /* wgsl */ `
+export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false, reflections = false) => /* wgsl */ `
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
@@ -379,6 +379,11 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   let id = select(0u, u32(row.info.x), z < 1.0);
   ${adaptive ? "var flags = 255u;" : ""}
   var age = 1u;
+  ${reflections ? `// The history age is capped at 32. Use two spare 12-bit fields
+  // for the octahedral shading normal. Keep zero for unmodified pixels.
+  let shading = textureLoad(reflectionNormal, px, 0).xy;
+  let code = vec2u(round(saturate(shading * 0.5 + 0.5) * 4094.0)) + 1u;
+  let packed = select(0u, (code.x << 8u) | (code.y << 20u), all(abs(shading) <= vec2f(1)));` : ""}
   var velocity = vec2f(0);
   if (params.history.y > 0.0 && id > 0u) {
     let w = vec4f(unproject(px, size, z).xyz, 1.0);
@@ -403,7 +408,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
       let tolerance = max(0.0005, 1.75 * prevClip.w / f32(size.y));
       if (prev.z == id && dot(normal, decodeOct(attr.xy)) > 0.87 &&
           abs(dot(delta,normal)) < tolerance && length(delta) < tolerance * 10.0) {
-        age = min(prev.w + 1u, u32(abs(params.history.z)));
+        age = min(${reflections ? "(prev.w & 255u)" : "prev.w"} + 1u, u32(abs(params.history.z)));
         ${adaptive ? `if (all(px == sourcePixel(px/stride,size))) {
           let dir = normalize(params.eye.xyz-w.xyz*params.eye.w);
           flags = budgetFlags(q, length(velocity), guideInfo(attr, row.info), dot(dir,decodeOct(attr.xy)));
@@ -411,7 +416,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
   }
-  textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age));
+  textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${reflections ? " | packed" : ""}));
   let unjittered = velocity + params.jitter.zw - params.jitter.xy;
   textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
 }
@@ -509,7 +514,21 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let specQ = vec2i(floor(mirror.xy+0.5));
   ${adaptive ? `let residual = encodeResidual(p,q,specQ,v.z);
   textureStore(diffuseOut,p,vec4f(diffuse.rgb,residual));` : "textureStore(diffuseOut,p,diffuse);"}
-  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp);
+  ${reflections ? `// Water can move while the receiver is stationary. Compare normals
+  // at the same material point, independently of the virtual image.
+  let mapped = textureLoad(reflectionNormal, p, 0).xy;
+  let saved = textureLoad(oldGuide, q, 0).w >> 8u;
+  var confidence = 1.0;
+  let tracked = all(abs(mapped) <= vec2f(1));
+  if (tracked != (saved != 0u)) {
+    confidence = 0.0;
+  } else if (tracked) {
+    let before = (vec2f(vec2u(saved & 4095u, saved >> 12u)) - 1.0) / 2047.0 - 1.0;
+    let change = length(decodeOct(before) - decodeOct(mapped));
+    let tolerance = rough * rough;
+    confidence -= 0.94 * smoothstep(0.008 + 0.15 * tolerance, 0.053 + 0.5 * tolerance, change);
+  }` : ""}
+  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z${reflections ? " * confidence" : ""},0.006,broad,sharp);
   // Reprojection needs the current hit distance, never a trail of old depths.
   textureStore(specularOut,p,vec4f(radiance.rgb,textureLoad(specularIn,p,0).w));` : ""}
 }

@@ -4,7 +4,7 @@ import type { BounceMaterials } from "./hybrid-bounce.ts";
 import { counterBinding } from "./hybrid-counters.ts";
 import { fieldBinding } from "./hybrid-fields.ts";
 import { mapSamplerBinding } from "./hybrid-surface.ts";
-import type { VisibilityOptions } from "./hybrid-visibility.ts";
+import { reflectionNormalBinding, type VisibilityOptions } from "./hybrid-visibility.ts";
 
 // An automatic layout is exclusive to its entry point and drops resources
 // unreachable from that entry. Share the draw's complete trace group instead.
@@ -32,6 +32,7 @@ export function traceLayout(device: GPUDevice, hits: BounceMaterials, inputs: Vi
   if (inputs.counters) add(counterBinding, { buffer: { type: "storage" } });
   if (inputs.colored || inputs.extraShadows) add(48, { storageTexture: { format: "rgba8unorm", viewDimension: "2d-array" } });
   if (inputs.origins) load(51);
+  if (inputs.reflectionNormals) load(reflectionNormalBinding);
 
   hits.storageBuffers(groups, read);
   const { bindings, packed, cubes, volumes } = hits.textures;

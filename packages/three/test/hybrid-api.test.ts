@@ -332,18 +332,21 @@ test("MRT requires an actual output attachment with a corresponding graph output
   t.texture.name="gbuffer";assert.ok(!hasBeautyOutput(renderer));
 });
 
-test("the extra shadow origin binding respects the texture budget only for views that request it",()=>{
+test("custom shadow origins and reflection normals share the optional guide budget",()=>{
   const device={limits:{maxSampledTexturesPerShaderStage:16,maxTextureArrayLayers:256}} as GPUDevice;
   const textures=new HitTextures({} as T.WebGPURenderer,device,()=>{throw Error("no upload")});
   textures.begin();textures.count=12;
   assert.equal(textures.direct,12);
-  assert.ok(textures.reserveOrigin());
+  assert.ok(textures.reserveGuide());
   assert.equal(textures.direct,10);
   assert.equal(textures.packed,2);
+  assert.ok(textures.reserveGuide());
+  assert.equal(textures.direct,9);
+  assert.equal(textures.packed,3);
   textures.begin();textures.count=12;
   assert.equal(textures.direct,12);
   textures.count=267;
-  assert.ok(!textures.reserveOrigin());
+  assert.ok(!textures.reserveGuide());
   assert.equal(textures.direct,11);
 });
 

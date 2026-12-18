@@ -29,7 +29,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
-import { visibilityWGSL, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
+import { visibilityWGSL, reflectionNormalBinding, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
 import { traceLayout } from "./hybrid-trace-layout.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
@@ -58,6 +58,7 @@ export class VisibilityPass {
   private gbuffer = normalTarget();
   private origins = false;
   private vertexMotion = false;
+  private reflectionNormals = false;
   private readonly normals = new NormalMaterials();
   private readonly deformations: DeformationPass;
   private readonly effects = new RayEffects();
@@ -225,6 +226,7 @@ export class VisibilityPass {
       bounce: !!this.bounce,
       occlusion: this.sampling[2] > 0,
       reflections: this.reflections,
+      mirrors: this.bounceSamples[1] > 0,
     });
     this.uniform = device.createBuffer({
       size: this.projectedParams.byteLength,
@@ -292,6 +294,7 @@ export class VisibilityPass {
     origins: boolean,
     stats: HybridStats,
     vertexMotion = this.vertexMotion,
+    reflectionNormals = this.reflectionNormals,
     groups?: boolean
   ) {
     const split = !!bounce.code && (this.splitVisibility ?? bounce.separateCoverage);
@@ -308,6 +311,7 @@ export class VisibilityPass {
       Number(colored) +
       Number(origins) +
       Number(vertexMotion) +
+      Number(reflectionNormals) +
       Number(this.traceGloss) +
       Number(stats.lights > 3) +
       Number(split);
@@ -324,6 +328,7 @@ export class VisibilityPass {
         tinted: bounce.tintedShadows,
         origins,
         deformed: vertexMotion,
+        reflectionNormals,
         traceGloss: this.traceGloss,
         extraShadows: stats.lights > 3,
         split,
@@ -375,7 +380,9 @@ export class VisibilityPass {
       if (hits.shadowLayers.overflow || !stats.instances || (!stats.lights && !this.sampling[2] && !this.bounce))
         return;
       if (!this.prepareVisibility(hits, preview.groups)) return;
-      const variant = this.variant(hits, attachments.origins, stats, attachments.vertexMotion, preview.groups);
+      const variant = this.variant(
+        hits, attachments.origins, stats, attachments.vertexMotion, attachments.reflectionNormals, preview.groups
+      );
       await Promise.all([
         this.pipelines.compileAsync(variant.key, variant.code),
         this.particles.compileAsync(preview.particles),
@@ -400,16 +407,18 @@ export class VisibilityPass {
       inspector: preview ? undefined : this.inspector,
       origins: false,
       vertexMotion: false,
+      reflectionNormals: false,
     });
-    const { origins, vertexMotion } = view;
-    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion)) {
+    const { origins, vertexMotion, reflectionNormals } = view;
+    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion || this.reflectionNormals !== reflectionNormals)) {
       // Adding or removing a deforming mesh changes only a prepass
       // attachment. Preserve static receivers' independent guide textures.
-      if (this.origins !== origins) this.resetHistory();
+      if (this.origins !== origins || this.reflectionNormals !== reflectionNormals) this.resetHistory();
+      this.reflectionNormals = reflectionNormals;
       this.vertexMotion = vertexMotion;
       this.origins = origins;
       const old = this.gbuffer;
-      this.gbuffer = normalTarget(origins, vertexMotion);
+      this.gbuffer = normalTarget(origins, vertexMotion, reflectionNormals);
       this.gbuffer.setSize(old.width, old.height);
       old.dispose();
       this.group = undefined;
@@ -434,7 +443,8 @@ export class VisibilityPass {
       this.temporal?.motion,
       this.hits.discards.has(material),
       this.vertexMotion ? this.deformations.delta(object, material) : undefined,
-      this.traceGloss
+      this.traceGloss,
+      this.reflectionNormals
     );
     const restore = mutePrepassCallbacks(object);
     try {
@@ -482,7 +492,7 @@ export class VisibilityPass {
       scene.background = null;
       scene.backgroundNode = null;
       renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = true;
-      renderer.setMRT(normalMRT(this.origins, this.vertexMotion));
+      renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.reflectionNormals));
       renderer.setRenderTarget(gbuffer);
       this.normals.begin(this.origins, this.vertexMotion);
       renderer.setRenderObjectFunction(this.drawNormals);
@@ -575,6 +585,12 @@ export class VisibilityPass {
       const trace: GPUBindGroupEntry[] = [...shared, { binding: 0, resource: rays as unknown as GPUBindingResource }];
       const filter: GPUBindGroupEntry[] = [...shared];
       if (this.origins) trace.push({ binding: 51, resource: backend.get(gbuffer.textures[1]).texture.createView() });
+      if (this.reflectionNormals) {
+        const guide = gbuffer.textures.at(-1)!;
+        const entry = { binding: reflectionNormalBinding, resource: backend.get(guide).texture.createView() };
+        trace.push(entry);
+        shared.push(entry);
+      }
       this.hits.bind(trace);
       for (const [i, t] of this.outputs.entries()) {
         renderer.initTexture(t);

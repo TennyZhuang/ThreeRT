@@ -2,6 +2,15 @@ import { TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
 import * as THREE from "three/webgpu";
 import { vec2, vec3 } from "three/tsl";
 
+// A normal graph can read arbitrary render state. Only re-evaluate it in
+// the geometry pass when its author has opted into that second evaluation.
+export function reflectionNormal(material: THREE.Material) {
+  const m = material as THREE.MeshStandardNodeMaterial;
+  if (material.userData.threeRTReflectionNormal !== true ||
+      !(material as THREE.MeshStandardMaterial).isMeshStandardMaterial) return false;
+  return !!(m.normalNode || m.normalMap || m.bumpMap);
+}
+
 // Share the octahedral encoding across temporal and spatial receiver guides.
 export function packNormal(n: THREE.Node<"vec3">) {
   const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));

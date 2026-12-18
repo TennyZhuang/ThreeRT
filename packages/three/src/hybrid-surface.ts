@@ -288,16 +288,16 @@ export class HitTextures {
   private readonly device: GPUDevice;
   private readonly view: (t: THREE.Texture) => GPUTexture;
   private readonly limit: number;
-  private delta = false;
-  private get budget() { return this.limit - Number(this.delta) - this.volumes; }
+  private guides = 0;
+  private get budget() { return this.limit - this.guides - this.volumes; }
   get volumes() { return this.fields.count; }
   discardFields() { this.fields.begin(); }
-  // Only history reuse consumes both previous-frame textures. A custom
-  // receiver origin may then need one direct texture moved into the array.
-  reserveOrigin() {
-    const n = Math.min(12,this.limit - 1 - this.cubes - this.volumes);
+  // Receiver guides that do not fit the reserved trace slots can move
+  // direct maps into the array. A failed reservation changes no bindings.
+  reserveGuide() {
+    const n = Math.min(12, this.budget - 1 - this.cubes);
     if (n < 1 || this.count > n + Math.max(0,this.bank.limit-1)) return false;
-    this.delta = true;
+    this.guides++;
     return true;
   }
   // Reserve room for depth, normal, previous guide and previous HDR.
@@ -340,7 +340,7 @@ export class HitTextures {
   }
   begin() {
     this.seen.clear();
-    this.delta = false;
+    this.guides = 0;
     this.transforms.begin();
     this.probes.length = this.count = this.skipped = 0;
     this.fields.begin();

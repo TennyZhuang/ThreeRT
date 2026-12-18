@@ -28,6 +28,7 @@ import {
   type Surface,
 } from "./hybrid-sections.ts";
 import { compositeOnly, problem, type HybridInspector, type HybridDraw } from "./hybrid-diagnostics.ts";
+import { reflectionNormal } from "./hybrid-normals.ts";
 import { RayGeometry } from "./hybrid-geometry.ts";
 import { CHANGED, InstanceTracker } from "./hybrid-instances.ts";
 import { isDirectLight, type DirectLight as Light } from "./hybrid-lights.ts";
@@ -55,6 +56,7 @@ interface SceneInput {
   bounce: boolean;
   occlusion: boolean;
   reflections?: ReflectionPass;
+  mirrors: boolean;
 }
 
 interface ScenePrograms {
@@ -76,6 +78,7 @@ interface View extends ScenePrograms {
   inspector?: HybridInspector;
   origins: boolean;
   vertexMotion: boolean;
+  reflectionNormals: boolean;
 }
 
 export class SceneDraws {
@@ -265,6 +268,13 @@ export class SceneDraws {
     return view;
   }
 
+  private reserveGuide(view: View) {
+    // Without screen-space reuse there is one free history slot even
+    // with adaptive sampling. A second guide needs its own binding.
+    return (!this.input.reflections?.reuse && !view.origins && !view.reflectionNormals) ||
+      view.hits.textures.reserveGuide();
+  }
+
   // Classify sections first. A failed material must not turn the other
   // sections of the same mesh into opaque occluders.
   private selectSections(
@@ -337,13 +347,22 @@ export class SceneDraws {
             m.receivedShadowNode || m.receivedShadowPositionNode) params[59] = 1;
         if (typeof m.receivedShadowNode === "function") diagnostic?.compiled.push("receivedShadowNode");
         if (m.receivedShadowPositionNode) {
-          if (view.origins || !this.input.reflections?.reuse || hits.textures.reserveOrigin()) {
+          if (view.origins || this.reserveGuide(view)) {
             view.origins = true;
             diagnostic?.compiled.push("receivedShadowPositionNode");
           } else if (diagnostic) {
             diagnostic.coverage = "partial";
             diagnostic.issues.push(problem("texture", "receivedShadowPositionNode", ["shadow origin texture budget"]));
           }
+        }
+      }
+      if (this.input.mirrors && !shadowOnly && !reason && !layer && !decal && !transmits(m) && reflectionNormal(m)) {
+        if (view.reflectionNormals || this.reserveGuide(view)) {
+          view.reflectionNormals = true;
+          diagnostic?.compiled.push("threeRTReflectionNormal");
+        } else if (diagnostic) {
+          diagnostic.coverage = "partial";
+          diagnostic.issues.push(problem("texture", "threeRTReflectionNormal", ["reflection normal texture budget"]));
         }
       }
       if (diagnostic && !reason && o.castShadow && m.castShadowNode && !renderer.shadowMap.transmitted) {

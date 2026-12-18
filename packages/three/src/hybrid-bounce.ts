@@ -1434,15 +1434,19 @@ fn incoming(start: vec3f, dir: vec3f, segments: u32, specularRay: bool) -> vec4f
   return rgb;` : "return spectralPath(start,dir,segments,specularRay,0.0);"}
 }
 
-fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, metalness: f32, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
+fn indirect(origin: vec3f, n: vec3f, mapped: vec3f, phase: f32, rough: f32, metalness: f32, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
   let frame = basis(n);
   let a = max(rough * rough, 0.001);
   let view = normalize(params.eye.xyz - origin * params.eye.w);
+  // A steep perturbation can point behind the eye at grazing angles.
+  // Keep the geometric frame for diffuse light, ray bias and sidedness.
+  let gloss = select(n, mapped, dot(view, mapped) > 0.0);
+  let glossyFrame = basis(gloss);
   var diffuse = vec3f(0);
   var specular = vec4f(0);
   var hits = 0.0;${diffuseBounces ? `
   var specWeight = 0.0;
-  let nv = clamp(dot(n,view), 1e-4, 1.0);
+  let nv = clamp(dot(gloss,view), 1e-4, 1.0);
   let gv = sqrt(mix(nv*nv, 1.0, a*a));
   // Estimate the angular shape only. Use the standard dielectric F0,
   // and keep the mean of the F0=0 and F0=1 curves for colored metals
@@ -1458,17 +1462,17 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, metalness: f32, cel
     ${diffuseBounces ? "var weight = 1.0;" : ""}
     if (mirror) {
       // A single tap without history can't resolve a subpixel lobe.
-      var h = n;
+      var h = gloss;
       if (rough > 0.03 || mirrors > 1u || params.history.z != 0.0) {
         let point = specularPoint(ray - samples, mirrors, phase, cell);
-        h = sample_vndf(view, frame, a, point.x, point.y);
+        h = sample_vndf(view, glossyFrame, a, point.x, point.y);
       }
       d = reflect(-view, h);
-      if (dot(n,d) <= 0.0) { continue; }${diffuseBounces ? `
+      if (dot(n,d) <= 0.0 || dot(gloss,d) <= 0.0) { continue; }${diffuseBounces ? `
       // The visible-normal PDF is D*G1/(4*N.V). Cancel D and use
       // the path tracer's Smith visibility. Normalize Schlick at the
       // macro normal so a metal does not dominate nearby dielectric taps.
-      let nl = saturate(dot(n,d));
+      let nl = saturate(dot(gloss,d));
       let grazing = pow(1.0-saturate(dot(view,h)), 5.0);
       let smith = 2.0*(nv+gv)*nl*vis_smith_joint_approx(a*a,nv,nl);
       weight = smith * mix(guideF0,1.0,grazing) / referenceF;
