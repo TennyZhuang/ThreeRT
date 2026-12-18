@@ -147,6 +147,12 @@ const mappedGuide = wgslFn(mappedGuideWGSL) as unknown as (
   index: THREE.Node<"float">, roughness: THREE.Node<"float">
 ) => THREE.Node<"vec2">;
 
+export function packNormal(n: THREE.Node<"vec3">) {
+  const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
+  const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
+  return n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
+}
+
 export class MotionTable {
   readonly rows = new Rows(16);
   private objects = new WeakMap<THREE.Object3D, MotionBatch>();
@@ -310,9 +316,7 @@ export class MotionTable {
       return (material ? this.groups.get(source)?.get(material) : this.objects.get(source))?.offset ?? 0;
     });
     const index = offset.add(instanceIndex.toFloat());
-    const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
-    const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
-    const oct = n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
+    const oct = packNormal(n);
     if (roughness) return vec4(oct, mappedGuide(index, roughness));
     return vec4(oct, index.mod(2048), index.div(2048).floor());
   }
@@ -336,15 +340,19 @@ fn guideInfo(val: vec4f, info: vec4f) -> vec4f {
 }
 `;
 
-export const decodeMotion = /* wgsl */ `
-struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
-@group(0) @binding(28) var<storage,read> movement: array<Movement>;
-
+export const decodeOctWGSL = /* wgsl */ `
 fn decodeOct(xy: vec2f) -> vec3f {
   let z = 1.0 - abs(xy.x) - abs(xy.y);
   let signXY = select(vec2f(-1), vec2f(1), xy >= vec2f(0));
   return normalize(vec3f(xy + signXY * min(z, 0.0), z));
 }
+`;
+
+export const decodeMotion = /* wgsl */ `
+struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
+@group(0) @binding(28) var<storage,read> movement: array<Movement>;
+
+${decodeOctWGSL}
 ${guideDecodeWGSL}
 fn receiver(p: vec2i) -> vec4f {
   let val = textureLoad(normals,p,0);

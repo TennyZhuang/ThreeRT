@@ -5,11 +5,15 @@ import { mediaFields } from "./hybrid-media.ts";
 import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
 import { counterWGSL, type RayProbe } from "./hybrid-counters.ts";
 import { samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
-import { decodeMotion, temporalWGSL } from "./hybrid-temporal.ts";
+import { decodeMotion, decodeOctWGSL, temporalWGSL } from "./hybrid-temporal.ts";
 
 export function visibilityWGSL(library: string, bounce = "", half = false, temporal = false, reuse = false,
-    sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colored = false, tinted = colored, origins = false, deformed = false) {
+    sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colored = false, tinted = colored, origins = false, deformed = false,
+    traceGloss = false) {
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
+  const metalness = !traceGloss ? "0.0" : temporal
+    ? "movement[rowId(textureLoad(normals,pixel,0))].info.w"
+    : "textureLoad(normals,pixel,0).z";
   return /* wgsl */ `
 enable wgpu_ray_query;
 struct LocalMedium { worldToLocal: mat4x4f, scattering: vec4f }
@@ -116,7 +120,12 @@ fn unproject(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
 }
 
 ${bounce}
-${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed) : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
+${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed) : traceGloss ? `
+${decodeOctWGSL}
+fn receiver(p: vec2i) -> vec4f {
+  let v = textureLoad(normals,p,0);
+  return vec4f(decodeOct(v.xy),v.w);
+}` : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
 
 // The same mapping is used when generating and when filtering the rays.
 const stride = ${half ? 2 : 1}i;
@@ -149,7 +158,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,result[i]));" : ""}
     }
     result.a = ambient(origin, normal, phase, id.xy, counts.x);
-    ${bounce ? "radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);" : ""}
+    ${bounce ? `radiance = indirect(origin, normal, phase, material.w, ${metalness}, id.xy, counts.y, counts.z);` : ""}
   }
   ${colored ? `if (z >= 1.0 || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }

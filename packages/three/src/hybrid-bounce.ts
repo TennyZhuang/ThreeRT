@@ -1423,7 +1423,7 @@ fn incoming(start: vec3f, dir: vec3f, segments: u32, specularRay: bool) -> vec4f
   return rgb;` : "return spectralPath(start,dir,segments,specularRay,0.0);"}
 }
 
-fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
+fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, metalness: f32, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
   let frame = basis(n);
   let a = max(rough * rough, 0.001);
   let view = normalize(params.eye.xyz - origin * params.eye.w);
@@ -1432,7 +1432,12 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
   var hits = 0.0;${diffuseBounces ? `
   var specWeight = 0.0;
   let nv = clamp(dot(n,view), 1e-4, 1.0);
-  let gv = sqrt(mix(nv*nv, 1.0, a*a));` : ""}
+  let gv = sqrt(mix(nv*nv, 1.0, a*a));
+  // Estimate the angular shape only. Use the standard dielectric F0,
+  // and keep the mean of the F0=0 and F0=1 curves for colored metals
+  // sharing one RGB lobe. Three applies the actual colored BRDF later.
+  let guideF0 = mix(0.04, 0.5, saturate(metalness));
+  let referenceF = mix(guideF0, 1.0, pow(1.0-nv, 5.0));` : ""}
   // Keep a single call site for the full path and material switch. Drivers
   // may inline the entire scene into each caller. Preserve both sequences
   // and their independent sample counts (including zero).
@@ -1449,14 +1454,13 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
       }
       d = reflect(-view, h);
       if (dot(n,d) <= 0.0) { continue; }${diffuseBounces ? `
-      // VNDF sampling leaves G2/G1. Average the two limiting Schlick
-      // shapes (F0=0 and F0=1) for the one RGB lobe stored here. The
-      // constant factor cancels in the normalized sum. Three applies
-      // the actual colored BRDF to this incident radiance later.
+      // The visible-normal PDF is D*G1/(4*N.V). Cancel D and use
+      // the path tracer's Smith visibility. Normalize Schlick at the
+      // macro normal so a metal does not dominate nearby dielectric taps.
       let nl = saturate(dot(n,d));
-      let gl = sqrt(mix(nl*nl, 1.0, a*a));
       let grazing = pow(1.0-saturate(dot(view,h)), 5.0);
-      weight = (nv+gv)*nl/(gv*nl+gl*nv) * (1.0+grazing);
+      let smith = 2.0*(nv+gv)*nl*vis_smith_joint_approx(a*a,nv,nl);
+      weight = smith * mix(guideF0,1.0,grazing) / referenceF;
       specWeight += weight;` : ""}
     } else {
       ${diffuseBounces > 1 ? "diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (ray * 0x9e3779b9u));" : ""}

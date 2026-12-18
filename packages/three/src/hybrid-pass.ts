@@ -266,6 +266,10 @@ export class VisibilityPass {
     return batch.main;
   }
 
+  private get traceGloss() {
+    return !!this.diffuseBounces && !!this.bounceSamples[1];
+  }
+
   private variant(bounce: BounceMaterials, origins: boolean, stats: HybridStats, vertexMotion = this.vertexMotion) {
     const colored = (stats.coloredShadows = bounce.tintedShadows && stats.lights > 0);
     const sampling = (stats.raySampling =
@@ -279,7 +283,8 @@ export class VisibilityPass {
       Number(bounce.tintedShadows) +
       Number(colored) +
       Number(origins) +
-      Number(vertexMotion);
+      Number(vertexMotion) +
+      Number(this.traceGloss);
     const code = () =>
       visibilityWGSL(
         this.rays.library,
@@ -293,7 +298,8 @@ export class VisibilityPass {
         colored,
         bounce.tintedShadows,
         origins,
-        vertexMotion
+        vertexMotion,
+        this.traceGloss
       );
     return { key, code };
   }
@@ -398,7 +404,7 @@ export class VisibilityPass {
       this.temporal?.motion,
       this.hits.discards.has(material),
       this.vertexMotion ? this.deformations.delta(object, material) : undefined,
-      !!this.diffuseBounces && !!this.bounceSamples[1]
+      this.traceGloss
     );
     const restore = mutePrepassCallbacks(object);
     try {

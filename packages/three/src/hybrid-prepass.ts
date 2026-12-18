@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, texture, uniform, vec3, vec4 } from "three/tsl";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
-import { guideRoughness, type MotionTable } from "./hybrid-temporal.ts";
+import { guideRoughness, packNormal, type MotionTable } from "./hybrid-temporal.ts";
 
 type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
 
@@ -67,7 +67,9 @@ export class NormalMaterials {
       ? mat.roughnessMap : null;
     const variant = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (this.attachments ? 24 : 0) +
       (grouped || cutout || origin || map ? 48 * (mat.id + 1) : 0);
-    const key = delta || map ? variant+":"+(delta?.id ?? "")+":"+(map?.id ?? "") : variant;
+    const spatialGloss = traceGloss && !motion;
+    const key = delta || map || spatialGloss
+      ? variant+":"+(delta?.id ?? "")+":"+(map?.id ?? "")+":"+Number(spatialGloss) : variant;
     let entry = this.entries.get(key);
     if (!entry) {
       const normal = new THREE.MeshBasicNodeMaterial({ side: mat.side, fog: false, toneMapped: false });
@@ -78,7 +80,15 @@ export class NormalMaterials {
       });
       const n = flat ? normalWorldGeometry : negateOnBackSide(normalWorldGeometry);
       const rough = map ? texture(map).g.mul(width).clamp(0.045, 1) : undefined;
-      const data = motion ? motion.pack(n, group, rough) : vec4(n, rough ?? width);
+      // A temporal pass already has the material's metalness in its motion
+      // row. Without motion, pack the same octahedral normal to free one
+      // channel. Keep the original attachment layout for ordinary passes.
+      const metal = spatialGloss && uniform(0).onObjectUpdate(({object}) => {
+        const m = group ?? (object as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        return m.metalness ?? 0;
+      });
+      const data = motion ? motion.pack(n, group, rough)
+        : metal ? vec4(packNormal(n),metal,rough ?? width) : vec4(n, rough ?? width);
       if (delta) normal.mrtNode = mrt({vertexDelta:vec4(delta,1)});
       if (cutout || this.attachments) normal.outputNode = data;
       else normal.fragmentNode = data;

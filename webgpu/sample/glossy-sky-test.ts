@@ -104,6 +104,38 @@ async function main() {
     await next();
     pass.dispose();
   }
+  // At a grazing angle the red card fills only the low part of the
+  // reflection. A black dielectric favors that band much more than metal.
+  // Edit the same material in place, including in the shared spatial pass.
+  const card = new T.Mesh(new T.PlaneGeometry(240,12),
+    new T.MeshStandardMaterial({color:0,emissive:0xff0000,side:T.DoubleSide}));
+  card.rotation.x = Math.PI/2;
+  card.position.set(0,24,6);
+  scene.add(card);
+  scene.environmentIntensity = 1;
+  camera.position.set(0,-12,3);
+  camera.lookAt(0,0,0);
+  plane.scale.y = 10;
+  plane.material.roughnessMap = null;
+  plane.material.roughness = 0.5;
+  plane.material.needsUpdate = true;
+  for (const denoiser of ["spatial","temporal"] as const) {
+    const pass = createHybridPass(r, {diffuseSamples:1,diffuseBounces:1,reflectionSamples:16,aoSamples:0,
+      raySampling:"sobol",denoiser,rayScale:0.5});
+    for (const metal of [0,1]) {
+      plane.material.color.setScalar(metal);
+      plane.material.metalness = metal;
+      pass.resetHistory();
+      for (let frame = 0; frame < 3; frame++) {
+        await next();
+        pass.render(scene,camera);
+        if (!pass.stats.active || !pass.stats.tracedSky) throw Error(JSON.stringify(pass.stats));
+      }
+      __native.sys.shot(__THREERT_SHOT_DIR__ + "/glossy-edge-" + denoiser + metal + ".png");
+    }
+    await next();
+    pass.dispose();
+  }
   console.log("glossy sky checks passed");
   __native.sys.exit(0);
 }

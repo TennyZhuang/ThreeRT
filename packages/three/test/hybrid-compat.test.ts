@@ -168,10 +168,14 @@ test("the glossy guide follows map replacement without affecting ordinary passes
   const guide = () => normals.get(m,g,false,undefined,false,undefined,true);
   normals.begin();
   const plain = guide();
+  const ordinary = normals.get(m,g,false);
+  assert.notEqual(plain,ordinary); // spatial gloss also packs metalness
+  m.metalness = 0.7;
+  assert.equal(guide(),plain);
   m.roughnessMap = new T.Texture();
   const first = guide();
   assert.notEqual(first,plain);
-  assert.equal(normals.get(m,g,false),plain);
+  assert.equal(normals.get(m,g,false),ordinary);
   assert.equal(guide(),first);
   m.roughnessMap.offset.x = 0.5;
   assert.equal(guide(),first);

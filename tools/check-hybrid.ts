@@ -671,6 +671,24 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(eight > 85 && eight < 115 && Math.abs(one-eight) < 2,
       "rough metal under uniform sky, 1 vs 8 reflection samples: "+one+" vs "+eight);
   }
+  for (const mode of ["spatial","temporal"]) {
+    const redShare = (metal: number) => {
+      const {data,width,height} = PNG.sync.read(readFileSync(file("glossy-edge-"+mode+metal)));
+      const linear = (v: number) => v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4;
+      let red = 0, blue = 0;
+      for (let y = Math.floor(height/2)-20; y <= Math.floor(height/2)+20; y++) {
+        for (let x = Math.floor(width/3); x < 2*width/3; x++) {
+          const offset = (y*width+x)*4;
+          red += linear(data[offset]);
+          blue += linear(data[offset+2]);
+        }
+      }
+      return red/(red+blue);
+    };
+    const dielectric = redShare(0), metal = redShare(1);
+    assert.ok(dielectric > 0.55 && dielectric < 0.72 && metal > 0.26 && metal < 0.42,
+      mode+" grazing reflection, red fraction for dielectric and metal: "+dielectric+", "+metal);
+  }
   await runFixture("path-budget",/path budget checks passed/);
   {
     const pick=(name:string,right:boolean)=>{
