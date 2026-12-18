@@ -1,0 +1,550 @@
+// The app's one window: its own bar (48 tall, with Windows' caption buttons at its right) over the library, a title's
+// page or the player. The bar is the drag region except where its controls are (InputNonClientPointerSource
+// passthrough regions, kept in step with the layout). macos/ThreeRT/App.swift is the same app on macOS.
+//
+// Links: threert://github.com/<owner>/<repo> adds a GitHub project and shows it.
+using System.Text.Json.Nodes;
+using Microsoft.UI;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+using Windows.System;
+
+namespace ThreeRT;
+
+public enum ScreenKind { Library, Detail, Player }
+
+public sealed class MainWindow : Window
+{
+    public static new MainWindow? Current;
+    public const double BarHeight = 48;
+
+    public ScreenKind Screen { get; private set; } = ScreenKind.Library;
+    /// The title or project the screen is about.
+    public string ScreenId { get; private set; } = "";
+    /// Where the player came from, to go back to.
+    (ScreenKind, string) returnTo = (ScreenKind.Library, "");
+    public string? NoticeText { get; private set; }
+    public bool IsActive { get; private set; }
+    public bool Playing => Screen == ScreenKind.Player;
+
+    readonly Grid root = new() { Background = Ink.Bg };
+    readonly Grid bar = new() { Height = BarHeight, Background = Ink.Bg };
+    readonly Grid content = new();
+    readonly LibraryView library;
+    readonly Grid detailHost = new() { Visibility = Visibility.Collapsed };
+    readonly Grid playerHost = new() { Visibility = Visibility.Collapsed, Background = new SolidColorBrush(Colors.Black) };
+    readonly Grid overlay = new();
+    readonly Grid noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 560, Margin = new Thickness(20) };
+    readonly List<FrameworkElement> interactive = [];
+    bool closing;
+
+    public MainWindow()
+    {
+        Current = this;
+        Title = "ThreeRT";
+        Library.Shared.Load();
+        library = new LibraryView(this);
+
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(BarHeight) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.Children.Add(bar);
+        root.Children.Add(new Border { Background = Ink.Hairline }.At(0, 1));
+        content.Children.Add(library.Root);
+        content.Children.Add(detailHost);
+        content.Children.Add(playerHost);
+        content.Children.Add(noticeHost);
+        root.Children.Add(content.At(0, 2));
+        Content = root;
+
+        SetUpWindow();
+        RebuildBar();
+        Library.Shared.Changed += () =>
+        {
+            if (Screen == ScreenKind.Library) library.Refresh();
+            if (Screen == ScreenKind.Detail) ShowDetail();
+        };
+        Page.Shared.State.Changed += () =>
+        {
+            if (!Playing) return;
+            RebuildBar();
+            RebuildOverlay();
+        };
+        root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, e) => Key(e, true)), true);
+        root.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler((_, e) => Key(e, false)), true);
+        root.Loaded += (_, _) =>
+        {
+            Protocol.Register();
+            Hooks.Start(this);
+            if (Program.OpenArgument is { } initial) OpenLink(initial);
+        };
+        Program.Opened += link => DispatcherQueue.TryEnqueue(() =>
+        {
+            BringToFront();
+            if (link.Length > 0) OpenLink(link);
+        });
+        Activated += (_, e) =>
+        {
+            var active = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (active == IsActive) return;
+            IsActive = active;
+            Page.Shared.Active(active);
+        };
+        // Minimized or hidden: the page stops drawing (Page.SetVisible).
+        AppWindow.Changed += (_, _) => Page.Shared.SetVisible(AppWindow.IsVisible && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
+        AppWindow.Closing += (_, _) => closing = true;
+        Closed += (_, _) =>
+        {
+            closing = true;
+            Page.Shared.Close();
+            Application.Current.Exit();
+        };
+    }
+
+    // -------------------------------------------------------------------------------------------- the window
+
+    void SetUpWindow()
+    {
+        ExtendsContentIntoTitleBar = true;
+        var tb = AppWindow.TitleBar;
+        tb.PreferredHeightOption = TitleBarHeightOption.Tall;
+        tb.ButtonBackgroundColor = Colors.Transparent;
+        tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+        tb.ButtonForegroundColor = Ink.C(0xbdb8af);
+        tb.ButtonInactiveForegroundColor = Ink.C(0x5d636d);
+        tb.ButtonHoverBackgroundColor = Ink.C(0xece8e1, 0.08);
+        tb.ButtonHoverForegroundColor = Ink.C(0xece8e1);
+        tb.ButtonPressedBackgroundColor = Ink.C(0xece8e1, 0.12);
+        tb.ButtonPressedForegroundColor = Ink.C(0xece8e1);
+        SetTitleBar(bar);
+        var icon = Path.Combine(Program.AppDir, "ThreeRT.ico");
+        if (File.Exists(icon)) AppWindow.SetIcon(icon);
+        var scale = Native.GetDpiForWindow(Hwnd) is var dpi and > 0 ? dpi / 96.0 : 1;
+        if (AppWindow.Presenter is OverlappedPresenter p)
+        {
+            p.PreferredMinimumWidth = (int)(860 * scale);
+            p.PreferredMinimumHeight = (int)(560 * scale);
+        }
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var w = (int)Math.Min(1360 * scale, area.Width * 0.92);
+        var h = (int)Math.Min(860 * scale, area.Height * 0.92);
+        AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
+        bar.SizeChanged += (_, _) => Passthrough();
+        bar.LayoutUpdated += (_, _) => Passthrough();
+    }
+
+    public IntPtr Hwnd => WinRT.Interop.WindowNative.GetWindowHandle(this);
+    public double Scale => root.XamlRoot?.RasterizationScale ?? 1;
+    public bool FullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+    public void ToggleFullScreen() => AppWindow.SetPresenter(FullScreen ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
+
+    public void BringToFront()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
+        Activate();
+        Native.SetForegroundWindow(Hwnd);
+    }
+
+    string lastRegions = "";
+
+    /// The bar's controls take clicks; the rest of it drags the window.
+    void Passthrough()
+    {
+        if (closing || root.XamlRoot == null) return;
+        var s = Scale;
+        var rects = new List<RectInt32>();
+        foreach (var e in interactive)
+        {
+            if (e.Visibility != Visibility.Visible || e.ActualWidth < 1 || e.XamlRoot == null) continue;
+            try
+            {
+                var r = e.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, e.ActualWidth, e.ActualHeight));
+                rects.Add(new RectInt32((int)(r.X * s), (int)(r.Y * s), (int)Math.Ceiling(r.Width * s), (int)Math.Ceiling(r.Height * s)));
+            }
+            catch { }
+        }
+        var key = string.Join(";", rects.Select(r => $"{r.X},{r.Y},{r.Width},{r.Height}"));
+        if (key == lastRegions) return;
+        if (AppWindow is not { } window || InputNonClientPointerSource.GetForWindowId(window.Id) is not { } source) return;
+        source.SetRegionRects(NonClientRegionKind.Passthrough, rects.ToArray());
+        lastRegions = key;
+    }
+
+    // -------------------------------------------------------------------------------------------- the bar
+
+    T Live<T>(T e) where T : FrameworkElement
+    {
+        interactive.Add(e);
+        return e;
+    }
+
+    void RebuildBar()
+    {
+        interactive.Clear();
+        bar.Children.Clear();
+        var left = UI.H(12);
+        var right = UI.H(8);
+        left.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Center;
+        var lib = Library.Shared;
+        switch (Screen)
+        {
+            case ScreenKind.Player:
+                left.Children.Add(Live(UI.Button("Library", Glyph.Back, Kind.Ghost, Stop, inset: true).Tip("Back to the library (Alt+Left)")));
+                left.Children.Add(UI.Title(lib.Titles.FirstOrDefault(t => t.Id == ScreenId)?.Name ?? lib.Project(ScreenId)?.Name ?? ""));
+                var state = Page.Shared.State;
+                if (state.Locked) left.Children.Add(UI.Caption("Esc releases the mouse"));
+                if (state.RayTracing is { } on) right.Children.Add(Live(RayToggle(on)));
+                else if (lib.Project(ScreenId)?.Renderer == "hybrid" && state.Presented && !state.RayTracingAvailable)
+                    right.Children.Add(UI.Badge("Raster · no ray queries", Tone.Warn));
+                right.Children.Add(Live(UI.IconButton(Glyph.FullScreen, "Full screen (F11)", ToggleFullScreen)));
+                break;
+            case ScreenKind.Detail:
+                left.Children.Add(Live(UI.Button("Library", Glyph.Back, Kind.Ghost, Back, inset: true).Tip("Back (Alt+Left)")));
+                right.Children.Add(Live(UI.IconButton(Glyph.Settings, "Settings", Settings)));
+                break;
+            default:
+                left.Children.Add(UI.Lockup());
+                right.Children.Add(Live(UI.Button("Add from GitHub", Glyph.Add, Kind.Secondary, AddProject, inset: true).Tip("Ctrl+O")));
+                right.Children.Add(Live(UI.IconButton(Glyph.Settings, "Settings", Settings)));
+                break;
+        }
+        var row = new Grid { Padding = new Thickness(16, 0, CaptionInset() + 12, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(left);
+        row.Children.Add(right.At(1));
+        bar.Children.Add(row);
+        lastRegions = "";
+    }
+
+    /// Room for Windows' caption buttons (DIPs).
+    double CaptionInset()
+    {
+        var inset = AppWindow?.TitleBar?.RightInset ?? 0;
+        return inset > 0 ? inset / Math.Max(1, Scale) : 138;
+    }
+
+    /// The player's ray tracing switch: tungsten when the light is traced.
+    FrameworkElement RayToggle(bool on)
+    {
+        var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = on ? Ink.Tungsten : Ink.Faint, VerticalAlignment = VerticalAlignment.Center };
+        var label = UI.Text(on ? "Ray tracing on" : "Ray tracing off", 13, on, on ? new SolidColorBrush(Ink.C(0xffebc4)) : Ink.Bone2);
+        var b = new Button
+        {
+            Content = UI.H(7, dot, label),
+            Height = 28,
+            Padding = new Thickness(12, 0, 12, 0),
+            CornerRadius = new CornerRadius(Ink.Radius.Inset),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var wash = on ? new SolidColorBrush(Ink.C(0xffb454, 0.1)) : Ink.BoneA(0.04);
+        var over = on ? new SolidColorBrush(Ink.C(0xffb454, 0.16)) : Ink.BoneA(0.08);
+        foreach (var (k, v) in new[] { ("ButtonBackground", wash), ("ButtonBackgroundPointerOver", over), ("ButtonBackgroundPressed", over) }) b.Resources[k] = v;
+        var edge = on ? new SolidColorBrush(Ink.C(0xffb454, 0.35)) : Ink.Line;
+        foreach (var k in new[] { "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed" }) b.Resources[k] = edge;
+        b.Click += (_, _) => Page.Shared.SetRayTracing(!on);
+        return b.Tip("Ctrl+Shift+T");
+    }
+
+    // -------------------------------------------------------------------------------------------- screens
+
+    void Go(ScreenKind kind, string id)
+    {
+        Screen = kind;
+        ScreenId = id;
+        library.Root.Visibility = kind == ScreenKind.Library ? Visibility.Visible : Visibility.Collapsed;
+        detailHost.Visibility = kind == ScreenKind.Detail ? Visibility.Visible : Visibility.Collapsed;
+        playerHost.Visibility = kind == ScreenKind.Player ? Visibility.Visible : Visibility.Collapsed;
+        if (kind == ScreenKind.Library) library.Refresh();
+        if (kind == ScreenKind.Detail) ShowDetail();
+        RebuildBar();
+    }
+
+    void ShowDetail()
+    {
+        detailHost.Children.Clear();
+        detailHost.Children.Add(library.Detail(ScreenId));
+    }
+
+    public void Show(string id) => Go(ScreenKind.Detail, id);
+    public void Home() => Go(ScreenKind.Library, "");
+
+    public void Back()
+    {
+        if (Playing) Stop(); else Home();
+    }
+
+    /// Opens a title or project in the player.
+    public void Play(string id)
+    {
+        var lib = Library.Shared;
+        try
+        {
+            Launch launch;
+            if (lib.Titles.FirstOrDefault(t => t.Id == id) is { } t) launch = lib.Launch(t);
+            else if (lib.Project(id) is { } p) launch = lib.Launch(p);
+            else throw new Failure($"Nothing called {id} in the library");
+            if (!Playing) returnTo = (Screen, ScreenId);
+            Page.Shared.Presented -= Hooks.OnPresented;
+            Page.Shared.Presented += Hooks.OnPresented;
+            Page.Shared.AttachInput(Hwnd);
+            var view = Page.Shared.Open(launch);
+            playerHost.Children.Clear();
+            playerHost.Children.Add(view);
+            playerHost.Children.Add(overlay);
+            Go(ScreenKind.Player, id);
+            RebuildOverlay();
+            view.Focus(FocusState.Programmatic);
+            Recents.Played(id);
+        }
+        catch (Exception e)
+        {
+            Notify(e.Message);
+        }
+    }
+
+    /// Plays a GitHub project: downloads it first, or brings an installed copy up to date.
+    public async void Start(Project project)
+    {
+        var lib = Library.Shared;
+        try
+        {
+            if (lib.IsInstalled(project)) await lib.UpdateIfNeeded(project.Id);
+            else await lib.Install(project.Id);
+            Play(project.Id);
+        }
+        catch (Exception e)
+        {
+            Notify($"{project.Name}: {e.Message}");
+        }
+    }
+
+    public void Stop()
+    {
+        Page.Shared.Close();
+        playerHost.Children.Clear();
+        if (FullScreen) ToggleFullScreen();
+        var (kind, id) = returnTo;
+        Go(kind == ScreenKind.Player ? ScreenKind.Library : kind, id);
+    }
+
+    /// The loading card until the first frame, or a card when the game stops.
+    void RebuildOverlay()
+    {
+        overlay.Children.Clear();
+        var state = Page.Shared.State;
+        var lib = Library.Shared;
+        var name = lib.Titles.FirstOrDefault(t => t.Id == ScreenId)?.Name ?? lib.Project(ScreenId)?.Name ?? "";
+        if (state.Failure is { } failure)
+        {
+            var message = UI.Text(failure, 12, false, Ink.Bone2, mono: true, lines: 8, select: true);
+            message.TextWrapping = TextWrapping.Wrap;
+            message.TextAlignment = TextAlignment.Center;
+            var buttons = UI.H(8, UI.Button("Back to Library", null, Kind.Ghost, Stop), UI.Button("Try Again", null, Kind.Primary, () => Play(ScreenId)));
+            buttons.HorizontalAlignment = HorizontalAlignment.Center;
+            buttons.Margin = new Thickness(0, 6, 0, 0);
+            var title = UI.Text("The game stopped", 14, true, Ink.FaultText);
+            title.HorizontalAlignment = HorizontalAlignment.Center;
+            var card = UI.Raised(UI.V(12, title, message, buttons));
+            card.Padding = new Thickness(24);
+            card.MaxWidth = 600;
+            card.HorizontalAlignment = HorizontalAlignment.Center;
+            card.VerticalAlignment = VerticalAlignment.Center;
+            overlay.Children.Add(card);
+            return;
+        }
+        if (state.Presented) return;
+        var cover = UI.Picture(lib.Covers.GetValueOrDefault(ScreenId), 44);
+        cover.Opacity = 0.3;
+        overlay.Children.Add(cover);
+        overlay.Children.Add(new Border { Background = new SolidColorBrush(Ink.C(0x060709, 0.55)) });
+        var heading = UI.Text(name, 22, true);
+        heading.HorizontalAlignment = HorizontalAlignment.Center;
+        var progress = UI.H(10, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Ink.Bone2 }, UI.Caption(state.Stage, Ink.Bone2));
+        if (state.Received > 0) progress.Children.Add(UI.Text(Format.Bytes(state.Received), 11, false, Ink.Mute, mono: true));
+        progress.HorizontalAlignment = HorizontalAlignment.Center;
+        var stack = UI.V(14, UI.Mark(44, mono: false), heading, progress);
+        stack.HorizontalAlignment = HorizontalAlignment.Center;
+        stack.VerticalAlignment = VerticalAlignment.Center;
+        overlay.Children.Add(stack);
+    }
+
+    public void Notify(string? text)
+    {
+        NoticeText = text;
+        noticeHost.Children.Clear();
+        if (text != null) noticeHost.Children.Add(LibraryView.Notice(text, Tone.Warn, "Dismiss", () => Notify(null)));
+    }
+
+    /// A link from outside: threert://github.com/owner/repo (or an https://github.com address, or a title's id).
+    public async void OpenLink(string text)
+    {
+        if (Library.Shared.Titles.Any(t => t.Id == text)) { if (Playing) Stop(); Show(text); return; }
+        // threert://host:port and threerts:// package links are ThreeRT 0.5's scenes and dev servers.
+        if (Library.Repo(text) is not { } repo) { Notify($"This version opens GitHub projects (threert://github.com/owner/repo). {text} is a link for ThreeRT 0.5's scenes and dev servers."); return; }
+        if (Playing) Stop();
+        var id = "github.com/" + repo;
+        if (Library.Shared.Project(id) is { } known) Show(known.Id);
+        try
+        {
+            var p = await Library.Shared.Add(repo);
+            Show(p.Id);
+        }
+        catch (Exception e)
+        {
+            if (Library.Shared.Project(id) == null) Notify(e.Message);
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------- keys
+
+    void Key(KeyRoutedEventArgs e, bool down)
+    {
+        var ctrl = (Native.GetKeyState(0x11) & 0x8000) != 0;
+        var shift = (Native.GetKeyState(0x10) & 0x8000) != 0;
+        var alt = e.KeyStatus.IsMenuKeyDown;
+        if (down)
+        {
+            // The app's shortcuts (not plain Ctrl+letter: games crouch on Ctrl).
+            if (e.Key == VirtualKey.F11) { ToggleFullScreen(); e.Handled = true; return; }
+            if (alt && e.Key == VirtualKey.Left && Screen != ScreenKind.Library) { Back(); e.Handled = true; return; }
+            if (ctrl && shift && e.Key == VirtualKey.R && Playing) { Page.Shared.Retry(); e.Handled = true; return; }
+            if (ctrl && shift && e.Key == VirtualKey.T && Playing && Page.Shared.State.RayTracing is { } on) { Page.Shared.SetRayTracing(!on); e.Handled = true; return; }
+            if (ctrl && e.Key == VirtualKey.O && !Playing) { AddProject(); e.Handled = true; return; }
+            if (e.Key == VirtualKey.Escape && FullScreen && !Page.Shared.State.Locked && !Playing) { ToggleFullScreen(); e.Handled = true; return; }
+        }
+        if (Playing && Page.Shared.Key(e, down)) e.Handled = true;
+    }
+
+    // -------------------------------------------------------------------------------------------- dialogs
+
+    bool dialogOpen;
+
+    public async void AddProject()
+    {
+        if (dialogOpen || root.XamlRoot == null) return;
+        if (Playing) Stop();
+        dialogOpen = true;
+        var box = new TextBox { PlaceholderText = "owner/repo", FontFamily = Fonts.Mono, FontSize = 13 };
+        var failure = UI.Caption("", Ink.FaultText, 3);
+        failure.TextWrapping = TextWrapping.Wrap;
+        var note = UI.Caption("A repository with a threert.json at its root that names a published package. ThreeRT downloads the package once and plays it from this PC.", null, 4);
+        note.TextWrapping = TextWrapping.Wrap;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root.XamlRoot,
+            Title = "Add a GitHub project",
+            Content = UI.V(14, note, box, failure),
+            PrimaryButtonText = "Add",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = ElementTheme.Dark,
+            IsPrimaryButtonEnabled = false,
+        };
+        box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = Library.Repo(box.Text) != null;
+        Project? added = null;
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            args.Cancel = true;
+            if (Library.Repo(box.Text) is { } repo)
+            {
+                dialog.IsPrimaryButtonEnabled = false;
+                dialog.PrimaryButtonText = "Reading threert.json…";
+                failure.Text = "";
+                try
+                {
+                    added = await Library.Shared.Add(repo);
+                    args.Cancel = false;
+                }
+                catch (Exception e) { failure.Text = e.Message; }
+                dialog.PrimaryButtonText = "Add";
+                dialog.IsPrimaryButtonEnabled = true;
+            }
+            deferral.Complete();
+        };
+        try { await dialog.ShowAsync(); } catch { }
+        dialogOpen = false;
+        if (added != null) Show(added.Id);
+    }
+
+    public async void Settings()
+    {
+        if (dialogOpen || root.XamlRoot == null) return;
+        dialogOpen = true;
+        var prefs = Preferences.Shared;
+        var resolution = new ComboBox { MinWidth = 160 };
+        foreach (var (_, label) in Preferences.Caps) resolution.Items.Add(label);
+        resolution.SelectedIndex = Math.Max(0, Array.FindIndex(Preferences.Caps, c => c.Item1 == prefs.ResolutionCap));
+        resolution.SelectionChanged += (_, _) =>
+        {
+            if (resolution.SelectedIndex >= 0) { prefs.ResolutionCap = Preferences.Caps[resolution.SelectedIndex].Item1; prefs.Save(); }
+        };
+        var rays = new ToggleSwitch { IsOn = prefs.RayTracing, OnContent = "On", OffContent = "Off" };
+        rays.Toggled += (_, _) => { prefs.RayTracing = rays.IsOn; prefs.Save(); };
+        var note = UI.Caption("The most pixels a game draws at (its height); the window scales the picture to fit. Ray tracing needs a DirectX 12 GPU with ray queries (NVIDIA RTX, AMD RX 6000 or later, Intel Arc); elsewhere hybrid projects draw raster.", null, 5);
+        note.TextWrapping = TextWrapping.Wrap;
+        var size = UI.Caption(Format.Bytes(Library.Shared.CacheSize()), Ink.Bone2);
+        var clear = UI.Button("Clear Downloads", null, Kind.Secondary, () =>
+        {
+            Library.Shared.ClearCache();
+            size.Text = Format.Bytes(Library.Shared.CacheSize());
+        }, inset: true);
+        FrameworkElement Line(string label, FrameworkElement control)
+        {
+            var g = new Grid { ColumnSpacing = 16 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var l = UI.Text(label, 14);
+            l.VerticalAlignment = VerticalAlignment.Center;
+            g.Children.Add(l);
+            control.VerticalAlignment = VerticalAlignment.Center;
+            g.Children.Add(control.At(1));
+            return g;
+        }
+        var content = UI.V(14,
+            UI.Label("Graphics"), Line("Resolution", resolution), Line("Ray tracing in hybrid projects", rays), note,
+            UI.Label("Downloads"), Line("Packages and game files", size), clear,
+            UI.Caption($"ThreeRT {Program.Version} for Windows · logs in {Log.Dir}", Ink.Faint, 2));
+        content.Width = 480;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root.XamlRoot,
+            Title = "Settings",
+            Content = content,
+            CloseButtonText = "Done",
+            RequestedTheme = ElementTheme.Dark,
+        };
+        try { await dialog.ShowAsync(); } catch { }
+        dialogOpen = false;
+    }
+}
+
+/// threert:// and threerts:// open in this app (registered for the user on every start, so a moved app keeps them).
+static class Protocol
+{
+    public static void Register()
+    {
+        try
+        {
+            var exe = Path.Combine(Program.AppDir, "ThreeRT.exe");
+            if (!File.Exists(exe)) return;
+            foreach (var scheme in new[] { "threert", "threerts" })
+            {
+                using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"Software\Classes\{scheme}");
+                k.SetValue("", "URL:ThreeRT package");
+                k.SetValue("URL Protocol", "");
+                using (var i = k.CreateSubKey("DefaultIcon")) i.SetValue("", $"\"{exe}\",0");
+                using var c = k.CreateSubKey(@"shell\open\command");
+                c.SetValue("", $"\"{exe}\" \"%1\"");
+            }
+        }
+        catch { }
+    }
+}

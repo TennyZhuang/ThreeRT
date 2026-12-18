@@ -7,31 +7,31 @@
 
 mod audio;
 mod clipboard;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 mod conn;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 mod decode;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 mod http;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 mod netwatch;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 mod proxy;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 mod ws;
 
 use std::cell::RefCell;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 use std::collections::HashMap;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 use std::ffi::c_void;
 use std::sync::Mutex;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 use std::sync::Arc;
 
 use jsc::{Ctx, Persistent, TypedArrayType, Value};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 pub use http::get as http_get;
 #[cfg(target_os = "android")]
 pub use audio::{suspend_for_background, resume_from_background};
@@ -91,28 +91,28 @@ impl AudioPool {
 }
 
 // Kinds of native → page events (see `runtime/net.ts`).
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const FETCH_HEAD: f64 = 1.0;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const FETCH_BODY: f64 = 2.0;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const FETCH_ERROR: f64 = 3.0;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const WS_OPEN: f64 = 10.0;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const WS_TEXT: f64 = 11.0;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const WS_BINARY: f64 = 12.0;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 const WS_CLOSE: f64 = 13.0;
 const AUDIO_ENDED: f64 = 20.0;
 
 thread_local! {
     static HANDLER: RefCell<Option<Persistent>> = const { RefCell::new(None) };
     static AUDIO_POOL: RefCell<Option<AudioPool>> = const { RefCell::new(None) };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", windows)))]
     static FETCHES: RefCell<HashMap<u32, Arc<conn::Cancel>>> = RefCell::new(HashMap::new());
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", windows)))]
     static SOCKETS: RefCell<HashMap<u32, Arc<ws::Shared>>> = RefCell::new(HashMap::new());
 }
 
@@ -128,13 +128,13 @@ pub fn user_agent() -> String {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn http_clear_pool() {
     http::clear_pool();
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 /// Ask every open socket to check that its peer is still there (network change, wake).
 pub(crate) fn probe_sockets(why: &str) {
     let n = SOCKETS.with(|s| {
@@ -156,7 +156,7 @@ fn dispatch(c: Ctx, args: &[Value]) {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 /// Run `f` on the main thread with the page context, unless the page changed since `generation`.
 fn post_page(generation: u64, f: impl FnOnce(Ctx) + Send + 'static) {
     rt::post(move || {
@@ -168,12 +168,12 @@ fn post_page(generation: u64, f: impl FnOnce(Ctx) + Send + 'static) {
     });
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 unsafe extern "C" fn free_bytes(bytes: *mut c_void, len: *mut c_void) {
     unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(bytes.cast::<u8>(), len as usize))) }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 /// An ArrayBuffer that adopts `data` (freed by JavaScriptCore's GC).
 fn array_buffer(c: Ctx, data: Vec<u8>) -> Value {
     if data.is_empty() {
@@ -195,7 +195,7 @@ fn utf8(c: Ctx, v: Value) -> String {
     String::from_utf16_lossy(v.to_js_string(c).utf16())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 /// Body bytes from a string (UTF-8) or a buffer source.
 fn body_bytes(c: Ctx, v: Value) -> Option<Vec<u8>> {
     if v.is_nullish(c) {
@@ -211,7 +211,7 @@ fn arg(a: &[Value], i: usize, c: Ctx) -> Value {
     a.get(i).copied().unwrap_or_else(|| c.undefined())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn string_list(c: Ctx, v: Value) -> Vec<String> {
     if !v.is_array(c) {
         return Vec::new();
@@ -221,7 +221,7 @@ fn string_list(c: Ctx, v: Value) -> Vec<String> {
 
 // ---------------------------------------------------------------- fetch
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn start_fetch(c: Ctx, a: &[Value]) -> jsc::NativeResult {
     let id = arg(a, 0, c).to_u32(c);
     let method = arg(a, 1, c).to_string(c);
@@ -284,7 +284,7 @@ fn start_fetch(c: Ctx, a: &[Value]) -> jsc::NativeResult {
 
 // ---------------------------------------------------------------- WebSocket
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn deliver_ws(id: u32, generation: u64) {
     if rt::page_gen() != generation {
         return;
@@ -309,7 +309,7 @@ fn deliver_ws(id: u32, generation: u64) {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn ws_open(c: Ctx, a: &[Value]) -> jsc::NativeResult {
     let id = arg(a, 0, c).to_u32(c);
     let params = ws::Params {
@@ -326,7 +326,7 @@ fn ws_open(c: Ctx, a: &[Value]) -> jsc::NativeResult {
     Ok(c.undefined())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn socket(id: u32) -> Option<Arc<ws::Shared>> {
     SOCKETS.with(|s| s.borrow().get(&id).cloned())
 }
@@ -379,8 +379,9 @@ fn float_array(c: Ctx, data: &[f32]) -> Value {
 }
 
 // Android requests go through the host's Java HTTP client, with its origin checks,
-// platform trust store and cache. The host feeds results into the regular net.ts dispatcher.
-#[cfg(target_os = "android")]
+// platform trust store and cache; the Windows client's go through its shell the same way.
+// The host feeds results into the regular net.ts dispatcher.
+#[cfg(any(target_os = "android", windows))]
 fn install_transport(c: Ctx, net: Value) {
     for name in ["fetch", "wsOpen", "wsSend"] {
         net.set(c, name, c.function(move |_, _, _| Err(format!("{name}: the host has no transport"))));
@@ -391,7 +392,7 @@ fn install_transport(c: Ctx, net: Value) {
     net.set(c, "wsBuffered", c.function(|c, _, _| Ok(c.num(0.0))));
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", windows)))]
 fn install_transport(c: Ctx, net: Value) {
     let def = |name: &str, f: Value| net.set(c, name, f);
     // fetch(id, method, url, [name, value, …], body, redirect: 0 follow | 1 error | 2 manual)
@@ -445,11 +446,11 @@ fn install_transport(c: Ctx, net: Value) {
 fn reset() {
     HANDLER.with(|h| h.borrow_mut().take());
     AUDIO_POOL.with(|p| drop(p.borrow_mut().take()));
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", windows)))]
     for (_, cancel) in FETCHES.with(|f| std::mem::take(&mut *f.borrow_mut())) {
         cancel.cancel();
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", windows)))]
     for (_, s) in SOCKETS.with(|s| std::mem::take(&mut *s.borrow_mut())) {
         s.teardown();
     }
