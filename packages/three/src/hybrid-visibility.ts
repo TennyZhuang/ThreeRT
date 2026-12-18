@@ -6,10 +6,69 @@ import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
 import { counterWGSL, type RayProbe } from "./hybrid-counters.ts";
 import { samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
 import { decodeMotion, temporalWGSL } from "./hybrid-temporal.ts";
+import type { ReflectionMode } from "./hybrid-reflections.ts";
 
-export function visibilityWGSL(library: string, bounce = "", half = false, temporal = false, reuse = false,
-    sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colored = false, tinted = colored, origins = false, deformed = false) {
+export interface VisibilityOptions {
+  bounce?: string;
+  coverage?: string;
+  temporal?: boolean;
+  half?: boolean;
+  reflection?: ReflectionMode;
+  sampling?: RaySampling;
+  counters?: Pick<RayProbe, "sampling">;
+  colored?: boolean;
+  tinted?: boolean;
+  origins?: boolean;
+  deformed?: boolean;
+  split?: boolean;
+}
+
+export function visibilityWGSL(library: string, options: VisibilityOptions = {}) {
+  const {
+    bounce = "", coverage = "", half, temporal, reflection = "hardware", sampling = "fixed",
+    counters, colored = false, tinted = colored, origins, deformed, split,
+  } = options;
+  const reuse = reflection !== "hardware";
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
+  // Both entries reconstruct exactly the same receiver, sample phase and
+  // adaptive budgets. Only the first records the shared sampling counters.
+  const trace = (entry: "main" | "indirectLight") => {
+    const direct = entry === "main";
+    const indirect = !!bounce && (!split || !direct);
+    return /* wgsl */ `@compute @workgroup_size(8, 8)
+fn ${entry}(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(depth);
+  if (any(id.xy >= textureDimensions(${direct ? "visibility" : "diffuseOut"}))) { return; }
+  let pixel = sourcePixel(vec2i(id.xy), size);
+  let z = textureLoad(depth, pixel, 0);
+  let material = receiver(pixel);
+  ${direct ? "var result = vec4f(1.0);" : ""}
+  ${indirect ? "var radiance: mat2x4f;" : ""}
+  if (z < 1.0 && material.w >= 0.0) {
+    let pos = unproject(pixel, size, z).xyz;
+    let normal = normalize(material.xyz);
+    let origin = pos + normal * params.settings.x;
+    let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
+    ${direct && origins ? "let delta = textureLoad(shadowDelta,pixel,0).xyz;" : ""}
+    ${direct ? sampler.budgets : samplingWGSL(sampling, false).budgets}
+${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
+      let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, params.lights[i], params.radii[i], phase, id.xy, ${sampler.adaptive ? "flags" : "0u"}, i);
+      let rgb = mix(vec3f(1), lit, params.intensities[i].w);
+      result[i] = max(max(rgb.r,rgb.g),rgb.b);
+      ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,result[i]));" : ""}
+    }
+    result.a = ambient(origin, normal, phase, id.xy, counts.x);` : ""}
+    ${indirect ? "radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);" : ""}
+  }
+  ${direct && colored ? `if (z >= 1.0 || material.w < 0.0) {
+    for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
+  }` : ""}
+  ${direct ? "textureStore(visibility, id.xy, result);" : ""}
+  ${indirect ? `
+  textureStore(diffuseOut, id.xy, radiance[0]);
+  textureStore(specularOut, id.xy, radiance[1]);` : ""}
+}`;
+  };
   return /* wgsl */ `
 enable wgpu_ray_query;
 struct LocalMedium { worldToLocal: mat4x4f, scattering: vec4f }
@@ -112,39 +171,7 @@ fn sourcePixel(cell: vec2i, size: vec2u) -> vec2i {
   return min(cell * stride + offset, vec2i(size) - 1);
 }
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-  let size = textureDimensions(depth);
-  if (any(id.xy >= textureDimensions(visibility))) { return; }
-  let pixel = sourcePixel(vec2i(id.xy), size);
-  let z = textureLoad(depth, pixel, 0);
-  let material = receiver(pixel);
-  var result = vec4f(1.0);
-  ${bounce ? "var radiance: mat2x4f;" : ""}
-  if (z < 1.0 && material.w >= 0.0) {
-    let pos = unproject(pixel, size, z).xyz;
-    let normal = normalize(material.xyz);
-    let origin = pos + normal * params.settings.x;
-    let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
-    ${origins ? "let delta = textureLoad(shadowDelta,pixel,0).xyz;" : ""}
-    ${sampler.budgets}
-    for (var i = 0u; i < u32(params.sampling.x); i++) {
-      let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, params.lights[i], params.radii[i], phase, id.xy, ${sampler.adaptive ? "flags" : "0u"}, i);
-      let rgb = mix(vec3f(1), lit, params.intensities[i].w);
-      result[i] = max(max(rgb.r,rgb.g),rgb.b);
-      ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,result[i]));" : ""}
-    }
-    result.a = ambient(origin, normal, phase, id.xy, counts.x);
-    ${bounce ? "radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);" : ""}
-  }
-  ${colored ? `if (z >= 1.0 || material.w < 0.0) {
-    for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
-  }` : ""}
-  textureStore(visibility, id.xy, result);
-  ${bounce ? `
-  textureStore(diffuseOut, id.xy, radiance[0]);
-  textureStore(specularOut, id.xy, radiance[1]);` : ""}
-}
+${trace("main")}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
 
 // Cross-bilateral resolve. Test distance to the local tangent plane rather
 // than raw depth so a grazing floor can filter across several pixels without

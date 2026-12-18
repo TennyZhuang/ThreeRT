@@ -962,7 +962,7 @@ if (!log.includes("hardware ray queries: true")) {
       "mirror reprojection lost detail, ghosted or became unstable");
   }
   const samplingTest = join(out, "test/sampling.js");
-  for (const name of ["cold", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
+  for (const name of ["cold", "split", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
       "glossy-0","glossy-1","glossy-12","glossy-13","glossy-reference","glossy-dark","glossy-off"]) {
     const path = file("sampling-" + name);
     if (existsSync(path)) unlinkSync(path);
@@ -974,6 +974,7 @@ if (!log.includes("hardware ray queries: true")) {
   });
   assert.match(run(["--script", samplingTest], true), /sampling checks passed/);
   compare("sampling-cold", "sampling-reset", true);
+  compare("sampling-cold", "sampling-split", true);
   // A bright box leaves the frustum but still reflects in the floor.
   // On deletion, even a very dim lingering outline is a regression.
   function lit(name: string, threshold: number) {

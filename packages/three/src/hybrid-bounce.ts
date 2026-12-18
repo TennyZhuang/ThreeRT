@@ -768,6 +768,12 @@ export class BounceMaterials {
     return bytes;
   }
 
+  // Only split a mixed program automatically. A shared material alone,
+  // regular alpha maps or a large instance count don't warrant a new pass.
+  get separateCoverage() {
+    return this.coverageSlots.size > 0 && this.coverageSlots.size < this.functions.size;
+  }
+
   // Code generation needs the table layout, never a BLAS, upload or draw.
   assemble(groups = this.parts > 0) {
     if (this.visibilityOnly && !this.candidates) {
@@ -809,11 +815,12 @@ export class BounceMaterials {
 
   // Use the same decisions for preflight and bind group creation. Preview
   // knows whether sections are needed before there are any TLAS rows.
-  private bindTables(groups: boolean, entries?: GPUBindGroupEntry[]) {
+  private bindTables(groups: boolean, entries?: GPUBindGroupEntry[], visit?: (binding: number) => void) {
     if (this.visibilityOnly && !this.candidates) return 0;
     let count = 0;
     const bind = (binding: number, buffer: GPUBuffer) => {
       count++;
+      visit?.(binding);
       entries?.push({ binding, resource: { buffer } });
     };
     bind(6, this.rows.buffer!);
@@ -825,11 +832,15 @@ export class BounceMaterials {
     if (this.lightLists?.rows.bytes) bind(52,this.lightLists.rows.buffer!);
     for (let k=0;k<this.storage.length;k++) bind(storageBinding+k,this.bindings[k]!);
     // HitTextures binds a single UV transform table (14) for all 2D maps.
-    return count + Number(this.textures.count > 0);
+    if (this.textures.count) {
+      visit?.(14);
+      count++;
+    }
+    return count;
   }
 
-  storageBuffers(groups = this.parts > 0) {
-    return this.bindTables(groups);
+  storageBuffers(groups = this.parts > 0, visit?: (binding: number) => void) {
+    return this.bindTables(groups, undefined, visit);
   }
 
   bind(entries: GPUBindGroupEntry[]) {
