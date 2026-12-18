@@ -102,9 +102,9 @@
           <div><h2>ThreeRT for Windows</h2><span class="req">Windows&nbsp;10&nbsp;(2004)+ or&nbsp;11 · x64 · DirectX&nbsp;12</span></div>
         </div>
         <ul class="ticks">
-          <li>Open packaged apps and local dev servers in a native Windows client</li>
-          <li>For GPUs with DirectX 12 ray queries</li>
-          <li>Includes the <code>threert</code> command line; installs for your account</li>
+          <li>Play the Meshy Land games and open three.js projects from GitHub, like <a href="https://edinburgh.threert.app/">EdinburghRT</a></li>
+          <li>Hardware ray tracing on GPUs with DirectX 12 ray queries</li>
+          <li>Keyboard, mouse and controllers; installs for your account</li>
         </ul>
         <div class="act" id="windowsAct">
           <p class="fine">Looking for the build on this host…</p>
@@ -118,9 +118,9 @@
           <div class="qr" id="iosQr" hidden></div>
         </div>
         <ul class="ticks">
-          <li>Scan a game’s QR code and it opens</li>
+          <li>Play the Meshy Land games and open three.js projects from GitHub, like <a href="https://edinburgh.threert.app/">EdinburghRT</a></li>
           <li>Hardware ray tracing on iPhone 15 Pro and later</li>
-          <li>Reloads on every save of your project</li>
+          <li>Touch controls, or a game controller</li>
         </ul>
         <div class="act" id="iosAct">
           <p class="fine">Looking for the build on this host…</p>
@@ -164,36 +164,32 @@
 <section class="sec how">
   <div class="wrap">
     <div class="sec-top">
-      <h2 class="h-2">Scan, and it runs.</h2>
-      <p class="lede">The client is a runtime, not one game. Like Expo Go for an app, it loads whatever project you point it at, and it loads it again every time you save.</p>
+      <h2 class="h-2">Publish it, and it opens.</h2>
+      <p class="lede">The client is a runtime, not one game. A three.js project on GitHub with a <code>threert.json</code> opens in it from one link, ray traced where the hardware can.</p>
     </div>
     <ol class="steps">
-      <li><h3>Run <code>threert dev</code></h3><p>It bundles your game on every save, serves it on your network and prints a QR code.</p></li>
-      <li><h3>Scan the code</h3><p>With ThreeRT on the iPhone.</p></li>
-      <li><h3>Traced, and live</h3><p>The same code is path-traced on the device. Save a change and every connected client reloads. The game’s logs print in your terminal.</p></li>
+      <li><h3>Run <code>threert package</code></h3><p>It bundles your three.js project into one module, its page and its files, each listed with its SHA-256.</p></li>
+      <li><h3>Publish the folder</h3><p>On any <code>https</code> host. Point <code>package</code> in <code>threert.json</code> at it.</p></li>
+      <li><h3>Open the link</h3><p>On a Mac, a Windows PC or an iPhone. Publish a new package and players get it the next time they press Play.</p></li>
     </ol>
     <div class="term">
-      <pre class="code" aria-label="What threert dev prints"><span class="d">$</span> <b>threert dev</b>
-<span class="ok">✓</span> built <span class="d">3f2a9c1e · 412 KiB · 38 ms</span>
+      <pre class="code" aria-label="What threert package prints for EdinburghRT"><span class="d">~/EdinburghRT $</span> <b>threert package</b>
+.threert/package  <span class="d">·</span>  game.js 16 KiB  <span class="d">·</span>  34 files, 582.5 MiB
+Publish the folder at https://edinburgh.threert.app/threert/
 
-  <b>ThreeRT dev server</b> <span class="d">·</span> my-game
-  <span class="d">Local  </span> http://127.0.0.1:8790
-  <span class="d">iPhone </span> <span class="t">threert://192.168.1.23:8790</span> <span class="d">(scan with the ThreeRT app)</span>
-  <span class="d">Web    </span> http://192.168.1.23:8790/ <span class="d">(three.js, any browser)</span>
-
-  <span class="ok">✓</span> opened in ThreeRT for macOS
-  <span class="d">editing game.ts — every save rebuilds and reloads every client</span></pre>
+<span class="d"># then anyone with ThreeRT opens</span>
+<span class="t">threert://github.com/threert/EdinburghRT</span></pre>
       <div class="card scan">
-        <div class="qr" data-qr="threert://192.168.1.23:8790" data-label="An example of a dev server QR code"></div>
+        <div class="qr" data-qr="threert://github.com/threert/EdinburghRT" data-label="QR code that opens EdinburghRT in ThreeRT"></div>
         <div>
-          <h3>A link is all a game needs</h3>
-          <p>The code carries <code>threert://</code> and the dev server’s address. This one holds the example address from the terminal output; yours has your machine’s.</p>
+          <h3>A link is all a project needs</h3>
+          <p>The code carries <code>threert://</code> and the repository. Scan it with ThreeRT for iPhone, or open the link on a Mac or a Windows PC, to walk EdinburghRT. The rules are in <a href="https://github.com/meshy-dev/ThreeRT/blob/main/docs/PROJECTS.md">docs/PROJECTS.md</a>.</p>
         </div>
       </div>
     </div>
     <div class="any">
       <h3>No ray tracing? <span class="ray-text">Still the same game.</span></h3>
-      <p>A device the client cannot trace on, and every browser, opens the same game as three.js: the dev server and every packaged build serve that page next to the code, or you can build a standalone native WebGPU app directly from source.</p>
+      <p>A device without ray-tracing hardware draws the same project raster, and its browser version, like <a href="https://edinburgh.threert.app/play/">EdinburghRT’s</a>, runs the same three.js scene in any browser with WebGPU. You can also build a standalone native WebGPU app directly from source.</p>
     </div>
   </div>
 </section>
