@@ -95,6 +95,9 @@ export class LightHistory {
   }
 
   update(params: Float32Array, scene: T.Scene, selected: readonly T.Light[], lights = selected) {
+    // Writing an appended light grows the array in place. Compare with
+    // its size before this frame so additions invalidate history too.
+    const before = this.values.length;
     this.cursor = 0;
     this.cut = this.environment !== scene.environment;
     this.environment = scene.environment;
@@ -129,7 +132,7 @@ export class LightHistory {
         this.vector(g.r*k, g.g*k, g.b*k, 0.05, 0.45);
       }
     }
-    if (this.values.length !== this.cursor) this.cut = true;
+    if (before !== this.cursor) this.cut = true;
     this.values.length = this.cursor;
     return this.cut;
   }
