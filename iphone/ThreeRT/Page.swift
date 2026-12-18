@@ -123,6 +123,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The view to show for `launch`; the page starts once it has a size.
     func open(_ launch: Launch) -> PlayerView {
         close()
+        RunLog.line("open \(launch.id) (\(launch.renderer)) · \(RunLog.memory())")
         self.launch = launch
         failed = false
         hudReady = false
@@ -310,6 +311,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if frames % 120 == 0 {
                 NSLog("ThreeRT frames %d presented %d · %.1f fps · %.1f ms in frame", frames, shown, 120 / (now - stamp), busy / 120 * 1000)
                 diagnosticRate = String(format: "%.1f fps · %.1f ms in frame · %dx%d", 120 / (now - stamp), busy / 120 * 1000, Int(drawable.width), Int(drawable.height))
+                RunLog.line(diagnosticRate)
                 showDiagnostics()
                 stamp = now
                 busy = 0
@@ -323,6 +325,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func reveal() {
         guard !state.presented else { return }
         state.presented = true
+        RunLog.line("first frame · \(RunLog.memory())")
         progress?.invalidate()
         progress = nil
         if launch?.renderer == "hybrid" { send(["type": "rayTracing", "enabled": Preferences.shared.rayTracing]) }
@@ -342,6 +345,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard !failed else { return }
         failed = true
         NSLog("ThreeRT: %@", reason)
+        RunLog.line("failure: \(reason)")
         link?.invalidate()
         link = nil
         resources?.close()
@@ -407,6 +411,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "rayTracing":
             let on = (m["enabled"] as? Bool) ?? false, available = (m["available"] as? Bool) ?? false
             NSLog("ThreeRT ray tracing: %@, %@", available ? "available" : "unavailable", on ? "on" : "off")
+            RunLog.line("ray tracing: \(available ? "available" : "unavailable"), \(on ? "on" : "off")")
             DispatchQueue.main.async {
                 self.state.rayTracingAvailable = available
                 self.state.rayTracing = available ? on : nil
@@ -414,6 +419,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "diagnostic":
             guard diagnostic else { return }
             NSLog("ThreeRT diagnostic: %@", text)
+            RunLog.line(text)
             if m["gpu"] != nil || m["hybrid"] != nil {
                 diagnosticReport = Self.describe(m)
             } else if let level = m["level"] as? String, level == "warn" || level == "error", let note = m["message"] as? String {
@@ -429,8 +435,9 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard diagnostic else { return }
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") + " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") + ")"
         let device = UIDevice.current
-        var lines = ["ThreeRT \(version) · \(Self.model()) · \(device.systemName) \(device.systemVersion)"]
+        var lines = ["ThreeRT \(version) · \(RunLog.model()) · \(device.systemName) \(device.systemVersion)"]
         lines += diagnosticReport
+        lines.append(RunLog.memory())
         if !diagnosticRate.isEmpty { lines.append(diagnosticRate) }
         lines += diagnosticNotes
         state.diagnostics = lines
@@ -449,13 +456,6 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             }
         } else if let h = m["hybrid"] as? String { lines.append("ray tracing: \(h)") }
         return lines
-    }
-
-    /// The hardware model (iPhone18,2), which names the chip.
-    private static func model() -> String {
-        var info = utsname()
-        uname(&info)
-        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
     }
 
     func setRayTracing(_ on: Bool) {
