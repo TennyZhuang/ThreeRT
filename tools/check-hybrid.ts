@@ -1158,6 +1158,9 @@ if (!log.includes("hardware ray queries: true")) {
   for (const [i,b] of budgets.entries()) {
     assert.equal(b.reflectionLimit,b.receivers*3);
     assert.ok(b.reflectionLimit >= b.reflectionSamples && b.reflectionSamples >= queries[i].rays && queries[i].rays > 0);
+    // The orrery moves its glass every frame. Even when the TLAS build
+    // reuses all its BLASes, secondary rays must still reach the glass.
+    assert.ok(queries[i].transmissionCrossings > 0, "missing orrery glass at frame " + i);
   }
 
   // Test a regular application with top-level await and a standard GLTFLoader.

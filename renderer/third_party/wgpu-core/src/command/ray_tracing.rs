@@ -938,6 +938,14 @@ impl CommandBufferMutable {
             match action {
                 AsAction::Build(build) => {
                     dependencies.extend(build.blas_s_built.iter().map(|entry| entry.blas.clone()));
+                    // A transform-only TLAS rebuild can reference BLASes built in an
+                    // earlier submission. Metal uses indirect instance descriptors,
+                    // so keep those allocations resident during the build itself.
+                    // A later bind can be in a different command buffer.
+                    #[cfg(metal)]
+                    for tlas in &build.tlas_s_built {
+                        dependencies.extend(tlas.dependencies.iter().map(Arc::clone));
+                    }
                 }
                 AsAction::BindTlas(tlas) => {
                     dependencies.extend(tlas.dependencies.read().iter().map(Arc::clone));
