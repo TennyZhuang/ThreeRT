@@ -2,7 +2,8 @@
 // and an exact 22-bit dense index to one RGBA16F attachment. The stable
 // identity and the current-world -> previous-world transform are per instance.
 import * as THREE from "three/webgpu";
-import { instanceIndex, uniform, vec2, vec3, vec4, wgslFn } from "three/tsl";
+import { instanceIndex, uniform, vec4, wgslFn } from "three/tsl";
+import { packNormal } from "./hybrid-normals.ts";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
@@ -146,12 +147,6 @@ fn mappedGuide(index: f32, roughness: f32) -> vec2f {
 const mappedGuide = wgslFn(mappedGuideWGSL) as unknown as (
   index: THREE.Node<"float">, roughness: THREE.Node<"float">
 ) => THREE.Node<"vec2">;
-
-export function packNormal(n: THREE.Node<"vec3">) {
-  const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
-  const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
-  return n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
-}
 
 export class MotionTable {
   readonly rows = new Rows(16);

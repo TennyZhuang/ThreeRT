@@ -1,8 +1,9 @@
 import * as THREE from "three/webgpu";
 import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, texture, uniform, vec3, vec4 } from "three/tsl";
+import { packNormal } from "./hybrid-normals.ts";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
-import { guideRoughness, packNormal, type MotionTable } from "./hybrid-temporal.ts";
+import { guideRoughness, type MotionTable } from "./hybrid-temporal.ts";
 
 type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
 

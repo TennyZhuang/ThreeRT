@@ -1,5 +1,13 @@
 import { TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
 import * as THREE from "three/webgpu";
+import { vec2, vec3 } from "three/tsl";
+
+// Share the octahedral encoding across temporal and spatial receiver guides.
+export function packNormal(n: THREE.Node<"vec3">) {
+  const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
+  const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
+  return n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
+}
 
 // Store the three corner normals and face normal in 16 bytes per triangle.
 // The hardware query supplies the primitive ID, barycentrics and transform.
