@@ -218,23 +218,25 @@ async function main() {
     },
     () => {
       temporal.render(scene, camera);
-      check(temporal.stats.movingInstances === 1 && temporal.stats.instanceUpdates === 1 &&
-        temporal.stats.reusedInstances === 1, "instance motion");
+      // Temporal AO includes the ordinary floor as well as both instanced
+      // casters. The shared floor stays retained throughout these edits.
+      check(temporal.stats.instances === 3 && temporal.stats.movingInstances === 1 &&
+        temporal.stats.instanceUpdates === 1 && temporal.stats.reusedInstances === 2, "instance motion");
     },
     () => {
       temporal.render(scene, camera);
-      check(temporal.stats.reusedInstances === 2 && !temporal.stats.movingInstances &&
+      check(temporal.stats.reusedInstances === 3 && !temporal.stats.movingInstances &&
         temporal.stats.motionUploadBytes === 64 && !temporal.stats.tlasBuilt, "stale instance velocity");
     },
     () => {
       temporal.render(scene, camera);
-      check(temporal.stats.reusedInstances === 2 && !temporal.stats.motionUploadBytes, "stationary instances");
+      check(temporal.stats.reusedInstances === 3 && !temporal.stats.motionUploadBytes, "stationary instances");
       // No version bump, and both casters are outside the raster frustum.
       casters.instanceMatrix.array[16 + 12] = 5.45;
     },
     () => {
       temporal.render(scene, camera);
-      check(temporal.stats.reusedInstances === 1 && temporal.stats.instanceUpdates === 1 &&
+      check(temporal.stats.reusedInstances === 2 && temporal.stats.instanceUpdates === 1 &&
         temporal.stats.movingInstances === 1, "missed direct matrix write");
     },
     () => {

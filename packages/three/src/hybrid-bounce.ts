@@ -99,6 +99,7 @@ export class BounceMaterials {
   }>();
   readonly functions: SurfacePrograms;
   private readonly coverageSlots = new Set<number>();
+  private readonly coveragePrograms = new Set<CompiledNodeMaterial>();
   readonly discards = new Set<THREE.Material>();
   private solidCoverage = false;
   private spatialCoverage = false;
@@ -190,6 +191,7 @@ export class BounceMaterials {
     this.textures.begin();
     this.functions.begin();
     this.coverageSlots.clear();
+    this.coveragePrograms.clear();
     this.discards.clear();
     this.solidCoverage = this.spatialCoverage = this.customBlending = false;
     this.volumeSlots.clear();
@@ -321,7 +323,7 @@ export class BounceMaterials {
     if (this.lightLists?.sceneMissing.length || this.lightLists?.sceneArea) this.partial += this.sceneLit;
   }
 
-  alphaIssue(material: THREE.Material, geometry: THREE.BufferGeometry, layer?: BlendLayer, count = 1, particles?: ParticleBatch, discards = false, colorMorph = false) {
+  alphaIssue(material: THREE.Material, geometry: THREE.BufferGeometry, layer?: BlendLayer, count = 1, particles?: ParticleBatch, discards = false, colorMorph = false, program?: Program) {
     const m = material as Surface;
     if (!hasCutout(m) && !layer && !discards) return;
     if (particles?.plan.program.surface) {
@@ -329,9 +331,15 @@ export class BounceMaterials {
       if (!supported(fn)) return "effect-input";
       if (fn.textures.some(t => !this.textures.add(t))) return "alpha-map";
     } else if (nodeCoverage(m) || discards) {
-      const fn = this.compileMaterial(m,geometry,count).fn;
-      if (!fn || missingCoverage(fn)) return "custom-alpha";
-      if (fn.textures.some(t => !this.textures.add(t))) return "alpha-map";
+      const fn = (program ?? this.compileMaterial(m,geometry,count)).fn;
+      if (!fn) return "custom-alpha";
+      // The texture table is shared by all draws of this program in one
+      // view. Retry missing bindings, and validate mesh UVs and colors below.
+      if (!this.coveragePrograms.has(fn)) {
+        if (missingCoverage(fn)) return "custom-alpha";
+        if (fn.textures.some(t => !this.textures.add(t))) return "alpha-map";
+        this.coveragePrograms.add(fn);
+      }
     }
     const color = geometry.getAttribute("color");
     if (m.vertexColors && ((geometry.morphAttributes.color?.length && !colorMorph) || color instanceof THREE.InstancedBufferAttribute)) {

@@ -174,15 +174,23 @@ export function needsSections(g: THREE.BufferGeometry, start: number, count: num
 
 // The lower bits of the TLAS mask are common to the whole object. Glass in a
 // mixed BLAS is a candidate so that shadow/AO rays can pass through that group.
-export function sectionPacket(g: THREE.BufferGeometry, parts: DrawSection[], mixedGlass: boolean) {
+export function sectionPacket(g: THREE.BufferGeometry, parts: DrawSection[], mixedGlass: boolean, previous?: Uint32Array) {
   if (parts.length === 1 && !parts[0].layer && !parts[0].discards && !needsSections(g, parts[0].start, parts[0].count, parts[0].material)) return;
-  const packet = new Uint32Array(parts.length * 3);
+  // Published packets are immutable. Their identity can safely participate in
+  // a retained slot's dependencies, even across an abandoned gather.
+  const size = parts.length * 3;
+  let packet = previous?.length === size ? previous : new Uint32Array(size);
   const mixed = parts.some(part => !part.decal);
   for (let i = 0; i < parts.length; i++) {
     const { material, start, count, decal, layer } = parts[i];
+    const flags = Number(!!layer || parts[i].discards || (decal && mixed) || rayCutout(material) || (mixedGlass && transmits(material)));
+    if (packet === previous) {
+      if (packet[i*3] === start && packet[i*3+1] === count && packet[i*3+2] === flags) continue;
+      packet = previous.slice();
+    }
     packet[i*3] = start;
     packet[i*3+1] = count;
-    packet[i*3+2] = Number(!!layer || parts[i].discards || (decal && mixed) || rayCutout(material) || (mixedGlass && transmits(material)));
+    packet[i*3+2] = flags;
   }
   return packet;
 }
