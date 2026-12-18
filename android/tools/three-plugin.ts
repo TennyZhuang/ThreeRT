@@ -10,8 +10,10 @@ export function nativeThree():Plugin{
   return {
     name:'three-android-webgpu',
     setup(build){
-      build.onResolve({filter:/^three\/(webgpu|tsl)$/},({path})=>({
-        path:resolve(base,path==='three/webgpu'?'Three.WebGPU.js':'Three.TSL.js')
+      // Hybrid reuses geometry and line helpers that import bare 'three'.
+      // Keep their constructors and the player's in the same module graph.
+      build.onResolve({filter:/^three(?:\/(webgpu|tsl))?$/},({path})=>({
+        path:resolve(base,path==='three/tsl'?'Three.TSL.js':'Three.WebGPU.js')
       }));
       build.onLoad({filter:/[\\/]src[\\/]Three\.WebGPU\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');

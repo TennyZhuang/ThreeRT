@@ -44,3 +44,21 @@ test('a transient renderer with a borrowed device is ready for same-turn export 
   assert.equal(configured,3);
   await owned.dispose();
 });
+
+test('the Hybrid player shares one Three.js core with helpers that import three', async () => {
+  const {outputFiles,metafile} = await build({
+    stdin:{
+      contents:`import '../runtime/three-hybrid.ts';
+        export {Vector3} from 'three';`,
+      resolveDir:import.meta.dirname,
+    },
+    bundle:true,write:false,format:'iife',globalName:'player',metafile:true,plugins:[nativeThree()],
+  });
+  // Execute in a private host so the player does not install its globals on Node.
+  const host:{THREE?:typeof import('three/webgpu')}={};
+  const api=Function('globalThis',outputFiles[0].text+'\nreturn player;')(host);
+  assert.equal(api.Vector3,host.THREE?.Vector3);
+  const files=Object.keys(metafile.inputs).map(file=>file.replaceAll('\\','/'));
+  assert.ok(!files.some(file=>file.includes('/three/build/three.')));
+  assert.ok(!files.some(file=>file.includes('/webgl-fallback/')));
+});
