@@ -18,6 +18,8 @@ pub(crate) struct Dispatcher {
     worker: Option<Worker>,
     unavailable: bool,
     pending: bool,
+    // The page owns first-use clears until a successful flush acknowledges them.
+    sent_clears: Vec<u32>,
 }
 
 impl Dispatcher {
@@ -38,6 +40,7 @@ impl Dispatcher {
         // the loss, join the thread and handle future submissions inline.
         self.unavailable = true;
         self.pending = false;
+        self.sent_clears.clear();
         self.worker = None;
         gpu::report(
             gpu::ErrKind::Internal,
@@ -45,16 +48,18 @@ impl Dispatcher {
         );
     }
 
-    fn send(&mut self, job: Job) -> bool {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.jobs.send(job).is_ok())
-        {
-            return true;
-        }
+    fn send(&mut self, job: Job) -> Result<(), Box<Job>> {
+        // A disconnected channel returns ownership of an unstarted job.
+        // Only this case is safe to retry on the page thread.
+        let rejected = match &self.worker {
+            Some(w) => match w.jobs.send(job) {
+                Ok(()) => return Ok(()),
+                Err(err) => err.0,
+            },
+            None => job,
+        };
         self.failed();
-        false
+        Err(Box::new(rejected))
     }
 }
 
@@ -87,8 +92,12 @@ struct Packet {
 impl Packet {
     fn take(st: &mut State) -> Self {
         let mut clears = Vec::new();
-        for canvas in st.canvases.iter_mut().flatten() {
-            if canvas.current != 0 && mem::take(&mut canvas.pending_clear) {
+        for canvas in st.canvases.iter().flatten() {
+            if canvas.current != 0
+                && canvas.pending_clear
+                && !st.replay.sent_clears.contains(&canvas.current)
+            {
+                st.replay.sent_clears.push(canvas.current);
                 clears.push(canvas.current);
             }
         }
@@ -103,14 +112,19 @@ impl Packet {
         }
     }
 
-    fn apply(self, st: &mut State, clears: &mut Vec<u32>) {
-        st.slab.apply(self.changes);
+    fn apply(mut self, st: &mut State, clears: &mut Vec<u32>) {
+        st.slab.apply(mem::take(&mut self.changes));
+        clears.append(&mut self.clears);
+        self.restore(st);
+    }
+
+    // The page already owns the authoritative slab and canvas state.
+    fn restore(self, st: &mut State) {
         st.writes.staging = self.staging;
         st.writes.ops = self.ops;
         st.frame = self.frame;
         st.finished.extend(self.finished);
         st.pending_uploads |= self.uploads;
-        clears.extend(self.clears);
     }
 }
 
@@ -184,6 +198,21 @@ impl Drop for Worker {
     }
 }
 
+fn enqueue(st: &mut State, streams: &mut Vec<Vec<u32>>) -> bool {
+    let job = Job::Submit(Packet::take(st), mem::take(streams));
+    if let Err(job) = st.replay.send(job) {
+        let Job::Submit(packet, original) = *job else {
+            unreachable!()
+        };
+        packet.restore(st);
+        *streams = original;
+        return false;
+    }
+    st.replay.pending = true;
+    st.stats.async_submits += 1;
+    true
+}
+
 pub(crate) fn submit(st: &mut State, g: &Gpu, streams: &mut Vec<Vec<u32>>) {
     // Upload deduplication needs immediate buffer-write feedback, and GPU
     // timestamp queries and page error scopes are local to their owner.
@@ -192,29 +221,31 @@ pub(crate) fn submit(st: &mut State, g: &Gpu, streams: &mut Vec<Vec<u32>>) {
         && st.timer.is_none()
         && !gpu::has_scope()
         && st.replay.ready()
+        && enqueue(st, streams)
     {
-        let job = Job::Submit(Packet::take(st), mem::take(streams));
-        if st.replay.send(job) {
-            st.replay.pending = true;
-            st.stats.async_submits += 1;
-        }
-    } else {
-        if st.replay.pending {
-            flush(st);
-        }
-        encode(st, g, streams, &mut Vec::new());
+        return;
     }
+    if st.replay.pending {
+        flush(st);
+    }
+    encode(st, g, streams, &mut Vec::new());
 }
 
-fn join(st: &mut State, job: Job) -> Vec<u32> {
+fn join(st: &mut State, job: Job) -> Option<Vec<u32>> {
     let start = Instant::now();
-    if !st.replay.send(job) {
-        return Vec::new();
+    if let Err(job) = st.replay.send(job) {
+        if let Job::Flush(packet, _) = *job {
+            packet.restore(st);
+            if let Some(g) = gpu::get() {
+                flush_inline(st, g.as_ref(), false);
+            }
+        }
+        return None;
     }
     let Some(Reply { stats, clears }) = st.replay.worker.as_ref().and_then(|w| w.done.recv().ok())
     else {
         st.replay.failed();
-        return Vec::new();
+        return None;
     };
     let wait = start.elapsed().as_nanos() as u64;
     st.stats.replay_wait_ns += wait;
@@ -229,7 +260,7 @@ fn join(st: &mut State, job: Job) -> Vec<u32> {
     st.stats.submits += stats.submits;
     #[cfg(feature = "native-raster")]
     st.stats.raster.add(stats.raster);
-    clears
+    Some(clears)
 }
 
 /// Inspect the counters without making an observable queue submission.
@@ -245,7 +276,7 @@ pub(crate) fn idle(st: &mut State) {
     if st.replay.worker.is_some() {
         let changes = st.slab.changes();
         if !changes.is_empty() {
-            st.replay.send(Job::Resources(changes));
+            let _ = st.replay.send(Job::Resources(changes));
         }
     }
 }
@@ -269,13 +300,16 @@ pub(crate) fn flush(st: &mut State) {
     }
     let clears = join(st, Job::Flush(packet, release));
     st.replay.pending = false;
+    st.replay.sent_clears.clear();
     if !gpu::is_lost() {
         if let Some(belt) = &mut st.writes.belt {
             belt.recall();
         }
     }
-    for c in st.canvases.iter_mut().flatten() {
-        c.pending_clear = clears.contains(&c.current);
+    if let Some(clears) = clears {
+        for c in st.canvases.iter_mut().flatten() {
+            c.pending_clear = clears.contains(&c.current);
+        }
     }
 }
 
@@ -385,4 +419,107 @@ fn encode(st: &mut State, g: &Gpu, streams: &[Vec<u32>], pending: &mut Vec<u32>)
     }
     stats.passes += counts.passes as u64;
     stats.draws += counts.draws as u64;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Sender;
+
+    fn page() -> (State, Receiver<Job>, Sender<Reply>) {
+        let mut st = State::default();
+        let (jobs, rx) = mpsc::sync_channel(8);
+        let (tx, done) = mpsc::channel();
+        st.replay.worker = Some(Worker {
+            jobs,
+            done,
+            thread: None,
+        });
+        let mut canvas = Canvas::new(false, 1, 1);
+        canvas.current = 17;
+        canvas.pending_clear = true;
+        st.canvases.push(Some(canvas));
+        (st, rx, tx)
+    }
+
+    #[test]
+    fn rejected_submit_returns_the_unstarted_work_for_inline_encoding() {
+        let (mut st, rx, _tx) = page();
+        drop(rx);
+        st.writes.staging = vec![1, 2, 3, 4];
+        st.writes.ops.push((42, 0, 0, 4));
+        st.pending_uploads = true;
+        let mut streams = vec![vec![123]];
+        let (queued, error) = gpu::capture(|| enqueue(&mut st, &mut streams));
+        assert!(!queued && error.is_some());
+        assert!(!st.replay.pending() && !st.replay.ready());
+        assert_eq!(st.stats.async_submits, 0);
+        assert_eq!(streams, [vec![123]]);
+        assert_eq!(st.writes.staging, [1, 2, 3, 4]);
+        assert_eq!(st.writes.ops, [(42, 0, 0, 4)]);
+        assert!(st.pending_uploads);
+        assert!(st.canvases[0].as_ref().unwrap().pending_clear);
+    }
+
+    #[test]
+    fn rejected_flush_preserves_both_old_and_new_canvas_state() {
+        let (mut st, rx, _tx) = page();
+        assert!(enqueue(&mut st, &mut Vec::new()));
+        drop(rx);
+        // Another canvas acquired its target between submit and flush.
+        for (id, pending) in [(18, true), (19, false)] {
+            let mut canvas = Canvas::new(false, 1, 1);
+            canvas.current = id;
+            canvas.pending_clear = pending;
+            st.canvases.push(Some(canvas));
+        }
+        let (_, error) = gpu::capture(|| flush(&mut st));
+        assert!(error.is_some());
+        let pending: Vec<_> = st
+            .canvases
+            .iter()
+            .flatten()
+            .map(|c| c.pending_clear)
+            .collect();
+        assert_eq!(pending, [true, true, false]);
+    }
+
+    #[test]
+    fn interrupted_flush_keeps_unconfirmed_clears() {
+        let (mut st, rx, tx) = page();
+        assert!(enqueue(&mut st, &mut vec![vec![123]]));
+        // The worker accepted the commands but stopped before replying.
+        drop(tx);
+        let (_, error) = gpu::capture(|| flush(&mut st));
+        assert!(error.is_some());
+        assert!(matches!(rx.recv(), Ok(Job::Submit(..))));
+        assert!(matches!(rx.recv(), Ok(Job::Flush(..))));
+        assert!(!st.replay.pending());
+        assert!(st.canvases[0].as_ref().unwrap().pending_clear);
+    }
+
+    #[test]
+    fn only_flush_acknowledges_a_clear_once_per_batch() {
+        let (mut st, rx, tx) = page();
+        for expected in [vec![17], vec![]] {
+            assert!(enqueue(&mut st, &mut Vec::new()));
+            let Ok(Job::Submit(packet, _)) = rx.recv() else {
+                panic!()
+            };
+            assert_eq!(packet.clears, expected);
+        }
+        let acknowledge = || {
+            tx.send(Reply {
+                stats: Stats::default(),
+                clears: vec![],
+            })
+            .unwrap()
+        };
+        acknowledge();
+        snapshot(&mut st);
+        assert!(st.canvases[0].as_ref().unwrap().pending_clear);
+        acknowledge();
+        flush(&mut st);
+        assert!(!st.canvases[0].as_ref().unwrap().pending_clear);
+    }
 }
