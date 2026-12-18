@@ -14,6 +14,7 @@ pub(super) const KERNEL_MAIN_SOURCE: &str = concat!(
     include_str!("../../../gpu/shaders/brdf.wgsl"),
     include_str!("../../../gpu/shaders/sampling.wgsl"),
     include_str!("../../../gpu/shaders/sequence.wgsl"),
+    include_str!("../../../gpu/shaders/radiance.wgsl"),
     include_str!("../../shaders/kernel/geometry_surface.wgsl"),
     include_str!("../../shaders/kernel/bsdf_lighting.wgsl"),
     include_str!("../../shaders/kernel/media_live_io.wgsl"),

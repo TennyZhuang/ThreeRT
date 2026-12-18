@@ -32,6 +32,13 @@ test("desktop builds forward the project entry, staged assets and render options
   assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--qualities", "ultra"])), /desktop/);
 });
 
+test("a desktop build can opt into a world-space irradiance cache", () => {
+  const opts = ["build", "game.ts", "--renderer", "hybrid"];
+  assert.ok(!desktopArgs(parseArgs(opts)).includes("--radiance-cache"));
+  assert.ok(desktopArgs(parseArgs([...opts, "--radiance-cache"])).includes("--radiance-cache"));
+  assert.throws(() => desktopArgs(parseArgs([...opts, "--radiance-cache=false"])), /takes no value/);
+});
+
 test("prewarming is opt-in and cannot consume the application path", () => {
   const opts = ["build","game.ts","--renderer","hybrid"];
   assert.ok(!desktopArgs(parseArgs(opts)).includes("--prewarm"));

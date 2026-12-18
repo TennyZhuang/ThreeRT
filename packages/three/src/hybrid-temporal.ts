@@ -29,6 +29,7 @@ type MotionBatch = {
   span: number;
   offset: number;
   roughness: number;
+  skipReflection: boolean;
   color: number;
   metalness: number;
   rewrite: boolean;
@@ -123,7 +124,26 @@ class Appearance {
   }
 }
 
+// Only a known unit roughness without a coat makes the camera hook's
+// additional reflection term (scaled by 1 - roughness) identically zero.
+function zeroReflection(material: THREE.MeshStandardMaterial) {
+  const m = material as THREE.MeshStandardMaterial & THREE.MeshPhysicalNodeMaterial;
+  return m.isMeshStandardMaterial === true && m.roughness === 1 && !m.roughnessMap &&
+    !m.roughnessNode && !m.clearcoat && !m.clearcoatNode && !m.fragmentNode;
+}
+
+function receiverRoughness(material: THREE.MeshStandardMaterial) {
+  if ((material as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
+      (material as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial) return -1;
+  return Math.min(material.roughness ?? 1, 1);
+}
+
+function colorMorphs(mesh: THREE.InstancedMesh, material: THREE.Material) {
+  return material.vertexColors && mesh.geometry.morphAttributes.color?.length ? mesh.morphTexture : null;
+}
+
 export class MotionTable {
+  classifyReflections = false;
   readonly rows = new Rows(16);
   private objects = new WeakMap<THREE.Object3D, MotionBatch>();
   private groups = new WeakMap<THREE.Object3D, WeakMap<THREE.Material, MotionBatch>>();
@@ -138,7 +158,8 @@ export class MotionTable {
   moving = 0;
   renewed = false;
 
-  constructor(validateColor = false, packCopies = true) {
+  // Callers that address per-copy hit IDs require dense history by default.
+  constructor(validateColor = false, packCopies = !validateColor) {
     this.validateColor = validateColor;
     this.packCopies = packCopies;
   }
@@ -163,13 +184,14 @@ export class MotionTable {
     if (material && !groups) this.groups.set(mesh, groups = new WeakMap());
     let batch = material ? groups!.get(material) : this.objects.get(mesh);
     if (!batch) {
-      batch = { offset: 0, instances: [], copies: 1, span: 1, roughness: 0, color: 0, metalness: 0, rewrite: false };
+      batch = { offset: 0, instances: [], copies: 1, span: 1, roughness: 0,
+        skipReflection: false, color: 0, metalness: 0, rewrite: false };
       if (material) groups!.set(material, batch);
       else this.objects.set(mesh, batch);
     }
     const m = (material ?? mesh.material) as THREE.MeshStandardMaterial;
-    const roughness = (m as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
-      (m as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial ? -1 : m.roughness ?? 1;
+    const roughness = receiverRoughness(m);
+    const skipReflection = this.classifyReflections && zeroReflection(m);
     const byte = (x: number) => Math.round(Math.max(0, Math.min(1, x)) * 255);
     const rgb = m.color ? byte(m.color.r) + byte(m.color.g)*256 + byte(m.color.b)*65536 : 0xffffff;
     // A node can read a new uniform without changing material.version.
@@ -185,17 +207,22 @@ export class MotionTable {
       // stale radiance without rebuilding the instance transform or BLAS.
       batch.recolored = (batch.appearance ??= new Appearance()).update(mesh,m);
     }
-    // The vertex pass already tracks each placed copy's local motion.
-    // Camera-color reuse still validates every copy's tint and morph weights.
-    const copies = placed && !this.validateColor && count > 1 ? count : 1;
+    // Placed copies get local motion from the vertex pass. Adaptive sampling
+    // validates the shared material once, then uses a range of distinct IDs.
+    // Hit reuse needs individual CPU IDs, and a tint or a color morph can
+    // invalidate one copy without invalidating its neighbours.
+    const shared = placed && count > 1 && (!this.validateColor || (this.packCopies &&
+      !(mesh instanceof THREE.InstancedMesh && (mesh.instanceColor || colorMorphs(mesh, m)))));
+    const copies = shared ? count : 1;
     const span = this.packCopies && copies >= COPIES_PER_ROW && this.records * COPIES_PER_ROW + count <= MAX_ROWS
       ? COPIES_PER_ROW : 1;
     // Addresses can change on reordering even when TLAS slots stay put.
     batch.rewrite = batch.offset !== this.records || batch.span !== span || batch.roughness !== roughness ||
-      batch.color !== color || batch.metalness !== metalness;
+      batch.skipReflection !== skipReflection || batch.color !== color || batch.metalness !== metalness;
     batch.offset = this.records;
     batch.span = span;
     batch.roughness = roughness;
+    batch.skipReflection = skipReflection;
     batch.color = color;
     batch.metalness = metalness;
     this.count += count;
@@ -236,8 +263,8 @@ export class MotionTable {
     if (this.validateColor && mesh instanceof THREE.InstancedMesh) {
       // A morph texture can update many rows in one upload. Invalidate
       // only the instances whose color weights actually changed.
-      const texture = mesh.morphTexture;
-      if (m.vertexColors && texture && mesh.geometry.morphAttributes.color?.length) {
+      const texture = colorMorphs(mesh, m);
+      if (texture) {
         const {width,data} = texture.image;
         const count = width-1;
         if (old.colorWeights?.length !== count) {
@@ -297,7 +324,9 @@ export class MotionTable {
     for (let i = 0; i < 3; i++) {
       a[4*i] = e[i]; a[4*i+1] = e[i+4]; a[4*i+2] = e[i+8]; a[4*i+3] = e[i+12];
     }
-    a[12] = id;
+    // IDs are positive exact f32 integers. Use the spare sign bit on the
+    // wire only. Keep material channels unchanged for native reconstruction.
+    a[12] = batch.skipReflection ? -id : id;
     a[13] = batch.roughness;
     a[14] = batch.color;
     a[15] = batch.metalness;
@@ -324,8 +353,9 @@ export class MotionTable {
 }
 
 export const decodeMotion = /* wgsl */ `
-struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
-@group(0) @binding(28) var<storage,read> movement: array<Movement>;
+struct PackedMovement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
+@group(0) @binding(28) var<storage,read> movement: array<PackedMovement>;
+struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f, skipReflection: bool }
 
 fn decodeOct(xy: vec2f) -> vec3f {
   let z = 1.0 - abs(xy.x) - abs(xy.y);
@@ -340,9 +370,10 @@ fn movementAt(val: vec4f) -> Movement {
   let id = rowId(val);
   let packed = id >= ${MAX_ROWS}u;
   let slot = select(id, (id % ${MAX_ROWS}u) / ${COPIES_PER_ROW}u, packed);
-  var row = movement[slot];
-  row.info.x += f32(select(0u, id % ${COPIES_PER_ROW}u, packed));
-  return row;
+  let row = movement[slot];
+  let copy = select(0u, id % ${COPIES_PER_ROW}u, packed);
+  let info = vec4f(abs(row.info.x) + f32(copy), row.info.yzw);
+  return Movement(row.x, row.y, row.z, info, row.info.x < 0.0);
 }
 fn receiver(p: vec2i) -> vec4f {
   let val = textureLoad(normals,p,0);
@@ -354,7 +385,7 @@ fn receiver(p: vec2i) -> vec4f {
 // The integer guide preserves the previous device depth and identity exactly.
 // motion.xy is current-to-previous displacement in render pixels (no jitter).
 export const motionBinding = 72;
-export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false) => /* wgsl */ `
+export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false, cache = false) => /* wgsl */ `
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
@@ -406,6 +437,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
   }
+  ${adaptive && bounce ? "if (row.skipReflection) { flags |= SKIP_REFLECTION; }" : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age));
   let unjittered = velocity + params.jitter.zw - params.jitter.xy;
   textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
@@ -419,7 +451,7 @@ ${bounce ? `
 
 ${adaptive ? classifyHistory(bounce) : ""}
 ${bounce ? reflectionHistory : ""}
-fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32) -> vec4f {
+fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32, cachedDiffuse: bool) -> vec4f {
   let value = textureLoad(image, p, 0);
   if (weight <= 0.0) { return value; }
   let q = vec2i(floor(coord+0.5));
@@ -476,6 +508,10 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: v
     let threshold = select(0.18,0.35,stride==2);
     confidence -= sharp*smoothstep(threshold,threshold+0.24,shift/magnitude);
   }
+  // A stable, unlit receiver can have two histories. If even the dimmest
+  // neighbour has brightened substantially, let the new light in without
+  // another frame of attenuation. An isolated bright ray cannot trigger it.
+  if (cachedDiffuse && any(lo.rgb > 1.5 * past.rgb + 2.0 * bias)) { confidence = 0.0; }
   return mix(value, old, weight*confidence);
 }
 
@@ -488,11 +524,11 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let q = clamp(p + vec2i(floor(v.xy + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);
   let speed = length(v.xy);
   let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
-  textureStore(visibility,p,bounded(raw,previousMask,p,vec2f(q),weight,0.025,0.0,0.0));
+  textureStore(visibility,p,bounded(raw,previousMask,p,vec2f(q),weight,0.025,0.0,0.0,false));
   ${bounce ? `
   // Keep the original tight bounds on fast motion and smooth mirrors.
   let stable = 1.0 - smoothstep(0.2,5.0,speed);
-  let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0);
+  let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0,${cache});
   let rough = textureLoad(diffuseIn,p,0).a;
   let broad = smoothstep(0.06,0.34,rough) * stable;
   let sharp = 1.0-smoothstep(0.035,0.17,rough);
@@ -504,7 +540,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let specQ = vec2i(floor(mirror.xy+0.5));
   ${adaptive ? `let residual = encodeResidual(p,q,specQ,v.z);
   textureStore(diffuseOut,p,vec4f(diffuse.rgb,residual));` : "textureStore(diffuseOut,p,diffuse);"}
-  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp);
+  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp,false);
   // Reprojection needs the current hit distance, never a trail of old depths.
   textureStore(specularOut,p,vec4f(radiance.rgb,textureLoad(specularIn,p,0).w));` : ""}
 }
@@ -539,24 +575,33 @@ export class TemporalFilter {
   private projectionScale = 1;
   private parity = 0;
   private frame = 0;
+  private historyFrames = 0;
   velocity?: GPUTexture;
 
-  constructor(limit: number, accumulateLighting = true, reuse = false, packCopies = true) {
-    this.motion = new MotionTable(reuse, packCopies);
+  constructor(limit: number, accumulateLighting = true, validateColor = false, packCopies = !validateColor) {
+    this.motion = new MotionTable(validateColor, packCopies);
     this.limit = limit;
     this.accumulateLighting = accumulateLighting;
   }
 
-  reset() { this.frame = 0; }
+  reset() {
+    this.frame = 0;
+    this.invalidateLighting();
+  }
+
+  // A light edit invalidates old radiance. Preserve the sample sequence so
+  // an animated light cannot pin a half-resolution pass to one subpixel.
+  invalidateLighting() { this.historyFrames = 0; }
 
   prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[]) {
     const key = lights.map(l => l.id).join(",");
     camera.getWorldPosition(this.position);
     camera.getWorldQuaternion(this.current);
     const scale = camera.projectionMatrix.elements[5]!;
-    if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target || key !== this.lightKey ||
+    if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target ||
       Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
       Math.abs(1 - scale / this.projectionScale) > 0.18) this.reset();
+    else if (key !== this.lightKey) this.invalidateLighting();
     this.lightKey = key;
     this.camera = camera;
     this.target = target;
@@ -571,14 +616,16 @@ export class TemporalFilter {
     // Rotate samples and visit all four half-resolution sub-pixels.
     params[31] = this.accumulateLighting ? this.frame % 65536 : 0;
     params[144] = this.accumulateLighting ? (this.frame * 0.61803398875) % 1 : 0;
-    params[145] = this.frame > 0 ? 1 : 0;
+    params[145] = this.historyFrames > 0 ? 1 : 0;
     // Negative means guides are available without our lighting accumulation.
     params[146] = this.joint || !this.accumulateLighting ? -this.limit : this.limit;
     this.jitter.toArray(params, 148);
     this.previousJitter.toArray(params, 150);
     this.previousJitter.copy(this.jitter);
     params[147] = this.accumulateLighting ? [0, 3, 1, 2][this.frame % 4]! : 0;
-    return Math.min(++this.frame, this.limit);
+    this.frame++;
+    this.historyFrames = Math.min(this.historyFrames + 1, this.limit);
+    return this.historyFrames;
   }
 
   usePipelines(reproject: GPUComputePipeline, accumulate?: GPUComputePipeline) {

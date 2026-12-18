@@ -35,6 +35,7 @@ Options
   --assets <dir>     package a folder of offline assets from this project
   --out <dir>        destination for the build
   --ray-sampling <name>     fixed, sobol, adaptive
+  --radiance-cache          reuse diffuse irradiance with temporal filtering
   --reflection-samples <n>  Maximum samples per ray cell (0 to 64)
   --bounces <n>             Specular segments (1 to 4)
   --transparent-layers <n>  Ordered surface layers (1 to 16)

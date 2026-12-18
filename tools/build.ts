@@ -10,13 +10,12 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
-import { bundleHybridEntry } from "./hybrid-entry.ts";
+import { bundleHybridEntry, type HybridBuildDefaults } from "./hybrid-entry.ts";
 import type { EntryBundler } from "./hybrid-vite.ts";
 import { windowsJsc } from "./windows-jsc.ts";
 
 const root = join(import.meta.dirname, "..");
 
-type Settings = { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
 type BuildOptions = {
   entry?: string;
   html?: string;
@@ -24,7 +23,7 @@ type BuildOptions = {
   out?: string;
   assets?: string;
   base?: string;
-  defaults: Settings;
+  defaults: HybridBuildDefaults;
   analyze?: number;
   analyzeAll?: boolean;
   dlss: boolean;
@@ -52,6 +51,8 @@ function parseArgs(argv: string[]) {
         throw new Error(`unknown --renderer value: ${v} (expected "path", "webgpu" or "hybrid")`);
       }
       renderer = v;
+    } else if (a === "--radiance-cache") {
+      opts.defaults.radianceCache = true;
     } else if (a === "--prewarm") {
       opts.defaults.prewarm = true;
     } else if (a === "--entry" || a.startsWith("--entry=")) {
@@ -104,7 +105,7 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--radiance-cache] [--reflection-samples 0..64] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
       console.log("--bundler auto|vite|esbuild runs project Vite config and plugins for declared Vite projects by default. Select esbuild to bypass them.");
       process.exit(0);
     } else {

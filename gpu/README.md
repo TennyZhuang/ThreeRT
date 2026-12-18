@@ -13,6 +13,8 @@ The standard WebGPU host includes the first layer. `ray-query` adds the accelera
 
 [Sequence functions](shaders/sequence.wgsl) are pure, including the 2D Sobol pair. Each caller chooses stream IDs and sample indices. The [virtual reflection helpers](shaders/reflection.wgsl) take world-space positions and a camera-to-surface direction. The live path tracer also uses the GGX weight and finite-hit direction for spatial reuse. The hybrid pass uses virtual reprojection with its own motion, normal, depth and identity checks.
 
+The [radiance cache helpers](shaders/radiance.wgsl) share voxel quantization, normal bins, key and checksum generation, fixed-point packing and history weighting. The path tracer and the hybrid pass own separate tables, units, budgets and invalidation policies. Both compile the same source.
+
 ## Integrate a renderer
 
 1. Call `select_adapter` and `device_descriptor`. Request only the features the host can use. `GpuContext::request` can drop optional features on a failed request. `Context::request` wraps that path when reconstruction requires additional Vulkan extensions. Check the granted features after creation. Set `THREERT_HWRT=0` to force the software or raster fallback chosen by each host.

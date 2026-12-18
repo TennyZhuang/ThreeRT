@@ -8,13 +8,29 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { fileURLToPath } from "node:url";
 import { checkScriptOutput, entryRoot, viteProject, withViteEntry, type EntryBundler, type ViteEntry } from "./hybrid-vite.ts";
 
+export interface HybridBuildDefaults {
+  prewarm?: boolean;
+  effects?: string;
+  radianceCache?: boolean;
+  raySampling?: string;
+  reflectionSamples?: number;
+  reflectionBounces?: number;
+  maxTransparentLayers?: number;
+  maxTransmissionCrossings?: number;
+  reflectionMode?: string;
+  quality?: string;
+  upscaler?: string;
+  denoiser?: string;
+  renderScale?: number;
+}
+
 interface EntryOptions {
   bundler?: EntryBundler;
   base?: string;
   html?: string;
   assets?: string;
   out?: string;
-  defaults?: { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
+  defaults?: HybridBuildDefaults;
 }
 
 const types: Record<string, string> = {

@@ -1,7 +1,7 @@
 // Translate native build and command-line flags using the public quality profiles.
 import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@threert/three/hybrid";
 
-export type LightingFlags = Pick<RayTracingOptions, "prewarm" | "effects" | "quality" | "raySampling" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
+export type LightingFlags = Pick<RayTracingOptions, "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
 declare const __THREERT_HYBRID_OPTIONS__: LightingFlags;
 declare const __native: { sys: LightingFlags & {
   mode: string; balanced: number; live: number; interactive: number; samplingCounters?: number; reflectionCounters?: number; bounces?: 1 | 2 | 3 | 4;
@@ -26,15 +26,17 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
   const quality = sys.quality ?? defaults.quality;
   const mode = sys.mode;
   const live = !!sys.live;
+  const radianceCache = !!(sys.radianceCache ?? defaults.radianceCache);
   const full = mode === "hybrid" || (sys.interactive && (mode === "raster" || mode === "maps"));
   const preset = rayTracingOptions({ quality: quality ?? (live ? "balanced" : "ultra") });
   return {
     ...preset, prewarm, effects: defaults.effects,
     raySampling: sys.raySampling ?? defaults.raySampling,
+    radianceCache,
     samplingCounters: !!sys.samplingCounters,
     reflectionMode: sys.reflectionMode ?? defaults.reflectionMode,
     reflectionCounters: !!sys.reflectionCounters,
-    denoiser: sys.denoiser ?? defaults.denoiser ?? (quality || live || sys.raySampling === "adaptive" ? "temporal" : "spatial"),
+    denoiser: sys.denoiser ?? defaults.denoiser ?? (quality || live || radianceCache || sys.raySampling === "adaptive" ? "temporal" : "spatial"),
     upscaler: sys.upscaler ?? defaults.upscaler ?? "off",
     renderScale: sys.renderScale ?? defaults.renderScale ?? (quality ? preset.renderScale : 2/3),
     rayScale: sys.balanced ? 0.5 : sys.interactive || !quality ? 1 : preset.rayScale,

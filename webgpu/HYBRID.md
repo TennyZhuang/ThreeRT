@@ -252,18 +252,26 @@ Sampling and the [reflection path](#reflection-paths) are independent. Use `--ra
 | `raySampling` | What changes |
 | --- | --- |
 | `fixed` (default) | Original deterministic disk and specular sampling, including the original temporal rotation when enabled |
-| `sobol` | The [shared Owen-scrambled sequence](../gpu/shaders/sequence.wgsl) jitters two dimensions of each stratified pattern. Shadow lights, AO, diffuse and specular have separate shifts. The sample counts stay fixed. |
+| `sobol` | The [shared Owen-scrambled sequence](../gpu/shaders/sequence.wgsl) jitters two dimensions of each stratified pattern. Shadow lights, AO, diffuse and specular have separate shifts. The sample counts stay fixed unless diffuse reuse is enabled. |
 | `adaptive` | Use the Sobol pattern and classify each receiving ray cell before tracing. Shadow, AO, diffuse and specular counts can vary independently up to their configured ceilings. |
 
-The [temporal filter](../packages/three/src/hybrid-temporal.ts) validates reprojected depth, normal and receiver identity. History loss restores the full counts. In a warm frame, near-constant visibility can reduce shadow and AO work. An exponential estimate of relative diffuse and specular errors, motion and material properties guide the other two budgets. A sharp mirror can drop to one reflection. On smooth receivers the [virtual image](../gpu/shaders/reflection.wgsl) gives a second history coordinate, checked against the previous surface and ray distance. A clear miss on a mirror discards the old reflection. A moving reflected object can still disagree with this local approximation.
+The [temporal filter](../packages/three/src/hybrid-temporal.ts) validates reprojected depth, normal and receiver identity. History loss restores the full counts for contributing lobes. Adaptive sampling skips reflections on fully rough standard materials with a known zero response. A roughness map, node-controlled roughness, custom fragment or clearcoat keeps the reflection path available. Broad, low-metalness lobes use fewer samples away from grazing angles when stable. In a warm frame, near-constant visibility can reduce shadow and AO work. An exponential estimate of relative diffuse and specular errors, motion and material properties guide the other two budgets. A sharp mirror can drop to one reflection. On smooth receivers the [virtual image](../gpu/shaders/reflection.wgsl) gives a second history coordinate, checked against the previous surface and ray distance. A clear miss on a mirror discards the old reflection. A moving reflected object can still disagree with this local approximation.
 
 At low speed, diffuse light and rough reflections use a wider neighborhood to bound history. Adjacent pixels in a reduced ray grid share samples, so the bound follows the spatial resolve radius. Nearly black neighborhoods also check four outer taps for sparse light. An entirely dark neighborhood clears the old signal. The resolve stores roughness in the diffuse alpha channel for this calculation. Fast motion and smooth reflections keep tight bounds. These taps only limit the old value in the existing accumulation pass. They add no extra dispatch or spatial averaging.
 
 Feedback uses the existing velocity and diffuse history alpha channels. The reprojection dispatch runs before tracing. No per-pixel data goes back to JS in production. `stats.raySampling` is the effective mode, or `null` for a raster draw. Adaptive requests use `sobol` when the built-in lighting accumulation is off, including spatial filtering, OIDN and joint reconstruction such as active DLSS Ray Reconstruction. With no time accumulation or motion history, a still view keeps a stable pattern. Separate super-resolution can run after the built-in filter. Call `resetHistory()` on explicit cuts.
 
+### World-space diffuse cache
+
+`radianceCache: true` or `--radiance-cache` opts into a per-view GPU irradiance table. It needs diffuse samples, the built-in temporal filter, the shared shader library and a spare storage binding. The table uses 6 MiB per active view. `stats.radianceCache` indicates availability, including on cold frames. When a requested cache cannot run, `stats.radianceCacheReason` reports `no-diffuse`, `temporal-required`, `native-library` or `storage-limit`. The regular uncached pass remains available.
+
+The table stores indirect irradiance divided by π at the camera-visible receiver. Its key combines a world-space voxel, quantized normal and stable instance ID. New samples alone update the table after tracing. With any sampling sequence, a trusted entry can replace a diffuse estimate. Reflection direction and hit shading remain independent. Camera cuts, view changes and significant light edits invalidate history. For an abrupt change the renderer cannot observe, such as custom time-dependent emission, call `resetHistory()`. Fast-changing lights and diffuse-cheap scenes can cost more with the cache enabled.
+
+`cacheHits` includes both reuse and scheduled refreshes. `cacheReuses` counts receivers with no new diffuse sample. `cacheUpdates` counts accepted estimates, including those on a miss. `cacheMisses` includes cold and rejected entries. `reflectionBypasses` counts adaptive receivers with a nonzero reflection limit and a known zero specular response. See [implementation and measurements](../docs/HYBRID-RADIANCE.zh-CN.md).
+
 ```ts
 const pass = createHybridPass(renderer, {
-  ...rayTracingOptions({ quality: "balanced", raySampling: "adaptive" }),
+  ...rayTracingOptions({ quality: "balanced", raySampling: "adaptive", radianceCache: true }),
   samplingCounters: true, reflectionCounters: true,
 });
 pass.render(scene, camera);
@@ -271,7 +279,7 @@ console.log(pass.stats.raySampling, await pass.readSamplingCounters());
 console.log(await pass.readReflectionCounters());
 ```
 
-Counters require opt-in. Read them after an active render for diagnostics only. Sampling counters report scheduled samples and their limits on eligible receivers. `cold` counts cells with no validated history in adaptive mode. Reflection counters count directions after the hemisphere test and separate hardware queries from screen hits. Neither counts the complete secondary path. The two sets share one 64-byte storage buffer. Each explicit read maps its own range and waits for GPU completion. Leave both options off when timing.
+Counters require opt-in. Read them after an active render for diagnostics only. Sampling counters report scheduled samples and their limits on eligible receivers. `cold` counts cells with no validated history in adaptive mode. Reflection counters count directions after the hemisphere test and separate hardware queries from screen hits. Neither counts the complete secondary path. Both sets share one optional storage buffer. Each explicit read maps its own range and waits for GPU completion. Leave both options off when timing.
 
 ```sh
 npm run build:hybrid

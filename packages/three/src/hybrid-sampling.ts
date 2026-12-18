@@ -23,13 +23,15 @@ export function samplingWGSL(mode: RaySampling, probe: boolean) {
     let limits = vec3u(u32(params.sampling.z), u32(params.bounce.x), u32(params.bounce.y));
     ${adaptive ? `let motion = textureLoad(velocity,pixel,0);
     let flags = u32(motion.w);
-    let counts = sampleCountsFor(limits, flags);` : "let counts = limits;"}
+    var counts = sampleCountsFor(limits, flags);` : "var counts = limits;"}
     ${record("receivers","1u")}
     ${adaptive ? record("cold","select(0u,1u,motion.z < 2.0)") : ""}
     ${record("aoRays","counts.x")}
-    ${record("aoLimit","limits.x")}
+    ${record("aoLimit","limits.x")}`,
+    indirect: `
     ${record("diffuseRays","counts.y")}
     ${record("diffuseLimit","limits.y")}
+    ${adaptive ? record("reflectionBypasses", "u32(limits.z > 0u && counts.z == 0u)") : ""}
     ${record("reflectionSamples","counts.z")}
     ${record("reflectionLimit","limits.z")}
     ${record("singleReflection","select(0u,1u,counts.z == 1u)")}
@@ -73,9 +75,10 @@ fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
 }
 `;
 
-// History is classified in the existing reprojection dispatch. All eight
+// History is classified in the existing reprojection dispatch. All nine
 // bits of the control word fit exactly in velocity.w (binary16).
 const adaptiveWGSL = /* wgsl */ `
+const SKIP_REFLECTION = 1u << 8u;
 fn shadowCount(limit: u32, flags: u32, light: u32) -> u32 {
   return select(min(limit, 1u), limit, (flags & (1u << light)) != 0u);
 }
@@ -85,6 +88,6 @@ fn sampleCountsFor(limit: vec3u, flags: u32) -> vec3u {
   let diffuse = select(min(limit.y, base), limit.y, (flags & 16u) != 0u);
   let spec = select(select(min(limit.z, 1u), min(limit.z, 2u), (flags & 32u) != 0u),
     limit.z, (flags & 64u) != 0u);
-  return vec3u(ao, diffuse, spec);
+  return vec3u(ao, diffuse, select(spec, 0u, (flags & SKIP_REFLECTION) != 0u));
 }
 `;

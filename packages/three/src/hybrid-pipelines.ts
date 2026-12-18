@@ -1,8 +1,8 @@
 /// <reference types="@webgpu/types" />
 
 export type PipelineSource = "render" | "compileAsync" | "cache";
-type Entry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight";
-type Source = () => string | { code: string; traceLayout: GPUPipelineLayout };
+type Entry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance";
+type Source = () => string | { code: string; traceLayout?: GPUPipelineLayout; radianceCache?: boolean };
 type Batch = Partial<Record<Entry,GPUComputePipeline>> & { main: GPUComputePipeline };
 type Job = { key: string; promise: Promise<void>; result?: Batch };
 const labels: Record<Entry, string> = {
@@ -11,6 +11,7 @@ const labels: Record<Entry, string> = {
   reproject: "reproject",
   accumulate: "accumulate",
   indirectLight: "indirect light",
+  resolveIrradiance: "irradiance resolve",
 };
 
 // A transient effect or alternate view can disappear and reappear. Keep a
@@ -33,11 +34,13 @@ export class VisibilityPipelines {
   }
 
   private descriptors(source: ReturnType<Source>) {
-    const { code, traceLayout } = typeof source === "string" ? { code: source, traceLayout: undefined } : source;
+    const { code, traceLayout, radianceCache } = typeof source === "string" ? { code: source } : source;
     const module = this.device.createShaderModule({label:"ThreeRT visibility",code});
     // Queue the expensive indirect entry last. Resolve and the temporal
     // passes keep their own inferred layouts in either variant.
-    const entries = traceLayout ? this.entries.concat("indirectLight") : this.entries;
+    const entries = this.entries.slice();
+    if (radianceCache) entries.push("resolveIrradiance");
+    if (traceLayout) entries.push("indirectLight");
     return entries.map((entryPoint): GPUComputePipelineDescriptor => ({
       label: "ThreeRT " + labels[entryPoint],
       layout: traceLayout && (entryPoint === "main" || entryPoint === "indirectLight") ? traceLayout : "auto",

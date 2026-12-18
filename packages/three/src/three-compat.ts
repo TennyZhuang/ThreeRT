@@ -44,6 +44,7 @@ export function invalidatePassSamples(renderer: T.WebGPURenderer, pass: T.PassNo
 
 export interface RayScene extends ReconstructionAPI {
   readonly library: string;
+  readonly radianceLibrary?: string;
   readonly version: number;
   begin(): void;
   readonly changes: number;

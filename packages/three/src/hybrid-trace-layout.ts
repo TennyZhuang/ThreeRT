@@ -1,6 +1,7 @@
 /// <reference types="@webgpu/types" />
 
 import type { BounceMaterials } from "./hybrid-bounce.ts";
+import { radianceBinding } from "./hybrid-radiance.ts";
 import { counterBinding } from "./hybrid-counters.ts";
 import { fieldBinding } from "./hybrid-fields.ts";
 import { mapSamplerBinding } from "./hybrid-surface.ts";
@@ -26,7 +27,8 @@ export function traceLayout(device: GPUDevice, hits: BounceMaterials, inputs: Vi
   add(8, { storageTexture: { format: "rgba16float" } });
   if (inputs.temporal) read(28);
   const reuse = inputs.reflection === "screen-first" || inputs.reflection === "hit-reuse";
-  if (inputs.sampling === "adaptive" || reuse) load(32);
+  if (inputs.radianceLibrary) add(radianceBinding, { buffer: { type: "storage" } });
+  if (inputs.sampling === "adaptive" || inputs.radianceLibrary || reuse) load(32);
   if (reuse) load(36);
   if (inputs.reflection === "screen-first") read(37);
   if (inputs.counters) add(counterBinding, { buffer: { type: "storage" } });

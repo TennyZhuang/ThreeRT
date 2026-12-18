@@ -9,7 +9,7 @@
 //!   threert-hybrid [--window | --shot <out.png>] [--scene circuit|gallery|kaleido|studio|orrery]
 //!                  [--mode raster|maps|shadows|ao|visibility|reflection|indirect|hybrid]
 //!                  [--quality performance|balanced|quality|ultra] [--render-scale <1/3..1>]
-//!                  [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--sampling-counters]
+//!                  [--ray-sampling fixed|sobol|adaptive] [--radiance-cache] [--reflection-samples 0..64] [--sampling-counters]
 //!                  [--reflection-mode hardware|screen-first|hit-reuse] [--reflection-counters]
 //!                  [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser off|spatial|temporal|dlss-rr|metalfx-denoised|oidn]
 //!                  [--live | --balanced] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--polished] [--bench | --window-bench] [--frames 180] [--gpu-profile | --cpu-profile]
