@@ -442,6 +442,12 @@ if (!log.includes("hardware ray queries: true")) {
     const pos=4*(Math.floor(p.height/2)*p.width+Math.floor(p.width*x));
     return [...p.data.subarray(pos,pos+3)];
   };
+  for (const scope of ["shadow-scope-", "shadow-scope-local-"]) {
+    equivalent(scope + "off", scope + "return");
+    assert.deepEqual(sampleRGB(scope + "off", .45), sampleRGB(scope + "on", .45));
+    assert.ok(sampleRGB(scope + "off", .55)[0] > 150 && sampleRGB(scope + "on", .55)[0] < 10,
+      scope + "receiver did not follow the application's shadow toggle");
+  }
   // Temporal filtering softens the boundary. Check both sides of the offset
   // shadow while the receiver exports its world origin and motion together.
   for (const x of [.15,.30,.5,.7]) {

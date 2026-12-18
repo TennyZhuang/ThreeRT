@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as T from "three/webgpu";
+import {
+  attribute,
+  color,
+  Fn,
+  mrt,
+  positionLocal,
+  positionWorld,
+  sin,
+  texture,
+  time,
+  uniform,
+  uv,
+  vec3,
+  vec4,
+} from "three/tsl";
+import { BounceMaterials } from "../src/hybrid-bounce.ts";
+
+function table(previous?: BounceMaterials) {
+  const device = { limits: { maxTextureArrayLayers: 256 } } as GPUDevice;
+  return new BounceMaterials(
+    {} as T.WebGPURenderer,
+    device,
+    () => assert.fail("unexpected upload"),
+    "hardware",
+    false,
+    false,
+    previous
+  );
+}
+
+test("revisions revalidate a declarative surface once and keep the live uniform binding", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const geometry = new T.PlaneGeometry();
+  const frame = { object: null, material: m, renderer: null, time: 0, camera: null, scene: null };
+  const width = uniform(0.25);
+  m.roughnessNode = width;
+  m.colorNode = vec3(uv().mul(2), 0);
+  const first = hits.compileMaterial(m, geometry, 1);
+  assert.ok(first.fn);
+  assert.ok(first.fn.params(frame).includes(0.25));
+  width.value = 0.75;
+  m.needsUpdate = true;
+  const preview = table(hits);
+  assert.equal(preview.compileMaterial(m, geometry, 1), first);
+  assert.equal(hits.compileMaterial(m, geometry, 1), first);
+  assert.ok(first.fn.params(frame).includes(0.75));
+  // Identical WGSL, different uniform owner.
+  m.roughnessNode = uniform(0.125);
+  m.needsUpdate = true;
+  const changed = hits.compileMaterial(m, geometry, 1);
+  assert.notEqual(changed, first);
+  assert.equal(changed.fn?.code, first.fn.code);
+  assert.ok(changed.fn?.params(frame).includes(0.125));
+});
+
+test("in-place TSL edits, texture bindings and coverage changes invalidate hit programs", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  const image = texture(new T.DataTexture());
+  const tint = color(0xff0000);
+  m.colorNode = image.rgb.mul(tint);
+  const compile = () => {
+    m.needsUpdate = true;
+    const entry = hits.compileMaterial(m, g, 1);
+    assert.ok(entry.fn);
+    return entry.fn;
+  };
+  const first = compile();
+  assert.equal(compile(), first);
+  tint.value.setHex(0x00ff00);
+  const green = compile();
+  assert.notEqual(green.code, first.code);
+  const next = new T.DataTexture();
+  image.value = next;
+  const swapped = compile();
+  assert.equal(swapped.code, green.code);
+  assert.equal(swapped.textures[0], next);
+  next.colorSpace = T.SRGBColorSpace;
+  const srgb = compile();
+  assert.notEqual(srgb.code, swapped.code);
+  m.transparent = true;
+  const alpha = compile();
+  assert.notEqual(alpha, srgb);
+  m.maskNode = uv().x.greaterThan(0.5);
+  assert.ok(compile().used.includes("maskNode"));
+});
+
+test("program reuse still checks every requested geometry layout", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  const paint = attribute("paint", "vec3");
+  m.colorNode = paint;
+  const draw = (width: number) => {
+    g.setAttribute("paint", new T.BufferAttribute(new Float32Array(width * 4), width));
+    return hits.compileMaterial(m, g, 1);
+  };
+  const rgb = draw(3);
+  const rgba = draw(4);
+  assert.notEqual(rgb.fn?.code, rgba.fn?.code);
+  m.needsUpdate = true;
+  assert.equal(draw(4), rgba);
+  assert.equal(draw(3), rgb);
+  paint.setAttributeName("newPaint");
+  m.needsUpdate = true;
+  assert.equal(draw(3).fn, undefined);
+  g.setAttribute("newPaint", g.getAttribute("paint"));
+  assert.ok(draw(3).fn);
+});
+
+test("ray inputs stay live across camera-only changes and node revisions are honored", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  const wave = sin(positionWorld.y.add(time));
+  m.roughnessNode = wave;
+  const first = hits.compileMaterial(m, g, 1);
+  assert.match(first.fn!.code, /hit\.time/);
+  m.receivedShadowNode = Fn(() => vec3(1));
+  m.mrtNode = mrt({ velocity: vec4(0) });
+  m.needsUpdate = true;
+  assert.equal(hits.compileMaterial(m, g, 1), first);
+  wave.needsUpdate = true;
+  m.needsUpdate = true;
+  const revised = hits.compileMaterial(m, g, 1);
+  assert.notEqual(revised, first);
+  m.mrtNode = mrt({ output: vec4(1) });
+  m.needsUpdate = true;
+  assert.ok(hits.compileMaterial(m, g, 1).result?.dropped.some(d => d.slot === "mrtNode"));
+});
+
+test("Fn closures and custom material classes still recompile on needsUpdate", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  let red = true;
+  m.colorNode = Fn(() => (red ? vec3(1, 0, 0) : vec3(0, 1, 0)))();
+  const first = hits.compileMaterial(m, g, 1);
+  red = false;
+  m.needsUpdate = true;
+  const second = hits.compileMaterial(m, g, 1);
+  assert.ok(first.fn && second.fn);
+  assert.notEqual(first.fn.code, second.fn.code);
+  class Custom extends T.MeshPhysicalNodeMaterial {}
+  const custom = new Custom();
+  custom.colorNode = vec3(1);
+  const before = hits.compileMaterial(custom, g, 1);
+  custom.needsUpdate = true;
+  assert.notEqual(hits.compileMaterial(custom, g, 1), before);
+});
+
+test("per-object callbacks and vertex placement retain the full revision path", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  m.roughnessNode = uniform(0).onObjectUpdate(({ object }) => object!.position.y);
+  const callback = hits.compileMaterial(m, g, 1);
+  assert.ok(callback.fn?.perObject);
+  m.needsUpdate = true;
+  assert.notEqual(hits.compileMaterial(m, g, 1), callback);
+  m.roughnessNode = uniform(0.25);
+  m.positionNode = positionLocal.mul(2);
+  m.needsUpdate = true;
+  const placed = hits.compileMaterial(m, g, 1);
+  assert.ok(placed.result?.vertex);
+  m.needsUpdate = true;
+  assert.notEqual(hits.compileMaterial(m, g, 1), placed);
+});
