@@ -322,9 +322,20 @@ fn main() {
     #[cfg(feature = "hybrid")]
     let mut costs = Vec::new();
     #[cfg(feature = "hybrid")]
-    if o.demo.profile && !webgpu::timing::enable_with_passes(webgpu::timing::vulkan_timestamp_bits(), true) {
-        eprintln!("[hybrid] GPU profiling requires a Vulkan queue with timestamp support");
-        std::process::exit(2);
+    if o.demo.profile {
+        // Metal exposes 64-bit timestamp samples on the passes themselves.
+        // Standalone queue markers stay disabled in the timing backend.
+        let bits = match webgpu::adapter().get_info().backend {
+            wgpu::Backend::Metal => 64,
+            _ => webgpu::timing::vulkan_timestamp_bits(),
+        };
+        if !webgpu::timing::enable_with_passes(bits, true) {
+            eprintln!("[hybrid] GPU profiling requires Metal or Vulkan with timestamp support");
+            std::process::exit(2);
+        }
+        if webgpu::timing::pass_only() {
+            eprintln!("[gpu-profile-mode] passes");
+        }
     }
 
     let code = loop {
@@ -398,7 +409,14 @@ fn main() {
                     cpu::sample(c, sys, frames - 1, callback, cpu_end, elapsed);
                 }
                 if o.demo.profile {
-                    if let Some(sample) = webgpu::timing::take_with_passes() {
+                    // Pass-only timers defer the resolve until the queue signals
+                    // completion. Drain the readback even on the last frame.
+                    let mut sample = webgpu::timing::take_with_passes();
+                    if sample.is_none() && webgpu::timing::pass_only() {
+                        webgpu::wait_idle();
+                        sample = webgpu::timing::take_with_passes();
+                    }
+                    if let Some(sample) = sample {
                         eprintln!("[gpu-profile] {}", sample.as_json());
                     }
                 }

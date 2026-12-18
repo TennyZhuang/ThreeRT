@@ -4,12 +4,7 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-
-interface Sample {
-  frame: number;
-  ns: number | null;
-  passes: { kind: string; ns: number | null; labels: string[] }[];
-}
+import { deviceSamples, type DeviceSample } from "./gpu-times.ts";
 
 function times(values: number[]) {
   const sorted = values.toSorted((a,b)=>a-b);
@@ -39,7 +34,7 @@ export function applicationTimings() {
   const presentMode = option("--present-mode");
   if (presentMode && !window) throw new Error("--present-mode needs --window");
   const stages = ["events","acquire","setup","callback","endFrame","present"];
-  const samples: {trial:number; mode:string; device:Sample[]; present:number[]; parts:number[][]; swapchain?:string}[] = [];
+  const samples: {trial:number; mode:string; device:DeviceSample[]; present:number[]; parts:number[][]; swapchain?:string}[] = [];
   let adapter = "";
   const modes = ["raster","hybrid"];
   for (const trial of [0,1]) for (const mode of trial ? modes.toReversed() : modes) {
@@ -64,10 +59,7 @@ export function applicationTimings() {
       return log;
     };
     const gpu = run("--gpu-profile");
-    const points = Array.from(gpu.matchAll(/^\[gpu-profile\] (\{[^\n]+\})/gm),m=>JSON.parse(m[1]) as Sample);
-    assert.equal(points.length,frames,"incomplete GPU timestamp coverage");
-    const device = points.slice(warmup,-1);
-    device.forEach((s,i)=>assert.ok(s.frame === warmup+i && s.ns && s.ns > 0,"invalid GPU sample"));
+    const { device, passOnly } = deviceSamples(gpu,warmup,measured);
     const present:number[] = [];
     const parts:number[][] = [];
     let swapchain:string|undefined;
@@ -89,7 +81,8 @@ export function applicationTimings() {
       swapchain = log.match(/\[swapchain\] (.+)/)?.[1];
     }
     samples.push({trial,mode,device,present,parts,swapchain});
-    console.log("[timing]",mode,trial+1,"GPU p50",times(device.map(d=>d.ns!/1e6)).p50,"ms",swapchain ?? "");
+    const timing = passOnly ? "GPU pass timestamps only" : "GPU p50 " + times(device.map(d=>d.ns!/1e6)).p50 + " ms";
+    console.log("[timing]",mode,trial+1,timing,swapchain ?? "");
   }
   const results = modes.map(mode=>{
     const group=samples.filter(s=>s.mode===mode);
@@ -109,9 +102,12 @@ export function applicationTimings() {
     });
     const keys = new Set(passes.flatMap(p=>[...p.keys()]));
     const intervals = Object.fromEntries([...keys].map(k=>[k,times(passes.map(p=>p.get(k) ?? 0))]));
-    const result = {mode,gpu:times(device.map(d=>d.ns!/1e6)),intervals,
+    const passOnly = device[0].ns === null;
+    assert.ok(device.every(d => (d.ns === null) === passOnly), "inconsistent GPU timing mode");
+    const result = {mode,gpu:passOnly ? null : times(device.map(d=>d.ns!/1e6)),intervals,
       ...(window && {present:times(present),fps:1000/times(present).mean,windowStages})};
-    console.log("[timing]",mode,result.gpu,result.present,result.fps);
+    console.log("[timing]",mode,result.gpu ?? intervals,
+      ...(result.present ? [result.present,result.fps] : []));
     return result;
   });
   writeFileSync(join(dir,"app-timings.json"),JSON.stringify({adapter,size,warmup,measured,trials:2,presentMode,

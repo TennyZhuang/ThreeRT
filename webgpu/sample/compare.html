@@ -152,6 +152,7 @@ function metrics() {
     summary.textContent=t("P50 · 90 帧","P50 · 90 frames");
     info.append(summary);pipeline.append(info);
     for(const [key,label] of Object.entries(labels)) {
+      if(!measured.quantiles[key]) continue;
       const cell=document.createElement("span"),value=document.createElement("b");
       cell.textContent=label;
       value.textContent=measured.quantiles[key].p50.toFixed(3)+" ms";

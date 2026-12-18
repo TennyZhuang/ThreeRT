@@ -112,7 +112,7 @@ for (const [trial, order] of orders.entries()) {
         });
         const samples = gpu.map((f, i) => {
           assert.equal(f.frame,warmup + i);
-          assert.ok(f.ns > 0);
+          assert.ok(f.ns > 0, "Paired GPU benchmarks require queue timestamps. Use profile:hybrid for pass timing.");
           return f.ns / 1e6;
         });
         record = { scene, mode, trial, probe, samples, trace: pass("ThreeRT visibility"),

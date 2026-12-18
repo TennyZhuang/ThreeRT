@@ -140,6 +140,12 @@ pub fn enable_with_passes(valid_bits: u32, profile_passes: bool) -> bool {
     supported
 }
 
+/// True when profiling is active but the device only timestamps passes.
+/// These samples need a deferred resolve and have no queue duration.
+pub fn pass_only() -> bool {
+    STATE.with(|s| s.borrow().timer.as_ref().is_some_and(|timer| !timer.queue_markers))
+}
+
 /// Start a sample if a readback is free. Never time half of a frame in which
 /// work was already sent to the device before this request.
 pub fn request(token: i64) {

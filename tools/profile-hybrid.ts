@@ -1,10 +1,11 @@
-// Native Vulkan timestamps, collected independently of the frame benchmark.
+// Native GPU timestamps, collected independently of the frame benchmark.
 // Use --paths for paired, reversed-order runs with isolated effects and one or two specular segments.
 // Intervals may overlap. Summing them does not yield a frame's critical path.
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deviceSamples } from "./three/gpu-times.ts";
 
 if (process.argv.includes("--app")) {
   const { applicationTimings } = await import("./three/app-timings.ts");
@@ -12,12 +13,6 @@ if (process.argv.includes("--app")) {
   process.exit(0);
 }
 
-interface Sample {
-  frame: number;
-  ns: number | null;
-  batches: number;
-  passes: { kind: string; ns: number | null; labels: string[] }[];
-}
 const root = join(import.meta.dirname, "..");
 const out = join(root,"out/hybrid");
 const exe = join(out, "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
@@ -54,12 +49,8 @@ for (let trial = 0; trial < (paths ? 2 : 1); trial++) {
       assert.equal(last.bounce, !["shadows", "ao", "visibility"].includes(effect));
       assert.equal(last.rayWidth, mode === "balanced" ? 960 : 1920);
     }
-    const samples: Sample[] = log.split("\n").filter(s => s.startsWith("[gpu-profile] "))
-      .map(line => JSON.parse(line.slice(14)));
-    assert.equal(samples.length, frames, "missing device samples");
-    const raw = samples.slice(warmup,-1).map(({ frame, ns, passes }, i) => {
-      assert.equal(frame, warmup + i);
-      assert.ok(ns && ns > 0);
+    const { device, passOnly } = deviceSamples(log,warmup,measured);
+    const raw = device.map(({ ns, passes }) => {
       const pass = (name: string) => {
         const hit = passes.find(p => p.kind === name || p.labels.includes(name));
         assert.ok(hit?.ns && hit.ns > 0, "missing timestamp for " + name);
@@ -68,12 +59,14 @@ for (let trial = 0; trial < (paths ? 2 : 1); trial++) {
       assert.ok(!passes.some(p => p.kind === "blas+tlas"), "unexpected geometry rebuild");
       const dynamic = passes.some(p => p.kind === "tlas");
       if (scene === "gallery") assert.ok(!dynamic, "the gallery only animates the view and lights");
-      return { queue: ns / 1e6, tlas: dynamic ? pass("tlas") : 0, trace: pass("ThreeRT visibility"),
+      // Metal has no standalone markers around acceleration structure builds.
+      return { ...(!passOnly && { queue: ns! / 1e6, tlas: dynamic ? pass("tlas") : 0 }),
+        trace: pass("ThreeRT visibility"),
         resolve: pass("ThreeRT visibility resolve"), temporal: pass("ThreeRT reproject") };
     });
     const keys = Object.keys(raw[0]) as (keyof typeof raw[number])[];
     const quantiles = Object.fromEntries(keys.map(key => {
-      const ms = raw.map(f=>f[key]).sort((a,b)=>a-b);
+      const ms = raw.map(f=>f[key]!).sort((a,b)=>a-b);
       return [key, { p50: ms[Math.ceil(ms.length/2)-1], p95: ms[Math.ceil(ms.length*0.95)-1] }];
     }));
     console.log(scene, mode, effect, trial + 1, JSON.stringify(quantiles));
