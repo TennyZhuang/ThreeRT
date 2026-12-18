@@ -746,8 +746,8 @@ export class SceneDraws {
         }
         if (slot >= 0 && first.hit) {
           const reuse = this.input.reflections?.mode === "hit-reuse";
-          const shared = packet.trianglesPerCopy && !reuse && (!tint || first.hit.attr?.morphed);
-          hits.startGroup(slot, packet.trianglesPerCopy, shared ? first.hit : undefined);
+          const shared = !!packet.trianglesPerCopy && !reuse && (!tint || !!first.hit.attr?.morphed);
+          hits.startGroup(slot, packet.trianglesPerCopy, shared);
           for (let i = 0; i < (shared ? 1 : count); i++) {
             for (const part of parts) {
               const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer, (i * range) / 3);

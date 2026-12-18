@@ -19,6 +19,7 @@ import { HitMedia, mediaWGSL, volumeCapacity } from "./hybrid-media.ts";
 import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
 import { inputsWGSL, storageBinding, storageWGSL } from "./hybrid-inputs.ts";
 import type { ParticleBatch } from "./hybrid-particles.ts";
+import { hitRowsWGSL } from "./hybrid-hit-rows.ts";
 import { HitNormals } from "./hybrid-normals.ts";
 import { MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
 import { attributeBuffer } from "./three-compat.ts";
@@ -707,12 +708,9 @@ export class BounceMaterials {
   // A negative normal offset points at groupMaterials. A zero stride
   // indexes by geometry. Full copies index by primitive, with a negative
   // stride when a single row can describe all their per-copy offsets.
-  startGroup(slot: number, trianglesPerCopy = 0, shared?: ReturnType<BounceMaterials["reserve"]>) {
-    const attr = shared?.attr;
+  startGroup(slot: number, trianglesPerCopy = 0, shared = false) {
     this.pointer[8] = -1 - this.parts;
     this.pointer[9] = shared ? -trianglesPerCopy : trianglesPerCopy;
-    this.pointer[10] = shared?.normal ? 1 : 0;
-    this.pointer[11] = attr ? (attr.textured ? attr.stride : -attr.stride) : 0;
     this.rows.set(slot, this.pointer);
   }
 
@@ -981,9 +979,8 @@ fn mapOffset(slot: f32, uv: vec2f, transform: bool, level: f32, offset: vec2f) -
 }
 
 const tablesWGSL = (textures: number, packed: boolean, cubes: number, fields: number, uv: boolean, groups: boolean, extra: boolean, channels: boolean) => /* wgsl */ `
-struct MaterialRow { albedo: vec4f, emission: vec4f, geometry: vec4f, maps: vec4f, optics: vec4f, inputs: vec4f }
+${hitRowsWGSL(groups)}
 struct Material { mp: array<vec4f,8>, mt: array<vec4f,2>, detail: vec4f, attenuation: vec4f, coverage: vec4f, coat: vec4f, ${physicalFields}, spill: vec4f }
-@group(0) @binding(6) var<storage, read> materials: array<MaterialRow>;
 ${uv ? "@group(0) @binding(12) var<storage, read> corners: array<vec4u>;" : ""}
 @group(0) @binding(13) var<storage, read> properties: array<Material>;
 ${packed || cubes ? "@group(0) @binding(15) var linearSampler: sampler;" : ""}
@@ -994,32 +991,6 @@ ${cubeWGSL(cubes)}
 ${fieldsWGSL(fields)}
 fn mapLevel(slot: f32, uv: vec2f, transform: bool, level: f32) -> vec4f { return mapOffset(slot,uv,transform,level,vec2f(0)); }
 fn mapAt(slot: f32, uv: vec2f, transform: bool) -> vec4f { return mapLevel(slot, uv, transform, 0.0); }
-
-${groups ? "@group(0) @binding(39) var<storage,read> groupMaterials: array<MaterialRow>;" : ""}
-struct ResolvedHit { row: MaterialRow, group: u32, triangle: u32 }
-fn resolveHit(slot: u32, part: u32, primitive: u32) -> ResolvedHit {
-  let row = materials[slot];
-  ${groups ? `if (row.geometry.x < 0.0) {
-    let base = u32(-1.0 - row.geometry.x);
-    let stride = u32(abs(row.geometry.y));
-    var group = part;
-    var triangle = primitive;
-    if (stride != 0u) {
-      group = primitive / stride;
-      triangle = primitive - group * stride;
-    }
-    let single = row.geometry.y < 0.0;
-    var surface = groupMaterials[base + select(group, 0u, single)];
-    if (single) {
-      let offset = f32(group * stride);
-      surface.geometry.x += offset * row.geometry.z;
-      surface.optics.x += offset * row.geometry.w;
-      surface.inputs.z = f32(group);
-    }
-    return ResolvedHit(surface, group, triangle);
-  }` : ""}
-  return ResolvedHit(row, part, primitive);
-}
 `;
 
 // Avoid inlining every surface program a second time inside a projection
@@ -1299,7 +1270,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     rayFront = hit.front_face;
     rayModel = hit.object_to_world;
     rayInverse = hit.world_to_object;
-    ${soft ? "var" : "let"} h = readSurface(row, resolved.triangle, hit.instance_custom_data, hit.barycentrics, p, d, step+1u);
+    ${soft ? "var" : "let"} h = readSurface(resolved, hit.barycentrics, p, d, step+1u);
     ${soft ? "if (row.inputs.x < 0.0 && (u32(row.inputs.y) & 4u) != 0u) { h.input.power = nextOpaqueDistance(p,d); }" : ""}
     let ng = h.input.ng;
     let props = properties[u32(select(row.optics.y, -1.0-row.optics.y, row.optics.y < 0.0))];

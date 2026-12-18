@@ -115,13 +115,13 @@ fn standardSurface(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
 }
 struct ShadedHit { input: MatIn, row: MaterialRow, uv: vec2f }
 
-fn readSurface(sourceRow: MaterialRow, hitTriangle: u32, instance: u32, b: vec2f, p: vec3f,
-    d: vec3f, depth: u32) -> ShadedHit {
-  var row = sourceRow;
-  var primitive = hitTriangle;${particles ? readParticle + /* wgsl */ `
-  if (row.inputs.x < 0.0) { primitive = hitTriangle % u32(row.inputs.z); }` : ""}
+fn readSurface(hit: ResolvedHit, b: vec2f, p: vec3f, d: vec3f, depth: u32) -> ShadedHit {
+  var row = hit.row;
+  var primitive = hit.triangle;${particles ? readParticle + /* wgsl */ `
+  if (row.inputs.x < 0.0) { primitive = hit.triangle % u32(row.inputs.z); }` : ""}
   let colored = row.optics.y < 0.0;
-  let tri = triangles[u32(row.geometry.x) + primitive];
+  let record = hit.copyOffset + primitive;
+  let tri = triangles[u32(row.geometry.x) + record];
   let interpolated = unpack(tri.x) * (1.0-b.x-b.y) + unpack(tri.y)*b.x + unpack(tri.z)*b.y;
   let frame = transpose(rayInverse);
   let ng = oriented((frame * unpack(tri.w)).xyz, d);
@@ -136,12 +136,12 @@ fn readSurface(sourceRow: MaterialRow, hitTriangle: u32, instance: u32, b: vec2f
   i.depth = depth;
   i.power = 1.0;
   i.bary = b;
-  i.inst = u32(row.inputs.z);
+  i.inst = hit.instance;
   i.object = u32(row.inputs.x);
   i.tri = u32(row.inputs.y) + primitive;
   ${particles ? /* wgsl */ `
   if (row.inputs.x < 0.0) {
-    let copy = hitTriangle / u32(row.inputs.z);
+    let copy = hit.triangle / u32(row.inputs.z);
     let address = u32(-1.0-row.inputs.x) + copy*(u32(row.inputs.y) >> 3u);
     let center = triangles[address];
     i.op = bitcast<vec3f>(center.xyz);
@@ -155,7 +155,7 @@ fn readSurface(sourceRow: MaterialRow, hitTriangle: u32, instance: u32, b: vec2f
   ${uv ? `
   let textured = row.optics.x >= 0.0;
   var corner = u32(select(-1.0-row.optics.x, row.optics.x, textured)) +
-    primitive * (select(1u, 2u, colored && textured) + ((u32(row.inputs.w)>>7u)&1u));
+    record * (select(1u, 2u, colored && textured) + ((u32(row.inputs.w)>>7u)&1u));
   if (colored) {
     let packed = corners[corner];
     let tint = (unpack4x8unorm(packed.x).xyz * (1.0-b.x-b.y) +

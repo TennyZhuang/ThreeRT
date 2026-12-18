@@ -4,6 +4,7 @@
 import * as T from "three/webgpu";
 import { positionLocal, uv, vec3 } from "three/tsl";
 import { createHybridPass } from "@threert/three/hybrid";
+import { hitRowsWGSL } from "../../packages/three/src/hybrid-hit-rows.ts";
 
 type View = { device: GPUDevice; temporal: { guides: GPUTexture[]; parity: number } };
 declare const __threertGpuCanvas: HTMLCanvasElement;
@@ -13,28 +14,15 @@ function check(ok: unknown, reason: string) {
   if (!ok) throw Error(reason);
 }
 
-async function readTiles({ device, temporal }: View) {
-  const guide = temporal.guides[temporal.parity];
-  const module = device.createShaderModule({
-    code: `
-    @group(0) @binding(0) var guide:texture_2d<u32>;
-    @group(0) @binding(1) var<storage,read_write> result:array<vec2u>;
-    @compute @workgroup_size(64)
-    fn main(@builtin(global_invocation_id) p:vec3u) {
-      let tile=vec2u(p.x%64u,p.x/64u);
-      let xy=(2u*tile+vec2u(1))*textureDimensions(guide)/vec2u(128,80);
-      result[p.x]=textureLoad(guide,xy,0).zw;
-    }
-  `,
-  });
+async function readWords(device: GPUDevice, code: string, inputs: GPUBindGroupEntry[], size: number, groups: number) {
+  const module = device.createShaderModule({ code });
   const pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
-  const size = 64 * 40 * 8;
   const dst = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
   const read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const group = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
     entries: [
-      { binding: 0, resource: guide.createView() },
+      ...inputs,
       { binding: 1, resource: { buffer: dst } },
     ],
   });
@@ -42,7 +30,7 @@ async function readTiles({ device, temporal }: View) {
   const compute = enc.beginComputePass();
   compute.setPipeline(pipeline);
   compute.setBindGroup(0, group);
-  compute.dispatchWorkgroups(40);
+  compute.dispatchWorkgroups(groups);
   compute.end();
   enc.copyBufferToBuffer(dst, 0, read, 0, size);
   device.queue.submit([enc.finish()]);
@@ -52,6 +40,50 @@ async function readTiles({ device, temporal }: View) {
   read.destroy();
   dst.destroy();
   return words;
+}
+
+async function readTiles({ device, temporal }: View) {
+  const guide = temporal.guides[temporal.parity];
+  const code = `
+    @group(0) @binding(0) var guide:texture_2d<u32>;
+    @group(0) @binding(1) var<storage,read_write> result:array<vec2u>;
+    @compute @workgroup_size(64)
+    fn main(@builtin(global_invocation_id) p:vec3u) {
+      let tile=vec2u(p.x%64u,p.x/64u);
+      let xy=(2u*tile+vec2u(1))*textureDimensions(guide)/vec2u(128,80);
+      result[p.x]=textureLoad(guide,xy,0).zw;
+    }
+  `;
+  return readWords(device, code, [{ binding: 0, resource: guide.createView() }], 64 * 40 * 8, 40);
+}
+
+// An odd offset above 2^24 rounds in f32. Exercise the actual hit lookup
+// without allocating millions of triangles or building a large BLAS.
+async function checkLargeHit(device: GPUDevice) {
+  const rows = new Float32Array(2 * 24);
+  rows[8] = -2; // the second row holds the shared material
+  rows[9] = -17; // triangles per copy
+  rows[24 + 8] = 257; // first normal record
+  const buffer = device.createBuffer({ size: rows.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(buffer, 0, rows);
+  const code = `${hitRowsWGSL(true)}
+    @group(0) @binding(1) var<storage, read_write> result: vec4u;
+    @compute @workgroup_size(1)
+    fn main() {
+      let hit = resolveHit(0u, 0u, 17000024u);
+      let normal = u32(hit.row.geometry.x) + hit.copyOffset + hit.triangle;
+      result = vec4u(hit.instance, hit.triangle, hit.copyOffset, normal);
+    }
+  `;
+  try {
+    const words = await readWords(device, code, [6, 39].map(binding => ({ binding, resource: { buffer } })), 16, 1);
+    check(
+      words[0] === 1_000_001 && words[1] === 7 && words[2] === 17_000_017 && words[3] === 257 + 17_000_024,
+      "large hit lost precision " + words
+    );
+  } finally {
+    buffer.destroy();
+  }
 }
 
 async function main() {
@@ -115,6 +147,7 @@ async function main() {
       previous = base;
     }
   }
+  await checkLargeHit(view.device);
   pass.dispose();
   r.dispose();
   console.log("placed history checks passed");

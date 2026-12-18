@@ -10,9 +10,8 @@ export function traceQuery(query: string, mask: string, distance: string, direct
     while (rayQueryProceed(&${query})) {
       let c = rayQueryGetCandidateIntersection(&${query});
       let resolved = resolveHit(c.instance_custom_data, c.geometry_index, c.primitive_index);
-      let candidate = resolved.row;
-      ${skipLayers ? "if (sheets >= layerBudget && candidate.optics.z >= 2.0) { continue; }" : ""}
-      if (covered(candidate, resolved.triangle, c.barycentrics, c.front_face, ${coverageMask}, origin+${direction}*c.t, ${direction}, c.object_to_world, c.world_to_object)) {
+      ${skipLayers ? "if (sheets >= layerBudget && resolved.row.optics.z >= 2.0) { continue; }" : ""}
+      if (covered(resolved, c.barycentrics, c.front_face, ${coverageMask}, origin+${direction}*c.t, ${direction}, c.object_to_world, c.world_to_object)) {
         rayQueryConfirmIntersection(&${query});
       }
     }`;
@@ -86,8 +85,9 @@ ${spatial ? spatialCoverageWGSL(corners) : ""}
 // normal transparent layer never needs a second material evaluation for
 // destination-dependent factors, even at zero opacity.
 fn customLayer(z: f32) -> bool { return ${customBlending ? "z >= 17.0" : "false"}; }
-fn sampleCoverage(row: MaterialRow, hitTriangle: u32, b: vec2f, m: vec4f) -> vec4f {
-  var triangle = hitTriangle;
+fn sampleCoverage(hit: ResolvedHit, b: vec2f, m: vec4f) -> vec4f {
+  let row = hit.row;
+  var triangle = hit.triangle;
   ${particles && corners ? "if (row.inputs.x < 0.0 && row.inputs.z > 0.0) { triangle %= u32(row.inputs.z); }" : ""}
   setChannels(row,triangle,b);
   var opacity = m.x;
@@ -98,7 +98,7 @@ fn sampleCoverage(row: MaterialRow, hitTriangle: u32, b: vec2f, m: vec4f) -> vec
   let colored = row.optics.y < 0.0;
   let textured = row.optics.x >= 0.0;
   var at = u32(select(-1.0-row.optics.x, row.optics.x, textured)) +
-    triangle * (select(1u, 2u, colored && textured)${spatial ? " + ((u32(row.inputs.w)>>7u)&1u)" : ""});
+    (hit.copyOffset + triangle) * (select(1u, 2u, colored && textured)${spatial ? " + ((u32(row.inputs.w)>>7u)&1u)" : ""});
   let weights = vec3f(1.0-b.x-b.y, b);
   if (colored) {
     let packed = corners[at];
@@ -131,8 +131,9 @@ fn acceptsFace(row: MaterialRow, front: bool) -> bool {
 }` : ""}
 // The optional candidate program contains only materials that actually
 // control coverage. A light query may interrupt an ongoing glass path.
-fn candidateSample(row: MaterialRow, triangle: u32, b: vec2f, front: bool, p: vec3f, d: vec3f,
+fn candidateSample(hit: ResolvedHit, b: vec2f, front: bool, p: vec3f, d: vec3f,
     model: mat4x3f, inverse: mat4x3f, shadow: bool) -> vec4f {
+  let row = hit.row;
   ${custom ? `let bits = u32(row.inputs.w);
   if ((bits & select(1u,41u,shadow)) != 0u) {
     let priorModel = rayModel;
@@ -141,7 +142,7 @@ fn candidateSample(row: MaterialRow, triangle: u32, b: vec2f, front: bool, p: ve
     rayModel = model;
     rayInverse = inverse;
     rayFront = front;
-    let h = readSurface(row,triangle,0u,b,p,d,1u);
+    let h = readSurface(hit,b,p,d,1u);
     let props = properties[u32(select(row.optics.y,-1.0-row.optics.y,row.optics.y<0.0))];
     let finish = candidateSurface(h.input,h.row,props);
     let m = finish.value;
@@ -164,18 +165,19 @@ fn candidateSample(row: MaterialRow, triangle: u32, b: vec2f, front: bool, p: ve
     return vec4f(color,select(-1.0,select(a,1.0,opaque),opaque || a > fx.cut || (fx.cut <= 0.0 && customLayer(row.optics.z))));
   }` : ""}
   let props = coverageOf(row);
-  let sample = sampleCoverage(row,triangle,b,props);
+  let sample = sampleCoverage(hit,b,props);
   let pigment = select(row.albedo.rgb,row.emission.rgb,row.geometry.w > 0.5);
   return vec4f(pigment*sample.rgb,select(-1.0,sample.a,sample.a > props.y || (props.y <= 0.0 && customLayer(row.optics.z))));
 }
-fn candidateColor(row: MaterialRow, triangle: u32, b: vec2f, front: bool, p: vec3f, d: vec3f,
+fn candidateColor(hit: ResolvedHit, b: vec2f, front: bool, p: vec3f, d: vec3f,
     model: mat4x3f, inverse: mat4x3f, shadow: bool) -> vec4f {
-  let color = candidateSample(row,triangle,b,front,p,d,model,inverse,shadow);
-  ${spatial ? `if ((u32(row.inputs.w) & 448u) != 0u && !spatiallyCovered(row,triangle,b,p,d,model,inverse,color.a)) { return vec4f(-1); }` : ""}
+  let color = candidateSample(hit,b,front,p,d,model,inverse,shadow);
+  ${spatial ? `if ((u32(hit.row.inputs.w) & 448u) != 0u && !spatiallyCovered(hit.row,hit.copyOffset+hit.triangle,b,p,d,model,inverse,color.a)) { return vec4f(-1); }` : ""}
   return color;
 }
-fn covered(row: MaterialRow, triangle: u32, b: vec2f, front: bool, mask: u32, p: vec3f, d: vec3f,
+fn covered(hit: ResolvedHit, b: vec2f, front: bool, mask: u32, p: vec3f, d: vec3f,
     model: mat4x3f, inverse: mat4x3f) -> bool {
+  let row = hit.row;
   if (row.optics.z < 0.0 || (mask < 4u && row.optics.z > 0.0) ||
       (mask == 16u && row.optics.z > 0.0 && row.optics.z < 2.0)) { return false; }
   // A shadow-specific mask has priority over the material mask only on light rays.
@@ -188,7 +190,7 @@ fn covered(row: MaterialRow, triangle: u32, b: vec2f, front: bool, mask: u32, p:
     layers && "customLayer(row.optics.z)",
     custom && "("+(solidCoverage ? "" : "mask >= 4u && ")+"(u32(row.inputs.w) & select(1u,41u,mask==1u)) != 0u)",
   ].filter(Boolean).join(" || ")}) {
-    let a = candidateColor(row,triangle,b,front,p,d,model,inverse,mask==1u).a;
+    let a = candidateColor(hit,b,front,p,d,model,inverse,mask==1u).a;
     return a > 0.0 || (a == 0.0 && customLayer(row.optics.z));
   }` : ""}
   let m = coverageOf(row);
@@ -196,12 +198,12 @@ fn covered(row: MaterialRow, triangle: u32, b: vec2f, front: bool, mask: u32, p:
   ${layers ? `if (row.optics.z >= 2.0) {
     if (m.x <= 0.0) { return false; }
     if (row.optics.y < 0.0 || row.maps.x > 0.0 || m.z > 0.0) {
-      return sampleCoverage(row,triangle,b,m).a > m.y;
+      return sampleCoverage(hit,b,m).a > m.y;
     }
     return m.x > m.y;
   }` : ""}
   if (m.y <= 0.0) { return true; }
-  return sampleCoverage(row,triangle,b,m).a > m.y;
+  return sampleCoverage(hit,b,m).a > m.y;
 }
 `;
 }
@@ -241,7 +243,7 @@ fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32, casterMask: u
     if (row.optics.z >= 2.0 || (ink && row.optics.z >= 0.0)) {
       if (row.optics.z >= 2.0 &&
           ((row.optics.z >= 5.0 && row.optics.z < 8.0) || !acceptsFace(row,c.front_face))) { continue; }
-      let sampled = candidateColor(row,resolved.triangle,c.barycentrics,c.front_face,
+      let sampled = candidateColor(resolved,c.barycentrics,c.front_face,
         origin+direction*c.t,direction,c.object_to_world,c.world_to_object,true);
       if (sampled.a < 0.0) { continue; }
       let dye = saturate(sampled.rgb);
@@ -251,7 +253,7 @@ fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32, casterMask: u
       else if (row.optics.z >= 11.0) { through *= filterColor; }
       else { through *= select((1.0-sampled.a)*filterColor,filterColor,ink); }
       if (max(max(through.r,through.g),through.b) < 0.001) { return vec3f(0); }
-    } else if (covered(row,resolved.triangle,c.barycentrics,c.front_face,1u,origin+direction*c.t,direction,c.object_to_world,c.world_to_object)) {
+    } else if (covered(resolved,c.barycentrics,c.front_face,1u,origin+direction*c.t,direction,c.object_to_world,c.world_to_object)) {
       rayQueryConfirmIntersection(&query);
     }
   }` : traceQuery("query", "casterMask", "distance", "direction", candidates, true, false, "1u")}
