@@ -203,7 +203,10 @@ export class VisibilityPass {
       this.temporal = new TemporalFilter(
         Math.floor(clamp(options.historyLength ?? 12, 2, 32)),
         accumulate,
-        reuse || this.raySampling === "adaptive"
+        reuse || this.raySampling === "adaptive",
+        // Native reconstruction guides also read the two unsigned digits.
+        // Preserve their storage layout across existing host versions.
+        !this.reconstruction
       );
     }
     this.pipelines = new VisibilityPipelines(device, this.denoise, this.temporal);

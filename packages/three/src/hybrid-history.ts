@@ -60,7 +60,7 @@ fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> ve
   let fallback = vec3f(vec2f(q), min(weight,mix(0.96,0.28,saturate(speed / 4.0))));
   if (weight <= 0.0 || params.bounce.y == 0.0) { return fallback; }
   let attr = textureLoad(normals,p,0);
-  let row = movement[rowId(attr)];
+  let row = movementAt(attr);
   let rough = row.info.y;
   if (rough < 0.0 || rough > 0.20) { return fallback; }
   let dist = textureLoad(specularIn,p,0).a;

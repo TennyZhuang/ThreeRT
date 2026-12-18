@@ -1,6 +1,6 @@
 // Reprojection data for a view. The prepass writes octahedral world normals
-// and an exact 22-bit dense index to one RGBA16F attachment. The stable
-// identity and the current-world -> previous-world transform are per instance.
+// and two exact base-2048 digits to one RGBA16F attachment. The sign of
+// the high digit distinguishes packed copies from individual rows.
 import * as THREE from "three/webgpu";
 import { instanceIndex, uniform, vec2, vec3, vec4 } from "three/tsl";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
@@ -26,6 +26,7 @@ type Previous = {
 type MotionBatch = {
   instances: Previous[];
   copies: number;
+  span: number;
   offset: number;
   roughness: number;
   color: number;
@@ -36,6 +37,9 @@ type MotionBatch = {
 };
 
 const MAX_ROWS = 2048 * 2048;
+// A power of two leaves the low bits for an individual copy's history ID.
+// Fall back to dense rows if a packed address would exceed 22 bits.
+const COPIES_PER_ROW = 64;
 
 // A material version covers a shader change. The color seen by the camera
 // can change without recompilation, or even without a texture upload (UV
@@ -124,15 +128,20 @@ export class MotionTable {
   private objects = new WeakMap<THREE.Object3D, MotionBatch>();
   private groups = new WeakMap<THREE.Object3D, WeakMap<THREE.Material, MotionBatch>>();
   private readonly validateColor: boolean;
+  private readonly packCopies: boolean;
   private readonly transform = new THREE.Matrix4();
   private readonly values = new Float32Array(16);
   private frame = 0;
   private next = 0;
   private count = 0;
+  private records = 0;
   moving = 0;
   renewed = false;
 
-  constructor(validateColor = false) { this.validateColor = validateColor; }
+  constructor(validateColor = false, packCopies = true) {
+    this.validateColor = validateColor;
+    this.packCopies = packCopies;
+  }
 
   begin() {
     // Stable IDs cross the shader interface as float32. Always reserve room
@@ -144,7 +153,7 @@ export class MotionTable {
       this.groups = new WeakMap();
       this.next = 0;
     }
-    this.count = this.moving = 0;
+    this.count = this.records = this.moving = 0;
     this.rows.begin();
     this.frame++;
   }
@@ -154,7 +163,7 @@ export class MotionTable {
     if (material && !groups) this.groups.set(mesh, groups = new WeakMap());
     let batch = material ? groups!.get(material) : this.objects.get(mesh);
     if (!batch) {
-      batch = { offset: 0, instances: [], copies: 1, roughness: 0, color: 0, metalness: 0, rewrite: false };
+      batch = { offset: 0, instances: [], copies: 1, span: 1, roughness: 0, color: 0, metalness: 0, rewrite: false };
       if (material) groups!.set(material, batch);
       else this.objects.set(mesh, batch);
     }
@@ -176,18 +185,21 @@ export class MotionTable {
       // stale radiance without rebuilding the instance transform or BLAS.
       batch.recolored = (batch.appearance ??= new Appearance()).update(mesh,m);
     }
-    // Dense row addresses can change on reordering even when TLAS slots stay put.
-    batch.rewrite = batch.offset !== this.count || batch.roughness !== roughness ||
+    // The vertex pass already tracks each placed copy's local motion.
+    // Camera-color reuse still validates every copy's tint and morph weights.
+    const copies = placed && !this.validateColor && count > 1 ? count : 1;
+    const span = this.packCopies && copies >= COPIES_PER_ROW && this.records * COPIES_PER_ROW + count <= MAX_ROWS
+      ? COPIES_PER_ROW : 1;
+    // Addresses can change on reordering even when TLAS slots stay put.
+    batch.rewrite = batch.offset !== this.records || batch.span !== span || batch.roughness !== roughness ||
       batch.color !== color || batch.metalness !== metalness;
-    batch.offset = this.count;
+    batch.offset = this.records;
+    batch.span = span;
     batch.roughness = roughness;
     batch.color = color;
     batch.metalness = metalness;
     this.count += count;
-    // The vertex pass already tracks each placed copy's local motion.
-    // They share a world transform but keep distinct IDs in the prepass.
-    // Camera-color reuse still validates every copy's tint and morph weights.
-    const copies = placed && !this.validateColor && count > 1 ? count : 1;
+    this.records += Math.ceil(count / span);
     if (batch.copies !== copies) batch.instances.length = 0;
     batch.copies = copies;
     batch.instances.length = count / copies;
@@ -265,9 +277,9 @@ export class MotionTable {
     }
     if (batch.copies === 1) this.write(batch, instance, old.id);
     else if (valid && !old.moved && !stopped && !batch.rewrite) {
-      this.rows.retain(batch.offset + batch.copies - 1);
+      this.rows.retain(batch.offset + Math.ceil(batch.copies / batch.span) - 1);
     } else {
-      for (let i = 0; i < batch.copies; i++) this.write(batch, i, old.id + i);
+      for (let i = 0; i < batch.copies; i += batch.span) this.write(batch, i / batch.span, old.id + i);
     }
     old.frame = this.frame;
     old.material = m;
@@ -295,13 +307,16 @@ export class MotionTable {
   pack(n: THREE.Node<"vec3">, material?: THREE.Material) {
     const offset = uniform(0).onObjectUpdate(({ object }) => {
       const source = motionSource(object!);
-      return (material ? this.groups.get(source)?.get(material) : this.objects.get(source))?.offset ?? 0;
+      const batch = material ? this.groups.get(source)?.get(material) : this.objects.get(source);
+      return batch && batch.span > 1 ? MAX_ROWS + batch.offset * batch.span : batch?.offset ?? 0;
     });
     const index = offset.add(instanceIndex.toFloat());
     const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
     const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
     const oct = n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
-    return vec4(oct, index.mod(2048), index.div(2048).floor());
+    // Binary16 represents every integer from -2048 through 2048 exactly.
+    const high = index.div(2048).floor();
+    return vec4(oct, index.mod(2048), high.greaterThanEqual(2048).select(high.sub(4096), high));
   }
 
   get fits() { return this.count <= MAX_ROWS; }
@@ -317,10 +332,21 @@ fn decodeOct(xy: vec2f) -> vec3f {
   let signXY = select(vec2f(-1), vec2f(1), xy >= vec2f(0));
   return normalize(vec3f(xy + signXY * min(z, 0.0), z));
 }
-fn rowId(val: vec4f) -> u32 { return u32(val.z) + u32(val.w) * 2048u; }
+// Neighbour checks need a distinct address even for copies sharing a row.
+fn rowId(val: vec4f) -> u32 {
+  return u32(val.z) + u32(select(val.w, val.w + 4096.0, val.w < 0.0)) * 2048u;
+}
+fn movementAt(val: vec4f) -> Movement {
+  let id = rowId(val);
+  let packed = id >= ${MAX_ROWS}u;
+  let slot = select(id, (id % ${MAX_ROWS}u) / ${COPIES_PER_ROW}u, packed);
+  var row = movement[slot];
+  row.info.x += f32(select(0u, id % ${COPIES_PER_ROW}u, packed));
+  return row;
+}
 fn receiver(p: vec2i) -> vec4f {
   let val = textureLoad(normals,p,0);
-  return vec4f(decodeOct(val.xy), movement[rowId(val)].info.y);
+  return vec4f(decodeOct(val.xy), movementAt(val).info.y);
 }
 `;
 
@@ -344,7 +370,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   let px = vec2i(gid.xy);
   let z = textureLoad(depth, px, 0);
   let attr = textureLoad(normals, px, 0);
-  let row = movement[rowId(attr)];
+  let row = movementAt(attr);
   let id = select(0u, u32(row.info.x), z < 1.0);
   ${adaptive ? "var flags = 255u;" : ""}
   var age = 1u;
@@ -515,8 +541,8 @@ export class TemporalFilter {
   private frame = 0;
   velocity?: GPUTexture;
 
-  constructor(limit: number, accumulateLighting = true, reuse = false) {
-    this.motion = new MotionTable(reuse);
+  constructor(limit: number, accumulateLighting = true, reuse = false, packCopies = true) {
+    this.motion = new MotionTable(reuse, packCopies);
     this.limit = limit;
     this.accumulateLighting = accumulateLighting;
   }

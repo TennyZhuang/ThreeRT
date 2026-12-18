@@ -11,7 +11,7 @@ function buffers(t: TestContext) {
       Reflect.deleteProperty(globalThis, "GPUBufferUsage");
     });
   }
-  const words = new Float32Array(512);
+  const words = new Float32Array(2048);
   const device = {
     limits: { maxStorageBufferBindingSize: words.byteLength },
     createBuffer: ({ size }: { size: number }) => ({ size, destroy() {} }),
@@ -125,6 +125,60 @@ test("shared placement keeps one world transform and distinct motion IDs through
   const regular = motion.register(mesh, mesh.count);
   for (let i = 0; i < mesh.count; i++) motion.add(mesh, regular, i, mesh.matrixWorld);
   assert.equal(new Set(regular.instances.map(p => p.id)).size, mesh.count);
+  motion.dispose();
+});
+
+test("large placed batches pack stable IDs without aliasing a dense prefix or stale tail", t => {
+  const { device, words } = buffers(t);
+  const motion = new MotionTable();
+  const mesh = new T.InstancedMesh(new T.PlaneGeometry(), new T.MeshStandardMaterial(), 2051);
+  const other = new T.Mesh(new T.PlaneGeometry());
+  function frame(count: number, prefix = true) {
+    motion.begin();
+    if (prefix) motion.add(other, motion.register(other, 1), 0, other.matrixWorld);
+    const batch = motion.register(mesh, count, undefined, true);
+    assert.equal(batch.offset, Number(prefix));
+    assert.equal(batch.span, count >= 64 ? 64 : 1);
+    motion.add(mesh, batch, 0, mesh.matrixWorld);
+    const rows = Math.ceil(count / batch.span);
+    assert.equal(motion.rows.bytes, 64 * (batch.offset + rows));
+    const uploaded = motion.rows.upload(device);
+    const ids = Array.from({ length: rows }, (_, i) => words[(batch.offset + i) * 16 + 12]);
+    assert.ok(ids.every((id, i) => id === ids[0] + i * batch.span));
+    if (prefix) assert.ok(words[12] < ids[0] || words[12] >= ids[0] + count);
+    return { ids, uploaded };
+  }
+  const full = frame(2051);
+  assert.equal(full.uploaded, 34 * 64);
+  assert.equal(frame(2051).uploaded, 0);
+  assert.deepEqual(frame(2051, false).ids, full.ids);
+  mesh.matrixWorld.makeTranslation(2, 0, 0);
+  assert.deepEqual(frame(2051).ids, full.ids);
+  assert.equal(motion.moving, 2051);
+  assert.equal(words[33 * 16 + 3], -2);
+  assert.deepEqual(frame(2051).ids, full.ids);
+  assert.equal(words[33 * 16 + 3], 0);
+  const small = frame(63);
+  assert.ok(small.ids[0] >= full.ids[0] + 2051);
+  assert.ok(frame(64).ids[0] >= small.ids[0] + 63);
+  motion.dispose();
+});
+
+test("motion keeps dense addresses for legacy guides, color validation and out-of-range packing", () => {
+  const mesh = new T.InstancedMesh(new T.PlaneGeometry(), new T.MeshStandardMaterial(), 128);
+  for (const motion of [new MotionTable(false, false), new MotionTable(true)]) {
+    motion.begin();
+    assert.equal(motion.register(mesh, mesh.count, undefined, true).span, 1);
+    motion.dispose();
+  }
+  const motion = new MotionTable();
+  motion.begin();
+  motion.register(new T.Mesh(), 65534);
+  assert.equal(motion.register(mesh, 128, undefined, true).span, 64);
+  assert.equal(motion.register(new T.Mesh(), 128, undefined, true).span, 1);
+  assert.equal(motion.fits, true);
+  motion.register(new T.Mesh(), 2048 * 2048, undefined, true);
+  assert.equal(motion.fits, false);
   motion.dispose();
 });
 
