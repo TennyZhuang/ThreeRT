@@ -5,11 +5,11 @@ import * as T from "three/webgpu";
 import { ComputePrograms } from "./hybrid-pipelines.ts";
 import { isFatLine } from "./lines.ts";
 import { compileLine, lineHit, segmentRange } from "./hybrid-lines.ts";
-import { billboardAxes, compileNodeMaterial, translatedOffset } from "./tsl.ts";
+import { billboardAxes, compileNodeMaterial, translatedOffset, type TSLMaterial } from "./tsl.ts";
 import { geometryIssue } from "./hybrid-sections.ts";
 import { divisor, writeAttribute } from "./hybrid-attributes.ts";
 import type { HybridEffect } from "./hybrid-effects.ts";
-import type { CompiledNodeMaterial, HybridAttribute, NodeMaterialContext, NodeMaterialFrame } from "./types.ts";
+import type { HybridAttribute, NodeMaterialContext, NodeMaterialFrame } from "./types.ts";
 import type { TriangleBlock } from "./hybrid-triangles.ts";
 
 type Source = T.Sprite | T.Points | T.Mesh | T.Line;
@@ -43,7 +43,7 @@ const placement = ["positionNode","vertexNode",...pointAttributes];
 type Failure = { reason: string; slot?: string; needs?: string[] };
 type Plan = {
   object: Source; material: T.Material; version: number; geometry: T.BufferGeometry;
-  shape: string; translated?: boolean; program: CompiledNodeMaterial; inputs: HybridAttribute[];
+  shape: string; translated?: boolean; program: TSLMaterial; inputs: HybridAttribute[];
   used: number[]; carried: number[]; line?: string[];
 };
 const fail = (reason: string, slot?: string, ...needs: string[]): Failure => ({reason,slot,needs});
@@ -128,7 +128,7 @@ export function compileParticles(object: Source, material: T.Material): Plan | F
       return { name,source,size:a.itemSize,instanced:!!step };
     }},
   };
-  let program: CompiledNodeMaterial;
+  let program: TSLMaterial;
   try { program = compileNodeMaterial(material,context); }
   catch (e) { return fail("effect-input","particle",String(e)); }
   const bad = program.dropped.find(d => (placement.includes(d.slot) && !(points && pointAttributes.includes(d.slot))) ||
@@ -435,7 +435,7 @@ export class ParticleBatch {
     world.toArray(params,32);
     this.inverse.copy(world).invert().toArray(params,48);
     position.toArray(params,64);
-    params[67] = fn.code.includes("threert_i.time") ? frame.time : 0;
+    params[67] = fn.inputs.time ? frame.time : 0;
     forward.toArray(params,68);
     words[71] = l.count;
     up.toArray(params,72);

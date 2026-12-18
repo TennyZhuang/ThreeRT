@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as T from "three/webgpu";
-import { attribute, float, positionGeometry, screenUV, uniform, userData, vec2, vec3 } from "three/tsl";
+import {
+  attribute, float, fwidth, instanceIndex, output, positionGeometry, screenUV, storage,
+  texture3D, uniform, userData, vec2, vec3,
+} from "three/tsl";
 import { compileNodeMaterial } from "../src/tsl.ts";
 import { MaterialWarmup, renderRasterView } from "../src/hybrid.ts";
 import { HitAttributes, inputShape, resolver, type Dependency } from "../src/hybrid-attributes.ts";
@@ -54,22 +57,56 @@ test("secondary programs share generated code without sharing uniforms or closur
   assert.throws(()=>p.use({...a.fn,code:"different"}),/same program name/);
 });
 
-test("storage and 3D texture layouts consider only programs reached by this pass",()=>{
-  const p=new SurfacePrograms();
+test("storage and 3D texture layouts consider only programs reached by this pass", () => {
+  const values = new T.StorageBufferAttribute(new Float32Array(12), 3);
+  const read = storage(values, "vec3", 4).toReadOnly().element(instanceIndex);
+  const field = new T.Data3DTexture(new Uint8Array(8), 2, 2, 2);
+  const m = new T.MeshStandardNodeMaterial();
+  const compile = () => {
+    const fn = compileNodeMaterial(m, { hybrid: { extraResources: true } });
+    assert.deepEqual(fn.dropped, []);
+    return fn;
+  };
+  const p = new SurfacePrograms();
   p.begin();
-  const a=p.use({name:"plain",code:"",helpers:""});
-  const b=p.use({name:"mask",code:"rtStorage(m,0u,hit.inst,1u)",helpers:""});
-  p.use({name:"grade",code:"",helpers:"",afterLighting:"sampleField(hit.wp)"});
+  const plain = p.use({ name: "plain", code: "/* rtStorage( sampleField( */", helpers: "" });
+  m.opacityNode = read.r;
+  m.outputNode = output.mul(texture3D(field, vec3(0), 0));
+  const mask = p.use(compile());
+  m.opacityNode = null;
+  m.outputNode = output.mul(read.r);
+  const grade = p.use(compile());
   p.finish();
-  assert.equal(p.usesStorage(new Set([a])),false);
-  assert.equal(p.usesStorage(new Set([b])),true);
-  assert.equal(p.usesFields(),true);
-  assert.equal(p.usesFields(new Set([a,b])),false);
+  assert.equal(p.usesStorage(new Set([plain, grade])), false);
+  assert.equal(p.usesStorage(new Set([mask])), true);
+  assert.equal(p.usesFields(), true);
+  assert.equal(p.usesFields(new Set([plain, mask, grade])), false);
   p.begin();
-  p.use({name:"plain",code:"",helpers:""});
+  p.use(compile());
   p.finish();
-  assert.equal(p.usesStorage(),false);
-  assert.equal(p.usesFields(),false);
+  assert.equal(p.usesStorage(), true);
+  assert.equal(p.usesFields(), false);
+  m.colorNode = read;
+  const shared = compile();
+  assert.equal(shared.bindings?.storage, "surface");
+  assert.deepEqual(shared.storage, [values]);
+  p.begin();
+  p.use(shared);
+  assert.throws(() => p.use({ ...shared, bindings: { storage: "lighting" } }), /same program name/);
+  p.begin();
+  p.use({ name: "plain", code: "/* rtStorage( sampleField( */", helpers: "" });
+  p.finish();
+  assert.equal(p.usesStorage(), false);
+  assert.equal(p.usesFields(), false);
+
+  // A rejected slot must also release the binding scope.
+  m.outputNode = null;
+  m.colorNode = read.mul(fwidth(float(1)));
+  m.roughnessNode = float(0.5);
+  const reduced = compileNodeMaterial(m, { hybrid: { extraResources: true } });
+  assert.deepEqual(reduced.used, ["roughnessNode"]);
+  assert.equal(reduced.bindings, undefined);
+  assert.equal(reduced.storage, undefined);
 });
 
 test("in-flight visibility compares executable cases and coverage even when slots are recycled", () => {

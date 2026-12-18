@@ -11,6 +11,7 @@ import {
   screenUV,
   specularColor,
   texture,
+  texture3D,
   time,
   transformNormalToView,
   uniform,
@@ -97,6 +98,23 @@ test("a direct graph shares surface uniforms, textures and hit-local projection 
   assert.match(fn.code, /o\.animated = true/);
   assert.match(fn.directLighting!, /params\.clipFromWorld/);
   assert.match(fn.approximations.join(" "), /screenUV/);
+});
+
+test("direct-only reads update the surface inputs without binding a field in visibility", () => {
+  const field = new T.Data3DTexture(new Uint8Array(8), 2, 2, 2);
+  class LitField extends T.LightingModel {
+    override direct({ reflectedLight }: LightData) {
+      const value = texture3D(field, vec3(uv(), time), 0).rgb;
+      (reflectedLight.directDiffuse as T.Node<"vec3">).addAssign(value);
+    }
+  }
+  const fn = compileNodeMaterial(material(new LitField()), { hybrid: {} });
+  assert.deepEqual(fn.dropped, []);
+  assert.equal(fn.inputs.time, true);
+  assert.equal(fn.inputs.uv, true);
+  assert.equal(fn.bindings?.fields, "lighting");
+  assert.match(fn.directLighting!, /sampleField/);
+  assert.match(fn.code, /o\.animated = true/);
 });
 
 test("unsupported lighting hooks and fragment derivatives retain other slots with a fallback diagnosis", () => {

@@ -10,10 +10,10 @@ import { DeformationInputs } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
 import { compileNodeMaterial, withPositionVaryings } from "./tsl.ts";
 import { sourceGraph } from "./hybrid-source.ts";
-import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
+import type { NodeMaterialFrame } from "./types.ts";
 import type { BounceMaterials } from "./hybrid-bounce.ts";
+import type { TSLVertex as Vertex } from "./tsl-placement.ts";
 
-type Vertex = NonNullable<CompiledNodeMaterial["vertex"]>;
 type Attribute = T.BufferAttribute | T.InterleavedBufferAttribute;
 type Surface = T.MeshStandardNodeMaterial;
 type Hit = ReturnType<BounceMaterials["reserve"]>;
@@ -37,6 +37,12 @@ export function placedVertex(o:T.Mesh, vertex:Vertex) {
   return o instanceof T.InstancedMesh || drawInstances(o) > 1 || !!vertex.attributes?.some(a=>a.instanced);
 }
 
+function invalidInput(g: T.BufferGeometry, channel: string, width: number, count: number) {
+  const a = g.getAttribute(channel);
+  return !a || a.count < count || a.itemSize < width || a instanceof T.StorageBufferAttribute ||
+    a instanceof T.InstancedBufferAttribute;
+}
+
 export function deformationIssue(o: T.Mesh, m: T.Material, vertex: Vertex | null | undefined) {
   // In Three r187 positionNode runs after skinning, morphs and instancing.
   // positionLocal and positionGeometry can then be different inputs.
@@ -51,12 +57,9 @@ export function deformationIssue(o: T.Mesh, m: T.Material, vertex: Vertex | null
     return "position-stack";
   }
   const count = o.geometry.getAttribute("position").count;
-  for (const [channel, width] of [["normal",3],["uv",2]] as const) {
-    if (!(channel === "normal" ? /vert\.(n|restN|displacementAxis)\b/.test(vertex.code) : vertex.code.includes("vert.uv"))) continue;
-    const a = o.geometry.getAttribute(channel);
-    if (!a || a.count < count || a.itemSize < width || a instanceof T.StorageBufferAttribute ||
-        a instanceof T.InstancedBufferAttribute) return "position-input";
-  }
+  const { inputs } = vertex;
+  if ((inputs.normal && invalidInput(o.geometry, "normal", 3, count)) ||
+      (inputs.uv && invalidInput(o.geometry, "uv", 2, count))) return "position-input";
 }
 
 const packNormal = /* wgsl */ `
@@ -333,8 +336,7 @@ class Deformed {
       // input. Keep subsequent bindings at their declared (sparse) indices.
       for (const [k,{view,sampler}] of images.entries()) {
         entries.push({binding:3+2*k,resource:view});
-        const name = "vertexSampler"+k;
-        if (vertex.code.includes(name) || vertex.helpers.includes(name)) {
+        if (vertex.inputs.samplerMask & (1 << k)) {
           entries.push({binding:4+2*k,resource:sampler});
         }
       }
@@ -416,12 +418,12 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   // the original attributes and keep them separate from the local result.
   const animated = o instanceof T.SkinnedMesh || g.morphAttributes.position?.length || g.morphAttributes.normal?.length;
   const placed = placedVertex(o,vertex);
-  const original = (name:string,field:string) => {
+  const original = (name: string, read: boolean) => {
     const a = g.getAttribute(name);
-    return !pose && !placed && animated && a && vertex.code.includes(field) ? extras.push(a)-1 : -1;
+    return !pose && !placed && animated && a && read ? extras.push(a) - 1 : -1;
   };
-  const restP = original("position","vert.restP");
-  const restN = original("normal","vert.restN");
+  const restP = original("position", vertex.inputs.restPosition);
+  const restN = original("normal", vertex.inputs.restNormal);
   const skin = pose && o instanceof T.SkinnedMesh ? extras.length : -1;
   if (skin >= 0) extras.push(g.getAttribute("skinIndex"),g.getAttribute("skinWeight"));
   const words = pose ? poseWords(o) : 0;
@@ -578,7 +580,7 @@ export class DeformationPass {
       if (!entry) return;
       images.push(entry);
     }
-    const clock = vertex.code.includes("vert.time") ? this.params.time : 0;
+    const clock = vertex.inputs.time ? this.params.time : 0;
     const bindings = {material:m,params,images,clock};
     if (vertex.perObject === false) this.bindings.set(vertex,bindings);
     return bindings;

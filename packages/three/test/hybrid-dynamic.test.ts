@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import * as T from "three/webgpu";
-import { positionGeometry, texture, uniform, uv, vec3, vertexIndex } from "three/tsl";
+import { normalLocal, positionGeometry, texture, uniform, uv, vec3, vertexIndex } from "three/tsl";
 import { compileNodeMaterial } from "../src/tsl.ts";
 import { blendLayer, drawSections, geometryIssue, materialIssue, PositionGroups, sectionPacket, type DrawSection } from "../src/hybrid-sections.ts";
 import { deformationIssue } from "../src/hybrid-deform.ts";
@@ -430,4 +430,29 @@ test("attached rigs skip rigid placement, but preserve bone, morph, reparenting 
   } finally {
     if(!usage)Reflect.deleteProperty(globalThis,"GPUBufferUsage");
   }
+});
+
+test("cached vertex inputs are checked against the current geometry", () => {
+  const g = new T.PlaneGeometry();
+  const m = new T.MeshStandardNodeMaterial();
+  const mesh = new T.Mesh(g, m);
+  const normal = g.getAttribute("normal");
+  const texcoord = g.getAttribute("uv");
+  m.positionNode = positionGeometry.add(normalLocal.mul(0.1));
+  const alongNormal = compileNodeMaterial(m, { hybrid: {} }).vertex;
+  assert.ok(alongNormal);
+  m.positionNode = positionGeometry.add(vec3(uv(), 0));
+  const alongUV = compileNodeMaterial(m, { hybrid: {} }).vertex;
+  assert.ok(alongUV);
+
+  assert.equal(deformationIssue(mesh, m, alongNormal), undefined);
+  g.deleteAttribute("normal");
+  assert.equal(deformationIssue(mesh, m, alongNormal), "position-input");
+  assert.equal(deformationIssue(mesh, m, alongUV), undefined);
+  g.setAttribute("normal", normal);
+  g.setAttribute("uv", new T.BufferAttribute(new Float32Array(2), 2));
+  assert.equal(deformationIssue(mesh, m, alongNormal), undefined);
+  assert.equal(deformationIssue(mesh, m, alongUV), "position-input");
+  g.setAttribute("uv", texcoord);
+  assert.equal(deformationIssue(mesh, m, alongUV), undefined);
 });

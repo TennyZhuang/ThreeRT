@@ -40,17 +40,24 @@ import { failureDetail } from "./three-compat.ts";
 import { customLighting } from "./hybrid-models.ts";
 import type { CompiledNodeMaterial, NodeMaterialContext, PathTracedRendererParameters } from "./types.ts";
 import { T, buildFailure, type Flow, type Node } from "./tsl-compat.ts";
-import { HitBuilder, block, fnv1a } from "./tsl-builder.ts";
+import { HitBuilder, block, fnv1a, type BindingReads } from "./tsl-builder.ts";
 import { paramsOf } from "./tsl-bindings.ts";
-import { ATTRIBUTES, TO_ENGINE_UV, POINT_PLACE, hitInputs } from "./tsl-inputs.ts";
+import { ATTRIBUTES, TO_ENGINE_UV, POINT_PLACE, expression, hitInputs, quadPosition } from "./tsl-inputs.ts";
 import { ColorCheck, SurfaceOutputs } from "./tsl-overrides.ts";
-import { PLACEMENT, billboardAxes, compileParticle, compileVertex } from "./tsl-placement.ts";
+import {
+  PLACEMENT,
+  billboardAxes,
+  compileParticle,
+  compileVertex,
+  type TSLParticle,
+  type TSLVertex,
+} from "./tsl-placement.ts";
 
 export { withPositionVaryings } from "./tsl-builder.ts";
 export { translatedOffset, billboardAxes } from "./tsl-placement.ts";
 
 /** The surface slots of a node material, the type each is built as, and what it writes of `MatOut`. */
-const SLOTS: [slot: string, type: string, write: (value: string) => string][] = [
+const SLOTS: [slot: string, type: string, write: (value: string, builder: HitBuilder) => string][] = [
   ["colorNode", "vec4", v => `o.base = (${v}).rgb;\n    o.opacity = (${v}).a;`],
   // three.js: the colour's alpha times the opacity.
   ["opacityNode", "float", v => `o.opacity = o.opacity * (${v});`],
@@ -68,7 +75,15 @@ const HYBRID_SLOTS: typeof SLOTS = [
   ...SLOTS,
   ["clearcoatNode", "float", v => `coat.x = saturate(${v});`],
   ["clearcoatRoughnessNode", "float", v => `coat.y = saturate(${v});`],
-  ["clearcoatNormalNode", "vec3", v => `fx.coatNormal = unitOr(${v}, hit.n);`],
+  [
+    "clearcoatNormalNode",
+    "vec3",
+    (v, builder) => {
+      // The fallback reads the surface normal even when the node is constant.
+      builder.inputs.normal = true;
+      return `fx.coatNormal = unitOr(${v}, hit.n);`;
+    },
+  ],
   ["specularColorNode", "vec3", v => `fx.specular = ${v};`],
   ["specularIntensityNode", "float", v => `o.specular = saturate(${v});`],
   ["diffuseRoughnessNode", "float", v => `fx.diffuseRoughness = saturate(${v});`],
@@ -230,6 +245,26 @@ export function hasNodeSlots(material: THREE.Material): boolean {
   return m.isNodeMaterial === true && SLOTS.some(([slot]) => m[slot] !== null && m[slot] !== undefined);
 }
 
+// Keep the path renderer's user-supplied material compiler contract intact.
+// ThreeRT's compiler also reports the inputs emitted for each program.
+export interface TSLMaterial extends CompiledNodeMaterial {
+  /** The emitted surface can be evaluated by the hybrid secondary pass. */
+  readonly hybridSurface: boolean;
+  readonly inputs: {
+    readonly uv: boolean;
+    readonly tangentFrame: boolean;
+    readonly normal: boolean;
+    readonly instanceIndex: boolean;
+    readonly time: boolean;
+    readonly particleDepth: boolean;
+  };
+  /** Visibility runs the surface body without direct or post-lighting code. */
+  readonly bindings?: Readonly<BindingReads>;
+  vertex: TSLVertex | null;
+  shadowVertex?: TSLVertex;
+  particle: TSLParticle | null;
+}
+
 /**
  * Compiles a node material's surface slots into a material function. Pass it to the renderer
  * (`new PathTracedRenderer({ nodeMaterials: compileNodeMaterial })`), which compiles each node material once, again
@@ -238,7 +273,7 @@ export function hasNodeSlots(material: THREE.Material): boolean {
  * Materials with the same nodes get the same function (its name is a hash of its code), each with its own
  * parameter values and textures.
  */
-export function compileNodeMaterial(material: THREE.Material, on: NodeMaterialContext = {}): CompiledNodeMaterial {
+export function compileNodeMaterial(material: THREE.Material, on: NodeMaterialContext = {}): TSLMaterial {
   return compileSurface(material, on, !!on.hybrid);
 }
 
@@ -261,7 +296,7 @@ function surfaceAttributes(builder: HitBuilder, on: NodeMaterialContext) {
         if (name === "position") return T.expression("object_local_point(hit,hit.op)", "vec3");
         const v = builder.extra(name);
         if (v) return v;
-      } else if (name === "position") return T.expression("vec3f(hit.uv.x-0.5,0.5-hit.uv.y,0)", "vec3");
+      } else if (name === "position") return quadPosition();
     }
     if (builder.vertices && name === "position") {
       builder.hit.places = true;
@@ -295,7 +330,7 @@ function surfaceAttributes(builder: HitBuilder, on: NodeMaterialContext) {
       if (extra) return extra;
     }
     if (name === "color") builder.hit.colors = true;
-    if (a) return T.expression(a[0], a[1]);
+    if (a) return expression(...a);
     // (A value stands in so that three.js builds the rest of the slot without a warning of its own; the slot is dropped.)
     builder.missing(`the vertex attribute "${name}"`);
     return T.expression("vec4<f32>(0.0)", "vec4");
@@ -427,7 +462,7 @@ function surfaceCode(
     rgb?.safe && rgb.line >= 0 && used.includes("opacityNode") && !discards
       ? lines.map((line, i) => block(i === rgb.line ? "    o.opacity = 1.0;" : line)).join("\n")
       : "";
-  const animated = /\bhit\.time\b/.test(body + helpers + afterLighting + directLighting);
+  const animated = builder.inputs.time;
   // The helpers of every material share one module in the kernel: their names are made this function's own.
   const name = `tsl_${fnv1a(
     body +
@@ -446,13 +481,19 @@ function surfaceCode(
   return { name, code, helpers, mask, rename };
 }
 
+// Raw WGSL can refer to symbols outside the hybrid hit interface. Keep
+// this compatibility check at compilation, separate from the node reads
+// that determine which data to bind.
+const unsupportedHit =
+  /\bobject_(?!(local_position|local_normal|local_point|matrix|matrix_inverse|normal_matrix)\()\w+\(|\bm\.(?!(mp|mt|spill)\b)|\bhit\.(?!(wp|op|n|ng|view|uv|t|b|uvd|time|bary|depth|power|inst)\b)/;
+
 function compileSurface(
   material: THREE.Material,
   on: NodeMaterialContext,
   combine: boolean,
   inline = false,
-  partial?: CompiledNodeMaterial
-): CompiledNodeMaterial {
+  partial?: TSLMaterial
+): TSLMaterial {
   const source = material as unknown as Record<string, Node>;
   const builder = new HitBuilder(material, "hit", on.hybrid);
   builder.inlineLayouts = inline;
@@ -543,7 +584,7 @@ function compileSurface(
           used.push(slot);
           const v = outputs.values[index]!;
           if (slot === "colorNode" && tinted) builder.hit.colors = true;
-          const assignment = slot === "colorNode" && (tinted || on.hybrid) ? litColor(v) : lit(v);
+          const assignment = slot === "colorNode" && (tinted || on.hybrid) ? litColor(v) : lit(v, builder);
           return `    // ${slot}\n    ${assignment}`;
         });
         lines.push(
@@ -578,7 +619,7 @@ function compileSurface(
     on.hybrid && final === "outputNode" && !source.alphaTestNode && !source.maskNode && !(material.alphaTest > 0);
   if (final !== undefined) {
     const v = slotValue(final, "vec4");
-    if (v !== null && final === "outputNode" && on.hybrid && /\blitOutput\b/.test(lines[lines.length - 1] + v)) {
+    if (v !== null && final === "outputNode" && on.hybrid && builder.inputs.litOutput) {
       // Hold this flow until after the secondary BRDF. Its uniforms, maps,
       // attributes and helpers still belong to the same material program.
       afterLighting = lines.pop() + "\n    return " + v + ";";
@@ -623,7 +664,7 @@ function compileSurface(
       } else if (colour && (tinted || on.hybrid)) {
         if (tinted) builder.hit.colors = true;
         write(litColor(v));
-      } else write(lit(v));
+      } else write(lit(v, builder));
     }
   }
   let directLighting = "";
@@ -656,13 +697,13 @@ function compileSurface(
   const tints = pointColors(builder, on, tinted, final, named, lines, dropped);
   // positionNode: the mesh's vertices moved in its own space, by a vertex function of the engine's skinning pass.
   // (Of quads that face the view it is where each quad is: the particle function's, below.)
-  let vertex: CompiledNodeMaterial["vertex"] = null;
+  let vertex: TSLVertex | null = null;
   if (has("positionNode") && on.particles === undefined) {
     const needs: string[] = [];
     vertex = compileVertex(material, source.positionNode, needs, on.hybrid);
     if (vertex === null) dropped.push({ slot: "positionNode", needs, alternative: true });
   }
-  let shadowVertex: CompiledNodeMaterial["shadowVertex"];
+  let shadowVertex: TSLVertex | undefined;
   if (on.hybrid && has("castShadowPositionNode")) {
     const needs: string[] = [];
     shadowVertex =
@@ -738,16 +779,27 @@ function compileSurface(
     used.includes("opacityNode") &&
     ["alphaTestNode", "maskNode", "maskShadowNode", "castShadowNode"].every(slot => !has(slot) || used.includes(slot));
   if (rgbFallback) builder.approx("standard material RGB with independent opacityNode coverage");
+  if (afterLighting) afterLighting = rename(afterLighting);
+  if (directLighting) directLighting = rename(directLighting);
+  const hybridSurface =
+    !!on.hybrid &&
+    surface &&
+    !instanced.length &&
+    !unsupportedHit.test(code + helpers + afterLighting + directLighting);
+  const { uv, tangentFrame, normal, instanceIndex, time, particleDepth } = builder.inputs;
   return {
     name,
+    hybridSurface,
+    inputs: { uv, tangentFrame, normal, instanceIndex, time, particleDepth },
+    ...(builder.bindingsUsed && { bindings: builder.bindingsUsed }),
     code,
     helpers,
     params,
     ...(discards ? { discards: true } : {}),
-    ...(afterLighting && { afterLighting: rename(afterLighting) }),
+    ...(afterLighting && { afterLighting }),
     ...(mask && { coverageCode: "    let hit = i;\n" + rename(mask) }),
     ...(rgbFallback && { rgbFallback: true }),
-    ...(directLighting && { directLighting: rename(directLighting) }),
+    ...(directLighting && { directLighting }),
     ...(on.hybrid && { attributes: builder.attributes, perObject: builder.perObject }),
     ...(builder.storage.length && { storage: builder.storage }),
     get textures() {

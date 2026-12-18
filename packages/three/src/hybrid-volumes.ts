@@ -36,7 +36,8 @@ export function compileVolume(m: T.VolumeNodeMaterial) {
     const slot = bad.slot === "colorNode" ? "scatteringNode" : "scatteringEmissiveNode";
     throw new Error(slot+" requires "+bad.needs.join(", "));
   }
-  if (/\bhit\.(uv|n|ng|b|t|bary|inst)\b|\b(vertex_color|object_local_normal|hitAttribute)\(/.test(program.code+program.helpers)) {
+  const { uv, normal, tangentFrame, instanceIndex } = program.inputs;
+  if (uv || normal || tangentFrame || instanceIndex || program.vertexColors || program.attributes?.length) {
     throw new Error("Volume samples have a position, no surface attributes");
   }
   return {version:m.version,program,used,jitter};
