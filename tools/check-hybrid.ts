@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFil
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { PNG } from "pngjs";
+import { nativeThree } from "../android/tools/three-plugin.ts";
 import { bundleHybridEntry } from "./hybrid-entry.ts";
 import { verifyRefit, type Frame as RefitFrame } from "./refit-checks.ts";
 
@@ -428,6 +429,16 @@ if (!log.includes("hardware ray queries: true")) {
   ] as const) {
     const log = run(["--script",limitEntry,"--frames","1","--mode",mode,...extra], hw);
     assert.ok(log.includes("entry shadow limit " + budget), log);
+  }
+  // The shipped player uses a different renderer from the desktop entry.
+  const player = join(out,"test/player-hybrid.js");
+  await build({
+    entryPoints: [join(root,"webgpu/sample/player-hybrid-test.ts")],
+    format: "iife", target: "es2020", bundle: true, outfile: player, plugins: [nativeThree()],
+  });
+  for (const hw of [false, true]) {
+    const log = run(["--script",player,"--frames","8"],hw);
+    assert.ok(log.includes("player shadow limit " + (hw ? 11 : 0)),log);
   }
   const cutEntry = join(out,"test/history-cut.js");
   writeFileSync(cutEntry,await bundleHybridEntry(join(root,"webgpu/tests/entries/history-cut.ts"),

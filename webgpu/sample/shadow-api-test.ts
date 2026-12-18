@@ -36,6 +36,10 @@ async function main(){
   scene.add(receiver,caster,sun);
   const pass=createHybridPass(renderer,{shadows:true,aoSamples:0,shadowSamples:1,
     lightRadius:0,denoiser:"off",diagnostics:true});
+  check(pass.shadowLimit===3,"default shadow budget");
+  pass.enabled=false;
+  check(pass.shadowLimit===0,"disabled shadow budget");
+  pass.enabled=true;
   const draw=async (name:string,mat=plain,x=0,dest=neutral)=>{
     await next();
     caster.position.x=x;caster.material=mat;receiver.material=dest;
@@ -80,6 +84,10 @@ async function main(){
   scene.remove(backdrop);
   caster.castShadow=true;
   pass.dispose();
+  check(pass.shadowLimit===0,"disposed shadow budget");
+  const unlit=createHybridPass(renderer,{shadows:false,maxShadowLights:11,aoSamples:1});
+  check(unlit.available && unlit.shadowLimit===0,"shadows turned off on an active device");
+  unlit.dispose();
 
   // Separate the sun and the lamp by colour. Swap soft and hard edges on
   // the same light objects, then remove the overrides to test the fallback.

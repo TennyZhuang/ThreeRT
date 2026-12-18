@@ -488,6 +488,7 @@ test("enableHybridRayTracing wraps a single renderer before init and restores it
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
   const first = enableHybridRayTracing(renderer);
   assert.equal(first.available, false);
+  assert.equal(first.shadowLimit, 0);
   assert.equal(new Mock().render, base);
   assert.notEqual(r.render, base);
   r.render(scene, camera);
@@ -498,6 +499,7 @@ test("enableHybridRayTracing wraps a single renderer before init and restores it
   r.target.texture.userData.threeRTMainView = true;
   r.render(scene, camera);
   assert.equal(first.stats.rasterReason, "ray-query-unavailable");
+  assert.equal(first.shadowLimit, 0);
   r.target.dispose();
   r.target = false;
   first.enabled = false;

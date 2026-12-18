@@ -103,6 +103,7 @@ export class VisibilityPass {
   private readonly rays: RayScene;
   inspector?: HybridInspector;
   private readonly shadows: boolean;
+  readonly shadowLimit: number;
   private group?: GPUBindGroup;
   private filterGroup?: GPUBindGroup;
   private joint = false;
@@ -148,6 +149,7 @@ export class VisibilityPass {
     const maxShadowLights = options.maxShadowLights ?? 3;
     if (!Number.isInteger(maxShadowLights) || maxShadowLights < 1 || maxShadowLights > 3 + extraShadowCapacity)
       throw new RangeError("maxShadowLights must be an integer from 1 to 11");
+    this.shadowLimit = this.shadows ? maxShadowLights : 0;
     this.half = options.rayScale === 0.5;
     this.raySampling = checkRaySampling(options.raySampling);
     const countRays = (options.reflectionSamples ?? 0) >= 1 && !!options.reflectionCounters;
@@ -220,7 +222,7 @@ export class VisibilityPass {
       deformations: this.deformations,
       motion: this.temporal?.motion,
       shadows: this.shadows,
-      maxShadowLights: this.shadows ? maxShadowLights : 3,
+      maxShadowLights: this.shadowLimit || 3,
       worldEffects: options.effects === "world",
       bounce: !!this.bounce,
       occlusion: this.sampling[2] > 0,

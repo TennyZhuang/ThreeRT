@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { enableHybridRayTracing, type RayTracingOptions } from '../../packages/three/src/hybrid.ts';
 
-// The three.js a desktop client gives a project that asks for hybrid ray
+// The three.js a native client gives a project that asks for hybrid ray
 // tracing (threert.json "renderer": "hybrid"). It is three.js r187's own
 // WebGPURenderer with ThreeRT's ray-traced lighting enabled on it
 // (webgpu/HYBRID.md): three.js still draws the picture; the GPU's ray queries
@@ -15,6 +15,11 @@ const options:RayTracingOptions={quality:'balanced',effects:'world',raySampling:
 const diagnostic=!!host.__boot?.diagnostic;
 class WebGPURenderer extends THREE.WebGPURenderer {
   rayTracing:ReturnType<typeof enableHybridRayTracing>|undefined;
+  // Match the desktop entry. The player can disable ray tracing between
+  // draws, so ask the live handle before enabling extra shadow casters.
+  getHybridShadowLimit(){return this.rayTracing?.shadowLimit??0;}
+  resetHybridHistory(){this.rayTracing?.resetHistory();}
+  get hybridStats(){return this.rayTracing?.stats;}
   constructor(parameters:any={}){
     const {forceWebGL:_,...settings}=parameters;
     super({...settings,canvas:settings.canvas??host.__threertGpuCanvas});

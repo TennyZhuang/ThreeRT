@@ -94,7 +94,8 @@ renderer.setAnimationLoop(() => pipeline.render());
 - 设置 `diffuseBounces: 2` 时，漫反射最多追踪两段路径，支持的范围为 1 到 4。标准材质和物理材质使用受遮挡的天空光。未指定时保留原有的叠加方式。可用 `stats.tracedSky` 和 `stats.diffuseBounces` 核对实际配置。
 - 同时启用天空可见性和反射后，光线采样按材质的 `metalness` 标量估算不同角度的反射权重。普通非金属采用 4% 的垂直入射反射率。颜色、折射率与金属度贴图由 Three.js 最终着色时计算。空间滤波和时间滤波共用这套近似，不增加光线或渲染目标。
 - 天空或光源能量突变时，混合通道会自动清空历史。方向光、点光和聚光灯的位置或方向、光源尺寸、照射距离、衰减与锥角也会影响判定。追踪二次光线时，未占用三个主阴影通道的场景灯也参与检测。缓慢移动与渐变保留历史。
-- 启用 `diffuseBounces` 后，切换视野外的发光材质或更换发光贴图也会触发重置。原地更新贴图内容或修改自定义着色器时，可在突变后的第一帧绘制前调用 `pass.resetHistory()`。桌面打包入口支持 `renderer.resetHybridHistory?.()` 和 `renderer.hybridStats?.historyFrames`。
+- 启用 `diffuseBounces` 后，切换视野外的发光材质或更换发光贴图也会触发重置。原地更新贴图内容或修改自定义着色器时，可在突变后的第一帧绘制前调用 `pass.resetHistory()`。桌面打包入口和 macOS、Windows、iPhone 的 ThreeRT 播放器均支持 `renderer.resetHybridHistory?.()` 和 `renderer.hybridStats?.historyFrames`。
+- 在 `await renderer.init()` 后用 `renderer.getHybridShadowLimit?.() ?? 0` 查询当前可用的光追阴影灯数上限。直接安装扩展时，读取 `enableHybridRayTracing()` 返回的 `handle.shadowLimit`。关闭光追、禁用阴影或设备不支持时返回 0。运行时切换光追后需重新查询。
 - `historyFrames` 反映视图的积累进度。单个像素或实例仍会独立拒绝历史。`movingInstances` 和 `motionUploadBytes` 只统计刚体变换及运动表，GPU 里的逐顶点位移另算。
 - `reflectionHistory` 表示本帧能否尝试读取旧的主视图颜色。使用 `screen-first` 或 `hit-reuse` 时，`reflectionHistoryReason` 可能是 `history-reset`、`missing-color`、`medium` 或 `previous-medium`。没有阻止原因或没有请求颜色复用时为 `null`。硬件反射和时域降噪可以继续工作。
 - `deformedVertices` 和 `deformationUploadBytes` 记录 GPU 变形顶点数及该通道的写入量。`preparedVertexBytes` 反映 CPU 准备的几何数据。`blasBuilds` 是本帧底层加速结构的构建次数。

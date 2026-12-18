@@ -14,7 +14,6 @@ export class WebGPURenderer extends Base {
   private readonly views = new HybridViews();
   private pass?: ReturnType<typeof createHybridPass>;
   private quality?: number;
-  private shadowLimit = 0;
   private raySampling?: string;
   private reflectionMode?: string;
   private readonly warmup = prewarm ? new MaterialWarmup() : undefined;
@@ -41,7 +40,7 @@ export class WebGPURenderer extends Base {
   getHybridShadowLimit() {
     if (!this.initialized || this.released || sys.mode === "raster" || sys.mode === "maps") return 0;
     const pass = this.drawing ? this.pass : this.ensurePass();
-    return pass?.available ? this.shadowLimit : 0;
+    return pass?.shadowLimit ?? 0;
   }
 
   /** Notify the desktop entry of an application-defined cut before rendering. */
@@ -61,7 +60,6 @@ export class WebGPURenderer extends Base {
       this.raySampling = sys.raySampling;
       this.reflectionMode = sys.reflectionMode;
       const options = lightingOptions();
-      this.shadowLimit = options.shadows ? options.maxShadowLights ?? 3 : 0;
       this.pass = createHybridPass(this, { ...options, backgroundCompile: !!sys.backgroundCompile });
       this.analyzing = "off";
     }

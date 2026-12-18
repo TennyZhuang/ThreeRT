@@ -220,6 +220,10 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
     get available() {
       return !!ensurePass()?.available;
     },
+    /** Query after init to select shadow casters before the first draw. */
+    get shadowLimit() {
+      return enabled ? ensurePass()?.shadowLimit ?? 0 : 0;
+    },
     get stats() {
       return pass?.stats ?? idle;
     },
@@ -325,6 +329,9 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
   }
   return {
     available: pass !== null,
+    get shadowLimit() {
+      return !disposed && this.enabled ? pass?.shadowLimit ?? 0 : 0;
+    },
     bounceAvailable: pass !== null,
     get diagnostics() {
       return inspector?.report ?? null;
