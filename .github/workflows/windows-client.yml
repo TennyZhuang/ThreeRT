@@ -1,0 +1,114 @@
+name: windows client
+
+# ThreeRT for Windows (windows/README.md), built whole on a hosted Windows runner: `node windows/build.ts --on-windows`
+# makes the page's JavaScript, JavaScriptCore's import library, threert_android.dll (MSVC), DXC, the WinUI app, the
+# portable zip, the installer and the SHA-256 sums. The three downloads are the run's artifact; releasing them (the
+# site's releases/ and latest.json) is a separate, manual step.
+
+on:
+  push:
+    branches: [feat/desktop-windows]
+    paths: [windows/**, android/**, runtime/**, webgpu/**, gpu/**, raster/**, packages/three/**, tools/windows-jsc.ts, package-lock.json, rust-toolchain.toml, .github/workflows/windows-client.yml]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version the app and the downloads carry
+        default: 0.6.0
+      release:
+        description: Minified JavaScript (a release build)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: "windows client: build, installer"
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version || '0.6.0' }}
+      # The catalog's verified module plans (android/tools/plan-cache.ts): made here from the publishers' pages and
+      # checked against android/catalog/plans.sha256.
+      THREERT_ANDROID_HOME: ${{ github.workspace }}/out/threert-android
+      RELEASE: ${{ (github.event_name != 'workflow_dispatch' || inputs.release) && '--release' || '' }}
+    steps:
+      # Long paths, and the files as the repository has them (LF), as on the Mac builds.
+      - run: |
+          git config --system core.longpaths true
+          git config --system core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            android/package-lock.json
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - run: npm ci
+      - run: npm ci
+        working-directory: android
+      - name: Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { throw "Inno Setup 6 did not install" }
+      - uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/out/threert-android/plans
+          key: windows-client-plans-${{ hashFiles('android/catalog/plans.sha256') }}
+      - run: node android/tools/prepare.ts --ensure
+      # Cargo's downloads and android/native's Windows build, kept between runs.
+      - id: cargo
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            android/native/target
+          key: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}
+      # 1–4: the page's JavaScript, JavaScriptCore, threert_android.dll, DXC (windows/build/ThreeRT-stage).
+      - run: node windows/build.ts --on-windows --version ${{ env.VERSION }} ${{ env.RELEASE }} --local-only
+      # One entry per lock file (the repository's cache is shared with CI): saved when there was none, also when a later
+      # step fails.
+      - if: always() && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            android/native/target
+          key: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}
+      # 5–6: the app, the zip, the installer and the sums (the stage again from what step 1–4 left).
+      - run: node windows/build.ts --on-windows --version ${{ env.VERSION }} ${{ env.RELEASE }} --skip-js --skip-cargo
+      - name: Check the downloads
+        shell: pwsh
+        run: |
+          $stem = "ThreeRT-$env:VERSION-windows-x64"
+          $dist = "windows/dist"
+          foreach ($f in @("ThreeRT/ThreeRT.exe", "ThreeRT/threert_android.dll", "ThreeRT/JavaScriptCore.dll", "ThreeRT/dxcompiler.dll", "ThreeRT/Resources/page/catalog.json")) {
+            if (-not (Test-Path "$dist/$f")) { throw "missing $f" }
+          }
+          Get-Content "$dist/$stem-SHA256SUMS.txt"
+          Get-ChildItem $dist -File | Format-Table Name, Length
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ThreeRT-${{ env.VERSION }}-windows-x64
+          path: |
+            windows/dist/ThreeRT-${{ env.VERSION }}-windows-x64-setup.exe
+            windows/dist/ThreeRT-${{ env.VERSION }}-windows-x64.zip
+            windows/dist/ThreeRT-${{ env.VERSION }}-windows-x64-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0

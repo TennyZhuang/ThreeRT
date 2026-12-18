@@ -1,0 +1,6 @@
+build/
+dist/
+app/bin/
+app/obj/
+app/check/bin/
+app/check/obj/
