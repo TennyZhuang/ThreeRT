@@ -36,6 +36,7 @@ import { ParticlePass } from "./hybrid-particles.ts";
 import { RayEffects } from "./hybrid-effects.ts";
 import { DeformationPass } from "./hybrid-deform.ts";
 import { mediaFloats } from "./hybrid-media.ts";
+import { needsReversedDepth, reverseZ } from "./hybrid-depth.ts";
 import { MaterialWarmup } from "./hybrid-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
@@ -87,6 +88,7 @@ export class VisibilityPass {
   private readonly temporal?: TemporalFilter;
   private readonly filter: "off" | "spatial" | "temporal";
   private readonly reconstruction?: Reconstruction;
+  private readonly externalDepth: boolean;
   private readonly outputTextures: GPUTexture[] = [];
   private readonly bounce?: BounceMaterials;
   private readonly hits: BounceMaterials;
@@ -156,7 +158,8 @@ export class VisibilityPass {
     this.denoise = this.half || denoiser !== "off";
     const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
     const upscale = options.upscaler ?? "off";
-    if (reuse || upscale !== "off" || denoiser === "oidn" || joint) {
+    this.externalDepth = upscale !== "off" || denoiser === "oidn" || joint;
+    if (reuse || this.externalDepth) {
       this.reconstruction = new Reconstruction(renderer, rays, t => backend.get(t).texture, options);
     }
     const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
@@ -427,6 +430,10 @@ export class VisibilityPass {
     }
     const { background, backgroundNode } = scene;
     const { autoClear, autoClearColor, autoClearDepth, contextNode } = renderer;
+    const clearDepth = renderer.getClearDepth();
+    // External reconstruction consumes ordinary device depth. The color
+    // history used by reflection reuse is internal and supports either.
+    const reverse = !this.externalDepth && needsReversedDepth(camera, this.settings[0]);
     if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version) {
       const { getOutput, getShadow, getAO, getGI, ...coordinates } = flow(contextNode);
       this.dataContext = context(coordinates);
@@ -442,13 +449,16 @@ export class VisibilityPass {
       renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = true;
       renderer.setMRT(normalMRT(this.origins, this.vertexMotion));
       renderer.setRenderTarget(gbuffer);
-      this.normals.begin(this.origins, this.vertexMotion);
+      renderer.setClearDepth(reverse ? 0 : 1);
+      this.normals.begin(this.origins, this.vertexMotion, reverse);
       renderer.setRenderObjectFunction(this.drawNormals);
       renderer.render(scene, camera);
+      return reverse;
     } finally {
       restore?.();
       renderer.setRenderObjectFunction(null);
       this.normals.end();
+      renderer.setClearDepth(clearDepth);
       renderer.setRenderTarget(previous);
       renderer.setMRT(mrt);
       renderer.autoClear = autoClear;
@@ -460,7 +470,7 @@ export class VisibilityPass {
     }
   }
 
-  private trace(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, color?: GPUTexture) {
+  private trace(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, reverse: boolean, color?: GPUTexture) {
     const { rays, device, renderer, backend, uniform, lights, params, position, gbuffer, size } = this;
     const pipeline = this.prepare(stats);
     const adaptive = stats.raySampling === "adaptive";
@@ -469,7 +479,9 @@ export class VisibilityPass {
     stats.renderHeight = size.y;
     stats.rayWidth = this.half ? Math.ceil(size.x / 2) : size.x;
     stats.rayHeight = this.half ? Math.ceil(size.y / 2) : size.y;
-    this.matrix.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse).toArray(params);
+    this.matrix.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
+    if (reverse) this.matrix.multiply(reverseZ);
+    this.matrix.toArray(params);
     for (const [i, light] of lights.entries()) {
       this.lightWriter.write(light, params, 16 + 4 * i, 40 + 4 * i, 72 + 4 * i, 84 + 4 * i);
     }
@@ -529,7 +541,7 @@ export class VisibilityPass {
           resource: backend.get(gbuffer.textures[1 + Number(this.origins)]).texture.createView(),
         });
       const targets = this.temporal?.bind(device, shared, this.outputTextures, adaptive) ?? this.outputTextures;
-      reflections?.bind(trace, depth, this.temporal?.velocity);
+      reflections?.bind(trace, depth, uniform, this.temporal?.velocity);
       if (adaptive && !reflections?.reuse) trace.push({ binding: 32, resource: this.temporal!.velocity!.createView() });
       if (this.probe) trace.push({ binding: counterBinding, resource: { buffer: this.probe.buffer } });
       for (const [i, texture] of targets.entries()) {
@@ -826,8 +838,8 @@ export class VisibilityPass {
 
   private draw(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, color?: GPUTexture) {
     const { renderer } = this;
-    this.prepass(scene, camera);
-    this.trace(scene, camera, stats, color);
+    const reverse = this.prepass(scene, camera);
+    this.trace(scene, camera, stats, reverse, color);
     const original = renderer.contextNode;
     const enabled = renderer.shadowMap.enabled;
     try {

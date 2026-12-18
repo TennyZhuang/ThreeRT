@@ -44,7 +44,7 @@ export class ReflectionPass {
     });
   }
 
-  bind(entries: GPUBindGroupEntry[], depth: GPUTexture, velocity?: GPUTexture) {
+  bind(entries: GPUBindGroupEntry[], depth: GPUTexture, uniform: GPUBuffer, velocity?: GPUTexture) {
     if (!this.reuse) return;
     // No previous draw on the first frame. The disabled lookup still needs
     // a sampled texture in the layout, so alias the read-only motion input.
@@ -61,7 +61,7 @@ export class ReflectionPass {
       const ranges = { binding: 37, resource: { buffer: this.ranges } };
       entries.push(ranges);
       this.group = this.device.createBindGroup({ layout: this.reduce.getBindGroupLayout(0),
-        entries: [{ binding: 1, resource: depth.createView() }, ranges] });
+        entries: [{ binding: 1, resource: depth.createView() }, { binding: 4, resource: { buffer: uniform } }, ranges] });
     }
   }
 
@@ -86,13 +86,16 @@ export class ReflectionPass {
 // Empty tiles have min > max. One 1080p view needs about 1.06 MiB.
 const depthWGSL = /* wgsl */ `
 @group(0) @binding(1) var depth: texture_depth_2d;
+// First field of the shared visibility uniform.
+@group(0) @binding(4) var<uniform> worldFromClip: mat4x4f;
 @group(0) @binding(37) var<storage, read_write> ranges: array<vec2f>;
 var<workgroup> pairs: array<vec2f, 64>;
 var<workgroup> quads: array<vec2f, 16>;
 
 fn interval(p: vec2u, size: vec2u) -> vec2f {
   if (any(p >= size)) { return vec2f(1,0); }
-  let z = textureLoad(depth, vec2i(p), 0);
+  let raw = textureLoad(depth, vec2i(p), 0);
+  let z = select(raw, 1.0 - raw, worldFromClip[2].w > 0.0);
   return vec2f(z, select(z, 0.0, z == 1.0));
 }
 fn mergeBounds(a: vec2f, b: vec2f) -> vec2f {
@@ -135,7 +138,7 @@ fn interior(p: vec2i, size: vec2u) -> bool {
 }
 
 fn sameSurface(p: vec2i, id: u32) -> bool {
-  return textureLoad(depth,p,0) < 1.0 && rowId(textureLoad(normals,p,0)) == id;
+  return hasDepth(textureLoad(depth,p,0)) && rowId(textureLoad(normals,p,0)) == id;
 }
 
 fn atHit(p: vec2i, size: vec2u, info: vec4f, t: f32) -> vec4f {
@@ -168,7 +171,7 @@ fn projectHit(point: vec3f, dir: vec3f, t: f32, id: f32) -> vec4f {
   let n = decodeOct(attr.xy);
   if (info.x != id || dot(n,dir) >= -0.08) { return vec4f(0); }
   let z = textureLoad(depth,p,0);
-  if (z == 1.0) { return vec4f(0); }
+  if (!hasDepth(z)) { return vec4f(0); }
   let delta = unproject(p,size,z).xyz - point;
   let pixel = 2.0 * clip.w * length(params.worldFromClip[0].xyz) / f32(size.x);
   if (abs(dot(delta,n)) > pixel * 0.65 || dot(delta,delta) > pixel * pixel * 9.0) { return vec4f(0); }
@@ -223,16 +226,19 @@ fn screenHit(origin: vec3f, dir: vec3f) -> vec4f {
         continue;
       }
     } else {
-      let z = textureLoad(depth,p,0);
+      // Compare with the projected segment in ordinary device depth,
+      // but use the full-precision raw value to reconstruct the hit.
+      let raw = textureLoad(depth,p,0);
+      let z = select(raw, 1.0 - raw, params.worldFromClip[2].w > 0.0);
       if (z < lo) { break; }
-      if (z < 1.0 && z <= hi) {
+      if (hasDepth(raw) && z <= hi) {
         let attr = textureLoad(normals,p,0);
         let n = decodeOct(attr.xy);
         let facing = dot(n,dir);
         if (facing < -0.08) {
           // Intersect the local tangent plane, then check that the hit
           // actually projects to this pixel, on this ray segment.
-          let visible = unproject(p,size,z).xyz;
+          let visible = unproject(p,size,raw).xyz;
           let t = dot(visible-origin,n) / facing;
           let w = 1.0 + t * invW;
           let u = t * major / max(w,1e-6);

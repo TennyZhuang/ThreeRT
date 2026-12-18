@@ -460,6 +460,20 @@ if (!log.includes("hardware ray queries: true")) {
   equivalent("shadow-lights-red","shadow-lights-static");
   equivalent("shadow-lights-blue","shadow-lights-hooks");
   equivalent("shadow-lights-green","shadow-lights-backdrop-zero");
+
+  await runFixture("depth-precision", /depth checks passed/);
+  for (const name of ["slope", "flat"]) {
+    const { data } = PNG.sync.read(readFileSync(file("depth-" + name)));
+    for (let i = 0; i < data.length; i += 4)
+      assert.ok(data[i]! > 180, name + " receiver shadows itself at pixel " + i / 4);
+  }
+  for (const name of ["ortho", "3", "100", "1000", "temporal"]) {
+    const shot = "depth-" + name;
+    assert.ok(sampleRGB(shot)[0]! < 30, shot + " missed the thin blocker");
+    for (const x of [0.35, 0.65]) assert.ok(sampleRGB(shot, x)[0]! > 180, shot + " self-shadow at " + x);
+  }
+  assert.ok(sampleRGB("depth-manual")[0]! > 180, "explicit normalBias was ignored");
+
   await runFixture("vfx",/vfx checks passed/);
   {
     const image=(state:string,view:string)=>PNG.sync.read(readFileSync(file("vfx-"+state+"-"+view)));

@@ -94,6 +94,12 @@ fn ambient(origin: vec3f, normal: vec3f, phase: f32, cell: vec2u, count: u32) ->
   return 1.0 - params.settings.y * hits / f32(count);
 }
 
+// The inverse perspective depth coefficient is positive only for the
+// reversed prepass. Its clear value is zero. Orthographic cameras use one.
+fn hasDepth(z: f32) -> bool {
+  return z != select(1.0, 0.0, params.worldFromClip[2].w > 0.0);
+}
+
 fn unproject(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
   let uv = (vec2f(pixel) + 0.5) / vec2f(size);
   let clip = vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), z, 1.0);
@@ -121,7 +127,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let material = receiver(pixel);
   var result = vec4f(1.0);
   ${bounce ? "var radiance: mat2x4f;" : ""}
-  if (z < 1.0 && material.w >= 0.0) {
+  if (hasDepth(z) && material.w >= 0.0) {
     let pos = unproject(pixel, size, z).xyz;
     let normal = normalize(material.xyz);
     let origin = pos + normal * params.settings.x;
@@ -137,7 +143,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     result.a = ambient(origin, normal, phase, id.xy, counts.x);
     ${bounce ? "radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);" : ""}
   }
-  ${colored ? `if (z >= 1.0 || material.w < 0.0) {
+  ${colored ? `if (!hasDepth(z) || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
   }` : ""}
   textureStore(visibility, id.xy, result);
@@ -155,7 +161,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= size)) { return; }
   let p = vec2i(id.xy);
   let z = textureLoad(depth, p, 0);
-  if (z >= 1.0 || receiver(p).w < 0.0) {
+  if (!hasDepth(z) || receiver(p).w < 0.0) {
     textureStore(visibility, p, vec4f(1.0));
     ${colored ? "for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,p,i,vec4f(1)); }" : ""}
     ${bounce ? `
@@ -185,7 +191,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       let q = sourcePixel(cell, size);
       let d = textureLoad(depth, q, 0);
       let neighbour = receiver(q);
-      if (d >= 1.0 || neighbour.w < 0.0) { continue; }
+      if (!hasDepth(d) || neighbour.w < 0.0) { continue; }
       let delta = unproject(q, size, d).xyz - surface.xyz;
       let plane = dot(delta, n) * slope;
       let similarity = max(dot(n, neighbour.xyz), 0.0);

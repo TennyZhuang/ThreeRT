@@ -1,3 +1,4 @@
+import { reversedVertex } from "./hybrid-depth.ts";
 import * as THREE from "three/webgpu";
 import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
@@ -53,8 +54,14 @@ export class NormalMaterials {
   private frame = 0;
   private origins = false;
   private attachments = false;
+  private reverse = false;
 
-  begin(origins = false, motion = false) { this.frame++; this.origins = origins; this.attachments = origins || motion; }
+  begin(origins = false, motion = false, reverse = false) {
+    this.frame++;
+    this.origins = origins;
+    this.attachments = origins || motion;
+    this.reverse = reverse;
+  }
 
   get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">) {
     const mat = source as THREE.MeshStandardMaterial;
@@ -83,6 +90,12 @@ export class NormalMaterials {
     }
     entry.frame = this.frame;
     const normal = entry.material;
+    const vertex = this.reverse ? reversedVertex : null;
+    if (normal.vertexNode !== vertex) {
+      normal.vertexNode = vertex;
+      normal.depthFunc = this.reverse ? THREE.GreaterEqualDepth : THREE.LessEqualDepth;
+      normal.needsUpdate = true;
+    }
     if ((entry.origin ?? null) !== origin) {
       entry.origin = origin;
       const outputs = origin ? mrt({shadowDelta:vec4(vec3(sourceGraph(source,origin) as THREE.Node<"vec3">).sub(positionWorld),1)}) : null;

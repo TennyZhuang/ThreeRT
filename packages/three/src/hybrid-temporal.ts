@@ -329,7 +329,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   let z = textureLoad(depth, px, 0);
   let attr = textureLoad(normals, px, 0);
   let row = movement[rowId(attr)];
-  let id = select(0u, u32(row.info.x), z < 1.0);
+  let id = select(0u, u32(row.info.x), hasDepth(z));
   ${adaptive ? "var flags = 255u;" : ""}
   var age = 1u;
   var velocity = vec2f(0);
