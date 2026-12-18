@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as T from "three/webgpu";
 import { attribute, billboarding, float, instanceIndex, instancedArray, instancedBufferAttribute, positionGeometry, positionLocal, range,
-  screenUV, shapeCircle, spritesheetUV, texture, texture3D, uniform, uv, vec2, vec3, vec4, vertexIndex } from "three/tsl";
+  screenUV, shapeCircle, spritesheetUV, texture, texture3D, time, uniform, uv, vec2, vec3, vec4,
+  vertexIndex } from "three/tsl";
 import { softParticles } from "three/addons/tsl/utils/SoftParticles.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { Line2 } from "three/addons/lines/webgpu/Line2.js";
@@ -111,10 +112,28 @@ test("a gather from another invocation and an arbitrary screen-space vertex fail
   assert.ok(graph.used.includes("vertexNode"));
   assert.ok(graph.used.includes("opacityNode"));
   assert.match(graph.code,/hit\.power/);
+  assert.equal(graph.inputs.particleDepth, true);
   assert.ok(graph.approximations.some(n=>n.includes("soft particle")));
   m.opacityNode=screenUV.x;
   const screen=compileParticles(o,m);
   assert.ok("reason" in screen && screen.slot==="opacityNode");
+});
+
+test("particle placement and hit shading keep independent clocks", () => {
+  const m = new T.SpriteNodeMaterial();
+  const o = new T.Sprite(m);
+  m.positionNode = vec3(time, 0, 0);
+  m.colorNode = vec3(positionGeometry.xy, 1);
+  const moving = ok(compileParticles(o, m)).program;
+  assert.equal(moving.particle?.inputs.time, true);
+  assert.equal(moving.inputs.time, false);
+  assert.equal(moving.inputs.uv, true);
+  m.positionNode = vec3(0);
+  m.colorNode = vec3(time);
+  const tint = ok(compileParticles(o, m)).program;
+  assert.equal(tint.particle?.inputs.time, false);
+  assert.equal(tint.inputs.time, true);
+  assert.equal(tint.inputs.uv, false);
 });
 
 test("r187 billboarding accepts a common translation on either side of a corner",()=>{
@@ -287,8 +306,10 @@ test("volume fields use the local bounds, independent world inputs, and a docume
   assert.ok(graph.program.approximations.some(n=>n.includes("midpoint")));
   m.scatteringNode=()=>vec3(screenUV,1);
   assert.throws(()=>compileVolume(m),/scatteringNode/);
-  m.scatteringNode=()=>vec3(uv(),1);
-  assert.throws(()=>compileVolume(m),/surface attributes/);
+  for (const input of [vec3(uv(), 1), vec3(instanceIndex), attribute("normal", "vec3"), attribute("color", "vec3")]) {
+    m.scatteringNode = () => input;
+    assert.throws(() => compileVolume(m), /surface attributes/);
+  }
 });
 
 test("TSL texture3D retains XYZ and LOD with independent density and storage views",()=>{
@@ -298,6 +319,7 @@ test("TSL texture3D retains XYZ and LOD with independent density and storage vie
   const dye=texture3D(b);
   m.scatteringNode=({positionRay:p})=>texture3D(a,p,0).rgb.mul(dye.sample(p).level(float(1)).r);
   const {program}=compileVolume(m);
+  assert.equal(program.bindings?.fields, "surface");
   assert.equal(program.textures.length,2);
   assert.ok(program.textures.includes(a)&&program.textures.includes(b));
   assert.match(program.code,/sampleField\(m\.mt\[0\]\.x/);

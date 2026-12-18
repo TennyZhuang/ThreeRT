@@ -72,8 +72,10 @@ node cli/threert.ts build webgpu/sample/spectral-bloom.ts --renderer hybrid --ou
 ## 材质系统负责的三件事
 
 1. **让光线看见正确的表面。** 相机仍由 Three.js 着色。一次屏幕外的反射命中，需要独立找到三角形、实例与材质组，插值自定义属性，求颜色、法线、透明度和光学参数。阴影射线也要先判断这个位置是否是孔洞。
-2. **把程序和数据分开。** [程序表](../packages/three/src/hybrid-programs.ts) 只持有生成的 WGSL 和编号，纹理、对象、更新回调与数值留在各自记录。节点图结构相同且生成代码一致的材质共享函数。用 `uniform` 改颜色、粗糙度等参数，替换节点图时设置 `material.needsUpdate = true`。改一个浮点参数最少只写 4 字节。更换绑定布局、增加新程序或新灯光组合仍可能创建管线。
+2. **把程序和数据分开。** [程序表](../packages/three/src/hybrid-programs.ts) 保存生成的 WGSL、编号和各通道使用的资源类型，纹理、对象、更新回调与数值留在各自记录。生成代码与绑定需求一致的材质可以共享函数。用 `uniform` 改颜色、粗糙度等参数，替换节点图时设置 `material.needsUpdate = true`。改一个浮点参数最少只写 4 字节。更换绑定布局、增加新程序或新灯光组合仍可能创建管线。
 3. **控制首次构建出现在哪一帧。** 可选的 [预热](../packages/three/src/hybrid-warmup.ts) 在真实视图的首次绘制中提交零顶点的候选材质，覆盖隐藏和视锥外的普通节点网格。它会增加首次工作量。稳定帧中的场景遍历、绘制、GPU 光追和 BLAS 更新仍照常发生。
+
+[TSL 编译器](../packages/three/src/tsl.ts) 在生成代码时分别记录表面、顶点形变、阴影投射和粒子放置的输入。例如，切线坐标系需要三角形的 UV，顶点程序用 `textureLoad` 直接读取像素时只需绑定纹理。某个材质通道编译失败时，它独占的输入也会撤销。渲染时仍会检查几何属性和纹理是否可用，并更新动态参数。自定义 `wgslFn` 可通过函数参数接收 `uv()`、`time` 等 TSL 节点，生成代码里的局部变量名属于渲染器内部实现。
 
 `materialPrograms` 是本次使用的二次命中函数数，`programmedMaterials` 是使用这些函数的参数记录数。两项都不包含 Three.js 自己的光栅管线总数。`prewarmedDraws` 只统计混合主视图当帧提交的预热绘制。诊断开销和 GPU 时间要分开测。
 

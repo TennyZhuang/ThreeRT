@@ -1,9 +1,9 @@
 // One secondary material table, indexed by stable TLAS slots. Shared shader
 // types, tangent normals and BSDF math come from the native GPU library.
 import * as THREE from "three/webgpu";
-import { compileNodeMaterial } from "./tsl.ts";
+import { compileNodeMaterial, type TSLMaterial } from "./tsl.ts";
 import { directLighting, hitModel, modelFunctions, modelLighting, modelMap, modelMapNames, modelProperties, type HitModel } from "./hybrid-models.ts";
-import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
+import type { NodeMaterialFrame } from "./types.ts";
 import { reflectionWGSL, type ReflectionMode } from "./hybrid-reflections.ts";
 import { decalsWGSL, type Decal } from "./hybrid-decals.ts";
 import { fieldsWGSL } from "./hybrid-fields.ts";
@@ -29,8 +29,8 @@ import { HitTextures, HitCorners, mapSamplerBinding, Rows } from "./hybrid-surfa
 type Surface = THREE.MeshPhysicalNodeMaterial;
 type Program = {
   reads: Dependency[];
-  objectKeys?: WeakMap<THREE.Object3D,object>; fn?: CompiledNodeMaterial; result?: CompiledNodeMaterial; failure?: string;
-  reduced?: { mask: number; fn: CompiledNodeMaterial };
+  objectKeys?: WeakMap<THREE.Object3D,object>; fn?: TSLMaterial; result?: TSLMaterial; failure?: string;
+  reduced?: { mask: number; fn: TSLMaterial };
 };
 
 type MaterialInfo = {
@@ -40,27 +40,25 @@ type MaterialInfo = {
   uv: boolean;
   uvMask: number;
   entry: Program;
-  fn?: CompiledNodeMaterial;
+  fn?: TSLMaterial;
   bindingFailure?: string;
   lights?: ReturnType<MaterialLights["add"]>;
 };
 const instanceFloats = 24;
+const surfaceMaps = [
+  "map", "alphaMap", "normalMap", "emissiveMap", "metalnessMap", "roughnessMap",
+  "clearcoatMap", "clearcoatRoughnessMap", ...physicalMaps,
+] as const;
+
 function mapChannels(m: Surface) {
   let mask = 0;
-  for (const slot of ["map","alphaMap","normalMap","emissiveMap","metalnessMap","roughnessMap",
-    "clearcoatMap","clearcoatRoughnessMap",...physicalMaps] as const) {
+  for (const slot of surfaceMaps) {
     const channel = m[slot]?.channel;
     if (channel && channel < 4) mask |= 1 << channel;
   }
   const specular = (m as unknown as THREE.MeshPhongMaterial).specularMap;
   if (specular?.channel && specular.channel < 4) mask |= 1 << specular.channel;
   return mask;
-}
-
-function supported(f: CompiledNodeMaterial) {
-  // Keep the validated slots, such as paint colour under a camera-only coat.
-  return f.surface && !f.instanced.length &&
-    !/\bobject_(?!(local_position|local_normal|local_point|matrix|matrix_inverse|normal_matrix)\()\w+\(|\bm\.(?!(mp|mt|spill)\b)|\bhit\.(?!(wp|op|n|ng|view|uv|t|b|uvd|time|bary|depth|power|inst)\b)/.test(f.code + f.helpers + (f.afterLighting ?? "") + (f.directLighting ?? ""));
 }
 
 // A secondary ray may estimate a surface footprint for shading. The same
@@ -72,7 +70,7 @@ function hitOptions(m:Surface, visibilityOnly:boolean) {
     surfaceFootprint:opaque || (!visibilityOnly && m.opacityNode ? "rgb" as const : false)};
 }
 
-export function missingCoverage(fn?:CompiledNodeMaterial) {
+export function missingCoverage(fn?:TSLMaterial) {
   return fn?.dropped.find(d=>d.slot === "colorNode" ? !fn.rgbFallback :
     ["opacityNode","fragmentNode","outputNode","alphaTestNode","maskNode"].includes(d.slot));
 }
@@ -99,7 +97,7 @@ export class BounceMaterials {
   }>();
   readonly functions: SurfacePrograms;
   private readonly coverageSlots = new Set<number>();
-  private readonly coveragePrograms = new Set<CompiledNodeMaterial>();
+  private readonly coveragePrograms = new Set<TSLMaterial>();
   readonly discards = new Set<THREE.Material>();
   private solidCoverage = false;
   private spatialCoverage = false;
@@ -234,7 +232,7 @@ export class BounceMaterials {
         this.volumePrograms.set(m,cached);
       }
       const fn = cached.program;
-      if (!supported(fn)) return bad("volume graph");
+      if (!fn.hybridSurface) return bad("volume graph");
       const maps = fn.textures.map(t=>this.textures.add(t));
       if (maps.some(x=>!x)) return bad("volume texture");
       this.frame.object=o;
@@ -290,10 +288,10 @@ export class BounceMaterials {
       const missing = this.registered.failure(light);
       return missing ? { missing } : undefined;
     }
-    const bindings: {program:CompiledNodeMaterial;direct:boolean;maps:number[];values:number[]}[] = [];
+    const bindings: {program:TSLMaterial;direct:boolean;maps:number[];values:number[]}[] = [];
     try {
       for (const {program,direct} of terms) {
-        if (!supported(program)) return { missing: "unsupported light program" };
+        if (!program.hybridSurface) return { missing: "unsupported light program" };
         const maps = program.textures.map(t=>this.textures.add(t));
         if (maps.some(t => !t)) return { missing: "light texture unavailable" };
         bindings.push({program,direct,maps,values:program.params(frame)});
@@ -328,7 +326,7 @@ export class BounceMaterials {
     if (!hasCutout(m) && !layer && !discards) return;
     if (particles?.plan.program.surface) {
       const fn = particles.plan.program;
-      if (!supported(fn)) return "effect-input";
+      if (!fn.hybridSurface) return "effect-input";
       if (fn.textures.some(t => !this.textures.add(t))) return "alpha-map";
     } else if (nodeCoverage(m) || discards) {
       const fn = (program ?? this.compileMaterial(m,geometry,count)).fn;
@@ -366,7 +364,8 @@ export class BounceMaterials {
       this.cache.set(mat, variants);
     }
     for (const entry of variants.entries) {
-      if (entry.reads.every(d => inputShape(geometry,count,d.name,d.source,d.instanced) === d.signature)) return entry;
+      if (!entry.reads.length || entry.reads.every(d =>
+        inputShape(geometry, count, d.name, d.source, d.instanced) === d.signature)) return entry;
     }
     const entry: Program = { reads: [] };
     if (variants.nodes) {
@@ -374,7 +373,7 @@ export class BounceMaterials {
         const attribute = resolver(geometry,count,entry.reads);
         const result = entry.result = compileNodeMaterial(mat, { hybrid: { attribute, ...hitOptions(mat,this.visibilityOnly) } });
         if (result.perObject) entry.objectKeys = new WeakMap();
-        if (supported(result)) entry.fn = result;
+        if (result.hybridSurface) entry.fn = result;
         else if ((!result.vertex && !result.shadowVertex) || result.surface || result.dropped.length) entry.failure = result.surface ? "unsupported hit attributes" : "no supported surface slot";
         if (!entry.fn || result.dropped.length) variants.inputs = undefined;
       } catch (error) {
@@ -481,7 +480,7 @@ export class BounceMaterials {
             const unavailable = new Set(fn.textures.filter((_, i) => !maps[i]));
             entry.reduced = { mask, fn: compileNodeMaterial(mat, { hybrid: { unavailable, ...hitOptions(mat,this.visibilityOnly), attribute: resolver(geometry,count,entry.reads) } }) };
           }
-          fn = supported(entry.reduced.fn) ? entry.reduced.fn : undefined;
+          fn = entry.reduced.fn.hybridSurface ? entry.reduced.fn : undefined;
         }
         if (fn) {
           this.parameters(props,fn.params(this.frame));
@@ -552,8 +551,10 @@ export class BounceMaterials {
     const extended = physicalProperties(mat, props, this.textures, fn?.used);
     this.physicalFlags |= extended.flags | modelProperties(model,mat,props,this.textures);
     this.materials.set(index, props);
+    // A reduced program can need different interpolants. The tangent
+    // frame is reconstructed from the same corner UVs.
     const uv = !!(extended.uv || (model==="phong" && props[97]) || alpha || row[12] || row[13] || row[14] || row[15] || props[42] || props[54] || props[55] ||
-      (fn && /\bhit\.(uv|t|b)\b/.test(fn.code+(fn.afterLighting ?? "")+(fn.directLighting ?? ""))));
+      fn?.inputs.uv || fn?.inputs.tangentFrame);
     const lit = !this.visibilityOnly && !unlit && model !== "matcap" && model !== "normal";
     const selectedLights = selected ?? mat.lightsNode;
     const lights = lit && selectedLights
@@ -583,8 +584,7 @@ export class BounceMaterials {
       // quad. Its UV and particle index come from the hardware primitive ID.
       values[20] = -particles.stride;
       values[21] = particles.plan.line ? 2 : Number(particles.plan.object instanceof THREE.Points);
-      if (fn && (fn.code.includes("hit.power") || fn.helpers.includes("hit.power") || fn.afterLighting?.includes("hit.power") ||
-          fn.directLighting?.includes("hit.power"))) {
+      if (fn?.inputs.particleDepth) {
         this.soft = true;
         values[21] += 4;
       }

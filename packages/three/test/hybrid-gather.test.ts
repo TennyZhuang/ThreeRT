@@ -255,6 +255,7 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
   const vertex: Vertex = {
     name: "place",
     code: "return vert.p;",
+    inputs: { uv: false, normal: false, restPosition: false, restNormal: false, time: false, samplerMask: 0 },
     helpers: "",
     perObject: false,
     attributes: [

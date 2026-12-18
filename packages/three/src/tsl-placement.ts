@@ -8,6 +8,7 @@ import { T, buildFailure, type Flow, type Node } from "./tsl-compat.ts";
 import { HitBuilder, fnv1a, block } from "./tsl-builder.ts";
 import {
   VERTEX_ATTRIBUTES,
+  expression,
   vertexInputs,
   PART_PARAMS,
   particleInputs,
@@ -17,6 +18,20 @@ import {
   type Row,
 } from "./tsl-inputs.ts";
 import { paramsOf } from "./tsl-bindings.ts";
+
+export type TSLVertex = NonNullable<CompiledNodeMaterial["vertex"]> & {
+  readonly inputs: {
+    readonly uv: boolean;
+    readonly normal: boolean;
+    readonly restPosition: boolean;
+    readonly restNormal: boolean;
+    readonly time: boolean;
+    /** A texel load or size query only binds the texture itself. */
+    readonly samplerMask: number;
+  };
+};
+
+export type TSLParticle = CompiledParticleFunction & { readonly inputs: { readonly time: boolean } };
 
 /**
  * A node material's positionNode as a vertex function (skin.wgsl `vf_<name>`): the body that sets `p`, the corner's
@@ -28,19 +43,21 @@ export function compileVertex(
   node: Node,
   needs: string[],
   hybrid?: NodeMaterialContext["hybrid"]
-): CompiledNodeMaterial["vertex"] {
+): TSLVertex | null {
   const builder = new HitBuilder(material, "vertex", hybrid);
   builder.mp = hybrid ? "motion.params" : "mp";
   const getAttribute = (name: string): Node => {
     if (hybrid && (name === "position" || name === "normal")) {
-      return T.expression(name === "position" ? "vert.restP" : "vert.restN", "vec3");
+      return name === "position"
+        ? expression("vert.restP", "vec3", "restPosition")
+        : expression("vert.restN", "vec3", "normal", "restNormal");
     }
     const a = VERTEX_ATTRIBUTES[name];
     if (!a) {
       const extra = builder.extra(name);
       if (extra) return extra;
     }
-    if (a) return T.expression(a[0], a[1]);
+    if (a) return expression(...a);
     builder.missing(`the vertex attribute "${name}"`);
     return T.expression("vec4<f32>(0.0)", "vec4");
   };
@@ -63,8 +80,10 @@ export function compileVertex(
     own.reduce((t, n) => t.replace(new RegExp(`\\b${n}\\b(?=\\s*\\()`, "g"), `${name}_${n}`), text);
   helpers = rename(helpers);
   body = rename(body);
+  const { uv, normal, restPosition, restNormal, time } = builder.inputs;
   return {
     name,
+    inputs: { uv, normal, restPosition, restNormal, time, samplerMask: builder.vertexSamplers },
     code: body,
     helpers,
     params: paramsOf(builder),
@@ -155,7 +174,7 @@ export function compileParticle(
   used: string[],
   dropped: CompiledNodeMaterial["dropped"],
   hybrid?: NodeMaterialContext["hybrid"]
-): CompiledParticleFunction {
+): TSLParticle {
   const source = material as unknown as Record<string, Node>;
   const builder = new HitBuilder(material, "particle", hybrid);
   builder.mp = PART_PARAMS;
@@ -372,6 +391,7 @@ export function compileParticle(
     code: body,
     helpers,
     params: paramsOf(builder),
+    inputs: { time: builder.inputs.time },
     ...(hybrid && { attributes: builder.attributes }),
     rows: count,
     data(object, particles, element) {

@@ -4,19 +4,26 @@ import * as T from "three/webgpu";
 import {
   Fn,
   cameraPosition,
+  expression,
   float,
   fwidth,
   instanceIndex,
+  ivec2,
   mx_noise_float,
+  normalGeometry,
   normalLocal,
   positionGeometry,
+  positionLocal,
   screenUV,
+  texture,
+  textureLoad,
   time,
   uniform,
   uv,
   varyingProperty,
   vec3,
   vertexIndex,
+  wgslFn,
 } from "three/tsl";
 import { compileNodeMaterial, withPositionVaryings } from "../src/tsl.ts";
 import { resolver } from "../src/hybrid-attributes.ts";
@@ -28,7 +35,7 @@ test("dropping a derivative slot preserves live resources and shares the remaini
   const amount = uniform(0.35);
   const weight = normalLocal.y.mul(amount).toVar("weight");
   const field = mx_noise_float(positionGeometry.mul(5)).mul(weight).toVar();
-  m.colorNode = vec3(field.mul(fwidth(uv().x)));
+  m.colorNode = vec3(field.mul(fwidth(uv().x.add(time))));
   m.roughnessNode = field;
   m.metalnessNode = weight;
   for (const context of [{ hybrid: {} }, {}]) {
@@ -39,6 +46,10 @@ test("dropping a derivative slot preserves live resources and shares the remaini
       ["colorNode"]
     );
     assert.match(fn.dropped[0]!.needs.join(" "), /fwidth/);
+    assert.equal(fn.inputs.normal, true);
+    assert.equal(fn.inputs.time, false);
+    assert.equal(fn.inputs.uv, false);
+    assert.doesNotMatch(fn.code, /o\.animated/);
     const copies = context.hybrid ? 1 : 2;
     assert.equal(fn.code.match(/var normalLocal\s*:/g)?.length, copies);
     assert.equal(fn.code.match(/weight = .*m\.mp\[0\]\.x/g)?.length, copies);
@@ -136,4 +147,106 @@ test("unavailable vertex inputs drop only their own varying consumers", () => {
     screen.dropped.map(d => d.slot),
     ["colorNode", "positionNode"]
   );
+});
+
+test("the clearcoat fallback reads the normal in both standalone and combined surface flows", () => {
+  const m = new T.MeshPhysicalNodeMaterial();
+  m.clearcoatNormalNode = vec3(0, 0, 1);
+  const compile = () => compileNodeMaterial(m, { hybrid: {} });
+  assert.equal(compile().inputs.normal, true);
+  m.roughnessNode = float(0.5);
+  const combined = compile();
+  assert.deepEqual(combined.used, ["roughnessNode", "clearcoatNormalNode"]);
+  assert.equal(combined.inputs.normal, true);
+  m.clearcoatNormalNode = null;
+  assert.equal(compile().inputs.normal, false);
+});
+
+test("surface, position and shadow inputs belong to their own generated functions", () => {
+  const m = new T.MeshStandardNodeMaterial();
+  m.colorNode = vec3(uv(), 1);
+  m.positionNode = positionLocal.add(normalLocal.mul(0.25));
+  m.castShadowPositionNode = positionGeometry.add(normalGeometry.mul(time));
+  const fn = compileNodeMaterial(m, { hybrid: {} });
+  assert.deepEqual(fn.dropped, []);
+  assert.equal(fn.inputs.uv, true);
+  assert.equal(fn.inputs.time, false);
+  assert.equal(fn.inputs.normal, false);
+  assert.deepEqual(fn.vertex?.inputs, {
+    uv: false,
+    normal: true,
+    restPosition: false,
+    restNormal: false,
+    time: false,
+    samplerMask: 0,
+  });
+  assert.deepEqual(fn.shadowVertex?.inputs, {
+    uv: false,
+    normal: true,
+    restPosition: true,
+    restNormal: true,
+    time: true,
+    samplerMask: 0,
+  });
+  m.castShadowPositionNode = m.positionNode;
+  const shared = compileNodeMaterial(m, { hybrid: {} });
+  assert.equal(shared.vertex, shared.shadowVertex);
+});
+
+test("vertex texture reads distinguish texel loads, filtered reads and built-in displacement", () => {
+  const a = new T.Texture(),
+    b = new T.Texture();
+  const m = new T.MeshStandardNodeMaterial();
+  const texel = textureLoad(a, ivec2(0), 0).rgb;
+  const compile = () => {
+    const fn = compileNodeMaterial(m, { hybrid: {} });
+    assert.deepEqual(fn.dropped, []);
+    assert.ok(fn.vertex);
+    return fn.vertex;
+  };
+  m.positionNode = positionLocal.add(texel);
+  const load = compile();
+  assert.deepEqual(load.textures, [a]);
+  assert.equal(load.inputs.samplerMask, 0);
+  assert.equal(load.inputs.uv, false);
+  m.positionNode = positionLocal.add(texel).add(texture(b, uv()).rgb);
+  const mixed = compile();
+  assert.deepEqual(mixed.textures, [a, b]);
+  assert.equal(mixed.inputs.samplerMask, 2);
+  assert.equal(mixed.inputs.uv, true);
+  m.displacementMap = a;
+  m.positionNode = positionLocal;
+  const displaced = compile();
+  assert.equal(displaced.inputs.samplerMask, 1);
+  assert.equal(displaced.inputs.normal, true);
+  assert.equal(displaced.inputs.uv, true);
+  assert.equal(displaced.inputs.restNormal, false);
+});
+
+test("incidental shader text cannot request vertex data or animate a static material", () => {
+  const m = new T.MeshStandardNodeMaterial();
+  m.roughnessNode = expression("0.25 /* hit.time hit.uv hit.t */", "float");
+  m.positionNode = expression("vec3f(0.0) /* vert.uv vert.n vert.time vert.restP */", "vec3");
+  const fn = compileNodeMaterial(m, { hybrid: {} });
+  assert.deepEqual(fn.dropped, []);
+  assert.match(fn.code, /hit\.time/);
+  assert.doesNotMatch(fn.code, /o\.animated/);
+  assert.equal(fn.inputs.uv || fn.inputs.tangentFrame || fn.inputs.time, false);
+  assert.ok(fn.vertex);
+  assert.equal(Object.values(fn.vertex.inputs).some(Boolean), false);
+});
+
+test("custom WGSL receives typed arguments and the hybrid interface still rejects unbound symbols", () => {
+  const m = new T.MeshStandardNodeMaterial();
+  const wave = wgslFn("fn wave(p: vec2f, t: f32) -> f32 { return sin(p.x + t); }");
+  m.roughnessNode = wave({ p: uv(), t: time });
+  const valid = compileNodeMaterial(m, { hybrid: {} });
+  assert.deepEqual(valid.dropped, []);
+  assert.equal(valid.hybridSurface, true);
+  assert.equal(valid.inputs.uv, true);
+  assert.equal(valid.inputs.time, true);
+
+  m.roughnessNode = expression("hit.unknownField", "float");
+  const invalid = compileNodeMaterial(m, { hybrid: {} });
+  assert.equal(invalid.hybridSurface, false);
 });

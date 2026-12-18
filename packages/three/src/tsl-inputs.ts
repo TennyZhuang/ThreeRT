@@ -4,16 +4,43 @@ import * as THREE from "three/webgpu";
 import { T, type Node } from "./tsl-compat.ts";
 import type { HitBuilder } from "./tsl-builder.ts";
 
+type Input = keyof HitBuilder["inputs"];
+type Expression = [code: string, type: string, ...reads: Input[]];
+
+// Setup and analysis can visit a node that is never emitted. Record reads
+// in generate(), in the same builder transaction as its texture bindings.
+class InputRead extends THREE.ExpressionNode {
+  readonly reads: Input[];
+  constructor(code: string, type: string, ...reads: Input[]) {
+    super(code, type);
+    this.reads = reads;
+  }
+  override generate(builder: HitBuilder, output?: string | null) {
+    for (const key of this.reads) builder.inputs[key] = true;
+    return super.generate(builder, output);
+  }
+}
+
+export function expression(...args: Expression): Node {
+  return args.length > 2 ? new InputRead(...args) : T.expression(args[0], args[1]);
+}
+
+const e =
+  (...args: Expression) =>
+  () =>
+    expression(...args);
+export const quadPosition = e("vec3f(hit.uv.x-0.5,0.5-hit.uv.y,0)", "vec3", "uv");
+
 /**
  * The vertex attributes a hit carries (`hit` is the function's `i`). The engine keeps a mesh's uv with v down (it
  * turns three.js's over when it takes the mesh in, and a texture with it): three.js's own is 1 - v of it.
  */
-export const ATTRIBUTES: Record<string, [code: string, type: string]> = {
-  uv: ["vec2<f32>(hit.uv.x, 1.0 - hit.uv.y)", "vec2"],
+export const ATTRIBUTES: Record<string, Expression> = {
+  uv: ["vec2<f32>(hit.uv.x, 1.0 - hit.uv.y)", "vec2", "uv"],
   // The mesh's own position and normal: the hit's, taken back to the object's space by the object's matrix (the
   // kernel's `object_local_...`; a scene with a function that calls them keeps each object's matrix).
   position: ["object_local_position(hit)", "vec3"],
-  normal: ["object_local_normal(hit)", "vec3"],
+  normal: ["object_local_normal(hit)", "vec3", "normal"],
   // The geometry's vertex colours (the kernel's `vertex_color`; the renderer has the mesh carry them).
   color: ["vertex_color(hit)", "vec3"],
 };
@@ -30,44 +57,40 @@ export const POINT_PLACE = "fn point_place ( i : MatIn ) -> vec3<f32> { return o
 
 /** three.js's standard surface inputs -> what the path tracer knows at a hit. */
 export function hitInputs(builder: HitBuilder, afterLighting = false): [Node, () => Node][] {
-  const e = (code: string, type: string) => () => T.expression(code, type);
   const list: [string, () => Node][] = [
     // (A point of a `THREE.Points` is one vertex: what three.js has of it is the same all over its quad, and its
     // place the particle's centre, which the engine gives a hit on a particle as the object's pivot.)
     ["positionWorld", e(builder.vertices === true ? "hit.op" : "hit.wp", "vec3")],
-    ["normalWorld", e("hit.n", "vec3")],
+    ["normalWorld", e("hit.n", "vec3", "normal")],
     ...(builder.hybrid
       ? ([
           ["screenSize", e("vec2f(textureDimensions(depth))", "vec2")],
           ["viewportSize", e("vec2f(textureDimensions(depth))", "vec2")],
-          ["reflectVector", e("reflect(-hit.view, hit.n)", "vec3")],
-          ["TBNViewMatrix", e("mat3x3f(hit.t, hit.b, hit.n)", "mat3")],
-          ["tangentViewFrame", e("hit.t", "vec3")],
-          ["bitangentViewFrame", e("hit.b", "vec3")],
-          ["normalFlat", e("hit.ng", "vec3")],
+          ["reflectVector", e("reflect(-hit.view, hit.n)", "vec3", "normal")],
+          ["TBNViewMatrix", e("mat3x3f(hit.t, hit.b, hit.n)", "mat3", "tangentFrame", "normal")],
+          ["tangentViewFrame", e("hit.t", "vec3", "tangentFrame")],
+          ["bitangentViewFrame", e("hit.b", "vec3", "tangentFrame")],
+          ["normalFlat", e("hit.ng", "vec3", "normal")],
           [
             "positionGeometry",
-            e(
-              builder.translated
-                ? "object_local_position(hit) - object_local_point(hit,hit.op)"
-                : builder.carries
-                  ? builder.vertices
-                    ? "object_local_point(hit,hit.op)"
-                    : "vec3f(hit.uv.x-0.5,0.5-hit.uv.y,0)"
-                  : "object_local_position(hit)",
-              "vec3"
-            ),
+            builder.translated
+              ? e("object_local_position(hit) - object_local_point(hit,hit.op)", "vec3")
+              : !builder.carries
+                ? e("object_local_position(hit)", "vec3")
+                : builder.vertices
+                  ? e("object_local_point(hit,hit.op)", "vec3")
+                  : quadPosition,
           ],
-          ["normalGeometry", e("object_local_normal(hit)", "vec3")],
+          ["normalGeometry", e("object_local_normal(hit)", "vec3", "normal")],
           ["modelDirection", e("normalize(object_matrix(hit)[2].xyz)", "vec3")],
         ] as [string, () => Node][])
       : []),
-    ["normalWorldGeometry", e("hit.ng", "vec3")],
+    ["normalWorldGeometry", e("hit.ng", "vec3", "normal")],
     // There is no one view space for a ray that has bounced. Directions are given in the world's axes, which keeps
     // every product of two of them (a Fresnel term, a matcap's coordinates) what it was; what reads one axis of view
     // space (depth as positionView.z) is not this.
-    ["normalView", e("hit.n", "vec3")],
-    ["normalViewGeometry", e("hit.ng", "vec3")],
+    ["normalView", e("hit.n", "vec3", "normal")],
+    ["normalViewGeometry", e("hit.ng", "vec3", "normal")],
     ["positionViewDirection", e("hit.view", "vec3")],
     [
       "positionWorldDirection",
@@ -80,13 +103,13 @@ export function hitInputs(builder: HitBuilder, afterLighting = false): [Node, ()
         return T.expression("hit.wp", "vec3").sub(T.cameraPosition);
       },
     ],
-    ["tangentWorld", e("hit.t", "vec3")],
-    ["bitangentWorld", e("hit.b", "vec3")],
-    ["tangentView", e("hit.t", "vec3")],
-    ["bitangentView", e("hit.b", "vec3")],
-    ["time", e("hit.time", "float")],
+    ["tangentWorld", e("hit.t", "vec3", "tangentFrame")],
+    ["bitangentWorld", e("hit.b", "vec3", "tangentFrame")],
+    ["tangentView", e("hit.t", "vec3", "tangentFrame")],
+    ["bitangentView", e("hit.b", "vec3", "tangentFrame")],
+    ["time", e("hit.time", "float", "time")],
     // Which copy of an instanced mesh the hit is on is the engine's to say (three.js would carry it from the vertices).
-    ["instanceIndex", () => T.expression(builder.getInstanceIndex(), "uint")],
+    ["instanceIndex", () => expression(builder.getInstanceIndex(), "uint", "instanceIndex")],
     ...["vertexIndex", "drawIndex"].map((name): [string, () => Node] => [
       name,
       () => {
@@ -99,7 +122,7 @@ export function hitInputs(builder: HitBuilder, afterLighting = false): [Node, ()
     [
       "output",
       () => {
-        if (afterLighting) return T.expression("litOutput", "vec4");
+        if (afterLighting) return expression("litOutput", "vec4", "litOutput");
         builder.missing("the lit colour (output)");
         return T.expression("vec4<f32>(0.0)", "vec4");
       },
@@ -141,10 +164,10 @@ export function hitInputs(builder: HitBuilder, afterLighting = false): [Node, ()
 }
 
 /** The vertex attributes a vertex function is given (`vert` is the function's `i`: skin.wgsl `VertIn`). */
-export const VERTEX_ATTRIBUTES: Record<string, [code: string, type: string]> = {
+export const VERTEX_ATTRIBUTES: Record<string, Expression> = {
   position: ["vert.p", "vec3"],
-  normal: ["vert.n", "vec3"],
-  uv: ["vec2<f32>(vert.uv.x, 1.0 - vert.uv.y)", "vec2"],
+  normal: ["vert.n", "vec3", "normal"],
+  uv: ["vec2<f32>(vert.uv.x, 1.0 - vert.uv.y)", "vec2", "uv"],
 };
 
 /**
@@ -168,7 +191,9 @@ export function vertexInputs(builder: HitBuilder, material: THREE.Material): [No
       const bias = T.uniform(0).onObjectUpdate(
         ({ material: m }: { material: THREE.MeshStandardMaterial }) => m.displacementBias ?? 0
       );
-      local = local.add(T.expression("vert.displacementAxis", "vec3").mul(T.texture(map).r.mul(scale).add(bias)));
+      local = local.add(
+        expression("vert.displacementAxis", "vec3", "normal").mul(T.texture(map).r.mul(scale).add(bias))
+      );
     }
     return local;
   };
@@ -198,7 +223,7 @@ export function vertexInputs(builder: HitBuilder, material: THREE.Material): [No
     },
   ];
   const list: [string, () => Node][] = [
-    ["time", () => T.expression("vert.time", "float")],
+    ["time", e("vert.time", "float", "time")],
     // The hybrid compute dispatch has the original vertex number. The
     // shared path skinning interface has no such field.
     ...(builder.hybrid
@@ -206,7 +231,7 @@ export function vertexInputs(builder: HitBuilder, material: THREE.Material): [No
           ["vertexIndex", () => T.expression("vert.id", "uint")],
           ["instanceIndex", () => T.expression("vert.copy", "uint")],
           ["positionLocal", current],
-          ["normalLocal", () => T.expression("vert.n", "vec3")],
+          ["normalLocal", e("vert.n", "vec3", "normal")],
         ] as [string, () => Node][])
       : []),
     ...(builder.hybrid ? ["drawIndex"] : ["instanceIndex", "vertexIndex", "drawIndex"]).map(
@@ -254,7 +279,6 @@ export const PART_PARAMS = "threert_p";
  * the camera, and the clock. It places a quad whole, so what differs from one corner to the next is not its.
  */
 export function particleInputs(builder: HitBuilder): [Node, () => Node][] {
-  const e = (code: string, type: string) => () => T.expression(code, type);
   const corner = (name: string, type: string, zero: string): [string, () => Node] => [
     name,
     () => {
@@ -271,7 +295,7 @@ export function particleInputs(builder: HitBuilder): [Node, () => Node][] {
         ]
       : corner(name, "vec3", "vec3<f32>(0.0)");
   const list: [string, () => Node][] = [
-    ["time", e(`${PART}.time`, "float")],
+    ["time", e(`${PART}.time`, "float", "time")],
     ["instanceIndex", e(builder.hybrid && builder.vertices ? "0u" : `${PART}.index`, "uint")],
     ...(builder.hybrid && builder.vertices
       ? [["vertexIndex", e(`${PART}.index`, "uint")] as [string, () => Node]]
