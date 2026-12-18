@@ -1,26 +1,32 @@
-// Builds ThreeRT for Windows (windows/README.md) on a Mac, with a Windows machine over ssh for what only runs there:
+// Builds ThreeRT for Windows (windows/README.md), on a Mac with a Windows machine over ssh, or on Windows itself:
 //
 //   1. the page's JavaScript: the Android client's bundles and catalog, the hybrid three.js (as macos/build.ts)
 //   2. JavaScriptCore for Windows: Playwright's WebKit build (its DLLs, and an import library made here)
-//   3. threert_android.dll: the native page (android/native), cross-compiled with cargo-xwin
+//   3. threert_android.dll: the native page (android/native), cross-compiled with cargo-xwin on a Mac, or built with
+//      MSVC on Windows
 //   4. DXC (Microsoft's DirectX shader compiler): shader model 6.5+, which ray queries need
-//   5. the app: WinUI 3, `dotnet publish` on the Windows machine (the XAML compiler runs on Windows only)
-//   6. the downloads: the installer (Inno Setup, on the Windows machine), the portable zip, SHA-256 sums
+//   5. the app: WinUI 3, `dotnet publish` (the XAML compiler runs on Windows only: over ssh from a Mac)
+//   6. the downloads: the installer (Inno Setup), the portable zip, SHA-256 sums
 //
 //   node windows/build.ts [--version 0.6.0] [--remote thinktest] [--remote-dir C:/work/<name>] [--release]
 //                         [--skip-js] [--skip-cargo] [--local-only]
+//   node windows/build.ts --on-windows [--version 0.6.0] [--release] [--skip-js] [--skip-cargo]
 //
-// --local-only stops after 1–4 (windows/build/ThreeRT-stage: everything but the .NET app). Outputs go to
-// windows/dist: ThreeRT/ (the app's folder), ThreeRT-<version>-windows-x64-setup.exe, -windows-x64.zip, -SHA256SUMS.txt.
-// The Windows machine needs the .NET 8 SDK and Inno Setup 6; its user environment's HTTPS_PROXY is cleared per command.
+// On Windows (--on-windows, or any run where Node is on Windows) every step runs here: it needs Node 24, Rust with
+// Visual Studio's C++ tools, the .NET 8 SDK and Inno Setup 6 (.github/workflows/windows-client.yml is such a run).
+// On a Mac, --local-only stops after 1–4 (windows/build/ThreeRT-stage: everything but the .NET app); the Windows
+// machine over ssh needs the .NET 8 SDK and Inno Setup 6, and its user environment's HTTPS_PROXY is cleared per command.
+// Outputs go to windows/dist: ThreeRT/ (the app's folder), ThreeRT-<version>-windows-x64-setup.exe, -windows-x64.zip,
+// -SHA256SUMS.txt.
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync, readdirSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join, resolve, basename } from "node:path";
+import { join, resolve } from "node:path";
 import sharp from "sharp";
 import { nativeThree } from "../android/tools/three-plugin.ts";
+import { msvc } from "../tools/windows-jsc.ts";
 
 const here = import.meta.dirname;
 const root = resolve(here, "..");
@@ -28,6 +34,8 @@ const argv = process.argv.slice(2);
 const option = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const flag = (name: string) => argv.includes(name);
 const release = flag("--release");
+const windows = process.platform === "win32";
+if (flag("--on-windows") && !windows) throw new Error("--on-windows runs on Windows; on a Mac, use --remote <host>");
 const version = option("--version") ?? "0.6.0";
 const remote = option("--remote") ?? "thinktest";
 const at = option("--remote-dir") ?? `C:/work/threert-windows-${version}-build`;
@@ -41,7 +49,11 @@ const run = (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.Pro
   execFileSync(cmd, args, { stdio: opts.input ? ["pipe", "inherit", "inherit"] : "inherit", cwd: opts.cwd ?? root, env: opts.env ?? process.env, input: opts.input });
 const read = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20 });
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
-const llvm = ["/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"].find(d => existsSync(join(d, "llvm-lib"))) ?? "";
+const llvm = windows ? "" : ["/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"].find(d => existsSync(join(d, "llvm-lib"))) ?? "";
+// Visual Studio's x64 tools (dumpbin, lib) on Windows.
+const vc = windows ? msvc() : "";
+// Windows' own tar (bsdtar: it reads and writes zip archives), not one a Git or MSYS PATH may put first.
+const tar = windows ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 mkdirSync(out, { recursive: true });
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(R, { recursive: true });
@@ -101,17 +113,22 @@ if (!existsSync(join(webkit, "JavaScriptCore.dll"))) {
   await fetchPinned(`https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/${revision}/webkit-win64.zip`, zip);
   rmSync(webkit, { recursive: true, force: true });
   mkdirSync(webkit);
-  run("unzip", ["-q", zip, "-d", webkit]);
+  // (Windows' own tar is bsdtar, which reads zip archives.)
+  if (windows) run(tar, ["-xf", zip, "-C", webkit]);
+  else run("unzip", ["-q", zip, "-d", webkit]);
 }
 const jscLib = join(cache, `JavaScriptCore-${revision}.lib`);
 if (!existsSync(jscLib)) {
   // The C API the page calls; the import library comes from the DLL's own export table.
-  const exports = read(join(llvm, "llvm-readobj"), ["--coff-exports", join(webkit, "JavaScriptCore.dll")]);
-  const names = [...new Set([...exports.matchAll(/Name: (JS\w+)/g)].map(m => m[1]))].sort();
+  const exports = windows
+    ? read(join(vc, "dumpbin.exe"), ["/exports", join(webkit, "JavaScriptCore.dll")])
+    : read(join(llvm, "llvm-readobj"), ["--coff-exports", join(webkit, "JavaScriptCore.dll")]);
+  const names = [...new Set([...exports.matchAll(windows ? /\s(JS\w+)\s*$/gm : /Name: (JS\w+)/g)].map(m => m[1]))].sort();
   if (!names.includes("JSEvaluateScript")) throw new Error("No JavaScriptCore C API in Playwright's WebKit");
   const def = join(cache, "JavaScriptCore.def");
   writeFileSync(def, ["LIBRARY JavaScriptCore.dll", "EXPORTS", ...names, ""].join("\n"));
-  run(join(llvm, "llvm-lib"), ["/machine:x64", `/def:${def}`, `/out:${jscLib}`]);
+  if (windows) run(join(vc, "lib.exe"), ["/nologo", "/machine:x64", `/def:${def}`, `/out:${jscLib}`]);
+  else run(join(llvm, "llvm-lib"), ["/machine:x64", `/def:${def}`, `/out:${jscLib}`]);
 }
 // JavaScriptCore's own imports: ICU and the Visual C++ runtime it was built with.
 for (const f of readdirSync(webkit))
@@ -132,14 +149,16 @@ The Visual C++ runtime DLLs are Microsoft's redistributable files.
 // 3. The native page.
 const dll = join(root, `android/native/target/${target}/release/threert_android.dll`);
 if (!flag("--skip-cargo")) {
-  const cargo = join(homedir(), ".cargo/bin");
-  run(join(cargo, "cargo"), ["xwin", "build", "--locked", "--release", "--target", target, "--manifest-path", join(root, "android/native/Cargo.toml")], {
-    env: {
-      ...process.env,
-      PATH: `${cargo}:${llvm}:${process.env.PATH}`,
-      RUSTFLAGS: `--cfg pocket_guest_jsc_linux -C target-feature=+crt-static -C link-arg=${jscLib} -C link-arg=/ignore:4099`,
-    },
-  });
+  const rustflags = `--cfg pocket_guest_jsc_linux -C target-feature=+crt-static -C link-arg=${jscLib} -C link-arg=/ignore:4099`;
+  const manifest = join(root, "android/native/Cargo.toml");
+  if (windows) {
+    run("cargo", ["build", "--locked", "--release", "--target", target, "--manifest-path", manifest], { env: { ...process.env, RUSTFLAGS: rustflags } });
+  } else {
+    const cargo = join(homedir(), ".cargo/bin");
+    run(join(cargo, "cargo"), ["xwin", "build", "--locked", "--release", "--target", target, "--manifest-path", manifest], {
+      env: { ...process.env, PATH: `${cargo}:${llvm}:${process.env.PATH}`, RUSTFLAGS: rustflags },
+    });
+  }
 }
 if (!existsSync(dll)) throw new Error(`${dll} is missing: run without --skip-cargo`);
 copyFileSync(dll, join(stage, "threert_android.dll"));
@@ -152,7 +171,7 @@ await fetchPinned(DXC.url, dxcZip, DXC.sha256);
 const dxcDir = join(cache, "dxc");
 rmSync(dxcDir, { recursive: true, force: true });
 mkdirSync(dxcDir);
-run("tar", ["-xf", dxcZip, "-C", dxcDir]);
+run(tar, ["-xf", dxcZip, "-C", dxcDir]);
 for (const f of ["dxcompiler.dll", "dxil.dll"]) {
   // (The archive's paths have backslashes: bsdtar on macOS keeps them in the name.)
   const from = [join(dxcDir, "bin", "x64", f), join(dxcDir, `bin\\x64\\${f}`)].find(existsSync);
@@ -164,6 +183,38 @@ for (const f of ["LICENSE-MS.txt", "LICENSE-LLVM.txt", "LICENCE-MIT.txt"]) if (e
 writeFileSync(join(stage, "VERSION"), `${version}\n`);
 console.log(`[windows] native parts staged in ${stage}`);
 if (flag("--local-only")) process.exit(0);
+
+const stem = `ThreeRT-${version}-windows-x64`;
+const setup = `${stem}-setup.exe`;
+function sums() {
+  const artifacts = [setup, `${stem}.zip`].filter(f => existsSync(join(dist, f)));
+  writeFileSync(join(dist, `${stem}-SHA256SUMS.txt`), artifacts.map(f => `${sha(join(dist, f))}  ${f}`).join("\n") + "\n");
+  console.log(`\n${artifacts.map(f => join(dist, f)).join("\n")}\n(ThreeRT/ in ${dist} is the portable folder)`);
+}
+
+if (windows) {
+  // 5–6 here: the app published beside the stage, then the zip, the installer and the sums.
+  const publish = join(out, "publish");
+  rmSync(publish, { recursive: true, force: true });
+  run("dotnet", ["publish", join(here, "app/ThreeRT.csproj"), "-c", "Release", "-r", "win-x64", "-p:Platform=x64", "-p:UseSharedCompilation=false",
+    `-p:ThreeRTVersion=${version}`, "-o", publish]);
+  if (!existsSync(join(publish, "ThreeRT.exe"))) throw new Error("the publish has no ThreeRT.exe");
+  mkdirSync(dist, { recursive: true });
+  const final = join(dist, "ThreeRT");
+  rmSync(final, { recursive: true, force: true });
+  cpSync(publish, final, { recursive: true });
+  cpSync(stage, final, { recursive: true });
+  const zip = join(dist, `${stem}.zip`);
+  rmSync(zip, { force: true });
+  // bsdtar writes a zip archive for a .zip name with -a.
+  run(tar, ["-a", "-c", "-f", zip, "ThreeRT"], { cwd: dist });
+  rmSync(join(dist, setup), { force: true });
+  run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "installer/build.ps1"),
+    "-Version", version, "-Source", final, "-Output", dist]);
+  if (!existsSync(join(dist, setup))) throw new Error(`Inno Setup made no ${setup}`);
+  sums();
+  process.exit(0);
+}
 
 // 5. The app, published on the Windows machine.
 const ssh = ["-o", "IPQoS=none", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8"];
@@ -190,17 +241,13 @@ mkdirSync(dist, { recursive: true });
 const final = join(dist, "ThreeRT");
 rmSync(final, { recursive: true, force: true });
 renameSync(app, final);
-const stem = `ThreeRT-${version}-windows-x64`;
 const zip = join(dist, `${stem}.zip`);
 rmSync(zip, { force: true });
 run("zip", ["-qry", zip, "ThreeRT"], { cwd: dist });
-const setup = `${stem}-setup.exe`;
 const pkg = at + "/pkg";
 powershell(`if (Test-Path ${quote(pkg)}) { Remove-Item ${quote(pkg)} -Recurse -Force }; New-Item -ItemType Directory -Force ${quote(pkg + "/windows/app")} | Out-Null`);
 run("ssh", [...ssh, remote, `tar -xzf - -C ${pkg}`], { input: tarball(dist, ["ThreeRT"]) });
 run("ssh", [...ssh, remote, `tar -xzf - -C ${pkg}/windows`], { input: tarball(here, ["installer", "app/ThreeRT.ico"]) });
 powershell(`& ${quote(pkg + "/windows/installer/build.ps1")} -Version ${quote(version)} -Source ${quote(pkg + "/ThreeRT")} -Output ${quote(pkg)}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`);
 run("scp", ["-q", ...ssh, `${remote}:${pkg}/${setup}`, join(dist, setup)]);
-const artifacts = [`${stem}-setup.exe`, `${stem}.zip`].filter(f => existsSync(join(dist, f)));
-writeFileSync(join(dist, `${stem}-SHA256SUMS.txt`), artifacts.map(f => `${sha(join(dist, f))}  ${f}`).join("\n") + "\n");
-console.log(`\n${artifacts.map(f => join(dist, f)).join("\n")}\n(${basename(final)}/ is the portable folder)`);
+sums();

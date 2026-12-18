@@ -309,6 +309,26 @@ public sealed class Library
 
     public bool IsInstalled(Project p) => p.Installed != null && File.Exists(FilesCopy(p));
 
+    /// Brings an installed project up to its published package: reads files.json (briefly; offline, the installed
+    /// copy plays) and, when it changed, downloads the files the new one adds.
+    public async Task UpdateIfNeeded(string id)
+    {
+        if (Project(id) is not { } p || !IsInstalled(p) || p.FilesUrl is not { } filesUrl) return;
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await Http.Client.SendAsync(request, cancel.Token);
+            if ((int)response.StatusCode != 200) return;
+            var data = await response.Content.ReadAsByteArrayAsync(cancel.Token);
+            if (Hash.Hex(data) == p.Installed) return;
+            PackageFiles.Parse(data);
+        }
+        catch { return; }
+        try { await Install(id); } catch { }
+    }
+
     /// Downloads the project's package: files.json, then every file it lists (checked against its digest).
     public async Task Install(string id)
     {

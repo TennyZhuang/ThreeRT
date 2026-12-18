@@ -95,6 +95,8 @@ public sealed class MainWindow : Window
             IsActive = active;
             Page.Shared.Active(active);
         };
+        // Minimized or hidden: the page stops drawing (Page.SetVisible).
+        AppWindow.Changed += (_, _) => Page.Shared.SetVisible(AppWindow.IsVisible && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
         AppWindow.Closing += (_, _) => closing = true;
         Closed += (_, _) =>
         {
@@ -307,6 +309,22 @@ public sealed class MainWindow : Window
         }
     }
 
+    /// Plays a GitHub project: downloads it first, or brings an installed copy up to date.
+    public async void Start(Project project)
+    {
+        var lib = Library.Shared;
+        try
+        {
+            if (lib.IsInstalled(project)) await lib.UpdateIfNeeded(project.Id);
+            else await lib.Install(project.Id);
+            Play(project.Id);
+        }
+        catch (Exception e)
+        {
+            Notify($"{project.Name}: {e.Message}");
+        }
+    }
+
     public void Stop()
     {
         Page.Shared.Close();
@@ -368,7 +386,8 @@ public sealed class MainWindow : Window
     public async void OpenLink(string text)
     {
         if (Library.Shared.Titles.Any(t => t.Id == text)) { if (Playing) Stop(); Show(text); return; }
-        if (Library.Repo(text) is not { } repo) { Notify($"ThreeRT cannot open {text}"); return; }
+        // threert://host:port and threerts:// package links are ThreeRT 0.5's scenes and dev servers.
+        if (Library.Repo(text) is not { } repo) { Notify($"This version opens GitHub projects (threert://github.com/owner/repo). {text} is a link for ThreeRT 0.5's scenes and dev servers."); return; }
         if (Playing) Stop();
         var id = "github.com/" + repo;
         if (Library.Shared.Project(id) is { } known) Show(known.Id);

@@ -25,12 +25,24 @@ Logs: `%LOCALAPPDATA%\ThreeRT\Logs\client.log` (the shell) and `page.log` (the p
 
 ## Build
 
-On a Mac with Node, Rust (`rustup target add x86_64-pc-windows-msvc`), `cargo install cargo-xwin` and Homebrew LLVM; the Windows machine needs the .NET 8 SDK and Inno Setup 6, reachable by ssh:
+On Windows, everything runs on the one machine: Node 24, Rust with Visual Studio's C++ tools (the toolchain
+`rust-toolchain.toml` names; `dumpbin` and `lib` come from Visual Studio), the .NET 8 SDK and Inno Setup 6. After
+`npm ci` at the root and in `android/`:
+
+```powershell
+node windows/build.ts --on-windows --version 0.6.0 --release
+```
+
+`.github/workflows/windows-client.yml` is that build on a hosted Windows runner (every push to the branch that
+changes the client, or by hand with a version): the run's artifact holds the three downloads.
+
+On a Mac with Node, Rust (`rustup target add x86_64-pc-windows-msvc`), `cargo install cargo-xwin` and Homebrew LLVM,
+with a Windows machine that has the .NET 8 SDK and Inno Setup 6 reachable by ssh:
 
 ```sh
 node windows/build.ts --version 0.6.0 --remote thinktest
 ```
 
-Outputs in `windows/dist`: `ThreeRT/` (the app's folder), `ThreeRT-<version>-windows-x64-setup.exe`, `ThreeRT-<version>-windows-x64.zip` and `ThreeRT-<version>-windows-x64-SHA256SUMS.txt`. The installer is an unsigned preview, as 0.4.3 was. `--local-only` builds the page, JavaScriptCore, the DLL and DXC without the Windows machine (`windows/build/ThreeRT-stage`).
+Outputs in `windows/dist`: `ThreeRT/` (the app's folder), `ThreeRT-<version>-windows-x64-setup.exe`, `ThreeRT-<version>-windows-x64.zip` and `ThreeRT-<version>-windows-x64-SHA256SUMS.txt`. The installer is an unsigned preview, as 0.4.3 was. `--local-only` builds the page, JavaScriptCore, the DLL and DXC without the app (`windows/build/ThreeRT-stage`); `--skip-js` and `--skip-cargo` reuse what an earlier run built.
 
 The C# can be type-checked on the Mac without the XAML compiler: `dotnet build windows/app/check`.

@@ -55,4 +55,7 @@ internal static unsafe class Native
     public static extern int ToUnicodeEx(uint vk, uint scan, byte[] state, [Out] char[] buffer, int size, uint flags, IntPtr layout);
     [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
     [DllImport("user32.dll")] public static extern void DisableProcessWindowsGhosting();
+    /// ES_CONTINUOUS | ES_SYSTEM_REQUIRED while a title plays (a controller does not count as input to the idle timer).
+    [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
+    public const uint EsContinuous = 0x80000000, EsSystemRequired = 0x00000001;
 }

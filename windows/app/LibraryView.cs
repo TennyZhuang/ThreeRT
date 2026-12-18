@@ -156,17 +156,9 @@ public sealed class LibraryView
             return UI.H(10, bar, UI.Text(install.Total > 0 ? $"{Format.Bytes(install.Done)} of {Format.Bytes(install.Total)}" : "Reading the package…", 11, false, Ink.Bone2, mono: true));
         }
         Button b;
-        if (Library.IsInstalled(project)) b = UI.Button("Play", Glyph.Play, Kind.Primary, () => window.Play(project.Id));
+        if (Library.IsInstalled(project)) b = UI.Button("Play", Glyph.Play, Kind.Primary, () => window.Start(project));
         else if (project.FilesUrl == null) return UI.Badge("No package published yet", Tone.Warn);
-        else b = UI.Button("Download and play", Glyph.Down, Kind.Primary, async () =>
-        {
-            try
-            {
-                await Library.Install(project.Id);
-                window.Play(project.Id);
-            }
-            catch (Exception e) { window.Notify($"{project.Name}: {e.Message}"); }
-        });
+        else b = UI.Button("Download and play", Glyph.Down, Kind.Primary, () => window.Start(project));
         if (wide) b.HorizontalAlignment = HorizontalAlignment.Stretch;
         return b;
     }

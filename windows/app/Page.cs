@@ -203,6 +203,7 @@ public sealed class Page
         };
         progress.Start();
         resources = new Resources(launch.Scope, launch.Pins);
+        Native.SetThreadExecutionState(Native.EsContinuous | Native.EsSystemRequired);
         var view = new PlayerView();
         view.Layout += LayoutChanged;
         view.PointerPressed += (_, e) => Contact("down", e);
@@ -221,6 +222,7 @@ public sealed class Page
     /// Stops the page and forgets the title.
     public void Close()
     {
+        Native.SetThreadExecutionState(Native.EsContinuous);
         Release(false);
         if (rendering)
         {
@@ -321,7 +323,8 @@ public sealed class Page
         if (!Check(Native.threert_start(layer, drawable.Item1, drawable.Item2, (float)(drawable.Item2 / PlayerView.StageHeight), boot.ToJsonString(), runtime))) return;
         if (three != null && (hybrid || launch.Renderer == "webgl") && !Check(Native.threert_eval(three, hybrid ? "three-hybrid.js" : "three.js"))) return;
         if (!Check(Native.threert_eval(pad, "pad.js"))) return;
-        Check(Native.threert_eval(player, "player.js"));
+        if (!Check(Native.threert_eval(player, "player.js"))) return;
+        if (!visible) Check(Native.threert_visible(0));
     }
 
     void Tick(object? sender, object e)
@@ -708,17 +711,28 @@ public sealed class Page
         if (notify) Send(new JsonObject { ["type"] = "pointerLock", ["active"] = false });
     }
 
-    /// The window lost the foreground (or came back).
+    /// The window lost the foreground: the game keeps running where it can be seen, as a browser tab does (and as on
+    /// macOS), but lets go of the mouse and of every key it was holding.
     public void Active(bool active)
     {
-        if (!started || failed) return;
-        if (!active)
+        if (active || !started || failed) return;
+        Release(true);
+        foreach (var code in held.Keys.Where(k => !k.StartsWith("pad.")).OrderBy(k => k, StringComparer.Ordinal).ToList())
         {
-            Release(true);
-            Send(new JsonObject { ["type"] = "suspend" });
-            Check(Native.threert_visible(0));
+            held.Remove(code);
+            Send(new JsonObject { ["type"] = "key", ["code"] = code, ["key"] = Keys.Known(code) ?? "", ["down"] = false, ["repeat"] = false, ["mods"] = 0 });
         }
-        else Check(Native.threert_visible(1));
+    }
+
+    bool visible = true;
+
+    /// Minimized or hidden: the page stops drawing, and starts again when the window shows.
+    public void SetVisible(bool on)
+    {
+        if (on == visible) return;
+        visible = on;
+        if (diagnostic) Log.Write(on ? "window visible" : "window hidden");
+        if (started && !failed) Check(Native.threert_visible(on ? (byte)1 : (byte)0));
     }
 
     void Motion(int dx, int dy)
@@ -836,6 +850,9 @@ public static class Keys
     };
 
     /// KeyboardEvent.key: the character the layout types, or the key's name.
+    /// The key's name when it has one that does not depend on the layout (Enter, Shift, ArrowLeft…).
+    public static string? Known(string code) => names.TryGetValue(code, out var n) ? n : null;
+
     public static string Name(string code, VirtualKey vk, uint scan)
     {
         if (names.TryGetValue(code, out var n)) return n;
