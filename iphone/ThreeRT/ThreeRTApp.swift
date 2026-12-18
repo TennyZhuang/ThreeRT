@@ -106,6 +106,11 @@ struct SettingsView: View {
                 } header: { Text("Graphics") } footer: {
                     Text("The most pixels a game draws (its height); the screen scales the picture to fit. Ray tracing needs hardware ray queries: iPhone 15 Pro, iPhone 16 and later, or an iPad with an M-series chip from M3 on. Elsewhere hybrid projects draw raster.")
                 }
+                Section {
+                    Toggle("Diagnostics", isOn: $settings.diagnostics)
+                } footer: {
+                    Text("Shows the GPU, the ray tracing state and the frame rate over a game. To report a problem, take a screenshot while it shows and send it as TestFlight feedback.")
+                }
                 Section("Downloads") {
                     LabeledContent("Packages and game files", value: bytes(cache))
                     Button("Clear Downloads", role: .destructive) { library.clearCache(); cache = library.cacheSize() }

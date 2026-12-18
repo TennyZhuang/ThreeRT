@@ -114,7 +114,11 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var progress: Timer?
     private var background = false
     private var frames = 0, shown = 0
-    private let diagnostic = ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1"
+    /// THREERT_DIAGNOSTIC=1 in a test run, or Settings → Diagnostics: the page reports its GPU and ray tracing
+    /// state (three-hybrid.ts) and the player shows them with the frame rate, for a screenshot sent as TestFlight
+    /// feedback.
+    private var diagnostic: Bool { ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" || Preferences.shared.diagnostics }
+    private var diagnosticReport: [String] = [], diagnosticRate = "", diagnosticNotes: [String] = []
 
     /// The view to show for `launch`; the page starts once it has a size.
     func open(_ launch: Launch) -> PlayerView {
@@ -130,6 +134,10 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         state.locked = false
         state.rayTracing = nil
         state.rayTracingAvailable = false
+        state.diagnostics = []
+        diagnosticReport = []
+        diagnosticRate = ""
+        diagnosticNotes = []
         let start = HTTP.shared.received
         progress = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -301,6 +309,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             busy += now - begin
             if frames % 120 == 0 {
                 NSLog("ThreeRT frames %d presented %d · %.1f fps · %.1f ms in frame", frames, shown, 120 / (now - stamp), busy / 120 * 1000)
+                diagnosticRate = String(format: "%.1f fps · %.1f ms in frame · %dx%d", 120 / (now - stamp), busy / 120 * 1000, Int(drawable.width), Int(drawable.height))
+                showDiagnostics()
                 stamp = now
                 busy = 0
             }
@@ -402,10 +412,50 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 self.state.rayTracing = available ? on : nil
             }
         case "diagnostic":
-            if diagnostic { NSLog("ThreeRT diagnostic: %@", text) }
+            guard diagnostic else { return }
+            NSLog("ThreeRT diagnostic: %@", text)
+            if m["gpu"] != nil || m["hybrid"] != nil {
+                diagnosticReport = Self.describe(m)
+            } else if let level = m["level"] as? String, level == "warn" || level == "error", let note = m["message"] as? String {
+                diagnosticNotes = Array((diagnosticNotes + ["\(level): \(note.prefix(140))"]).suffix(3))
+            } else { return }
+            DispatchQueue.main.async { self.showDiagnostics() }
         default:
             break
         }
+    }
+
+    private func showDiagnostics() {
+        guard diagnostic else { return }
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") + " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") + ")"
+        let device = UIDevice.current
+        var lines = ["ThreeRT \(version) · \(Self.model()) · \(device.systemName) \(device.systemVersion)"]
+        lines += diagnosticReport
+        if !diagnosticRate.isEmpty { lines.append(diagnosticRate) }
+        lines += diagnosticNotes
+        state.diagnostics = lines
+    }
+
+    /// The page's report (three-hybrid.ts) as the panel's lines.
+    private static func describe(_ m: [String: Any]) -> [String] {
+        var lines = ["GPU \((m["gpu"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "?") · ray queries \((m["rayQueries"] as? Bool) == true ? "yes" : "no")"]
+        func yes(_ v: Any?) -> String { (v as? Bool) == true ? "yes" : "no" }
+        if let h = m["hybrid"] as? [String: Any] {
+            if let error = h["error"] as? String { lines.append("ray tracing error: \(error.prefix(160))") }
+            else {
+                lines.append("ray tracing: available \(yes(h["available"])) · on \(yes(h["enabled"])) · active \(yes(h["active"]))"
+                    + ((h["rasterReason"] as? String).map { " · raster: \($0)" } ?? ""))
+                lines.append("traced \(h["size"] as? String ?? "?") · denoiser \(h["denoiser"] as? String ?? "?") · upscaler \(h["upscaler"] as? String ?? "?") · \(h["instances"] as? Int ?? 0) instances, \(h["skippedMeshes"] as? Int ?? 0) skipped")
+            }
+        } else if let h = m["hybrid"] as? String { lines.append("ray tracing: \(h)") }
+        return lines
+    }
+
+    /// The hardware model (iPhone18,2), which names the chip.
+    private static func model() -> String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
     }
 
     func setRayTracing(_ on: Bool) {
