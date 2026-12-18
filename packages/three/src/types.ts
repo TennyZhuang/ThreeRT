@@ -418,6 +418,8 @@ export interface CompiledNodeMaterial {
   afterLighting?: string;
   /** Hybrid only. A custom LightingModel.direct body for one light at a hit. */
   directLighting?: string;
+  /** A material callback runs during camera rendering. Do not replay it in a receiver pass. */
+  cameraUpdates?: boolean;
   /** A surface graph can reject a candidate even without alphaTest or maskNode. */
   discards?: boolean;
   /** A dropped RGB-only colorNode leaves the independent opacity graph intact. */

@@ -155,6 +155,26 @@ test("Fn closures and custom material classes still recompile on needsUpdate", (
   assert.notEqual(hits.compileMaterial(custom, g, 1), before);
 });
 
+test("secondary bindings read the last material uniform without invoking frame or render callbacks", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  const frame = { object: null, material: m, renderer: null, time: 0, camera: null, scene: null };
+  let updates = 0;
+  const update = () => ++updates;
+  const render = uniform(0.25).onRenderUpdate(update);
+  const tick = uniform(0.375).onFrameUpdate(update);
+  m.roughnessNode = render.add(tick);
+  const { fn } = hits.compileMaterial(m, g, 1);
+  assert.ok(fn && fn.approximations.some(note => note.includes("camera-updated uniform")));
+  assert.ok(fn.params(frame).includes(0.25));
+  render.value = 0.625;
+  assert.ok(fn.params(frame).includes(0.625));
+  assert.equal(updates, 0);
+  g.dispose();
+  m.dispose();
+});
+
 test("per-object callbacks and vertex placement retain the full revision path", () => {
   const hits = table();
   const m = new T.MeshPhysicalNodeMaterial();

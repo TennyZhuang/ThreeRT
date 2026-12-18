@@ -18,6 +18,8 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
     limits: {
       maxStorageBuffersPerShaderStage: limit,
       maxStorageBufferBindingSize: 128 * 1024 * 1024,
+      maxColorAttachments: 4,
+      maxColorAttachmentBytesPerSample: 32,
       maxSampledTexturesPerShaderStage: 16,
       maxSamplersPerShaderStage: 16,
       maxTextureArrayLayers: 256,
@@ -110,6 +112,7 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
   return {
     modules,
     stats: pass.stats,
+    limits: device.limits,
     layouts,
     pipelines,
     material,
@@ -240,7 +243,7 @@ test("split visibility shares a trace layout, retains preview-only groups and ne
       assert.equal(bindings.get(id)?.buffer?.type, "read-only-storage", "buffer " + id);
     }
     assert.equal(bindings.get(38)?.buffer?.type, "storage");
-    assert.ok(bindings.get(32)?.texture && bindings.get(36)?.texture);
+    assert.ok(bindings.get(32)?.texture && bindings.get(36)?.texture && bindings.get(70)?.texture);
     assert.ok(bindings.get(16)?.texture && bindings.get(73)?.sampler);
     assert.deepEqual(
       pipelines.map(p => p.compute.entryPoint),
@@ -280,6 +283,34 @@ test("world-space cache uses a spare trace binding or keeps the entire uncached 
       assert.equal(view.modules[0]!.includes("struct IrradianceCell"), !reason);
       assert.equal(view.modules[0]!.includes("// optional irradiance helpers"), !reason);
       assert.ok(view.pipelines.some(p => p.compute.entryPoint === "indirectLight"));
+    } finally {
+      view.dispose();
+    }
+  }
+});
+
+test("camera guides use the same layout at compile and draw, with a scalar fallback on small devices", async t => {
+  installUsageFlags(t);
+  for (const limit of [null, "attachment-count", "attachment-size", "texture", "off", "scalar"] as const) {
+    const view = fixture(16, {
+      splitVisibility: true,
+      reflectionSamples: limit === "off" ? 0 : 2,
+      reflectionGuide: limit !== "scalar",
+      reflectionMode: limit === "texture" ? "hit-reuse" : "hardware",
+      diffuseSamples: 1,
+    });
+    try {
+      if (limit === "attachment-count") view.limits.maxColorAttachments = 1;
+      if (limit === "attachment-size") view.limits.maxColorAttachmentBytesPerSample = 8;
+      if (limit === "texture") view.limits.maxSampledTexturesPerShaderStage = 5;
+      assert.equal(view.draw(), "pipeline-compiling");
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      assert.equal(view.stats.reflectionGuide, limit === null);
+      const reason = limit === "texture" ? "texture-limit" : limit?.startsWith("attachment") ? "attachment-limit" : null;
+      assert.equal(view.stats.reflectionGuideReason, reason);
+      assert.equal(view.layouts[0]!.some(b => b.binding === 70), limit === null);
+      assert.equal(view.modules[0]!.includes("var reflectionSurface:"), limit === null);
     } finally {
       view.dispose();
     }

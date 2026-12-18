@@ -396,11 +396,39 @@ if (!log.includes("hardware ray queries: true")) {
         name+" shadow layer at "+x+" "+channel+"="+level);
     }
   }
+  await runFixture("receiver", /reflection surface checks passed/);
+  for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "output", "callback", "wrapped", "function"]) {
+    equivalent("receiver-scalar", "receiver-" + name);
+  }
+  equivalent("receiver-polished", "receiver-polished-map");
+  equivalent("receiver-normal", "receiver-normal-map");
+  equivalent("receiver-tangent", "receiver-tangent-node");
+  equivalent("receiver-fragment", "receiver-environment");
+  equivalent("receiver-matte", "receiver-change-0");
+  equivalent("receiver-matte", "receiver-matte-tint");
+  compare("receiver-matte-tint", "receiver-custom-width");
+  equivalent("receiver-dielectric", "receiver-varnish");
+  equivalent("receiver-dielectric", "receiver-coat");
+  compare("receiver-mapped", "receiver-geometry-only");
+  compare("receiver-scalar", "receiver-fragment");
+  compare("receiver-scalar", "receiver-rough");
+  compare("receiver-scalar", "receiver-normal");
+  compare("receiver-coat", "receiver-coat-normal");
+  compare("receiver-coat-off", "receiver-coat-on");
+  split("receiver-change-0", "receiver-wet-dry", false, true);
+  split("receiver-change-0", "receiver-dry-wet", true, false);
+  equivalent("receiver-change-0", "receiver-change-3");
+  for (const step of [2, 4]) compare("receiver-change-0", "receiver-change-" + step);
+  split("receiver-cutout-reference", "receiver-cutout", true, false);
+  split("receiver-cutout-reference", "receiver-cutout-moved", true, false);
+  equivalent("receiver-cutout-reference", "receiver-cutout-restored");
   await runFixture("pass-node",/pass node checks passed/);
   split("pass-reference","pass-traced",true,false);
   split("pass-mirror","pass-mrt-mirror",false,true);
   split("pass-mrt-dark","pass-mrt-mirror",true,false);
   split("pass-map-first","pass-map-next",true,false);
+  split("pass-mrt-wet","pass-mrt-dry",true,false);
+  equivalent("pass-mrt-wet","pass-mrt-wet-again");
   split("pass-mirror","pass-map-next",false,false);
   split("pass-mirror","pass-overlay",false,true);
   split("pass-overlay-dark","pass-overlay",true,false);

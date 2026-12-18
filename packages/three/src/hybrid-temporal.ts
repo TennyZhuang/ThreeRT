@@ -2,9 +2,10 @@
 // and two exact base-2048 digits to one RGBA16F attachment. The sign of
 // the high digit distinguishes packed copies from individual rows.
 import * as THREE from "three/webgpu";
-import { instanceIndex, uniform, vec2, vec3, vec4 } from "three/tsl";
+import { instanceIndex, uniform, vec4 } from "three/tsl";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
+import { packNormal, receiverRoughness, zeroReflection } from "./hybrid-receiver.ts";
 import { Rows } from "./hybrid-surface.ts";
 
 type Previous = {
@@ -124,20 +125,6 @@ class Appearance {
   }
 }
 
-// Only a known unit roughness without a coat makes the camera hook's
-// additional reflection term (scaled by 1 - roughness) identically zero.
-function zeroReflection(material: THREE.MeshStandardMaterial) {
-  const m = material as THREE.MeshStandardMaterial & THREE.MeshPhysicalNodeMaterial;
-  return m.isMeshStandardMaterial === true && m.roughness === 1 && !m.roughnessMap &&
-    !m.roughnessNode && !m.clearcoat && !m.clearcoatNode && !m.fragmentNode;
-}
-
-function receiverRoughness(material: THREE.MeshStandardMaterial) {
-  if ((material as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
-      (material as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial) return -1;
-  return Math.min(material.roughness ?? 1, 1);
-}
-
 function colorMorphs(mesh: THREE.InstancedMesh, material: THREE.Material) {
   return material.vertexColors && mesh.geometry.morphAttributes.color?.length ? mesh.morphTexture : null;
 }
@@ -191,7 +178,7 @@ export class MotionTable {
     }
     const m = (material ?? mesh.material) as THREE.MeshStandardMaterial;
     const roughness = receiverRoughness(m);
-    const skipReflection = this.classifyReflections && zeroReflection(m);
+    const skipReflection = this.classifyReflections && zeroReflection(m, mesh);
     const byte = (x: number) => Math.round(Math.max(0, Math.min(1, x)) * 255);
     const rgb = m.color ? byte(m.color.r) + byte(m.color.g)*256 + byte(m.color.b)*65536 : 0xffffff;
     // A node can read a new uniform without changing material.version.
@@ -340,9 +327,7 @@ export class MotionTable {
       return batch && batch.span > 1 ? MAX_ROWS + batch.offset * batch.span : batch?.offset ?? 0;
     });
     const index = offset.add(instanceIndex.toFloat());
-    const upper = n.xy.div(n.abs().dot(vec3(1)).max(1e-8));
-    const signs = vec2(n.x.greaterThanEqual(0).select(1, -1), n.y.greaterThanEqual(0).select(1, -1));
-    const oct = n.z.lessThan(0).select(upper.yx.abs().oneMinus().mul(signs), upper);
+    const oct = packNormal(n);
     // Binary16 represents every integer from -2048 through 2048 exactly.
     const high = index.div(2048).floor();
     return vec4(oct, index.mod(2048), high.greaterThanEqual(2048).select(high.sub(4096), high));
@@ -357,11 +342,6 @@ struct PackedMovement { x: vec4f, y: vec4f, z: vec4f, info: vec4f }
 @group(0) @binding(28) var<storage,read> movement: array<PackedMovement>;
 struct Movement { x: vec4f, y: vec4f, z: vec4f, info: vec4f, skipReflection: bool }
 
-fn decodeOct(xy: vec2f) -> vec3f {
-  let z = 1.0 - abs(xy.x) - abs(xy.y);
-  let signXY = select(vec2f(-1), vec2f(1), xy >= vec2f(0));
-  return normalize(vec3f(xy + signXY * min(z, 0.0), z));
-}
 // Neighbour checks need a distinct address even for copies sharing a row.
 fn rowId(val: vec4f) -> u32 {
   return u32(val.z) + u32(select(val.w, val.w + 4096.0, val.w < 0.0)) * 2048u;
@@ -385,7 +365,7 @@ fn receiver(p: vec2i) -> vec4f {
 // The integer guide preserves the previous device depth and identity exactly.
 // motion.xy is current-to-previous displacement in render pixels (no jitter).
 export const motionBinding = 72;
-export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false, cache = false) => /* wgsl */ `
+export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false, cache = false, guide = false) => /* wgsl */ `
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
@@ -402,6 +382,8 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   let z = textureLoad(depth, px, 0);
   let attr = textureLoad(normals, px, 0);
   let row = movementAt(attr);
+  ${guide ? `let surface = textureLoad(reflectionSurface,px,0);
+  let tag = reflectionTag(surface);` : ""}
   let id = select(0u, u32(row.info.x), z < 1.0);
   ${adaptive ? "var flags = 255u;" : ""}
   var age = 1u;
@@ -429,16 +411,21 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
       let tolerance = max(0.0005, 1.75 * prevClip.w / f32(size.y));
       if (prev.z == id && dot(normal, decodeOct(attr.xy)) > 0.87 &&
           abs(dot(delta,normal)) < tolerance && length(delta) < tolerance * 10.0) {
-        age = min(prev.w + 1u, u32(abs(params.history.z)));
+        let previousAge = prev.w & 255u;
+        age = min(previousAge + 1u, u32(abs(params.history.z)));
         ${adaptive ? `if (all(px == sourcePixel(px/stride,size))) {
           let dir = normalize(params.eye.xyz-w.xyz*params.eye.w);
-          flags = budgetFlags(q, length(velocity), row.info, dot(dir,decodeOct(attr.xy)));
+          ${guide ? `let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));
+          let info = vec4f(row.info.x,lobe.w,row.info.zw);
+          flags = budgetFlags(q,length(velocity),info,dot(dir,lobe.xyz),select(-1.0,surface.w,surface.z >= 0.0),previousAge >= 2u);
+          if (!sameReflection(tag,prev.w)) { flags |= 96u; }` :
+          "flags = budgetFlags(q, length(velocity), row.info, dot(dir,decodeOct(attr.xy)), -1.0, previousAge >= 2u);"}
         }` : ""}
       }
     }
   }
-  ${adaptive && bounce ? "if (row.skipReflection) { flags |= SKIP_REFLECTION; }" : ""}
-  textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age));
+  ${adaptive && bounce ? `if (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""}) { flags |= SKIP_REFLECTION; }` : ""}
+  textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
   let unjittered = velocity + params.jitter.zw - params.jitter.xy;
   textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
 }
@@ -450,7 +437,7 @@ ${bounce ? `
 @group(0) @binding(35) var previousSpecular: texture_2d<f32>;` : ""}
 
 ${adaptive ? classifyHistory(bounce) : ""}
-${bounce ? reflectionHistory : ""}
+${bounce ? reflectionHistory(guide) : ""}
 fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32, cachedDiffuse: bool) -> vec4f {
   let value = textureLoad(image, p, 0);
   if (weight <= 0.0) { return value; }
@@ -531,7 +518,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0,${cache});
   let rough = textureLoad(diffuseIn,p,0).a;
   let broad = smoothstep(0.06,0.34,rough) * stable;
-  let sharp = 1.0-smoothstep(0.035,0.17,rough);
+  let sharp = 1.0-smoothstep(MIRROR_WIDTH,0.17,rough);
   // In a half-rate view only one phase in four has a ray centred on
   // this pixel. Trust an established, stationary footprint longer. A
   // rejected guide always starts at age one with zero weight.

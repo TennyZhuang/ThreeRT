@@ -2,9 +2,21 @@ import * as THREE from "three/webgpu";
 import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
+import {
+  createReceiver,
+  receiverRoughness,
+  reflectionSurface,
+  syncReceiver,
+  updatesMaterial,
+} from "./hybrid-receiver.ts";
 import type { MotionTable } from "./hybrid-temporal.ts";
 
-type Entry = { frame: number; material: THREE.MeshBasicNodeMaterial; origin?: THREE.Node | null };
+type Entry = {
+  frame: number;
+  version: number;
+  material: THREE.MeshBasicNodeMaterial | THREE.MeshStandardNodeMaterial;
+  origin?: THREE.Node | null;
+};
 
 // Three invokes these callbacks for every renderer.render/renderObject.
 // The geometry pass is internal: a second call can advance simulation,
@@ -25,23 +37,33 @@ export function mutePrepassCallbacks(object: THREE.Object3D) {
   return () => { for (const reset of restore) reset(); };
 }
 
-// Store a delta rather than a world position to preserve precision away
-// from the origin. Only direct shadow queries sample the second attachment.
-const shadowOrigins = mrt({output,shadowDelta:vec4(0)});
-const vertexMotion = mrt({output,vertexDelta:vec4(0)});
-const both = mrt({output,shadowDelta:vec4(0),vertexDelta:vec4(0)});
-export function normalMRT(origins:boolean, motion:boolean) {
-  return origins ? motion ? both : shadowOrigins : motion ? vertexMotion : null;
+// Keep each attachment at a stable index. The last slot is optional and
+// contains the shading normal, width and response for reflection rays only.
+const combinations = Array.from({ length: 8 }, (_, mask) =>
+  mask === 0
+    ? null
+    : mrt({
+        output,
+        ...(mask & 1 ? { shadowDelta: vec4(0) } : {}),
+        ...(mask & 2 ? { vertexDelta: vec4(0) } : {}),
+        ...(mask & 4 ? { reflectionSurface: vec4(0, 0, -1, 0) } : {}),
+      })
+);
+export function normalMRT(origins: boolean, motion: boolean, guide = false) {
+  return combinations[Number(origins) + 2 * Number(motion) + 4 * Number(guide)];
 }
-export function normalTarget(origins = false, motion = false) {
-  const target = new THREE.RenderTarget(1,1,{
-    type:THREE.HalfFloatType, count:1+Number(origins)+Number(motion),
-    depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType),
-    minFilter:THREE.NearestFilter, magFilter:THREE.NearestFilter,
+export function normalTarget(origins = false, motion = false, guide = false) {
+  const target = new THREE.RenderTarget(1, 1, {
+    type: THREE.HalfFloatType,
+    count: 1 + Number(origins) + Number(motion) + Number(guide),
+    depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType),
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
   });
   target.texture.name = "output";
   if (origins) target.textures[1].name = "shadowDelta";
-  if (motion) target.textures[1+Number(origins)].name = "vertexDelta";
+  if (motion) target.textures[1 + Number(origins)].name = "vertexDelta";
+  if (guide) target.textures.at(-1)!.name = "reflectionSurface";
   return target;
 }
 
@@ -49,48 +71,85 @@ export function normalTarget(origins = false, motion = false) {
 // material's own motion index. For cutouts use Three's normal diffuse/alpha
 // setup, then replace only outputNode. fragmentNode would bypass discard.
 export class NormalMaterials {
-  private readonly entries = new Map<number|string, Entry>();
+  private readonly entries = new Map<number | string, Entry>();
   private frame = 0;
   private origins = false;
   private attachments = false;
 
-  begin(origins = false, motion = false) { this.frame++; this.origins = origins; this.attachments = origins || motion; }
+  private surfaces?: ReadonlySet<THREE.Material>;
 
-  get(source: THREE.Material, geometry: THREE.BufferGeometry, grouped: boolean, motion?: MotionTable, discards = false, delta?:THREE.Node<"vec3">) {
+  begin(origins = false, motion = false, surfaces?: ReadonlySet<THREE.Material>) {
+    this.frame++;
+    this.origins = origins;
+    this.surfaces = surfaces;
+    this.attachments = origins || motion || !!surfaces;
+  }
+
+  get(
+    source: THREE.Material,
+    geometry: THREE.BufferGeometry,
+    grouped: boolean,
+    motion?: MotionTable,
+    discards = false,
+    delta?: THREE.Node<"vec3">,
+    object?: THREE.Object3D
+  ) {
     const mat = source as THREE.MeshStandardMaterial;
     const flat = !!mat.flatShading || !geometry.hasAttribute("normal");
     const cutout = hasCutout(mat) || discards;
-    const origin = this.origins ? (source as Surface).receivedShadowPositionNode ?? null : null;
-    const variant = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (this.attachments ? 24 : 0) +
-      (grouped || cutout || origin ? 48 * (mat.id + 1) : 0);
-    const key = delta ? variant+":"+delta.id : variant;
+    const origin = this.origins ? ((source as Surface).receivedShadowPositionNode ?? null) : null;
+    const surface = this.surfaces?.has(source) && !updatesMaterial(object);
+    const variant =
+      mat.side +
+      (flat ? 3 : 0) +
+      (grouped ? 6 : 0) +
+      (cutout ? 12 : 0) +
+      (this.attachments ? 24 : 0) +
+      (grouped || cutout || origin || surface ? 48 * (mat.id + 1) : 0);
+    const slot = delta ? variant + ":" + delta.id : variant;
+    const coat = surface && ((source as Surface).clearcoat > 0 || (source as Surface).clearcoatNode);
+    const key = surface ? (coat ? "coat:" : "surface:") + slot : slot;
     let entry = this.entries.get(key);
     if (!entry) {
-      const normal = new THREE.MeshBasicNodeMaterial({ side: mat.side, fog: false, toneMapped: false });
+      const normal = surface ? createReceiver(source) : new THREE.MeshBasicNodeMaterial();
+      normal.side = mat.side;
+      normal.fog = normal.toneMapped = false;
       // Geometry and coverage only. MeshBasicNodeMaterial normally sets
       // lights=true even though its outgoing color is unlit.
       normal.lights = false;
       Object.assign(normal, { flatShading: flat });
       const group = grouped ? mat : undefined;
       const width = uniform(1).onObjectUpdate(({ object }) => {
-        const m = group ?? (object as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        return (m as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial ||
-          (m as unknown as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial ? -1 : m.roughness ?? 1;
+        const m = group ?? ((object as THREE.Mesh).material as THREE.MeshStandardMaterial);
+        return receiverRoughness(m);
       });
       const n = flat ? normalWorldGeometry : negateOnBackSide(normalWorldGeometry);
       const data = motion ? motion.pack(n, group) : vec4(n, width);
-      if (delta) normal.mrtNode = mrt({vertexDelta:vec4(delta,1)});
       if (cutout || this.attachments) normal.outputNode = data;
       else normal.fragmentNode = data;
-      this.entries.set(key, entry = { frame: this.frame, material: normal });
+      this.entries.set(key, (entry = { frame: this.frame, version: source.version, material: normal }));
     }
     entry.frame = this.frame;
     const normal = entry.material;
-    if ((entry.origin ?? null) !== origin) {
+    if (surface) {
+      if (entry.version !== source.version) {
+        normal.needsUpdate = true;
+        entry.version = source.version;
+      }
+      syncReceiver(normal as THREE.MeshStandardNodeMaterial, source, cutout);
+    }
+    if (entry.origin !== origin) {
       entry.origin = origin;
-      const outputs = origin ? mrt({shadowDelta:vec4(vec3(sourceGraph(source,origin) as THREE.Node<"vec3">).sub(positionWorld),1)}) : null;
-      const velocity = delta ? mrt({vertexDelta:vec4(delta,1)}) : null;
-      normal.mrtNode = velocity && outputs ? outputs.merge(velocity) : velocity ?? outputs;
+      normal.mrtNode =
+        origin || delta || surface
+          ? mrt({
+              ...(origin
+                ? { shadowDelta: vec4(vec3(sourceGraph(source, origin) as THREE.Node<"vec3">).sub(positionWorld), 1) }
+                : {}),
+              ...(delta ? { vertexDelta: vec4(delta, 1) } : {}),
+              ...(surface ? { reflectionSurface: reflectionSurface(source) } : {}),
+            })
+          : null;
       normal.needsUpdate = true;
     }
     if (cutout) {

@@ -1,0 +1,352 @@
+// Identical Three.js material inputs expressed as values, maps and TSL.
+// All emitters are behind the camera. The panel can only see them by ray.
+import * as T from "three/webgpu";
+import {
+  Fn,
+  color,
+  materialRoughness,
+  normalMap as normalFromMap,
+  positionGeometry,
+  positionWorld,
+  roughness,
+  specularColorBlended,
+  texture,
+  uniform,
+  vec3,
+  vec4,
+} from "three/tsl";
+import { createHybridPass, type HybridOptions } from "@threert/three/hybrid";
+
+declare const __threertGpuCanvas: HTMLCanvasElement;
+declare const __THREERT_SHOT_DIR__: string;
+declare const __native: { sys: { exit(code: number): void; shot(path: string): void } };
+const next = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+const shot = (name: string) => __native.sys.shot(__THREERT_SHOT_DIR__ + "/receiver-" + name + ".png");
+function check(ok: unknown, reason: string): asserts ok {
+  if (!ok) throw Error(reason);
+}
+function texels(...green: number[]) {
+  const t = new T.DataTexture(new Uint8Array(green.flatMap(g => [230, g, 255, 255])), green.length, 1);
+  t.needsUpdate = true;
+  return t;
+}
+
+async function main() {
+  const renderer = new T.WebGPURenderer({ canvas: __threertGpuCanvas, antialias: false });
+  renderer.setSize(innerWidth, innerHeight, false);
+  await renderer.init();
+  const scene = new T.Scene();
+  const camera = new T.OrthographicCamera(-3.2, 3.2, 2, -2, 0.1, 24);
+  camera.position.z = 4;
+  const mirror = new T.Mesh<T.PlaneGeometry, T.Material>(new T.PlaneGeometry(7, 4.2), new T.MeshStandardMaterial());
+  scene.add(mirror);
+  const strip = new T.PlaneGeometry(0.65, 2.6);
+  for (const [i, color] of [0xff5520, 0x3ad3ff, 0x9aff43].entries()) {
+    const panel = new T.Mesh(strip, new T.MeshBasicMaterial({ color, side: T.DoubleSide }));
+    panel.position.set((i - 1) * 1.75, (i - 1) * 0.3, 5);
+    scene.add(panel);
+  }
+  const original = renderer.contextNode;
+  const settings: HybridOptions = {
+    shadows: false,
+    aoSamples: 0,
+    diffuseSamples: 0,
+    reflectionSamples: 4,
+    diagnostics: true,
+    denoiser: "off",
+  };
+  const fixed = createHybridPass(renderer, settings);
+  const draw = async (name: string, m: T.Material, guide: boolean, pass = fixed) => {
+    await next();
+    mirror.material = m;
+    pass.render(scene, camera);
+    check(pass.stats.active && pass.stats.reflectionGuide === guide, name + " " + JSON.stringify(pass.stats));
+    check(
+      renderer.getMRT() === null && renderer.getRenderTarget() === null && renderer.contextNode === original,
+      "leaked internal pass"
+    );
+    if (mirror.visible) {
+      const draw = pass.diagnostics?.draws.find(d => d.objectId === mirror.id);
+      check(draw && (draw.reflectionInput === "surface") === guide, name + " receiver diagnostics");
+    }
+    shot(name);
+  };
+  const r = 32 / 255;
+  const metal = { color: 0xffffff, metalness: 1 };
+  const smooth = new T.MeshStandardMaterial({ ...metal, roughness: r });
+  const mapped = new T.MeshStandardMaterial({ ...metal, roughness: 1, roughnessMap: texels(32) });
+  const animated = new T.MeshStandardNodeMaterial({ ...metal, roughness: 1 });
+  const width = uniform(r);
+  animated.roughnessNode = width;
+  await draw("scalar", smooth, false);
+  mirror.material = mapped;
+  await fixed.compileAsync(scene, camera);
+  await draw("mapped", mapped, true);
+  await draw("uniform", animated, true);
+  const product = new T.MeshStandardMaterial({ ...metal, roughness: 0.5, roughnessMap: texels(64) });
+  await draw("product", product, true);
+  const implicit = new T.MeshStandardNodeMaterial({ ...metal, roughness: 1, roughnessMap: mapped.roughnessMap });
+  implicit.roughnessNode = materialRoughness;
+  await draw("implicit", implicit, true);
+  // A node replaces the map, even when both slots have values.
+  const override = new T.MeshStandardNodeMaterial({ ...metal, roughness: 1, roughnessMap: texels(255) });
+  override.roughnessNode = width;
+  await draw("override", override, true);
+  width.value = 0.8;
+  await draw("rough", animated, true);
+  width.value = r;
+  await draw("restored", animated, true);
+  const plane = new T.MeshStandardMaterial({ roughness: r });
+  const varnish = new T.MeshPhysicalMaterial({
+    roughness: 1,
+    clearcoat: 1,
+    clearcoatRoughness: 1,
+    clearcoatRoughnessMap: texels(32),
+  });
+  const coat = new T.MeshPhysicalNodeMaterial({ roughness: 1 });
+  coat.clearcoatNode = uniform(1);
+  coat.clearcoatRoughnessNode = uniform(r);
+  await draw("dielectric", plane, false);
+  await draw("varnish", varnish, true);
+  await draw("coat", coat, true);
+  const normal = new T.MeshStandardNodeMaterial({ ...metal, roughness: r });
+  normal.normalNode = vec3(31 / 255, 1 / 255, 1).normalize();
+  await draw("normal", normal, true);
+  const normalMap = new T.DataTexture(new Uint8Array([143, 128, 255, 255]), 1, 1);
+  normalMap.needsUpdate = true;
+  const detail = new T.MeshStandardMaterial({
+    ...metal,
+    roughness: r,
+    normalMap,
+    normalMapType: T.ObjectSpaceNormalMap,
+  });
+  await draw("normal-map", detail, true);
+  const tangent = new T.MeshStandardMaterial({ ...metal, roughness: r, normalMap });
+  await draw("tangent", tangent, true);
+  const perturbed = new T.MeshStandardNodeMaterial({ ...metal, roughness: r });
+  perturbed.normalNode = normalFromMap(texture(normalMap));
+  await draw("tangent-node", perturbed, true);
+  const glassNormal = new T.MeshPhysicalNodeMaterial({ roughness: 1, clearcoat: 1, clearcoatRoughness: r });
+  glassNormal.clearcoatNormalNode = normal.normalNode;
+  await draw("coat-normal", glassNormal, true);
+  const hard = new T.MeshStandardMaterial({ ...metal, roughness: 0 });
+  const hardMap = new T.MeshStandardMaterial({ ...metal, roughness: 1, roughnessMap: texels(0) });
+  await draw("polished", hard, false);
+  await draw("polished-map", hardMap, true);
+  const groups = new T.PlaneGeometry(7, 4.2, 2, 1);
+  groups.addGroup(0, 6, 0);
+  groups.addGroup(6, 6, 1);
+  const pair = new T.Mesh(groups, [mapped, animated]);
+  mirror.visible = false;
+  scene.add(pair);
+  await draw("groups", smooth, true);
+  scene.remove(pair);
+  mirror.visible = true;
+  const custom = new T.MeshStandardNodeMaterial({ ...metal, roughness: 1 });
+  custom.roughnessNode = width;
+  custom.outputNode = vec4(0, 0, 0, 1);
+  await draw("output", custom, true);
+  custom.fragmentNode = vec4(0, 0, 0, 1);
+  custom.needsUpdate = true;
+  await draw("fragment", custom, false);
+  let updates = 0;
+  const callback = new T.MeshStandardNodeMaterial({ ...metal, roughness: r });
+  callback.roughnessNode = uniform(r).onRenderUpdate(() => {
+    updates++;
+    return r;
+  });
+  await draw("callback", callback, false);
+  check(updates === 1, "material update count " + updates);
+  check(
+    fixed.diagnostics?.draws.find(d => d.objectId === mirror.id)?.reflectionInput === "fallback",
+    "callback not reported"
+  );
+  const hidden = new T.MeshStandardNodeMaterial({ ...metal, roughness: r });
+  hidden.roughnessNode = Fn(() => callback.roughnessNode!)();
+  await draw("wrapped", hidden, false);
+  check(Number(updates) === 2, "hidden material update count " + updates);
+  const pure = new T.MeshStandardNodeMaterial({ ...metal, roughness: 1 });
+  pure.roughnessNode = Fn(() => width.mul(0.5).add(width.mul(0.5)))();
+  await draw("function", pure, true);
+  scene.environmentNode = vec3(0);
+  await draw("environment", mapped, false);
+  scene.environmentNode = null;
+  fixed.dispose();
+
+  const geometryOnly = createHybridPass(renderer, { ...settings, reflectionGuide: false });
+  await draw("geometry-only", mapped, false, geometryOnly);
+  geometryOnly.dispose();
+
+  const adaptive = createHybridPass(renderer, {
+    ...settings,
+    denoiser: "temporal",
+    raySampling: "adaptive",
+    samplingCounters: true,
+    splitVisibility: true,
+  });
+  const split = new T.MeshStandardMaterial({ ...metal, roughness: 1, roughnessMap: texels(255, 32) });
+  // Avoid nearest-sampling ties in the centre column of an odd-sized view.
+  split.roughnessMap!.offset.x = 0.25 / innerWidth;
+  await draw("wet-dry", split, true, adaptive);
+  const c = await adaptive.readSamplingCounters();
+  check(
+    c && Math.abs(c.reflectionBypasses / c.receivers - 0.5) < 0.02,
+    "not classified per pixel " + JSON.stringify(c)
+  );
+  split.roughnessMap!.repeat.x = -1;
+  split.roughnessMap!.offset.x = 1 - 0.25 / innerWidth;
+  await draw("dry-wet", split, true, adaptive);
+  const flipped = await adaptive.readSamplingCounters();
+  check(flipped && Math.abs(flipped.reflectionBypasses / flipped.receivers - 0.5) < 0.02, "flipped UV budget");
+  const version = animated.version;
+  for (const [i, value] of [1, 1 - 1e-5, r, 1, r].entries()) {
+    width.value = value;
+    await draw("change-" + i, animated, true, adaptive);
+    check(animated.version === version, "application uniform caused a recompile");
+    const counts = await adaptive.readSamplingCounters();
+    check(
+      counts && counts.receivers > 0 && counts.reflectionBypasses === (value === 1 ? counts.receivers : 0),
+      "stale reflection classification " + value + " " + JSON.stringify(counts)
+    );
+  }
+  const matte = new T.MeshStandardNodeMaterial({ ...metal, roughness: 1 });
+  await draw("matte", matte, false, adaptive);
+  const zero = await adaptive.readSamplingCounters();
+  check(zero && zero.reflectionBypasses === zero.receivers, "scalar matte receiver");
+  // Three keys node materials by type and graph. The two method-only
+  // shader variants must also distinguish their programs in that cache.
+  class Tint extends T.MeshStandardNodeMaterial {
+    override customProgramCacheKey() {
+      return super.customProgramCacheKey() + "-tint";
+    }
+    override setupSpecular() {
+      super.setupSpecular();
+      specularColorBlended.assign(color(0xc4a074));
+    }
+  }
+  class Smooth extends Tint {
+    override customProgramCacheKey() {
+      return super.customProgramCacheKey() + "-smooth";
+    }
+    override setupVariants(builder: T.NodeBuilder) {
+      super.setupVariants(builder);
+      roughness.assign(r);
+    }
+  }
+  await draw("matte-tint", new Tint({ ...metal, roughness: 1 }), false, adaptive);
+  const tinted = await adaptive.readSamplingCounters();
+  check(tinted && tinted.reflectionBypasses === tinted.receivers, "a custom specular color defeated the zero proof");
+  await draw("custom-width", new Smooth({ ...metal, roughness: 1 }), false, adaptive);
+  const smoothCustom = await adaptive.readSamplingCounters();
+  check(smoothCustom && smoothCustom.reflectionBypasses === 0, "ignored a custom roughness assignment");
+  const before = mirror.onBeforeRender;
+  let draws = 0;
+  const perDraw = new T.MeshStandardMaterial({ ...metal, roughness: 1 });
+  mirror.onBeforeRender = () => {
+    draws++;
+    perDraw.roughness = r;
+  };
+  await draw("per-draw", perDraw, false, adaptive);
+  mirror.onBeforeRender = before;
+  const customCounts = await adaptive.readSamplingCounters();
+  check(draws === 1 && customCounts && customCounts.reflectionBypasses === 0, "premature per-draw skip");
+  const layer = uniform(0);
+  const layered = new T.MeshPhysicalNodeMaterial({ roughness: 1, clearcoatRoughness: r });
+  layered.clearcoatNode = layer;
+  await draw("coat-off", layered, true, adaptive);
+  const off = await adaptive.readSamplingCounters();
+  layer.value = 1;
+  await draw("coat-on", layered, true, adaptive);
+  const on = await adaptive.readSamplingCounters();
+  check(off && off.reflectionBypasses === off.receivers && on && !on.reflectionBypasses, "coat coverage");
+  // Hold motion and incoming radiance at zero. Only the metal's resolved
+  // base color changes the specular response and thus the sample budget.
+  const albedo = uniform(new T.Color());
+  const metalPanel = new T.MeshStandardNodeMaterial({ metalness: 1, roughness: 0.35 });
+  metalPanel.colorNode = albedo;
+  const quiet = new T.Scene().add(new T.Mesh(mirror.geometry, metalPanel));
+  const sampleRate = async (level: number) => {
+    albedo.value.setScalar(level);
+    adaptive.resetHistory();
+    for (let frame = 0; frame < 5; frame++) {
+      await next();
+      adaptive.render(quiet, camera);
+    }
+    const counts = await adaptive.readSamplingCounters();
+    check(
+      adaptive.stats.active &&
+        adaptive.stats.reflectionGuide &&
+        counts &&
+        counts.receivers > 0 &&
+        counts.reflectionBypasses === 0,
+      "metal response " + level + " " + JSON.stringify(counts)
+    );
+    return counts.reflectionSamples / counts.receivers;
+  };
+  const dark = await sampleRate(0.01);
+  const bright = await sampleRate(1);
+  check(dark >= 1 && bright > dark, "metal budget " + dark + " / " + bright);
+  adaptive.dispose();
+  const combined = createHybridPass(renderer, {
+    ...settings,
+    shadows: true,
+    shadowSamples: 1,
+    rayScale: 0.5,
+    reflectionMode: "hit-reuse",
+    diffuseSamples: 1,
+    radianceCache: true,
+    raySampling: "adaptive",
+    denoiser: "temporal",
+    samplingCounters: true,
+  });
+  await draw("combined", mapped, true, combined);
+  await draw("combined-steady", mapped, true, combined);
+  check(combined.stats.radianceCache && combined.stats.historyFrames > 0, "combined guide/cache");
+  // All four prepass attachments must coexist with the application's
+  // alpha test. r187's WebGPU material uses red for alphaMap, so use
+  // opposite red/green halves and compare with Three's own camera draw.
+  const slide = uniform(0);
+  layered.positionNode = positionGeometry.add(vec3(slide, 0, 0));
+  layered.receivedShadowPositionNode = positionWorld.add(vec3(0.01, 0, 0));
+  layered.alphaMap = new T.DataTexture(new Uint8Array([255, 0, 255, 255, 0, 255, 255, 255]), 2, 1);
+  layered.alphaMap.offset.x = 0.25 / innerWidth;
+  layered.alphaMap.needsUpdate = true;
+  layered.alphaTest = 0.5;
+  layered.metalness = 1;
+  layered.emissive.setHex(0x222222);
+  layered.needsUpdate = true;
+  mirror.material = layered;
+  mirror.receiveShadow = true;
+  await next();
+  renderer.render(scene, camera);
+  shot("cutout-reference");
+  await draw("cutout", layered, true, combined);
+  const covered = await combined.readSamplingCounters();
+  const rays = combined.stats.rayWidth * combined.stats.rayHeight;
+  const receiver = combined.diagnostics?.draws.find(d => d.objectId === mirror.id);
+  check(
+    covered && Math.abs(covered.receivers / rays - 0.5) < 0.02 && covered.reflectionBypasses === 0,
+    "cutout coverage " + JSON.stringify(covered)
+  );
+  check(
+    receiver?.compiled.includes("receivedShadowPositionNode") && combined.stats.deformedVertices > 0,
+    "cutout attachments"
+  );
+  slide.value = -0.42;
+  layer.value = 0;
+  await draw("cutout-moved", layered, true, combined);
+  const moved = await combined.readSamplingCounters();
+  check(
+    moved && moved.receivers > 0 && moved.receivers < covered.receivers && moved.reflectionBypasses === moved.receivers,
+    "cutout motion " + JSON.stringify(moved)
+  );
+  slide.value = 0;
+  await draw("cutout-restored", layered, true, combined);
+  combined.dispose();
+  console.log("reflection surface checks passed", JSON.stringify({ dark, bright, split: c }));
+  __native.sys.exit(0);
+}
+main().catch(e => {
+  console.error(String(e), e.stack);
+  __native.sys.exit(1);
+});

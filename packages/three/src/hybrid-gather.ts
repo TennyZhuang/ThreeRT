@@ -31,6 +31,7 @@ import { compositeOnly, problem, type HybridInspector, type HybridDraw } from ".
 import { RayGeometry } from "./hybrid-geometry.ts";
 import { CHANGED, InstanceTracker } from "./hybrid-instances.ts";
 import { isDirectLight, type DirectLight as Light } from "./hybrid-lights.ts";
+import { reflectionInput, untracedEnvironment } from "./hybrid-receiver.ts";
 import { type BounceMaterials, missingCoverage } from "./hybrid-bounce.ts";
 
 type EffectObject = THREE.Sprite | THREE.Points | THREE.Mesh | THREE.Line;
@@ -54,6 +55,7 @@ interface SceneInput {
   bounce: boolean;
   occlusion: boolean;
   reflections?: ReflectionPass;
+  traceReflections?: boolean;
 }
 
 interface ScenePrograms {
@@ -74,6 +76,7 @@ interface View extends ScenePrograms {
   params: Float32Array;
   inspector?: HybridInspector;
   origins: boolean;
+  untracedEnvironment?: boolean;
   vertexMotion: boolean;
   pending?: ReadonlySet<number>;
 }
@@ -83,6 +86,7 @@ export class SceneDraws {
   private readonly matrix = new THREE.Matrix4();
   private readonly local = new THREE.Matrix4();
   private readonly receivers = new Map<THREE.Object3D, THREE.Material | Set<THREE.Material>>();
+  readonly reflectionSurfaces = new Set<THREE.Material>();
   private readonly positionGroups = new PositionGroups();
   private readonly visible: {
     o: THREE.Mesh;
@@ -118,6 +122,7 @@ export class SceneDraws {
     if (!preview) {
       lights.length = 0;
       this.receivers.clear();
+      this.reflectionSurfaces.clear();
       this.visible.length = 0;
       motion?.begin();
       this.geometry.begin();
@@ -131,6 +136,7 @@ export class SceneDraws {
     particles.begin(scene, camera, clock, size.width, size.height);
     if (!preview) this.input.deformations.begin(scene, camera, clock);
     hits.begin(scene, camera, params, clock);
+    view.untracedEnvironment = untracedEnvironment(scene, !!params[96]);
     // A shadow proxy is often on a layer the main camera never draws.
     // Defer only those meshes until we know the lights, in either scene order.
     let proxies: THREE.Mesh[] | undefined;
@@ -608,6 +614,20 @@ export class SceneDraws {
         deformed?.register(part.hit);
       }
     }
+    // A compiled Fn can reveal camera callbacks hidden by a closure.
+    // Decide once per draw and use the same selection for the prepass.
+    if (this.input.traceReflections && opaque && !shadowOnly) {
+      for (const part of parts) {
+        if (part.layer || part.decal || transmits(part.material)) continue;
+        let input = reflectionInput(part.material, view.untracedEnvironment, o);
+        if (input === "surface" && part.hit?.info.entry.result?.cameraUpdates) input = "fallback";
+        if (part.diagnostic) part.diagnostic.reflectionInput = input;
+        if (input === "surface") {
+          stats.reflectionGuide = true;
+          if (!preview) this.reflectionSurfaces.add(part.material);
+        }
+      }
+    }
     if (preview) {
       if (participates) stats.instances++;
       const projected =
@@ -850,6 +870,7 @@ export class SceneDraws {
     this.instances.clear();
     this.geometry.dispose();
     this.receivers.clear();
+    this.reflectionSurfaces.clear();
     this.visible.length = 0;
   }
 }

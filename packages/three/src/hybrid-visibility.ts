@@ -1,6 +1,7 @@
 // WGSL for ThreeRT's native WebGPU ray-query extension. This is a visibility
 // pass, not a second lighting model. RGB holds one shadow factor per light;
 // alpha attenuates indirect light. Three.js still evaluates the material.
+import { decodeNormal, reflectionGuide } from "./hybrid-guide.ts";
 import { mediaFields } from "./hybrid-media.ts";
 import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
 import { irradianceTrace, radianceWGSL } from "./hybrid-radiance.ts";
@@ -22,6 +23,7 @@ export interface VisibilityOptions {
   tinted?: boolean;
   origins?: boolean;
   deformed?: boolean;
+  guide?: boolean;
   split?: boolean;
 }
 
@@ -30,6 +32,7 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
     bounce = "", coverage = "", half, temporal, reflection = "hardware", sampling = "fixed",
     counters, colored = false, tinted = colored, origins, deformed, split,
   } = options;
+  const guide = !!options.guide && !!bounce;
   const reuse = reflection !== "hardware";
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
   const cache = options.radianceLibrary && bounce && temporal
@@ -65,7 +68,8 @@ ${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
     }
     result.a = ambient(origin, normal, phase, id.xy, counts.x);` : ""}
     ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
-    radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);${sampler.adaptive ? `
+    let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
+    radiance = indirect(origin, normal, phase, lobe, id.xy, counts.y, counts.z);${sampler.adaptive ? `
     if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
   }
   ${direct && colored ? `if (z >= 1.0 || material.w < 0.0) {
@@ -79,6 +83,8 @@ ${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
   };
   return /* wgsl */ `
 enable wgpu_ray_query;
+// Three's minimum width is 0.045. Include its nearest binary16 value.
+const MIRROR_WIDTH = 0.0451;
 struct LocalMedium { worldToLocal: mat4x4f, scattering: vec4f }
 struct Params {
   worldFromClip: mat4x4f,
@@ -171,7 +177,9 @@ fn unproject(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
 }
 
 ${bounce}
-${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, !!cache) : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
+${temporal || guide ? decodeNormal : ""}
+${guide ? reflectionGuide : ""}
+${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, !!cache, guide) : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
 
 // The same mapping is used when generating and when filtering the rays.
 const stride = ${half ? 2 : 1}i;
@@ -212,8 +220,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   var hitWeight = 0.0;
   // A smooth mirror should retain narrow lines and contact detail. Broader
   // lobes need the larger footprint used for diffuse illumination.
-  let rough = receiver(p).w;
-  let sharp = (1.0 - smoothstep(0.03, 0.29, rough)) * select(1.45, select(0.70,1.22,params.history.z > 0.0), stride == 2);` : ""}
+  let centerLobe = ${guide ? "reflectionLobe(p,receiver(p))" : "receiver(p)"};
+  let rough = centerLobe.w;
+  let sharp = (1.0 - smoothstep(MIRROR_WIDTH, 0.29, rough)) * select(1.45, select(0.70,1.22,params.history.z > 0.0), stride == 2);` : ""}
   var total = 0.0;
   const radius = 2i;
   for (var y = -radius; y <= radius; y++) {
@@ -228,15 +237,20 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       let similarity = max(dot(n, neighbour.xyz), 0.0);
       let deltaPixel = vec2f(q-p)/f32(stride);
       let r2 = dot(deltaPixel,deltaPixel);
-      let w = exp2(-0.25 * r2 - 4.0 * plane * plane) * pow(similarity, 32.0);
+      let area = exp2(-0.25 * r2 - 4.0 * plane * plane);
+      let w = area * pow(similarity, 32.0);
       sum += textureLoad(raw, cell, 0) * w;
       ${colored ? "for (var j = 0u; j < u32(params.sampling.x); j++) { colors[j] += textureLoad(chromaIn,cell,j,0)*w; }" : ""}
       ${bounce ? `
       diffuse += textureLoad(diffuseIn, cell, 0) * w;
-      let gap = rough - neighbour.w;
       let sample = textureLoad(specularIn, cell, 0);
       ${sampler.adaptive ? "if (sample.w < 0.0) { total += w; continue; }" : ""}
-      let ws = w * exp2(-sharp * r2 - 32.0 * gap * gap);
+      let nextLobe = ${guide ? "reflectionLobe(q,neighbour)" : "neighbour"};
+      let gap = rough - nextLobe.w;
+      ${guide ? `// Limit cross-edge reuse by either normal, without counting a smooth geometric normal twice.
+      let alignment = min(similarity, saturate(dot(centerLobe.xyz, nextLobe.xyz)));
+      let planeWeight = area * pow(alignment, 32.0);` : ""}
+      let ws = ${guide ? "planeWeight" : "w"} * exp2(-sharp * r2 - 32.0 * gap * gap);
       specular += sample * ws;
       specWeight += ws;
       hitWeight += select(0.0,ws,sample.w > 0.0);` : ""}
