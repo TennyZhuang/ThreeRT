@@ -131,6 +131,7 @@ class GPURayScene extends GPUObjectBase {
   private updates = new RayUpdates();
   get hasOidn(): boolean { return !!N.denoiseHdr; }
   get library(): string { return N.rayLibrary; }
+  get radianceLibrary(): string | undefined { return N.rayRadianceLibrary; }
   readonly profileHybrid = N.profileHybrid;
   prepareReconstruction(mode: string, iw: number, ih: number, w: number, h: number) {
     return JSON.parse(N.prepareReconstruction(this._id, mode, iw, ih, w, h));

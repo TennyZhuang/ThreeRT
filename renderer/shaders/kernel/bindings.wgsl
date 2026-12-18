@@ -510,13 +510,6 @@ var<private> sampled_spec: bool;
 // The last BSDF sample went through the surface (glass: refraction, a delta lobe).
 var<private> sampled_trans: bool;
 
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
-
 // Buckets of the emitter CDF's guide table (lib.rs EMITTER_GUIDE).
 const EMITTER_GUIDE: u32 = 65536u;
 

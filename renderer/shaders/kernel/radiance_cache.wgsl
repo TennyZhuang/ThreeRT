@@ -11,7 +11,6 @@ const CACHE_SIZE: u32 = 262144u;     // entries, a power of two (gpu.rs CACHE_SI
 const CACHE_PROBE: u32 = 8u;         // linear probing window
 const CACHE_ANGLE: f32 = 0.02;       // voxel size / distance to the camera
 const CACHE_MIN_VOXEL: f32 = 0.0625; // m
-const CACHE_FACE: f32 = 0.0625;      // a surface's key is taken this far (in voxels) in front of it
 const CACHE_WARM: f32 = 4.0;         // samples before lookups trust an entry
 const CACHE_TRAIN_MASK: u32 = 7u;    // 1 in 8 tiles of 8x4 pixels (one SIMD group: the others really skip) per frame
 const CACHE_FRAME_CAP: u32 = 255u;   // samples per entry per frame (fixed-point headroom)
@@ -35,28 +34,15 @@ fn cache_raw_lvl(p: vec3<f32>) -> f32 {
 }
 
 fn cache_dir_code(ng: vec3<f32>) -> u32 {
-    if (cache_adaptive()) {
-        // 26-direction ternary normal bucket: separates 45-degree slopes, chamfers, and curved sides from cardinal walls
-        // while keeping < 24.6-degree gentle curvature unified; globally invariant across all integer cascade levels.
-        let nq = vec3<i32>(round(clamp(ng, vec3<f32>(-1.0), vec3<f32>(1.0)) * 1.2)) + vec3<i32>(1);
-        return 64u | u32(nq.x + nq.y * 3 + nq.z * 9);
-    }
-    let a = abs(ng);
-    let axis = select(select(2u, 1u, a.y >= a.z), 0u, a.x >= a.y && a.x >= a.z);
-    let neg = select(select(ng.z, ng.y, axis == 1u), ng.x, axis == 0u) < 0.0;
-    return axis * 2u + u32(neg);
+    return radiance_direction(ng, cache_adaptive());
 }
 
 fn cache_key_q(q: vec3<i32>, lvl: i32, dir_code: u32) -> vec2<u32> {
-    let qu = bitcast<vec3<u32>>(q);
-    let tag = select((u32(lvl + 64) << 3u) | dir_code, (u32(lvl + 64) << 7u) | dir_code, cache_adaptive());
-    let h = pcg(qu.x ^ pcg(qu.y ^ pcg(qu.z ^ pcg(tag))));
-    let c = pcg((qu.x * 73856093u) ^ (qu.y * 19349663u) ^ (qu.z * 83492791u) ^ (tag * 2654435761u)) | 1u;
-    return vec2<u32>(h, c);
+    return radiance_key(q, lvl, dir_code, cache_adaptive());
 }
 
 fn cache_key_lvl(p: vec3<f32>, ng: vec3<f32>, lvl: i32) -> vec2<u32> {
-    let q = vec3<i32>(floor(p * exp2(f32(-lvl)) + ng * CACHE_FACE));
+    let q = radiance_voxel(p, ng, lvl);
     return cache_key_q(q, lvl, cache_dir_code(ng));
 }
 
@@ -369,9 +355,8 @@ fn cache_get_stochastic(s: Surface, indirect: bool, cone_w: f32, rd: u32) -> vec
     return best;
 }
 
-// Fixed point: 2^21 units per firefly clamp, so 255 samples of up to 4 clamps per channel fit 32 bits.
 fn cache_fixed(e: vec3<f32>, rd: u32) -> vec3<u32> {
-    return vec3<u32>(min(e, vec3<f32>(4.0 * P.misc.x)) * (2097152.0 / P.misc.x) + rng3(rd));
+    return radiance_fixed(e, P.misc.x, rng3(rd));
 }
 
 fn cache_add_prox(i: u32, total: vec3<f32>, indirect: vec3<f32>, prox: f32) {

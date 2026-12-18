@@ -19,6 +19,9 @@ pub(crate) const SHADER_LIBRARY: &str = concat!(
     include_str!("../../gpu/shaders/reflection.wgsl"),
 );
 
+// The optional module doubles as a capability for JS bundles running on older hosts.
+pub(crate) const RADIANCE_LIBRARY: &str = include_str!("../../gpu/shaders/radiance.wgsl");
+
 // RayUpdates in webgpu/js/ray-updates.ts. The two attribute versions invalidate a BLAS
 // even when the application writes new geometry into an existing allocation.
 const STRIDE: usize = 21;

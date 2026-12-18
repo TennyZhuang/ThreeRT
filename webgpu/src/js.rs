@@ -107,6 +107,7 @@ pub fn install(c: Ctx, native: Value) {
     #[cfg(feature = "ray-query")]
     if gpu::get().is_some_and(|g| g.device.features().contains(crate::ray::FEATURES)) {
         o.set(c, "rayLibrary", c.str(crate::ray::SHADER_LIBRARY));
+        o.set(c, "rayRadianceLibrary", c.str(crate::ray::RADIANCE_LIBRARY));
         o.set(c, "raySections", c.num(1.0));
         o.set(c, "rayRefit", c.num(1.0));
         install_reconstruction(c, o);
