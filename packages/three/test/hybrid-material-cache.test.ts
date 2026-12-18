@@ -171,3 +171,48 @@ test("per-object callbacks and vertex placement retain the full revision path", 
   m.needsUpdate = true;
   assert.notEqual(hits.compileMaterial(m, g, 1), placed);
 });
+
+test("a texture's own UV matrix is shared within a view and refreshed on the next draw", () => {
+  const hits = table();
+  const image = new T.Texture();
+  const sample = texture(image);
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  const mesh = new T.Mesh(g, m);
+  const frame = { object: mesh, material: m, renderer: null, time: 0, camera: null, scene: null };
+  m.colorNode = sample;
+  const shared = hits.compileMaterial(m, g, 1);
+  assert.ok(shared.fn);
+  assert.equal(shared.fn.perObject, false);
+  assert.equal(shared.objectKeys, undefined);
+  const original = shared.fn.params(frame);
+  image.offset.set(0.375, 0.625);
+  const changed = shared.fn.params(frame);
+  assert.notDeepEqual(changed, original);
+  assert.ok(changed.includes(0.375) && changed.includes(0.625));
+
+  // The same Matrix3 as an initial value does not confer texture ownership.
+  const calls: number[] = [];
+  const local = uniform(image.matrix).onObjectUpdate(({ object }) => {
+    const x = object!.position.x;
+    calls.push(x);
+    return new T.Matrix3().setUvTransform(x, 0, 1, 1, 0, 0, 0);
+  });
+  m.colorNode = sample.rgb.mul(local.mul(vec3(1)));
+  m.needsUpdate = true;
+  const separate = hits.compileMaterial(m, g, 1);
+  assert.ok(separate.fn?.perObject && separate.objectKeys);
+  assert.deepEqual(calls, []);
+  mesh.position.x = 3;
+  assert.ok(separate.fn.params(frame).includes(3));
+  const other = new T.Mesh(g, m);
+  other.position.x = 7;
+  assert.ok(separate.fn.params({ ...frame, object: other }).includes(7));
+  assert.deepEqual(calls, [3, 7]);
+
+  const dynamic = texture(image);
+  dynamic.onObjectUpdate(() => image);
+  m.colorNode = dynamic;
+  m.needsUpdate = true;
+  assert.ok(hits.compileMaterial(m, g, 1).fn?.perObject);
+});
