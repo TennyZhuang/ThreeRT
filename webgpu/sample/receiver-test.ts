@@ -177,6 +177,35 @@ async function main() {
   await draw("geometry-only", mapped, false, geometryOnly);
   geometryOnly.dispose();
 
+  // Toggling material guidance for the panel on the right must leave
+  // the curved scalar surface on the left unchanged, including its filter.
+  const flat = mirror.geometry;
+  const bent = new T.PlaneGeometry(7, 4.2, 14, 9);
+  const points = bent.getAttribute("position");
+  for (let i = 0; i < points.count; i++) {
+    points.setZ(i, -0.027 * (points.getX(i) ** 2 + points.getY(i) ** 2));
+  }
+  bent.computeVertexNormals();
+  mirror.geometry = bent;
+  mirror.material = smooth;
+  const inset = new T.Mesh(new T.PlaneGeometry(1.8, 2.5), mapped);
+  inset.position.set(1.75, 0, 0.1);
+  scene.add(inset);
+  for (const denoiser of ["off", "spatial"] as const) {
+    for (const reflectionGuide of [false, true]) {
+      const pass = createHybridPass(renderer, { ...settings, denoiser, reflectionGuide });
+      await next();
+      pass.render(scene, camera);
+      check(pass.stats.active && pass.stats.reflectionGuide === reflectionGuide, "mixed receiver guide");
+      shot("mixed-" + denoiser + "-" + reflectionGuide);
+      pass.dispose();
+    }
+  }
+  scene.remove(inset);
+  mirror.geometry = flat;
+  inset.geometry.dispose();
+  bent.dispose();
+
   const adaptive = createHybridPass(renderer, {
     ...settings,
     denoiser: "temporal",

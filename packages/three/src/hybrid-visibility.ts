@@ -27,6 +27,17 @@ export interface VisibilityOptions {
   split?: boolean;
 }
 
+// The temporal path decodes a unit vector from the motion attachment.
+// Raw normals also need normalization after the half-float round trip.
+// Cleared pixels may contain zero before the caller tests depth.
+const rawReceiver = /* wgsl */ `
+fn receiver(p: vec2i) -> vec4f {
+  let m = textureLoad(normals, p, 0);
+  let n = m.xyz * inverseSqrt(max(dot(m.xyz, m.xyz), 1e-8));
+  return vec4f(n, m.w);
+}
+`;
+
 export function visibilityWGSL(library: string, options: VisibilityOptions = {}) {
   const {
     bounce = "", coverage = "", half, temporal, reflection = "hardware", sampling = "fixed",
@@ -179,7 +190,7 @@ fn unproject(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
 ${bounce}
 ${temporal || guide ? decodeNormal : ""}
 ${guide ? reflectionGuide : ""}
-${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, !!cache, guide) : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
+${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, !!cache, guide) : rawReceiver}
 
 // The same mapping is used when generating and when filtering the rays.
 const stride = ${half ? 2 : 1}i;

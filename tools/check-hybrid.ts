@@ -410,6 +410,9 @@ if (!log.includes("hardware ray queries: true")) {
   equivalent("receiver-dielectric", "receiver-varnish");
   equivalent("receiver-dielectric", "receiver-coat");
   compare("receiver-mapped", "receiver-geometry-only");
+  for (const mode of ["off", "spatial"]) {
+    split("receiver-mixed-" + mode + "-false", "receiver-mixed-" + mode + "-true", false, true);
+  }
   compare("receiver-scalar", "receiver-fragment");
   compare("receiver-scalar", "receiver-rough");
   compare("receiver-scalar", "receiver-normal");
