@@ -66,19 +66,22 @@ jobs:
           path: ${{ github.workspace }}/out/threert-android/plans
           key: windows-client-plans-${{ hashFiles('android/catalog/plans.sha256') }}
       - run: node android/tools/prepare.ts --ensure
-      # Cargo's downloads and android/native's Windows build, kept between runs (also when a later step fails).
-      - uses: actions/cache/restore@v6
+      # Cargo's downloads and android/native's Windows build, kept between runs.
+      - id: cargo
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             android/native/target
-          key: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
-          restore-keys: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}-
+          key: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}
       # 1–4: the page's JavaScript, JavaScriptCore, threert_android.dll, DXC (windows/build/ThreeRT-stage).
       - run: node windows/build.ts --on-windows --version ${{ env.VERSION }} ${{ env.RELEASE }} --local-only
-      - if: always()
+      # One entry per lock file (the repository's cache is shared with CI): saved when there was none, also when a later
+      # step fails.
+      - if: always() && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -86,7 +89,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             android/native/target
-          key: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          key: windows-client-cargo-${{ hashFiles('android/native/Cargo.lock', 'rust-toolchain.toml') }}
       # 5–6: the app, the zip, the installer and the sums (the stage again from what step 1–4 left).
       - run: node windows/build.ts --on-windows --version ${{ env.VERSION }} ${{ env.RELEASE }} --skip-js --skip-cargo
       - name: Check the downloads
