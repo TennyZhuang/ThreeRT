@@ -11,7 +11,7 @@ import { customBlendCode } from "./hybrid-blend.ts";
 import { coverageWGSL, traceQuery, softParticleGap } from "./hybrid-alpha.ts";
 import { transmits, nodeCoverage, cutout as hasCutout, type BlendLayer } from "./hybrid-sections.ts";
 import { failureMessage, problem, type HybridDraw, type HybridInspector, type HybridIssue } from "./hybrid-diagnostics.ts";
-import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, reflectedLighting, spectral } from "./hybrid-physical.ts";
+import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, indirectLighting, spectral } from "./hybrid-physical.ts";
 import { HitAttributes, attributesWGSL, channelsWGSL, drawInstances, resolver, inputShape, type Dependency } from "./hybrid-attributes.ts";
 import { SurfacePrograms } from "./hybrid-programs.ts";
 import { HitMedia, mediaWGSL, volumeCapacity } from "./hybrid-media.ts";
@@ -1206,7 +1206,7 @@ fn limitRadiance(value: vec3f, ceiling: f32) -> vec3f {
 
 ${decals ? decalsWGSL : ""}
 ${reflection.code}
-${reflected ? reflectedLighting : ""}
+${diffuseBounces > 1 ? indirectLighting : ""}
 ${sceneFog || localMedia ? mediaWGSL(sceneFog,localMedia,volumes,listed) : ""}
 ${physicalFlags & spectral ? "var<private> splitSpectrum: bool;" : ""}
 ${diffuseBounces > 1 ? "var<private> diffuseSeed: u32;" : ""}
@@ -1366,36 +1366,36 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       continue;
     }
     step++;
-    ${diffuseBounces > 1 ? `if (!specularRay && step < segments) {
-      // Cosine density cancels the Lambertian factor and projected area.
-      // Glass crossings and blend layers above keep their own budgets.
-      ${physicalFlags & modelLighting ? `let model = u32(fx.model.x);
-      if (model != 0u && model != LAMBERT && model != PHONG && model != SSS) { break; }` : ""}
-      let weight = baseWeight * (1.0 - m.metallic) * saturate(fx.ao) * (1.0 - fx.backdrop.a);
-      throughput *= weight * saturate(m.base) * (1.0 - saturate(f0));
-      if (all(abs(throughput) < vec3f(0.001))) { break; }
+    ${diffuseBounces > 1 ? `// The first segment selects the budget. The material at this hit
+    // selects the next lobe. A diffuse receiver can see the environment
+    // reflected in a metal wall, even with one primary reflection segment.
+    if (step < segments && ${reflected ? `(!specularRay || step < ${diffuseBounces}u)` : "!specularRay"}) {
       let pair = sobol_pair(u32(params.radii.w), hash_hp(diffuseSeed ^ step));
-      let phi = 2.0 * PI * pair.y;
-      let xy = sqrt(pair.x) * vec2f(cos(phi), sin(phi));
-      d = basis(m.normal) * vec3f(xy, sqrt(max(0.0, 1.0 - pair.x)));
-      if (dot(ng, d) <= 0.0) { break; }
-      origin = p + ng * params.settings.x;
-      localFallback = vec4f(0);
-      continue;
-    }` : ""}
-    ${reflected ? `// A reflected wall can itself see the sky or a lit object. Keep both
-    // segment limits and leave local probes and layered lobes to their
-    // existing path. No extra query is added to a one-segment reflection.
-    if (specularRay && step < segments && step < ${diffuseBounces}u &&
-        localFallback.w == 0.0 && coat.x == 0.0 && fx.backdrop.a == 0.0 && nov > 0.0${physicalFlags & modelLighting ? " && fx.model.x == 0.0" : ""}) {
-      let pair = sobol_pair(u32(params.radii.w), hash_hp(diffuseSeed ^ step));
-      let bounce = reflectedSample(m,saturate(f0),-d,pair);
-      throughput *= bounce.weight * saturate(fx.ao);
-      if (dot(ng,bounce.direction) <= 0.0 || all(abs(throughput) < vec3f(0.001))) { break; }
-      ${reflection.event("reflectedSegments")}
-      d = bounce.direction;
-      origin = p + ng * params.settings.x;
-      continue;
+      if (localFallback.w == 0.0 && coat.x == 0.0 && fx.backdrop.a == 0.0 && nov > 0.0${physicalFlags & modelLighting ? " && fx.model.x == 0.0" : ""}) {
+        let bounce = indirectSample(m,saturate(f0),-d,pair);
+        throughput *= bounce.weight * saturate(fx.ao);
+        if (dot(ng,bounce.direction) <= 0.0 || all(abs(throughput) < vec3f(0.001))) { break; }
+        ${reflected ? reflection.event("reflectedSegments") : ""}
+        d = bounce.direction;
+        origin = p + ng * params.settings.x;
+        continue;
+      }
+      // Keep the cosine estimate for layered and non-standard diffuse
+      // hits. Their reflection paths still use the lobes below.
+      if (!specularRay) {
+        ${physicalFlags & modelLighting ? `let model = u32(fx.model.x);
+        if (model != 0u && model != LAMBERT && model != PHONG && model != SSS) { break; }` : ""}
+        let weight = baseWeight * (1.0 - m.metallic) * saturate(fx.ao) * (1.0 - fx.backdrop.a);
+        throughput *= weight * saturate(m.base) * (1.0 - saturate(f0));
+        if (all(abs(throughput) < vec3f(0.001))) { break; }
+        let phi = 2.0 * PI * pair.y;
+        let xy = sqrt(pair.x) * vec2f(cos(phi), sin(phi));
+        d = basis(m.normal) * vec3f(xy, sqrt(max(0.0, 1.0 - pair.x)));
+        if (dot(ng, d) <= 0.0) { break; }
+        origin = p + ng * params.settings.x;
+        localFallback = vec4f(0);
+        continue;
+      }
     }` : ""}
     // One continuation ray shared by the two lobes. At the final segment
     // a local probe supplies only the unresolved specular term.

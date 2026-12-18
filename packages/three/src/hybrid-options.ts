@@ -46,8 +46,9 @@ export interface HybridOptions {
   rayScale?: 1 | 0.5;
   /** Diffuse samples per receiver. Defaults to zero in the low-level pass. */
   diffuseSamples?: number;
-  /** Opt into cosine-weighted diffuse paths, including visibility to the scene
-   * environment. With reflection samples, sky misses also supply the specular
+  /** Start diffuse paths with cosine sampling and trace sky visibility.
+   * Later segments can sample diffuse or GGX at a standard surface.
+   * With reflection samples, sky misses also supply the specular
    * lobe and the quality preset omits redundant AO unless explicitly enabled.
    * Omit for the default additive single-hit estimate over PMREM. */
   diffuseBounces?: 1 | 2 | 3 | 4;

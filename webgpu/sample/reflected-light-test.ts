@@ -40,31 +40,62 @@ async function main() {
     scene.add(mesh);
   }
 
+  async function capture(pass: ReturnType<typeof createHybridPass>, target: T.Scene, name: string) {
+    pass.resetHistory();
+    for (let i=0;i<5;i++) {
+      await next();
+      pass.render(target,camera);
+      if (!pass.stats.active || !pass.stats.tracedSky) throw Error(JSON.stringify(pass.stats));
+    }
+    __native.sys.shot(__THREERT_SHOT_DIR__ + "/reflected-" + name + ".png");
+    await next();
+  }
+
   for (const [diffuseBounces,reflectionBounces] of [[2,1],[1,2],[2,2]] as const) {
     const pass = createHybridPass(renderer,{diffuseSamples:1,diffuseBounces,reflectionSamples:8,
       reflectionBounces,aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5});
-    async function capture(name: string) {
-      pass.resetHistory();
-      for (let i=0;i<5;i++) {
-        await next();
-        pass.render(scene,camera);
-        if (!pass.stats.active || !pass.stats.tracedSky) throw Error(JSON.stringify(pass.stats));
-      }
-      __native.sys.shot(__THREERT_SHOT_DIR__ + "/reflected-" + name + ".png");
-      await next();
-    }
-    await capture("budget-" + diffuseBounces + reflectionBounces);
+    await capture(pass, scene, "budget-" + diffuseBounces + reflectionBounces);
     if (diffuseBounces === 2 && reflectionBounces === 2) {
       card.material.metalness = 1;
       card.material.roughness = 0.3;
-      await capture("metal");
+      await capture(pass, scene, "metal");
       roof.visible = true;
-      await capture("sheltered");
+      await capture(pass, scene, "sheltered");
       roof.visible = false;
       scene.environmentIntensity = 0.04;
-      await capture("dim");
+      await capture(pass, scene, "dim");
       scene.environmentIntensity = 1;
-      await capture("restored");
+      await capture(pass, scene, "restored");
+    }
+    pass.dispose();
+  }
+  // Reverse the path. A matte white receiver fills the frame. Its only
+  // source of red light is the metal panel behind the camera. Reaching
+  // the sky via that panel takes two diffuse-path segments, even when
+  // the mirror budget is only one.
+  const room = new T.Scene();
+  room.environment = sky;
+  camera.position.set(0,0,0.8);
+  camera.lookAt(0,0,0);
+  const white = new T.Mesh(new T.PlaneGeometry(0.36,0.22),
+    new T.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 1 }));
+  const metal = new T.Mesh(new T.PlaneGeometry(6,6),
+    new T.MeshStandardMaterial({ color: 0xec4314, metalness: 1, roughness: 0.08, side: T.DoubleSide }));
+  metal.position.z = 1.2;
+  metal.rotation.y = Math.PI;
+  for (const mesh of [white, metal]) {
+    mesh.castShadow = mesh.receiveShadow = true;
+    room.add(mesh);
+  }
+  for (const diffuseBounces of [1,2] as const) {
+    const pass = createHybridPass(renderer,{diffuseSamples:2,diffuseBounces,reflectionSamples:2,
+      reflectionBounces:1,aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5});
+    await capture(pass, room, "white-" + diffuseBounces);
+    if (diffuseBounces === 2) {
+      metal.material.roughness = 0.84;
+      await capture(pass, room, "white-rough");
+      metal.visible = false;
+      await capture(pass, room, "white-open");
     }
     pass.dispose();
   }

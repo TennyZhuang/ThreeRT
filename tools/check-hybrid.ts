@@ -658,6 +658,12 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(center("sheltered")[0] < metal[0]*0.35,"roof blocks indirect light in a reflection");
     assert.ok(center("dim")[0] < metal[0]*0.35,"sky intensity affects the reflected object");
     equivalent("reflected-metal","reflected-restored");
+    const short = center("white-1"), smooth = center("white-2");
+    const rough = center("white-rough"), open = center("white-open");
+    assert.ok(short[0] < 85 && Math.abs(short[0]-short[2]) < 3,"one segment cannot see the sky through metal");
+    assert.ok(smooth[0] > 135 && smooth[0] > smooth[1]+60,"metal reflects red sky light onto a white receiver");
+    assert.ok(rough[0] > 105 && rough[0] < smooth[0]-15,"rough metal loses energy in single-scattering GGX");
+    assert.ok(open.every(v => v > 156 && v < 176),"direct sky remains neutral when the panel is removed");
   }
   await runFixture("glossy-sky", /glossy sky checks passed/);
   for (const mode of ["spatial","temporal"]) for (const offset of [0,1]) {
