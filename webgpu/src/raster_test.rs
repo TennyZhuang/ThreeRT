@@ -313,7 +313,7 @@ fn raster_jsc_pixels_and_validation() {
     }
     // Retiring old uniforms must not split an independent upload batch.
     // A destroy of the upload destination itself must still order it.
-    if crate::submit_mode() == crate::SubmitMode::Batch {
+    if crate::submit_mode() != crate::SubmitMode::Each {
         js(r#"
             const fresh = device.createBuffer({size:256, usage:72});
             for(let i=0;i<64;i++) {

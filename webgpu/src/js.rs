@@ -9,13 +9,13 @@ use serde_json::Value as J;
 
 use crate::args;
 use crate::canvas::{Canvas, Config};
-use crate::cmd;
+use crate::replay;
 use crate::desc;
 use crate::fmt;
 use crate::gpu::{self, ErrKind};
 use crate::image;
 use crate::res::{BufferRes, MapState, QuerySetRes, Res, ShaderRes, TextureRes, ViewRes};
-use crate::{STATE, State, WINDOW, completion, encode_writes, flush_writes_now, frame_encoder, token};
+use crate::{STATE, State, WINDOW, completion, flush_writes_now, token};
 
 type F = fn(Ctx, &[Value]) -> NativeResult;
 
@@ -327,7 +327,7 @@ fn buffer_destroy(c: Ctx, a: &[Value]) -> NativeResult {
         // staged write cannot observe this destroy. Preserve every real
         // queue boundary, including previously encoded draws, uploads and
         // writes to this buffer. Bound the scan for very large batches.
-        if !st.tuned || st.pending_uploads || st.frame.is_some() || !st.finished.is_empty()
+        if !st.tuned || st.replay.pending() || st.pending_uploads || st.frame.is_some() || !st.finished.is_empty()
             || st.writes.ops.len() > 1024 || st.writes.ops.iter().any(|op| op.0 == id)
         {
             flush_writes_now(st, g.as_ref());
@@ -925,38 +925,6 @@ fn query_set_destroy(c: Ctx, a: &[Value]) -> NativeResult {
 
 // ------------------------------------------------------------------------------------- encoding, submission
 
-struct CanvasHooks<'a> {
-    canvases: &'a mut Vec<Option<Canvas>>,
-    timer: Option<&'a mut crate::timing::Timer>,
-    history: &'a mut crate::uploads::History,
-}
-
-impl cmd::Hooks for CanvasHooks<'_> {
-    fn buffer_written(&mut self, id: u32) {
-        self.history.forget(id);
-    }
-
-    fn profile(&mut self) -> Option<crate::timing::RenderProfile> {
-        self.timer.as_ref()?.profile()
-    }
-
-    fn finish_profile(&mut self, pass: crate::timing::RenderProfile) {
-        if let Some(timer) = self.timer.as_mut() {
-            timer.finish_profile(pass);
-        }
-    }
-
-    fn canvas_use(&mut self, texture: u32, load: bool) -> bool {
-        for c in self.canvases.iter_mut().flatten() {
-            if c.current == texture && c.pending_clear {
-                c.pending_clear = false;
-                return load;
-            }
-        }
-        false
-    }
-}
-
 /// finish(words: Uint32Array, length) → command buffer id. The stream is kept and replayed at
 /// submit, into the frame's encoder.
 fn finish(c: Ctx, a: &[Value]) -> NativeResult {
@@ -1030,48 +998,8 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
             gpu::validation(e);
             return;
         }
-        // the writes queued before this submit land whether or not its command buffers are valid
         let write_before = st.stats.write_ns;
-        let mut writes = st.frame.take();
-        if !st.writes.ops.is_empty() {
-            encode_writes(st, g.as_ref(), frame_encoder(&mut writes, g.as_ref()));
-        }
-        if let Some(enc) = writes {
-            st.finished.push(enc.finish());
-        }
-        // its command buffers in an encoder of their own: an invalid one is dropped (and its error
-        // reported), so it cannot fail the frame's other command buffers in the batched submit
-        let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let State { slab, canvases, stats, finished, timer, history, .. } = st;
-        let mut counts = cmd::Counts::default();
-        let checkpoint = timer.as_ref().map_or(0, crate::timing::Timer::checkpoint);
-        let mut hooks = CanvasHooks { canvases, timer: timer.as_mut(), history };
-        let mut decoded = Ok(());
-        for words in &streams {
-            if let Err(e) = cmd::encode_into(&mut enc, slab, words, &mut hooks, &mut counts) {
-                decoded = Err(e);
-                break;
-            }
-        }
-        let cb = enc.finish();
-        let invalid = pollster::block_on(scope.pop());
-        if decoded.is_err() || invalid.is_some() {
-            if let Some(timer) = timer {
-                timer.rollback(checkpoint);
-            }
-        }
-        match (decoded, invalid) {
-            (Ok(()), None) => {
-                #[cfg(feature = "native-raster")]
-                stats.raster.add(counts.raster);
-                finished.push(cb);
-            }
-            (Err(e), _) => gpu::validation(format!("GPUQueue.submit: {e}")),
-            (Ok(()), Some(e)) => crate::gpu::sink_wgpu(e),
-        }
-        stats.passes += counts.passes as u64;
-        stats.draws += counts.draws as u64;
+        replay::submit(st, g.as_ref(), &mut streams);
         if st.tuned {
             if let Some(mut words) = streams.pop().filter(|v| v.capacity() <= 256 * 1024) {
                 words.clear();
@@ -1079,7 +1007,7 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
             }
         }
         // The staging copy is already included in write_ns.
-        stats.submit_ns += (t0.elapsed().as_nanos() as u64).saturating_sub(stats.write_ns - write_before);
+        st.stats.submit_ns += (t0.elapsed().as_nanos() as u64).saturating_sub(st.stats.write_ns - write_before);
         if crate::submit_mode() == crate::SubmitMode::Each {
             flush_writes_now(st, g.as_ref());
         }
@@ -1190,6 +1118,13 @@ fn copy_external(c: Ctx, a: &[Value]) -> NativeResult {
 fn push_error_scope(c: Ctx, a: &[Value]) -> NativeResult {
     let f = string(c, a, 0);
     let kind = ErrKind::from_filter(&f).ok_or_else(|| format!("TypeError: '{f}' is not a valid GPUErrorFilter"))?;
+    // A late validation error from an earlier submit belongs outside this scope.
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.replay.pending() {
+            replay::flush(&mut st);
+        }
+    });
     gpu::push_scope(kind);
     Ok(args::undef(c))
 }
@@ -1296,9 +1231,24 @@ fn window_info(c: Ctx, _a: &[Value]) -> NativeResult {
     Ok(c.array(&[id_val(c, w), id_val(c, h), args::num_val(c, lw), args::num_val(c, lh)]))
 }
 
+// A submitted pass may still reference the current canvas texture. Finish
+// encoding before a resize/reconfigure can destroy or replace that texture.
+fn before_canvas_change(st: &mut State, id: u32, changed: impl FnOnce(&Canvas) -> bool) {
+    // A batched inline encoder also holds the old texture until the
+    // queue accepts it. Changing the canvas must respect both paths.
+    if st.canvases.get(id as usize).and_then(Option::as_ref)
+        .is_some_and(|cv| (cv.current != 0 || cv.owned.is_some()) && changed(cv))
+    {
+        if let Some(g) = gpu::get() {
+            flush_writes_now(st, g.as_ref());
+        }
+    }
+}
+
 fn canvas_resize(c: Ctx, a: &[Value]) -> NativeResult {
     let (id, w, h) = (u(c, a, 0), u(c, a, 1), u(c, a, 2));
     with(|st| {
+        before_canvas_change(st, id, |cv| cv.width != w || cv.height != h);
         let State { canvases, slab, .. } = st;
         if let Some(Some(cv)) = canvases.get_mut(id as usize) {
             if cv.width != w || cv.height != h {
@@ -1331,9 +1281,10 @@ fn canvas_configure(c: Ctx, a: &[Value]) -> NativeResult {
         }
     }
     with(|st| {
+        let cfg = Config { format, usage, premultiplied, view_formats };
+        before_canvas_change(st, id, |cv| cv.config.as_ref() != Some(&cfg));
         let State { canvases, slab, .. } = st;
         if let Some(Some(cv)) = canvases.get_mut(id as usize) {
-            let cfg = Config { format, usage, premultiplied, view_formats };
             if cv.config.as_ref() != Some(&cfg) {
                 cv.drop_textures(slab);
                 cv.config = Some(cfg);
@@ -1346,6 +1297,7 @@ fn canvas_configure(c: Ctx, a: &[Value]) -> NativeResult {
 fn canvas_unconfigure(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     with(|st| {
+        before_canvas_change(st, id, |_| true);
         let State { canvases, slab, .. } = st;
         if let Some(Some(cv)) = canvases.get_mut(id as usize) {
             cv.drop_textures(slab);
@@ -1403,6 +1355,7 @@ fn canvas_read(c: Ctx, a: &[Value]) -> NativeResult {
 fn canvas_release(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     with(|st| {
+        before_canvas_change(st, id, |_| true);
         if id as usize >= st.canvases.len() || id == st.window_canvas {
             return;
         }
@@ -1415,6 +1368,7 @@ fn canvas_release(c: Ctx, a: &[Value]) -> NativeResult {
 
 fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
     let s = with(|st| {
+        replay::snapshot(st);
         let mut s = st.stats;
         s.calls -= 1;
         (s, st.slab.live)
@@ -1424,6 +1378,9 @@ fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
         "calls": s.calls, "finishMs": s.finish_ns as f64 / 1e6, "submitMs": s.submit_ns as f64 / 1e6, "writeMs": s.write_ns as f64 / 1e6,
         "writes": s.writes, "writeBytes": s.write_bytes, "passes": s.passes, "draws": s.draws, "submits": s.submits, "liveObjects": live,
         "pipelines": s.pipelines, "pipelineMs": s.pipeline_ns as f64 / 1e6,
+        "uploadOps": s.upload_ops, "uploadBytes": s.upload_bytes,
+        "replayStageMs": s.replay_stage_ns as f64 / 1e6, "replayQueueMs": s.replay_queue_ns as f64 / 1e6,
+        "asyncSubmits": s.async_submits, "replayMs": s.replay_ns as f64 / 1e6, "replayWaitMs": s.replay_wait_ns as f64 / 1e6,
         "asyncPipelines": s.async_pipelines, "asyncPipelineMs": s.async_pipeline_ns as f64 / 1e6,
     });
     #[cfg(feature = "native-raster")]

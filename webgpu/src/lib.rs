@@ -74,6 +74,7 @@ mod pipelines;
 #[doc(hidden)]
 pub mod raster;
 mod reclaim;
+mod replay;
 pub mod res;
 pub mod timing;
 mod uploads;
@@ -214,6 +215,14 @@ pub struct Stats {
     /// Worker time is separate from the CPU time charged to a frame.
     pub async_pipelines: u64,
     pub async_pipeline_ns: u64,
+    /// Replay runs concurrently with the page. Only enqueue and join time
+    /// are included in submit_ns, never the worker's CPU time.
+    pub async_submits: u64,
+    pub replay_ns: u64,
+    pub replay_wait_ns: u64,
+    /// Worker staging and physical queue submission are subsets of replay_ns.
+    pub replay_stage_ns: u64,
+    pub replay_queue_ns: u64,
     #[cfg(feature = "ray-query")]
     pub bridge: Option<BridgeStats>,
     #[cfg(feature = "native-raster")]
@@ -242,7 +251,9 @@ pub struct BridgeStats {
 #[cfg(feature = "ray-query")]
 pub fn begin_bridge_profile() {
     STATE.with(|s| {
-        s.borrow_mut().stats = Stats { bridge: Some(BridgeStats::default()), ..Stats::default() };
+        let mut st = s.borrow_mut();
+        replay::snapshot(&mut st);
+        st.stats = Stats { bridge: Some(BridgeStats::default()), ..Stats::default() };
     });
 }
 
@@ -252,6 +263,7 @@ pub(crate) struct State {
     pub anisotropy_cap: u16,
     pub command_words: Vec<u32>,
     pub slab: Slab,
+    replay: replay::Dispatcher,
     /// canvas contexts by id (index 0 unused)
     pub canvases: Vec<Option<Canvas>>,
     pub window_canvas: u32,
@@ -314,6 +326,7 @@ fn events<R>(f: impl FnOnce(&mut Vec<Event>) -> R) -> R {
 fn reset_page(reuse_upload_pool: bool) {
     EVENTS.set(Arc::default());
     let mut old = STATE.with(|s| s.take());
+    drop(std::mem::take(&mut old.replay));
     if reuse_upload_pool {
         old.writes.ops.clear();
         old.writes.staging.clear();
@@ -392,12 +405,20 @@ pub(crate) fn flush_writes_now(st: &mut State, g: &Gpu) {
 /// submitted command streams need to run first. This keeps a burst of mip
 /// uploads, plus independent buffer writes, in one GPU submission.
 pub(crate) fn before_texture_upload(st: &mut State, g: &Gpu) {
-    if st.frame.is_some() || !st.finished.is_empty() {
+    if st.replay.pending() || st.frame.is_some() || !st.finished.is_empty() {
         flush_writes_now(st, g);
     }
 }
 
 fn flush(st: &mut State, g: &Gpu, end_frame: bool) {
+    if st.replay.pending() {
+        replay::flush(st);
+    } else {
+        flush_inline(st, g, end_frame);
+    }
+}
+
+fn flush_inline(st: &mut State, g: &Gpu, end_frame: bool) {
     if gpu::is_lost() { return; }
     if st.frame.is_none() && st.finished.is_empty() && st.writes.ops.len() <= 2 {
         // nothing deferred: a couple of writes go straight to the queue
@@ -461,11 +482,11 @@ fn flush(st: &mut State, g: &Gpu, end_frame: bool) {
     if let Some(f) = trace { f(""); }
 }
 
-/// How submits reach the queue: `batch` (default) replays each submit into its own encoder
-/// (an invalid command buffer fails alone, as in WebGPU) and queues the frame's command buffers
-/// with one `submit` at the flush; `THREERT_WEBGPU_SUBMIT=each` submits at once, as a browser does.
+/// Batched modes preserve queue order and isolate invalid submissions.
+/// Threaded overlaps encoding with the page, Each flushes every submit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubmitMode {
+    Threaded,
     Batch,
     Each,
 }
@@ -475,6 +496,11 @@ pub(crate) fn submit_mode() -> SubmitMode {
     *MODE.get_or_init(|| {
         match std::env::var("THREERT_WEBGPU_SUBMIT").or_else(|_| std::env::var("POCKET_WEBGPU_SUBMIT")).as_deref() {
             Ok("each") => SubmitMode::Each,
+            Ok("threaded") => SubmitMode::Threaded,
+            Ok("batch") => SubmitMode::Batch,
+            // Keep unmeasured backends opt-in. Tuned and timestamped pages
+            // retain their inline paths regardless of the default.
+            Err(_) if cfg!(target_os = "windows") => SubmitMode::Threaded,
             _ => SubmitMode::Batch,
         }
     })
@@ -587,6 +613,7 @@ pub fn end_window_frame() -> WindowFrame {
     let mut out = WindowFrame::default();
     STATE.with(|s| {
         let mut st = s.borrow_mut();
+        let replayed = st.replay.pending();
         flush(&mut st, g.as_ref(), true);
         let wid = st.window_canvas;
         let State { canvases, slab, .. } = &mut *st;
@@ -608,6 +635,7 @@ pub fn end_window_frame() -> WindowFrame {
             }
             c.release_current(slab);
         }
+        if !replayed { replay::idle(&mut st); }
     });
     WINDOW.with(|w| {
         let mut w = w.borrow_mut();
@@ -657,10 +685,18 @@ pub fn wait_idle() {
 
 /// Counters since the page started (or since the last [`take_stats`]).
 pub fn stats() -> Stats {
-    STATE.with(|s| s.borrow().stats)
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        replay::snapshot(&mut st);
+        st.stats
+    })
 }
 pub fn take_stats() -> Stats {
-    STATE.with(|s| std::mem::take(&mut s.borrow_mut().stats))
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        replay::snapshot(&mut st);
+        std::mem::take(&mut st.stats)
+    })
 }
 
 /// An owned render target for headless runs: pass `texture()` to [`set_window_target`] each
