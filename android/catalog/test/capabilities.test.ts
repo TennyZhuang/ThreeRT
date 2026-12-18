@@ -17,6 +17,7 @@ function parseInput(column: string): TitleInput | undefined {
     const [scheme, list] = entry.split(":") as [Scheme, string];
     const needs = list.split(",").filter(Boolean) as Capability[];
     if (scheme === "gamepad") input.gamepad = { needs };
+    else if (scheme === "keyboard") input.keyboard = { needs };
     else input.touch = { needs, controls: "page" };
   }
   return input;
@@ -41,6 +42,11 @@ test("a device offers the modes it has the input for", () => {
   assert.deepEqual(inputModes(["input.buttons", "input.touch"]), ["gamepad", "touch"]);
   assert.deepEqual(inputModes(["input.buttons", "input.analog.left"]), ["gamepad"]);
   assert.deepEqual(inputModes(["input.touch"]), ["touch"]);
+  // A desktop: a keyboard and a mouse, and a controller when one is connected.
+  assert.deepEqual(inputModes(["input.pointer", "input.text"]), ["keyboard"]);
+  assert.deepEqual(inputModes(["input.pointer", "input.text", "input.buttons"]), ["gamepad", "keyboard"]);
+  assert.deepEqual(inputModes(["input.text"]), []);
+  assert.equal(inputMode(["input.pointer", "input.text", "input.buttons"], "keyboard"), "keyboard");
   // The controller comes first; a choice holds only where the device offers it.
   assert.equal(inputMode(["input.buttons", "input.touch"]), "gamepad");
   assert.equal(inputMode(["input.buttons", "input.touch"], "touch"), "touch");
@@ -71,6 +77,17 @@ test("notices name what is missing", () => {
   assert.deepEqual(notice(admit(either, ["input.buttons"], "gamepad")),
     { badge: "Unavailable", detail: "Not available on this device · Needs a controller with a right stick or a touchscreen" });
   assert.equal(notice(admit(either, ["input.buttons", "input.analog.right", "input.touch"], "touch")), undefined);
+  // A desktop page played on a desktop says nothing; on a phone it names both ways it could be played.
+  const desktop: TitleInput = { gamepad: { needs: ["input.buttons"] }, keyboard: { needs: ["input.text", "input.pointer"] } };
+  assert.equal(notice(admit(desktop, ["input.pointer", "input.text"], "keyboard")), undefined);
+  assert.deepEqual(notice(admit(desktop, ["input.touch"], "touch")),
+    { badge: "Unavailable", detail: "Not available on this device · Needs a controller or a keyboard and a mouse" });
+  assert.deepEqual(notice(admit({ touch: { needs: ["input.touch"], controls: "page" } }, ["input.pointer", "input.text"], "keyboard")),
+    { badge: "Needs touch", detail: "Not available on this device · Needs a touchscreen" });
+  assert.deepEqual(notice(admit(desktop, ["input.touch", "input.text", "input.pointer"], "touch")),
+    { badge: "Keyboard only", detail: "Plays with a keyboard and mouse · This title has no touch controls" });
+  assert.deepEqual(notice(admit({ gamepad: { needs: ["input.buttons"] } }, ["input.buttons", "input.pointer", "input.text"], "keyboard")),
+    { badge: "Controller only", detail: "Plays with the controller · This title has no keyboard controls" });
 });
 
 test("every shipped title declares valid input, except a local project", () => {
@@ -81,6 +98,7 @@ test("every shipped title declares valid input, except a local project", () => {
   assert.deepEqual(validateInput({ gamepad: { needs: ["input.keyboard"] } }, "x"), ["x: gamepad needs unknown capability input.keyboard", "x: gamepad needs input.buttons"]);
   assert.deepEqual(validateInput({ touch: { needs: ["input.touch"] } }, "x"), ["x: touch.controls must be page or direct"]);
   assert.deepEqual(validateInput({}, "x"), ["x: input declares no scheme"]);
+  assert.deepEqual(validateInput({ keyboard: { needs: ["input.buttons"] } }, "x"), ["x: keyboard needs input.text, input.pointer or both"]);
   assert.deepEqual(validateInput({ touch: { needs: ["input.touch.auxiliary"], controls: "direct" } }, "x"),
     ["x: touch needs input.touch.auxiliary without display.auxiliary"]);
 });
@@ -121,6 +139,10 @@ test("the static matrix: what each reference device can play before anything is 
   const remote = row("dpad-only", "gamepad");
   assert.equal(remote["neon-coast-z2eikiyl4tnx"], "✓ gamepad");
   assert.equal(row("phone", "touch")["neon-coast-z2eikiyl4tnx"], "✓ touch");
-  assert.equal(remote["snowball-showdown-aziya2emdfxl"], "✗ Needs a controller with a right stick or a touchscreen");
+  assert.equal(remote["snowball-showdown-aziya2emdfxl"], "✗ Needs a controller with a right stick or a touchscreen or a keyboard and a mouse");
   assert.equal(remote["brick-siege"], "✓ gamepad");
+  // The other clients: a desktop plays every title as the page was written, a phone by touch.
+  for (const [slug, value] of Object.entries(row("desktop", "keyboard"))) assert.match(value, slug === "open" ? /^\? keyboard/ : /^✓ keyboard$/, slug);
+  for (const [slug, value] of Object.entries(row("iphone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
+  for (const [slug, value] of Object.entries(row("iphone-controller", "gamepad"))) assert.match(value, slug === "open" ? /^\? gamepad/ : /^✓ gamepad$/, slug);
 });

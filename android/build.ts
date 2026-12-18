@@ -6,6 +6,7 @@ import { readSources } from './catalog/sources.ts';
 import { entriesLock, readPlan } from './tools/plan-cache.ts';
 import { manifestToCatalogGame, type ThreeRTManifest } from './catalog/manifest.ts';
 import { validateInput } from './catalog/capabilities.ts';
+import { checkTouchEvidence } from './catalog/touch-evidence.ts';
 import { mkdirSync, cpSync, readFileSync, writeFileSync, copyFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { referenceNoise } from './tools/materialx.ts';
 import { createHash } from 'node:crypto';
@@ -95,6 +96,9 @@ const {games,sources}=catalog;
 const local=new Set(sources.filter(s=>s.kind==='local').map(s=>s.id));
 const inputProblems=games.flatMap(game=>local.has(game.source)&&!game.input?[]:validateInput(game.input,game.slug));
 if(inputProblems.length)throw Error('Catalog input declarations:\n'+inputProblems.join('\n'));
+// A touch declaration is a claim about the page's code, and every client acts on it (a phone shows nothing of its
+// own): refuse one the code does not back (catalog/touch-evidence.ts; results are cached per plan).
+await checkTouchEvidence(hosted);
 // A title's own splash image (threert.json splash.image) ships as assets/splash/<slug>.png.
 for(const game of games as Record<string,any>[]){
   if(!game.splash?.file)continue;

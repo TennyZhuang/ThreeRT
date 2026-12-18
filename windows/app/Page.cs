@@ -283,6 +283,13 @@ public sealed class Page
         var hybrid = launch.Renderer == "hybrid";
         var three = Asset(hybrid ? "three-hybrid.js" : "three.js");
         if ((hybrid || launch.Renderer == "webgl") && three == null) { Fail("ThreeRT is missing three.js. Reinstall the app."); return; }
+        // What this PC has and the scheme the title declares for it (android/INPUT.md): the keyboard mode, so the page
+        // runs as the desktop page it was written as. The library has already said when a title cannot be played
+        // here; this refuses one that got past it.
+        var caps = Capabilities();
+        var mode = InputModel.Mode(caps, "keyboard");
+        var admission = InputModel.Admit(launch.Game["input"], caps, mode);
+        if (!admission.Ok) { Fail($"{launch.Title}: {admission.Reason}"); return; }
         var boot = new JsonObject
         {
             ["game"] = launch.Game.DeepClone(),
@@ -304,13 +311,11 @@ public sealed class Page
             ["companion"] = false,
             ["lang"] = System.Globalization.CultureInfo.CurrentUICulture.Name is { Length: > 0 } lang ? lang : "en-US",
             ["desktop"] = "windows",
-            // A keyboard and a mouse (and a controller, if one is connected): the desktop pages these titles were
-            // written as. "gamepad" is the scheme that gives a page a fine pointer (catalog/capabilities.ts).
             ["input"] = new JsonObject
             {
-                ["capabilities"] = new JsonArray("input.pointer", "input.text", "input.buttons", "input.analog.left", "input.analog.right"),
-                ["mode"] = "gamepad",
-                ["scheme"] = "gamepad",
+                ["capabilities"] = new JsonArray(caps.Order().Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
+                ["mode"] = mode,
+                ["scheme"] = admission.Scheme,
             },
         };
         if (diagnostic) boot["diagnostic"] = true;
@@ -767,6 +772,15 @@ public sealed class Page
         if (held.ContainsKey(key) == down) return;
         if (down) held[key] = true; else held.Remove(key);
         Send(new JsonObject { ["type"] = "button", ["code"] = code, ["down"] = down });
+    }
+
+    /// What this PC gives a page (android/INPUT.md): the window's keys and mouse, and a connected controller's buttons
+    /// and sticks (PollGamepad). Nothing it does not deliver.
+    public static HashSet<string> Capabilities()
+    {
+        var caps = new HashSet<string> { "input.pointer", "input.text" };
+        if (Windows.Gaming.Input.Gamepad.Gamepads.Count > 0) caps.UnionWith(["input.buttons", "input.analog.left", "input.analog.right"]);
+        return caps;
     }
 
     void PollGamepad()

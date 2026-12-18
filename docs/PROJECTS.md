@@ -31,7 +31,7 @@ The same file configures [`threert` app builds](../cli/README.md). The fields th
 | `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. |
 | `web` | The browser version, if any (`https`). The app links to it. |
 | `package` | Where the package is published (`https`): a folder URL ending in `/`, or the address of its `files.json`. |
-| `input` | What each way of playing needs ([docs/CAPABILITIES.md](CAPABILITIES.md)). Desktop clients play the `gamepad` scheme with the keyboard and the mouse: list `input.buttons`, plus `input.pointer` and `input.text` if the game uses them. ThreeRT for iPhone plays the `touch` scheme (`"needs": ["input.touch"]`); a project without one does not start there. |
+| `input` | The ways the project can be played and what each needs ([android/INPUT.md](../android/INPUT.md)). `keyboard` (`"needs": ["input.text", "input.pointer"]`): the page with its own keys and mouse, as on the Mac and Windows. `touch` (`"needs": ["input.touch"], "controls": "page"`): the page shows its own touch controls when `(pointer: coarse)` matches, as on iPhone; `"direct"` if taps and drags on the scene are the game. `gamepad` only if the page reads a controller itself. A client plays a scheme the project declares for what it has, and draws no controls of its own: a project that declares no `touch` says so on iPhone instead of opening. Without `input`, a project opens in the device's own mode. |
 
 EdinburghRT's manifest:
 
@@ -53,8 +53,8 @@ EdinburghRT's manifest:
   "web": "https://edinburgh.threert.app/play/",
   "package": "https://edinburgh.threert.app/threert/",
   "input": {
-    "gamepad": { "needs": ["input.buttons", "input.pointer", "input.text"] },
-    "touch": { "needs": ["input.touch"], "controls": "page" }
+    "touch": { "needs": ["input.touch"], "controls": "page" },
+    "keyboard": { "needs": ["input.text", "input.pointer"] }
   }
 }
 ```

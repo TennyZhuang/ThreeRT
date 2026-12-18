@@ -22,7 +22,8 @@
   },
   "input": {
     "gamepad": { "needs": ["input.buttons"] },
-    "touch": { "needs": ["input.touch"], "controls": "page" }
+    "touch": { "needs": ["input.touch"], "controls": "page" },
+    "keyboard": { "needs": ["input.text", "input.pointer"] }
   },
   "controls": {
     "stick": "wasd",

@@ -1,6 +1,7 @@
-# Admission fixtures, read by catalog/test/capabilities.test.ts and android/tests/AdmissionTest.java.
+# Admission fixtures, read by every implementation: catalog/test/capabilities.test.ts, android/tests/AdmissionTest.java,
+# macos/tests/admission.swift (the Mac and iPhone clients) and windows/tests (the Windows client).
 # input<TAB>device capabilities<TAB>mode<TAB>expected
-# input: space-separated scheme:capability,capability entries, or - for a title without a declaration.
+# input: space-separated scheme:capability,capability entries (gamepad, touch, keyboard), or - for a title without a declaration.
 # capabilities: comma-separated, or - for none.
 # expected: ok <scheme> [fallback] | no <scheme>:<missing,...> ...
 gamepad:input.buttons touch:input.touch	input.buttons,input.analog.left,input.touch	gamepad	ok gamepad
@@ -18,3 +19,13 @@ gamepad:input.buttons touch:input.touch.auxiliary,display.auxiliary	input.touch,
 -	input.buttons	gamepad	ok gamepad
 -	input.touch	touch	ok touch
 -	-	gamepad	ok gamepad
+keyboard:input.text,input.pointer touch:input.touch	input.pointer,input.text	keyboard	ok keyboard
+gamepad:input.buttons keyboard:input.text,input.pointer	input.pointer,input.text,input.buttons	keyboard	ok keyboard
+gamepad:input.buttons keyboard:input.text,input.pointer	input.pointer,input.text,input.buttons	gamepad	ok gamepad
+gamepad:input.buttons,input.analog.left,input.analog.right touch:input.touch keyboard:input.text,input.pointer	input.pointer,input.text	keyboard	ok keyboard
+gamepad:input.buttons,input.analog.left,input.analog.right keyboard:input.text,input.pointer	input.touch	touch	no gamepad:input.buttons,input.analog.left,input.analog.right keyboard:input.text,input.pointer
+touch:input.touch	input.pointer,input.text	keyboard	no touch:input.touch
+gamepad:input.buttons	input.pointer,input.text,input.buttons	keyboard	ok gamepad fallback
+gamepad:input.buttons keyboard:input.text	input.touch,input.text	touch	ok keyboard fallback
+keyboard:input.text,input.pointer	input.buttons,input.touch	touch	no keyboard:input.text,input.pointer
+-	input.pointer,input.text	keyboard	ok keyboard

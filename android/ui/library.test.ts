@@ -255,7 +255,7 @@ test("on a device with both, the mode decides the scheme and a touch-only title 
   library.event({ type: "input", capabilities: ["input.buttons", "input.touch"], mode: "touch" });
   assert.equal(library.touch, true);
   assert.equal(library.notice(), undefined);
-  assert.deepEqual(library.admission(either), { ok: true, scheme: "touch", preferred: true, declared: true, pointer: "coarse" });
+  assert.deepEqual(library.admission(either), { ok: true, scheme: "touch", mode: "touch", preferred: true, declared: true, pointer: "coarse" });
   // The controller goes away on a touch device: still touch. Without touch, the controller is the only mode.
   library.event({ type: "input", capabilities: ["input.buttons"], mode: "touch" });
   assert.equal(library.mode, "gamepad");
@@ -267,6 +267,6 @@ test("a local project declares nothing and opens in the device's mode", () => {
     width: 960, height: 540, catalog: { games: [{ slug: "open", title: "Open project" }] },
     input: { capabilities: ["input.touch"], mode: "touch" },
   }, () => {});
-  assert.deepEqual(library.admission(), { ok: true, scheme: "touch", preferred: true, declared: false, pointer: "coarse" });
+  assert.deepEqual(library.admission(), { ok: true, scheme: "touch", mode: "touch", preferred: true, declared: false, pointer: "coarse" });
   assert.equal(library.notice(), undefined);
 });

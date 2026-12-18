@@ -20,6 +20,7 @@ struct Manifest: Decodable {
     var poster: String?
     var author: String?
     var resolution: Int?
+    var input: InputDeclaration?
 }
 
 /// A package's files.json: what to download, and the plan the page runs.
@@ -84,6 +85,9 @@ struct Project: Codable, Hashable, Identifiable {
     var installed: String?
     var bytes: Int64?
     var featured = false
+    /// What each way of playing it needs (threert.json `input`; android/INPUT.md). nil: it declares none, and plays in
+    /// the device's mode.
+    var input: InputDeclaration?
 
     var id: String { "github.com/" + repo }
     var owner: String { String(repo.split(separator: "/").first ?? "") }
@@ -99,7 +103,8 @@ struct Project: Codable, Hashable, Identifiable {
         repo: "threert/EdinburghRT", name: "EdinburghRT",
         summary: "Walk the Royal Mile past St Giles' Cathedral, ray traced: 3.95 million triangles of Edinburgh's Old Town, with hardware ray-traced shadows, reflections and indirect light.",
         renderer: "hybrid", package: "https://edinburgh.threert.app/threert/", web: "https://edinburgh.threert.app/play/",
-        poster: "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/royal-mile.webp", version: nil, resolution: 1080, featured: true)
+        poster: "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/royal-mile.webp", version: nil, resolution: 1080, featured: true,
+        input: InputDeclaration(touch: .init(needs: ["input.touch"], controls: "page"), keyboard: .init(needs: ["input.text", "input.pointer"])))
 }
 
 /// A Meshy Land title from the catalog.
@@ -198,7 +203,10 @@ final class Library: ObservableObject {
 
     private func loadProjects() {
         var list = (try? JSONDecoder().decode([Project].self, from: Data(contentsOf: Library.projectsFile))) ?? []
-        if let i = list.firstIndex(where: { $0.id.lowercased() == Project.edinburgh.id.lowercased() }) { list[i].featured = true }
+        if let i = list.firstIndex(where: { $0.id.lowercased() == Project.edinburgh.id.lowercased() }) {
+            list[i].featured = true
+            if list[i].input == nil { list[i].input = Project.edinburgh.input }
+        }
         else { list.insert(Project.edinburgh, at: 0) }
         projects = list
         if let url = Bundle.main.url(forResource: "edinburghrt", withExtension: "webp", subdirectory: "featured"), let image = PlatformImage(contentsOfFile: url.path) {
@@ -213,6 +221,12 @@ final class Library: ObservableObject {
     }
 
     func project(_ id: String) -> Project? { projects.first { $0.id.lowercased() == id.lowercased() } }
+
+    /// A title's or project's `input` (android/INPUT.md), for InputDevice.admit; nil when it declares none.
+    func input(_ id: String) -> Any? {
+        if let entry = entries[id] { return entry["input"] }
+        return project(id)?.input?.json
+    }
 
     /// "owner/repo", "github.com/owner/repo", an https://github.com address or a threert:// link → "owner/repo".
     nonisolated static func repo(from text: String) -> String? {
@@ -248,6 +262,7 @@ final class Library: ObservableObject {
         if let v = m.web { p.web = v }
         if let v = m.version { p.version = v }
         if let v = m.resolution { p.resolution = v }
+        if let v = m.input { p.input = v }
         if let v = m.poster {
             p.poster = v.hasPrefix("https://") ? v : "https://raw.githubusercontent.com/\(p.repo)/HEAD/" + v.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         }
@@ -385,9 +400,10 @@ final class Library: ObservableObject {
         }
         var game: [String: Any] = [
             "slug": p.id, "id": p.id, "title": p.name, "author": p.owner, "entry": files.entry,
-            "renderer": files.renderer ?? p.renderer, "input": [String: Any](),
+            "renderer": files.renderer ?? p.renderer,
             "revision": ["modules": files.modules],
         ]
+        if let input = p.input { game["input"] = input.json }
         if let hybrid = files.hybrid { game["hybrid"] = hybrid }
         var origin = URLComponents()
         origin.scheme = "https"

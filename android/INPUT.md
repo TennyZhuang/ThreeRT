@@ -1,6 +1,11 @@
 # Input capabilities
 
-A title says what it needs. A device says what it has. ThreeRT matches the two before a title opens, so a title the device cannot play is known in the library, in the build and on a desktop, not halfway into a match. The idea follows PocketJS's capability contracts ([pocket-nexus/pocketjs](https://github.com/pocket-nexus/pocketjs), `contracts/spec/capabilities.ts`, `modality.ts`, `admission.ts`): a registry of ids that name behavior, never a device model; a profile per device; a requirement per title; and a list of misses instead of a bare refusal.
+A title says what it needs. A device says what it has. ThreeRT matches the two before a title opens, so a title the device cannot play is known in the library, in the build and on a desktop, not halfway into a match.
+
+Every ThreeRT client is such a device: the Android handhelds and phones, ThreeRT for iPhone, Mac and Windows. Two rules keep adaptation in this model and out of the clients:
+
+- **A client reports only what it delivers to a page.** The keys of a phone's Bluetooth keyboard count only if the client passes them to the page. No client stands in one capability for another: a desktop's keyboard is `input.text`, not `input.buttons`.
+- **A client draws no controls of its own for a title.** What the player sees comes from the title's declaration, through the scheme admission picks: the page's own touch controls (`controls: "page"`), nothing (`direct`), or the desktop page as written (`keyboard`). A title that cannot be played in a way the device has says so in the library. The device never gets a substitute controller. The idea follows PocketJS's capability contracts ([pocket-nexus/pocketjs](https://github.com/pocket-nexus/pocketjs), `contracts/spec/capabilities.ts`, `modality.ts`, `admission.ts`): a registry of ids that name behavior, never a device model; a profile per device; a requirement per title; and a list of misses instead of a bare refusal.
 
 | Part | Where |
 |---|---|
@@ -8,6 +13,8 @@ A title says what it needs. A device says what it has. ThreeRT matches the two b
 | The same rules on the device | [`Admission.java`](app/src/dev/threert/play/Admission.java), [`Capabilities.java`](app/src/dev/threert/play/Capabilities.java) |
 | Shared fixtures for both | [`catalog/test/admission.tsv`](catalog/test/admission.tsv) |
 | What each title declares | `input` in [`catalog/profiles.ts`](catalog/profiles.ts) (Meshy Land, copied into `land.json`) or [`catalog/sources.json`](catalog/sources.json) |
+| The same rules in the other clients | [`macos/ThreeRT/Input.swift`](../macos/ThreeRT/Input.swift) (Mac and iPhone, checked by `macos/tests/admission.swift`), [`windows/app/Input.cs`](../windows/app/Input.cs) (checked by `windows/tests`) |
+| What each client detects | [`Capabilities.java`](app/src/dev/threert/play/Capabilities.java) (Android), [`macos/ThreeRT/Controls.swift`](../macos/ThreeRT/Controls.swift) (Mac and iPhone), `Page.Capabilities` in [`windows/app/Page.cs`](../windows/app/Page.cs) |
 | Reference devices and the static matrix | [`catalog/devices.json`](catalog/devices.json), [`catalog/admit.ts`](catalog/admit.ts) |
 | How to adapt a title | [`.claude/skills/threert-input-adaptation`](../.claude/skills/threert-input-adaptation/SKILL.md) |
 
@@ -26,6 +33,13 @@ A title says what it needs. A device says what it has. ThreeRT matches the two b
 
 The Activity reads them again when a controller comes or goes, when the second screen comes or goes and when the setting changes. The Retroid Pocket Duo Lite reports every id but `input.pointer` and `input.text`.
 
+The other clients:
+
+| Client | Reports | Mode |
+|---|---|---|
+| ThreeRT for iPhone | `input.touch`; with a connected controller (`extendedGamepad`), `input.buttons` and both sticks. Not `input.text`: a keyboard's keys don't reach the page. | Touch. With a controller, **Settings › Controls**: Controller (the default, as on Android) or Touch. |
+| ThreeRT for Mac and Windows | `input.pointer` and `input.text` (the window's mouse and keys reach the page); with a connected controller, `input.buttons` and both sticks | Keyboard |
+
 ## What a title declares
 
 A title lists the ways it can be played and what each way needs. A scheme it leaves out cannot play it.
@@ -33,7 +47,8 @@ A title lists the ways it can be played and what each way needs. A scheme it lea
 ```json
 "input": {
   "gamepad": { "needs": ["input.buttons", "input.analog.right"], "pointer": "coarse" },
-  "touch": { "needs": ["input.touch"], "controls": "page" }
+  "touch": { "needs": ["input.touch"], "controls": "page" },
+  "keyboard": { "needs": ["input.text", "input.pointer"] }
 }
 ```
 
@@ -42,15 +57,18 @@ A title lists the ways it can be played and what each way needs. A scheme it lea
 | `gamepad.needs` | What the controller mapping needs. Always `input.buttons`. Add a stick only when the bindings need it and nothing else covers it: the D-pad repeats the left stick's keys, so most titles need no stick. |
 | `gamepad.pointer` | What the page is told while a controller plays it. Absent or `fine`: a desktop page driven by the keys and mouse the profile synthesizes. `coarse`: the profile plays through the page's own touch controls, so they stay on screen. |
 | `touch.needs` | Usually `input.touch` |
-| `touch.controls` | `page`: the page shows its own touch controls on a coarse pointer. `direct`: taps and drags on the scene are the game and nothing appears. |
+| `touch.controls` | `page`: the page shows its own touch controls on a coarse pointer. `direct`: taps and drags on the scene are the game and nothing appears. Declare `page` only after reading the page's code: it must test for a coarse pointer or touch (`(pointer: coarse)`, `(hover: none)`, `ontouchstart`, `TouchEvent`) and then show controls that can finish a session. `navigator.maxTouchPoints` alone is usually a quality switch, not touch controls. |
+| `keyboard.needs` | `input.text`, `input.pointer` or both: the page played as a desktop browser runs it, with its own keys and mouse and a fine pointer. Every Meshy Land title declares it. |
 
-The build rejects a shipped title without a valid `input` (unknown ids or schemes, a gamepad without `input.buttons`, `input.touch.auxiliary` without `display.auxiliary`, a missing `controls`). An opened local project declares nothing. It is admitted in the device's mode, because nothing about it is known before it runs.
+The build rejects a shipped title without a valid `input` (unknown ids or schemes, a gamepad without `input.buttons`, a keyboard scheme needing anything but `input.text` and `input.pointer`, `input.touch.auxiliary` without `display.auxiliary`, a missing `controls`). It also reads each hosted title's planned HTML and modules ([`catalog/touch-evidence.ts`](catalog/touch-evidence.ts), cached per plan) and rejects a touch declaration the code does not back: `page` needs a coarse-pointer or touch test, `direct` needs a `pointerdown`, `touchstart` or `mousedown` listener. Run it alone with `node android/catalog/touch-evidence.ts`. The check catches a declaration with nothing behind it; whether the controls finish a session is still checked on a device. An opened local project declares nothing. It is admitted in the device's mode, because nothing about it is known before it runs.
 
 ## Input mode
 
-A device with buttons and a touchscreen offers both modes. **Settings › Controls** switches between **Controller** (the default) and **Touch**. The choice persists. A device without a touchscreen is always in controller mode and one without buttons is always in touch mode; Settings says so instead of offering a switch.
+A device offers a mode for each way it can play: the controller with buttons, touch with a touchscreen, the keyboard with a keyboard and a mouse. A device with buttons and a touchscreen offers both of the first two. **Settings › Controls** switches between **Controller** (the default) and **Touch**. The choice persists. A device without a touchscreen is always in controller mode and one without buttons is always in touch mode; Settings says so instead of offering a switch.
 
 Touch mode changes what the player sees, never what works. The controller keeps working in every title and every page.
+
+A desktop client is always in keyboard mode: the page runs as the desktop page it was written as, with a fine pointer, and a connected controller still plays through the title's controller profile.
 
 | | Controller mode | Touch mode |
 |---|---|---|
@@ -65,17 +83,16 @@ The page sees its pointer through `matchMedia('(pointer: …)')`, `(hover: …)`
 
 ## Admission
 
-`admit(input, capabilities, mode)` tries the mode's own scheme first, then the other one. A title that only one scheme can play is still admitted, and says so. A title no scheme can play lists what each scheme misses.
+`admit(input, capabilities, mode)` tries the mode's own scheme first, then the others in the order gamepad, touch, keyboard. A title that only one scheme can play is still admitted, and says so. A title no scheme can play lists what each scheme misses.
 
 | Result | Tile badge | Hint line |
 |---|---|---|
 | The mode's scheme | none | none |
-| The other scheme | **Touch only** or **Controller only** | Plays by touch · This title has no controller support |
-| Only touch misses | **Needs touch** | Not available on this device · Needs a touchscreen |
-| Only the controller misses | **Needs controller** | Not available on this device · Needs a controller with a right stick |
-| Both miss | **Unavailable** | Not available on this device · Needs a controller with a left stick or a touchscreen |
+| Another scheme | **Touch only**, **Controller only** or **Keyboard only** | Plays by touch · This title has no controller support |
+| The title declares one scheme, and it misses | **Needs touch**, **Needs controller** or **Needs keyboard** | Not available on this device · Needs a controller with a right stick |
+| Every declared scheme misses | **Unavailable** | Not available on this device · Needs a controller with a left stick or a touchscreen |
 
-An unavailable title stays in the list, dimmed, with its badge. **Play** and **Benchmark** are disabled on both screens, **A** and **Y** show the sentence instead of launching, and the Activity refuses a launch that gets past them.
+An unavailable title stays in the list, dimmed, with its badge, on every client. **Play** and **Benchmark** are disabled on both screens, **A** and **Y** show the sentence instead of launching, and the Activity refuses a launch that gets past them.
 
 ## Static matrix
 
@@ -88,7 +105,7 @@ node android/catalog/admit.ts --caps input.buttons --mode gamepad
 node android/catalog/admit.ts --json
 ```
 
-On a D-pad-only device, Snowball needs a right stick or a touchscreen. Everything else plays everywhere in the reference set. Add a device to `devices.json` to ask about it.
+The reference set has the clients too: `iphone`, `iphone-controller` and `desktop`. On a D-pad-only device, Snowball needs a right stick, a touchscreen, or a keyboard and a mouse. Everything else plays everywhere in the reference set. Add a device to `devices.json` to ask about it.
 
 ## The touchpad and the page
 
@@ -105,7 +122,11 @@ The second screen's touchpad, and a touch that starts where the HUD has no track
 node --test android/catalog/test/*.test.ts     # admission fixtures, notices, every title's input, the matrix
 node --test android/ui/*.test.ts android/tests/hit.test.ts
 bash android/tests/jvm.sh                      # Admission.java against the same fixtures
+swiftc -parse-as-library macos/ThreeRT/Input.swift macos/tests/admission.swift -o /tmp/admission && /tmp/admission
+dotnet run --project windows/tests             # Input.cs (the Windows client's workflow runs it)
 ```
+
+The Mac and iPhone build scripts run the Swift check before every build.
 
 A development build accepts a capability override, to see the library as another device would:
 

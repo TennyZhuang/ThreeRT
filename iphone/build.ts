@@ -89,6 +89,9 @@ writeFileSync(join(assets, "LaunchBackground.colorset/Contents.json"), JSON.stri
 
 // 4. The app.
 const env = { ...process.env, THREERT_VERSION: version, THREERT_BUILD: buildNumber, THREERT_TEAM: device ? team : "", THREERT_BUNDLE_ID: bundleId };
+// The clients' admission (macos/ThreeRT/Input.swift) against the fixtures every implementation reads (android/INPUT.md).
+run("swiftc", ["-parse-as-library", "macos/ThreeRT/Input.swift", "macos/tests/admission.swift", "-o", join(out, "admission-test")]);
+run(join(out, "admission-test"), ["android/catalog/test/admission.tsv"]);
 run("xcodegen", ["generate", "--spec", join(here, "project.yml"), "--project", here, "--quiet"], { cwd: here, env });
 const derived = join(out, "dd");
 const common = ["-project", join(here, "ThreeRT.xcodeproj"), "-scheme", "ThreeRT", "-configuration", "Release", "-derivedDataPath", derived,

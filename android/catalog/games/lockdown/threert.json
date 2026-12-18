@@ -12,17 +12,18 @@
   "cover": "cover.webp",
   "origin": {
     "slug": "lockdown",
-    "upstreamVersion": "v1",
+    "upstreamVersion": "v2",
     "rank": 1,
     "multiplayer": false,
     "pageUrl": "https://meshy.land/games/lockdown-d55e4ntuy2hc",
-    "playUrl": "https://threert.dev/games/lockdown/v1/index.html",
-    "entrySha256": "855b41c18d72dde19c8f27fcb11bb19e12a7b4c23e5d49b7c929116f8a23f4a3",
+    "playUrl": "https://threert.dev/games/lockdown/v2/index.html",
+    "entrySha256": "56206ef4709e28c078c2cb4af8de6778c91d25dcafb647456bec386b4b3ebfd7",
     "renderer": "webgpu"
   },
   "input": {
     "gamepad": { "needs": ["input.buttons", "input.analog.left", "input.analog.right"] },
-    "touch": { "needs": ["input.touch"], "controls": "page" }
+    "touch": { "needs": ["input.touch"], "controls": "page" },
+    "keyboard": { "needs": ["input.text", "input.pointer"] }
   },
   "controls": {
     "stick": "wasd",
