@@ -87,6 +87,8 @@ renderer.setAnimationLoop(() => pipeline.render());
 
 开启 `setDiagnostics("report")` 后，在 `diagnostics.draws[].issues[].needs` 查看灯光初始化、更新和材质绑定的失败原因。注册灯光的初始化或更新、材质的灯光选择如果临时抛错，下次收集场景时会重试。成功后，新报告会清除对应错误。对无法表达的节点结构，仍会沿用已有判断，直到相关输入发生变化。
 
+半分辨率追踪时，门钉、灯笼边框等细小构件有时落在采样点之间，又因法线差异较大而失去所有阴影样本。此时仅对阴影使用附近最近的有效样本，距离上限为接收面深度处四个像素对应的世界空间距离。超出范围的背景不会给前景投影。这个补偿不增加光线数量，也不借用邻面的环境遮蔽或间接光。
+
 ## 运动历史与动态几何
 
 [流光蝶与运动回归](HYBRID-MOTION.zh-CN.md) 覆盖 `SkinnedMesh`、`morphTargetInfluences` 和 `InstancedMesh.setMorphAt`。继续通过 Three 的 API 更新姿态和材质。切镜或整体替换关卡后，可用混合通道或渲染器接入句柄的 `resetHistory()` 主动清空历史。

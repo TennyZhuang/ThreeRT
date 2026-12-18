@@ -643,6 +643,25 @@ if (!log.includes("hardware ray queries: true")) {
     const clear = pixel(read("layers"), -2.2, 2);
     assert.ok(half > 80 && half + 25 < clear && clear > 145, scale + " shadow intensity and layers");
   }
+  await runFixture("thin-shadow", /thin shadow checks passed/);
+  for (const lights of [2,4]) {
+    const full = PNG.sync.read(readFileSync(file("thin-"+lights+"-1")));
+    const half = PNG.sync.read(readFileSync(file("thin-"+lights+"-0.5")));
+    assert.deepEqual([full.width,full.height,half.width,half.height],[641,401,641,401]);
+    // Compare all channels along the three strips. The protruding middle
+    // one must not inherit the shadow of the wall behind it.
+    for (const [x,lit] of [[241,"g"],[297,"rgb"],[399,"rb"]] as const) {
+      for (let y=140;y<=260;y++) {
+        const i = (y*full.width+x)*4;
+        for (const [k,c] of ["r","g","b"].entries()) {
+          const value = full.data[i+k];
+          const visible = lit.includes(c) && (c !== "b" || lights === 4);
+          assert.ok(visible ? value > 90 : value < 5, "thin reference "+[x,y,c,lights]);
+          assert.equal(half.data[i+k], value, "thin shadow "+[x,y,c,lights]);
+        }
+      }
+    }
+  }
   await runFixture("diffuse-path", /diffuse path checks passed/);
   {
     // Only the skylight can light the red surface behind the camera.

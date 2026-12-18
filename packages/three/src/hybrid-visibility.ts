@@ -215,6 +215,13 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let n = normalize(receiver(p).xyz);
   let slope = f32(size.y) / max(0.001, surface.w);
   var sum = vec4f(0);
+  ${half ? `// A narrow bevel can miss the ray grid and reject every normal.
+  // Look for the nearest surface in the same 5×5 footprint. The
+  // inverse projection maps two ray cells (four pixels) to a world
+  // distance at this depth. Reject distant background samples.
+  let reach = params.worldFromClip[1].xyz * (8.0 * surface.w / f32(size.y));
+  var nearest = vec2i(-1);
+  var nearest2 = dot(reach,reach);` : ""}
   ${colored ? `var colors: array<vec4f,${extraShadows ? 3 + extraShadowCapacity : 3}>;` : ""}
   ${extraShadows ? `// Avoid 25 texture reads per distant or inactive light.
   var live = 7u;
@@ -243,6 +250,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       let neighbour = receiver(q);
       if (d >= 1.0 || neighbour.w < 0.0) { continue; }
       let delta = unproject(q, size, d).xyz - surface.xyz;
+      ${half ? `let separation = dot(delta,delta);
+      if (separation < nearest2) {
+        nearest = cell;
+        nearest2 = separation;
+      }` : ""}
       let plane = dot(delta, n) * slope;
       let similarity = max(dot(n, neighbour.xyz), 0.0);
       let deltaPixel = vec2f(q-p)/f32(stride);
@@ -268,11 +280,21 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       total += w;
     }
   }
+  ${half ? `// Only repair unsupported shadows. Leave AO and both indirect
+  // lobes alone, including their original normalization.
+  let fill = total <= 1e-4 && nearest.x >= 0;
+  if (fill) {
+    sum = vec4f(textureLoad(raw,nearest,0).rgb,1.0);${colored ? `
+    for (var j = 0u; j < u32(params.sampling.x); j++) {
+      ${extraShadows ? "if ((live & (1u << j)) == 0u) { continue; }" : ""}
+      colors[j] = textureLoad(chromaIn,nearest,j,0);
+    }` : ""}
+  }
+  let maskWeight = select(total,1.0,fill);` : "let maskWeight = total;"}
   ${colored ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
-    textureStore(chroma,p,j,select(vec4f(1),colors[j]/max(total,1e-6),total>1e-4${extraShadows ? " && (live & (1u << j)) != 0u" : ""}));
+    textureStore(chroma,p,j,select(vec4f(1),colors[j]/max(maskWeight,1e-6),maskWeight>1e-4${extraShadows ? " && (live & (1u << j)) != 0u" : ""}));
   }` : ""}
-  // Leave sub-pixel surfaces unshadowed if no sample belongs to them.
-  textureStore(visibility, p, select(vec4f(1), sum / max(total, 1e-6), total > 1e-4));
+  textureStore(visibility, p, select(vec4f(1), sum / max(maskWeight, 1e-6), maskWeight > 1e-4));
   ${bounce ? `
   // Carry the receiver's own roughness to the temporal filter. Resolved
   // diffuse alpha is free until adaptive history writes its residuals.
