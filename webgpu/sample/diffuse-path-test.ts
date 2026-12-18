@@ -40,18 +40,28 @@ async function main() {
       const { active, tracedSky, historyFrames, blasBuilds } = pass.stats;
       if (!active || !tracedSky || historyFrames !== age || pass.stats.diffuseBounces !== diffuseBounces ||
           pass.stats.visibilityPasses !== (diffuseBounces === 2 ? 2 : 1) ||
-          ((label === "night" || label.startsWith("emission") || label.startsWith("lamp")) &&
+          ((label.includes("tint") || label === "night" || label.startsWith("emission") || label.startsWith("lamp")) &&
            (blasBuilds !== 0 || pass.stats.tlasBuilt))) throw Error(JSON.stringify(pass.stats));
       __native.sys.shot(__THREERT_SHOT_DIR__ + "/diffuse-" + label + ".png");
     }
     if (diffuseBounces === 1) {
       panel.visible = false;
       await shot("sky", 1);
+      scene.userData.threeRTEnvironmentTint = new T.Color(0,0.25,1);
+      await shot("tinted", 1);
+      scene.userData.threeRTEnvironmentTint.b = 0.98;
+      await shot("tinted-fade", 2);
+      delete scene.userData.threeRTEnvironmentTint;
+      await shot("untinted", 1);
       panel.visible = true;
       pass.resetHistory();
       await shot("blocked", 1);
     } else {
       await shot("red", 1);
+      scene.userData.threeRTEnvironmentTint = new T.Color(0,1,1);
+      await shot("tinted-return", 1);
+      delete scene.userData.threeRTEnvironmentTint;
+      await shot("untinted-return", 1);
       scene.environmentIntensity = 0.99;
       await shot("fade", 2);
       scene.environmentIntensity = 0;

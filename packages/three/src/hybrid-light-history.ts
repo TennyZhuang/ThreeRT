@@ -4,6 +4,17 @@
 import * as T from "three/webgpu";
 import { isDirectLight, LightWriter } from "./hybrid-lights.ts";
 
+// The rotation is a padded 3x3 starting at word 100. Fill its three spare
+// words after gather, even without a temporal pass. The additive path must
+// use the same white multiplier as the PMREM contribution it subtracts.
+export function writeEnvironmentTint(params: Float32Array, scene: T.Scene, tracedSky: boolean) {
+  const c = tracedSky ? scene.userData.threeRTEnvironmentTint as T.Color | undefined : undefined;
+  const valid = c?.isColor && Math.min(c.r,c.g,c.b) >= 0 && Number.isFinite(Math.fround(Math.max(c.r,c.g,c.b)));
+  params[103] = valid ? c.r : 1;
+  params[107] = valid ? c.g : 1;
+  params[111] = valid ? c.b : 1;
+}
+
 // Compare the whole RGB vector. Adding a tiny blue component to a bright
 // red source shouldn't be treated as a cut.
 function changed(x: number, y: number, z: number, a: number, b: number, c: number, floor: number, relative = 0) {
@@ -55,7 +66,7 @@ export class LightHistory {
   private cursor = 0;
   private cut = false;
   private environment: T.Texture | null = null;
-  private intensity = 0;
+  private readonly radiance = new T.Color(0);
   private readonly rotation = new T.Quaternion();
   private readonly next = new T.Quaternion();
   private readonly extra = new Float32Array(16);
@@ -103,10 +114,16 @@ export class LightHistory {
     this.environment = scene.environment;
     if (this.environment) {
       const value = scene.environmentIntensity;
+      const old = this.radiance;
+      const r = params[96] ? value * params[103] : value;
+      const g = params[96] ? value * params[107] : value;
+      const b = params[96] ? value * params[111] : value;
+      // A neutral tint retains the scalar intensity threshold exactly.
+      const delta = Math.max(Math.abs(r-old.r), Math.abs(g-old.g), Math.abs(b-old.b));
       this.next.setFromEuler(scene.environmentRotation);
-      if (Math.abs(value - this.intensity) > 0.01 + 0.45 * Math.max(value, this.intensity) ||
+      if (delta > 0.01 + 0.45 * Math.max(r,g,b,old.r,old.g,old.b) ||
           Math.abs(this.rotation.dot(this.next)) < 0.985) this.cut = true;
-      this.intensity = value;
+      old.setRGB(r,g,b);
       this.rotation.copy(this.next);
     }
     for (let i = 0; i < selected.length; i++) {

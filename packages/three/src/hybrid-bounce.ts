@@ -1199,10 +1199,12 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
 }
 
 fn environment(d: vec3f) -> vec3f {
-  let local = params.envRotation * d;
-  if (params.env.x < 0.0) { return cubeAt(params.env.x, vec3f(-local.x, local.yz), 0.0).rgb * params.env.y; }
+  let local = (params.envBasis * d).xyz;
+  let tint = vec3f(params.envBasis[0].w, params.envBasis[1].w, params.envBasis[2].w);
+  let radiance = tint * params.env.y;
+  if (params.env.x < 0.0) { return cubeAt(params.env.x, vec3f(-local.x, local.yz), 0.0).rgb * radiance; }
   let st = env_uv(vec3f(local.z, local.y, -local.x));
-  return mapAt(params.env.x, vec2f(st.x,1.0-st.y), false).rgb * params.env.y;
+  return mapAt(params.env.x, vec2f(st.x,1.0-st.y), false).rgb * radiance;
 }
 
 // Soft shoulder on isolated, extremely bright indirect samples. Preserve

@@ -34,7 +34,7 @@ import { traceLayout } from "./hybrid-trace-layout.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
-import { EmissionHistory } from "./hybrid-light-history.ts";
+import { EmissionHistory, writeEnvironmentTint } from "./hybrid-light-history.ts";
 import { ParticlePass } from "./hybrid-particles.ts";
 import { RayEffects } from "./hybrid-effects.ts";
 import { DeformationPass } from "./hybrid-deform.ts";
@@ -545,6 +545,7 @@ export class VisibilityPass {
       camera.getWorldPosition(position).toArray(params, 64);
       params[67] = 1;
     }
+    writeEnvironmentTint(params, scene, stats.tracedSky);
     if (this.hits.emissions?.finish()) this.resetHistory();
     // A shadows-only pass has no secondary light list. Still track cuts
     // in the extra layers and restart their rotating half-resolution grid.

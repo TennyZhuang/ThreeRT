@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
 import { LightWriter, type DirectLight } from "../src/hybrid-lights.ts";
-import { EmissionHistory } from "../src/hybrid-light-history.ts";
+import { EmissionHistory, writeEnvironmentTint } from "../src/hybrid-light-history.ts";
 import { TemporalFilter } from "../src/hybrid-temporal.ts";
 
-function view() {
+function view(tracedSky = false) {
   const filter = new TemporalFilter(12);
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera();
@@ -16,6 +16,8 @@ function view() {
     selected.forEach((light, i) => {
       params[28+i] = writer.write(light, params, 16 + 4*i, 40 + 4*i, 72 + 4*i, 84 + 4*i);
     });
+    params[96] = scene.environment ? 1 : 0;
+    writeEnvironmentTint(params, scene, tracedSky);
     const age = filter.prepare(params, scene, camera, null, selected, lights);
     assert.equal(params[145], Number(age > 1));
     if (age === 1) {
@@ -116,6 +118,50 @@ test("a sky swap, an intensity cut, or a large sky rotation resets history once"
   assert.equal(frame(), 2);
   scene.environment = null;
   assert.equal(frame(), 1);
+  assert.equal(frame(), 2);
+});
+
+test("sky tint uses only the three spare words and stays neutral for invalid or additive inputs", () => {
+  const scene = new T.Scene();
+  const params = new Float32Array(152).fill(9);
+  const previous = params.slice();
+  const channels = () => [params[103],params[107],params[111]];
+  scene.userData.threeRTEnvironmentTint = new T.Color(0,0.5,2);
+  writeEnvironmentTint(params, scene, true);
+  assert.deepEqual(channels(), [0,0.5,2]);
+  writeEnvironmentTint(params, scene, false);
+  assert.deepEqual(channels(), [1,1,1]);
+  for (const bad of [undefined, null, 0xff4400, new T.Color(-1,0,0), new T.Color(1,NaN,0),
+    new T.Color(1,0,Infinity), new T.Color(0,1,1e39)]) {
+    scene.userData.threeRTEnvironmentTint = bad;
+    writeEnvironmentTint(params, scene, true);
+    assert.deepEqual(channels(), [1,1,1]);
+  }
+  for (const index of [103,107,111]) previous[index] = 1;
+  assert.deepEqual(params, previous);
+});
+
+test("a traced sky follows in-place tint edits and tests the combined radiance for cuts", () => {
+  const { scene, frame } = view(true);
+  scene.environment = new T.CubeTexture();
+  const sun = new T.Color(1,1,1);
+  scene.userData.threeRTEnvironmentTint = sun;
+  assert.equal(frame(), 1);
+  for (let i = 1; i <= 25; i++) {
+    sun.r = 1 - i / 25;
+    assert.equal(frame(), Math.min(i+1,12));
+  }
+  sun.setRGB(1,0.25,0);
+  assert.equal(frame(), 1);
+  scene.environmentIntensity = 0.5;
+  sun.multiplyScalar(2);
+  assert.equal(frame(), 2);
+  delete scene.userData.threeRTEnvironmentTint;
+  assert.equal(frame(), 1);
+  assert.equal(frame(), 2);
+  scene.environmentIntensity = 0;
+  assert.equal(frame(), 1);
+  scene.userData.threeRTEnvironmentTint = sun;
   assert.equal(frame(), 2);
 });
 

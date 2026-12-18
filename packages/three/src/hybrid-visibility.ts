@@ -123,7 +123,8 @@ struct Params {
   falloff: array<vec4f, 3>,
   // w holds the layer budget, refraction budget and packed shadow masks.
   spotDirections: array<vec4f, 3>,
-  env: vec4f, envRotation: mat3x3f,
+  // Rotation in xyz, linear sky tint in the three column padding words.
+  env: vec4f, envBasis: mat3x4f,
   prevClipFromWorld: mat4x4f, prevWorldFromClip: mat4x4f,
   history: vec4f, jitter: vec4f,
   ${mediaFields}

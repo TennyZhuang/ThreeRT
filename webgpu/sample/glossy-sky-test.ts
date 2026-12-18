@@ -119,6 +119,14 @@ async function main() {
       if (!pass.stats.active || !pass.stats.tracedSky) throw Error(JSON.stringify(pass.stats));
     }
     __native.sys.shot(__THREERT_SHOT_DIR__ + "/glossy-uniform-" + reflectionSamples + ".png");
+    if (reflectionSamples === 8) {
+      await next();
+      scene.userData.threeRTEnvironmentTint = new T.Color(1,1,0.25);
+      pass.render(scene,camera);
+      if (pass.stats.historyFrames !== 1) throw Error(JSON.stringify(pass.stats));
+      __native.sys.shot(__THREERT_SHOT_DIR__ + "/glossy-uniform-tint.png");
+      delete scene.userData.threeRTEnvironmentTint;
+    }
     await next();
     pass.dispose();
   }

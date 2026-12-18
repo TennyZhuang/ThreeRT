@@ -697,6 +697,11 @@ if (!log.includes("hardware ray queries: true")) {
       return rgb;
     };
     assert.ok(center("sky").every(x => x > 210), "unblocked sky is visible");
+    const tint = center("tinted");
+    assert.ok(tint[0] < 60 && tint[1] > 115 && tint[1] < 160 && tint[2] > 210, "tinted diffuse sky " + tint);
+    equivalent("diffuse-sky", "diffuse-untinted");
+    assert.ok(center("tinted-return")[0] < 75, "a cyan sky cuts the red return on the second segment");
+    equivalent("diffuse-red", "diffuse-untinted-return");
     assert.ok(center("blocked").every(x => x < 75), "one segment stops at the occluder");
     const [r, g, b] = center("red");
     assert.ok(r > 160 && g < 75 && b < 75, "a second segment returns red light");
@@ -728,7 +733,7 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(rough[0] < 115 && rough[2] > 145, mode+" broad reflection "+rough);
   }
   {
-    const blue = (samples: number) => {
+    const blue = (samples: number | "tint") => {
       const {data,width,height} = PNG.sync.read(readFileSync(file("glossy-uniform-"+samples)));
       let sum = 0, count = 0;
       for (let y = Math.floor(height/4); y < 3*height/4; y++) {
@@ -740,6 +745,8 @@ if (!log.includes("hardware ray queries: true")) {
       return sum / count;
     };
     const one = blue(1), eight = blue(8);
+    const tinted = blue("tint");
+    assert.ok(tinted > 41 && tinted < 59, "rough reflection under a quarter-strength blue sky " + tinted);
     assert.ok(eight > 85 && eight < 115 && Math.abs(one-eight) < 2,
       "rough metal under uniform sky, 1 vs 8 reflection samples: "+one+" vs "+eight);
   }
