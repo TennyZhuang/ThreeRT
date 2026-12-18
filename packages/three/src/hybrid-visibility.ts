@@ -7,9 +7,15 @@ import { counterWGSL, type RayProbe } from "./hybrid-counters.ts";
 import { samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
 import { decodeMotion, decodeOctWGSL, temporalWGSL } from "./hybrid-temporal.ts";
 
+// Three scalar channels live in the temporally filtered visibility mask.
+// Additional lights each take five uniform vectors and one RGB layer.
+export const extraShadowCapacity = 8;
+export const extraShadowStride = 20;
+
 export function visibilityWGSL(library: string, bounce = "", half = false, temporal = false, reuse = false,
     sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colored = false, tinted = colored, origins = false, deformed = false,
-    traceGloss = false) {
+    traceGloss = false, extraShadows = false) {
+  const layered = colored || extraShadows;
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
   const metalness = !traceGloss ? "0.0" : temporal
     ? "movement[rowId(textureLoad(normals,pixel,0))].info.w"
@@ -17,6 +23,10 @@ export function visibilityWGSL(library: string, bounce = "", half = false, tempo
   return /* wgsl */ `
 enable wgpu_ray_query;
 struct LocalMedium { worldToLocal: mat4x4f, scattering: vec4f }
+struct ShadowLamp {
+  light: vec4f, energy: vec4f, falloff: vec4f, direction: vec4f,
+  shape: vec4f, // radius, caster mask
+}
 struct Params {
   worldFromClip: mat4x4f,
   // xyz = direction towards a distant light, or the position of a local one.
@@ -40,7 +50,8 @@ struct Params {
   prevClipFromWorld: mat4x4f, prevWorldFromClip: mat4x4f,
   history: vec4f, jitter: vec4f,
   ${mediaFields}
-  clipFromWorld: mat4x4f,
+  clipFromWorld: mat4x4f,${extraShadows ? `
+  extra: array<ShadowLamp, ${extraShadowCapacity}>,` : ""}
 };
 @group(0) @binding(0) var scene: acceleration_structure;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -53,7 +64,7 @@ ${origins ? "@group(0) @binding(51) var shadowDelta: texture_2d<f32>;" : ""}
 ${coverage}
 // Mask bits 1/64/128 select shadow cameras, 2 AO and 4 secondary shading.
 ${shadowQuery(!!coverage,tinted)}
-${colored ? `
+${layered ? `
 @group(0) @binding(48) var chroma: texture_storage_2d_array<rgba8unorm,write>;
 @group(0) @binding(49) var chromaIn: texture_2d_array<f32>;` : ""}
 
@@ -63,28 +74,36 @@ ${library}
 ${counters ? counterWGSL : ""}
 ${sampler.declarations}
 
-fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, light: vec4f, radius: f32, phase: f32,
+fn shadowLamp(i: u32) -> ShadowLamp {${extraShadows ? `
+  if (i >= 3u) { return params.extra[i-3u]; }` : ""}
+  return ShadowLamp(params.lights[i], params.intensities[i], params.falloff[i], params.spotDirections[i],
+    vec4f(params.radii[i],f32(shadowMask(i)),0.0,0.0));
+}
+
+// A custom shadow hook may read a mask even outside a light's influence.
+// For standard receivers keep a guard band around range and cone boundaries.
+fn shadowRegion(lamp: ShadowLamp, distance: f32, dir: vec3f) -> bool {
+  if (params.ground.w != 0.0) { return true; }
+  if (lamp.energy.w == 0.0 || all(lamp.energy.rgb == vec3f(0))) { return false; }
+  if (lamp.light.w > 0.5) {
+    let f = lamp.falloff;
+    if (f.x > 0.0 && distance >= 1.5 * f.x) { return false; }
+    if (f.z > 0.0 && dot(dir,lamp.direction.xyz) < 2.0*f.z*f.z - 1.0) { return false; }
+  }
+  return true;
+}
+
+fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, lamp: ShadowLamp, phase: f32,
     cell: vec2u, flags: u32, lightIndex: u32) -> vec3f {
-  let toLight = light.xyz - pos * light.w;
+  let toLight = lamp.light.xyz - pos * lamp.light.w;
   let lengthToLight = max(length(toLight), 1e-5);
   let dir = toLight / lengthToLight;
-  let limit = select(params.settings.z, lengthToLight, light.w > 0.5);
+  let limit = select(params.settings.z, lengthToLight, lamp.light.w > 0.5);
   if (dot(normal, dir) <= 0.0) { return vec3f(0); }
-  // Cull zero-energy lights before scheduling samples. Leave a guard
-  // band beyond the range and cone so a filtered shadow near the edge
-  // can still use samples from just outside the illuminated footprint.
-  if (params.ground.w == 0.0) {
-    let energy = params.intensities[lightIndex];
-    if (energy.w == 0.0 || all(energy.rgb == vec3f(0))) { return vec3f(1); }
-    if (light.w > 0.5) {
-      let f = params.falloff[lightIndex];
-      if (f.x > 0.0 && lengthToLight >= 1.5 * f.x) { return vec3f(1); }
-      // Double the cone angle without acos. A point light stores -1.
-      if (f.z > 0.0 && dot(dir,params.spotDirections[lightIndex].xyz) < 2.0*f.z*f.z - 1.0) { return vec3f(1); }
-    }
-  }
+  if (!shadowRegion(lamp, lengthToLight, dir)) { return vec3f(1); }
+  let radius = lamp.shape.x;
   ${sampler.shadow}
-  let casterMask = shadowMask(lightIndex);
+  let casterMask = u32(lamp.shape.y);
   if (radius == 0.0) { return lightVisibility(origin,dir,limit,casterMask); }
   let frame = basis(dir);
   var lit = vec3f(0);
@@ -152,15 +171,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     ${origins ? "let delta = textureLoad(shadowDelta,pixel,0).xyz;" : ""}
     ${sampler.budgets}
     for (var i = 0u; i < u32(params.sampling.x); i++) {
-      let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, params.lights[i], params.radii[i], phase, id.xy, ${sampler.adaptive ? "flags" : "0u"}, i);
-      let rgb = mix(vec3f(1), lit, params.intensities[i].w);
-      result[i] = max(max(rgb.r,rgb.g),rgb.b);
-      ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,result[i]));" : ""}
+      let lamp = shadowLamp(i);
+      let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, lamp, phase, id.xy,
+        ${sampler.adaptive ? extraShadows ? "select(flags, 0xffffffffu, i >= 3u)" : "flags" : "0u"}, i);
+      let rgb = mix(vec3f(1), lit, lamp.energy.w);
+      let energy = max(max(rgb.r,rgb.g),rgb.b);
+      ${extraShadows ? "if (i < 3u) { result[i] = energy; }" : "result[i] = energy;"}
+      ${layered ? "textureStore(chroma, id.xy, i, vec4f(rgb,energy));" : ""}
     }
     result.a = ambient(origin, normal, phase, id.xy, counts.x);
     ${bounce ? `radiance = indirect(origin, normal, phase, material.w, ${metalness}, id.xy, counts.y, counts.z);` : ""}
   }
-  ${colored ? `if (z >= 1.0 || material.w < 0.0) {
+  ${layered ? `if (z >= 1.0 || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
   }` : ""}
   textureStore(visibility, id.xy, result);
@@ -180,7 +202,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let z = textureLoad(depth, p, 0);
   if (z >= 1.0 || receiver(p).w < 0.0) {
     textureStore(visibility, p, vec4f(1.0));
-    ${colored ? "for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,p,i,vec4f(1)); }" : ""}
+    ${layered ? "for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,p,i,vec4f(1)); }" : ""}
     ${bounce ? `
     textureStore(diffuseOut, p, vec4f(0));
     textureStore(specularOut, p, vec4f(0));` : ""}
@@ -190,7 +212,15 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let n = normalize(receiver(p).xyz);
   let slope = f32(size.y) / max(0.001, surface.w);
   var sum = vec4f(0);
-  ${colored ? "var colors: array<vec4f,3>;" : ""}
+  ${layered ? `var colors: array<vec4f,${extraShadows ? 3 + extraShadowCapacity : 3}>;` : ""}
+  ${extraShadows ? `// Avoid 25 texture reads per distant or inactive light.
+  var live = 7u;
+  for (var j = 3u; j < u32(params.sampling.x); j++) {
+    let lamp = params.extra[j-3u];
+    let toLight = lamp.light.xyz - surface.xyz * lamp.light.w;
+    let dist = max(length(toLight),1e-5);
+    if (shadowRegion(lamp, dist, toLight / dist)) { live |= 1u << j; }
+  }` : ""}
   ${bounce ? `
   var diffuse = vec4f(0);
   var specular = vec4f(0);
@@ -216,7 +246,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       let r2 = dot(deltaPixel,deltaPixel);
       let w = exp2(-0.25 * r2 - 4.0 * plane * plane) * pow(similarity, 32.0);
       sum += textureLoad(raw, cell, 0) * w;
-      ${colored ? "for (var j = 0u; j < u32(params.sampling.x); j++) { colors[j] += textureLoad(chromaIn,cell,j,0)*w; }" : ""}
+      ${layered ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
+        ${extraShadows ? "if ((live & (1u << j)) == 0u) { continue; }" : ""}
+        colors[j] += textureLoad(chromaIn,cell,j,0)*w;
+      }` : ""}
       ${bounce ? `
       let indirectLight = textureLoad(diffuseIn, cell, 0);
       diffuse += indirectLight * w;
@@ -232,8 +265,8 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       total += w;
     }
   }
-  ${colored ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
-    textureStore(chroma,p,j,select(vec4f(1),colors[j]/max(total,1e-6),total>1e-4));
+  ${layered ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
+    textureStore(chroma,p,j,select(vec4f(1),colors[j]/max(total,1e-6),total>1e-4${extraShadows ? " && (live & (1u << j)) != 0u" : ""}));
   }` : ""}
   // Leave sub-pixel surfaces unshadowed if no sample belongs to them.
   textureStore(visibility, p, select(vec4f(1), sum / max(total, 1e-6), total > 1e-4));

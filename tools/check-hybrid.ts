@@ -612,6 +612,26 @@ if (!log.includes("hardware ray queries: true")) {
       assert.deepEqual(back(x,300),[0,0,0]);
     }
   }
+  await runFixture("extra-shadows", /extra shadow checks passed/);
+  for (const scale of ["full", "half"]) {
+    const read = (name: string) => PNG.sync.read(readFileSync(file("shadows-" + scale + "-" + name)));
+    const pixel = (shot: PNG, x: number, channel: number) => {
+      const i = Math.floor((x + 3.2) * shot.width / 6.4);
+      return shot.data[(Math.floor(shot.height / 2) * shot.width + i) * 4 + channel]!;
+    };
+    const all = read("all"), four = read("four"), three = read("three");
+    assert.deepEqual(read("back").data, all.data, scale + " shadow array after 11 → 4 → 3 → 11 lights");
+    // Unshadowed red fill. The fourth (green) and eleventh (blue) lights
+    // project the card onto different parts of the same receiver.
+    for (const image of [all, four, three])
+      for (const x of [-2.2, 0, 0.9]) assert.ok(pixel(image, x, 0) > 120, scale + " red fill");
+    assert.ok(pixel(three, 0, 1) < 5 && pixel(four, 0, 1) > 130, scale + " fourth light");
+    assert.ok(pixel(four, 0.9, 1) < 5 && pixel(all, 0.9, 1) < 5 && pixel(all, 0.9, 2) > 130);
+    assert.ok(pixel(four, 0, 2) < 5 && pixel(all, -2.2, 2) < 5 && pixel(all, -2.2, 1) > 130);
+    const half = pixel(read("strength"), -2.2, 2);
+    const clear = pixel(read("layers"), -2.2, 2);
+    assert.ok(half > 80 && half + 25 < clear && clear > 145, scale + " shadow intensity and layers");
+  }
   await runFixture("diffuse-path", /diffuse path checks passed/);
   {
     // Only the skylight can light the red surface behind the camera.

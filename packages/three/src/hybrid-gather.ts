@@ -50,6 +50,7 @@ interface SceneInput {
   deformations: DeformationPass;
   motion?: TemporalFilter["motion"];
   shadows: boolean;
+  maxShadowLights: number;
   worldEffects: boolean;
   bounce: boolean;
   occlusion: boolean;
@@ -170,7 +171,7 @@ export class SceneDraws {
       if (this.input.bounce && o instanceof THREE.Light) hits.sceneLight(o);
       if (
         (this.input.shadows || this.input.bounce) &&
-        lights.length < 3 &&
+        lights.length < this.input.maxShadowLights &&
         o.castShadow &&
         isDirectLight(o) &&
         !o.shadow.shadowNode
@@ -179,7 +180,11 @@ export class SceneDraws {
         // different cone or attenuation law. Keep their full masks.
         if (o.constructor !== THREE.DirectionalLight && o.constructor !== THREE.PointLight &&
             o.constructor !== THREE.SpotLight) params[59] = 1;
-        params[95] |= hits.shadowLayers.light(o) << (lights.length * 8);
+        // Register proxy layers before gathering off-camera casters. The
+        // first three masks fit exactly in a single f32. Later masks live
+        // beside their lights in the extended uniform.
+        const mask = hits.shadowLayers.light(o);
+        if (lights.length < 3) params[95] |= mask << (lights.length * 8);
         lights.push(o);
       }
       if (o instanceof THREE.Mesh && o.material instanceof THREE.VolumeNodeMaterial) {
@@ -251,7 +256,9 @@ export class SceneDraws {
       } else inspector?.other(o);
     });
 
-    if (this.input.bounce) hits.finishLights(lights, params);
+    // Secondary hits can use the compact uniform for at most three
+    // lights. A fourth light already selects the full scene list.
+    if (this.input.bounce) hits.finishLights(lights.length > 3 ? lights.slice(0,3) : lights, params);
     if (proxies) for (const proxy of proxies) if (hits.shadowLayers.caster(proxy)) addMesh(proxy, true);
     stats.lights = this.input.shadows ? lights.length : 0;
 

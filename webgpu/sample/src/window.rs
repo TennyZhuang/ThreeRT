@@ -62,6 +62,7 @@ pub struct Demo {
     upscaler: Option<String>,
     ray_sampling: Option<String>,
     diffuse_bounces: Option<u8>,
+    shadow_lights: Option<u8>,
     reflection_samples: Option<u8>,
     transparent_layers: Option<u8>,
     transmission_crossings: Option<u8>,
@@ -151,6 +152,7 @@ impl Demo {
             }
             parsed
         };
+        let shadow_lights = budget("--shadow-lights", 1, 11);
         let diffuse_bounces = budget("--diffuse-bounces", 1, 4);
         let reflection_samples = budget("--reflection-samples", 0, 64);
         let transparent_layers = budget("--transparent-layers", 1, 16);
@@ -213,6 +215,7 @@ impl Demo {
             upscaler,
             ray_sampling,
             diffuse_bounces,
+            shadow_lights,
             reflection_samples,
             transparent_layers,
             transmission_crossings,
@@ -268,6 +271,7 @@ impl Demo {
         }
         for (name, value) in [
             ("diffuseBounces", self.diffuse_bounces),
+            ("maxShadowLights", self.shadow_lights),
             ("reflectionSamples", self.reflection_samples),
             ("maxTransparentLayers", self.transparent_layers),
             ("maxTransmissionCrossings", self.transmission_crossings),

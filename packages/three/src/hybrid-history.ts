@@ -7,7 +7,7 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32) -> u32 {
   // before testing the two flat ends of each visibility distribution.
   let mask = textureLoad(previousMask,q,0);
   var flags = 0u;
-  for (var i = 0u; i < u32(params.sampling.x); i++) {
+  for (var i = 0u; i < min(3u, u32(params.sampling.x)); i++) {
     let occlusion = (1.0 - mask[i]) / max(params.intensities[i].w, 1e-4);
     if (occlusion > 0.025 && occlusion < 0.975) { flags |= 1u << i; }
   }

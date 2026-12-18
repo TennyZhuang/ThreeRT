@@ -29,7 +29,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
-import { visibilityWGSL } from "./hybrid-visibility.ts";
+import { visibilityWGSL, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
@@ -65,8 +65,10 @@ export class VisibilityPass {
   // Float offsets of the aligned vec4s in hybrid-visibility.ts::Params.
   // The optional projection is last, leaving media offsets identical for
   // all variants and the ordinary visibility upload the same size.
-  private readonly projectedParams = new Float32Array(152 + mediaFloats + 16);
+  private readonly projectedParams = new Float32Array(152 + mediaFloats + 16 + extraShadowCapacity * extraShadowStride);
   private readonly params = this.projectedParams.subarray(0, 152 + mediaFloats);
+  private readonly withProjection = this.projectedParams.subarray(0, this.params.length + 16);
+  private shadowLayers = 3;
   private readonly sampling: Float32Array;
   private readonly settings: Float32Array;
   private readonly bounceSamples: Float32Array;
@@ -103,7 +105,7 @@ export class VisibilityPass {
   private filterGroup?: GPUBindGroup;
   private joint = false;
   private readonly raw: GPUTexture[] = [];
-  // Present only for direct shadows through thin colored sheets.
+  // RGB visibility for thin colored sheets and additional direct lights.
   private readonly chroma = new THREE.StorageArrayTexture(1, 1, 3);
   private chromaRaw?: GPUTexture;
   private colored = false;
@@ -140,6 +142,9 @@ export class VisibilityPass {
     rays.profileHybrid?.(this);
     this.backend = backend;
     this.shadows = options.shadows ?? true;
+    const maxShadowLights = options.maxShadowLights ?? 3;
+    if (!Number.isInteger(maxShadowLights) || maxShadowLights < 1 || maxShadowLights > 3 + extraShadowCapacity)
+      throw new RangeError("maxShadowLights must be an integer from 1 to 11");
     this.half = options.rayScale === 0.5;
     this.raySampling = checkRaySampling(options.raySampling);
     const countRays = (options.reflectionSamples ?? 0) >= 1 && !!options.reflectionCounters;
@@ -212,6 +217,7 @@ export class VisibilityPass {
       deformations: this.deformations,
       motion: this.temporal?.motion,
       shadows: this.shadows,
+      maxShadowLights: this.shadows ? maxShadowLights : 3,
       worldEffects: options.effects === "world",
       bounce: !!this.bounce,
       occlusion: this.sampling[2] > 0,
@@ -256,7 +262,13 @@ export class VisibilityPass {
     }
     const variant = this.variant(bounce, this.origins, stats);
     const { batch, source, switched } = this.pipelines.use(variant.key, variant.code);
-    this.colored = stats.coloredShadows;
+    this.colored = stats.coloredShadows || stats.lights > 3;
+    const layers = Math.max(3, stats.lights);
+    if (this.shadowLayers !== layers) {
+      this.shadowLayers = layers;
+      this.chromaRaw?.destroy();
+      this.chromaRaw = this.group = this.filterGroup = undefined;
+    }
     stats.pipelineSource = source;
     if (switched) {
       this.group = this.filterGroup = undefined;
@@ -284,7 +296,8 @@ export class VisibilityPass {
       Number(colored) +
       Number(origins) +
       Number(vertexMotion) +
-      Number(this.traceGloss);
+      Number(this.traceGloss) +
+      Number(stats.lights > 3);
     const code = () =>
       visibilityWGSL(
         this.rays.library,
@@ -299,7 +312,8 @@ export class VisibilityPass {
         bounce.tintedShadows,
         origins,
         vertexMotion,
-        this.traceGloss
+        this.traceGloss,
+        stats.lights > 3
       );
     return { key, code };
   }
@@ -483,10 +497,18 @@ export class VisibilityPass {
     stats.rayHeight = this.half ? Math.ceil(size.y / 2) : size.y;
     this.matrix.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse).toArray(params);
     for (const [i, light] of lights.entries()) {
+      if (i >= 3) {
+        const at = this.withProjection.length + extraShadowStride * (i - 3);
+        const extended = this.projectedParams;
+        extended.fill(0, at, at + extraShadowStride);
+        extended[at + 16] = this.hits.lightWriter.write(light, extended, at, at + 4, at + 8, at + 12);
+        extended[at + 17] = this.hits.shadowLayers.light(light);
+        continue;
+      }
       params[28 + i] = this.hits.lightWriter.write(light, params, 16 + 4 * i, 40 + 4 * i, 72 + 4 * i, 84 + 4 * i);
     }
     this.sampling[0] = stats.lights;
-    this.settings[3] = lights.length;
+    this.settings[3] = Math.min(lights.length, 3);
     // Keep the shadow budget independent from a large world-space camera.
     const far = (camera as THREE.PerspectiveCamera).far;
     params[63] = this.secondaryDistance ?? (Number.isFinite(far) ? clamp(far, 1000, 1e8) : 1000);
@@ -498,7 +520,8 @@ export class VisibilityPass {
       params[67] = 1;
     }
     if (this.hits.emissions?.finish()) this.resetHistory();
-    stats.historyFrames = this.temporal?.prepare(params, scene, camera, renderer.getRenderTarget(), lights, this.hits.sceneLights) ?? 0;
+    stats.historyFrames = this.temporal?.prepare(params, scene, camera, renderer.getRenderTarget(),
+      lights.length > 3 ? lights.slice(0, 3) : lights, this.hits.sceneLights) ?? 0;
     const reflections = this.reflections;
     if (this.bounceSamples[1]) stats.reflectionMode = reflections?.mode ?? "hardware";
     if (reflections?.reuse) {
@@ -514,7 +537,7 @@ export class VisibilityPass {
       this.matrix
         .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
         .toArray(this.projectedParams, params.length);
-    device.queue.writeBuffer(uniform, 0, projected ? this.projectedParams : params);
+    device.queue.writeBuffer(uniform, 0, lights.length > 3 ? this.projectedParams : projected ? this.withProjection : params);
     // A joint provider receives noisy lighting and handles its own history.
     // Half-rate tracing still needs the edge-aware expansion to render size.
     const joint = !!this.temporal?.joint;
@@ -559,12 +582,12 @@ export class VisibilityPass {
         trace.push({ binding, resource: resolve ? this.raw[i].createView() : output });
       }
       if (this.colored) {
-        this.chroma.setSize(size.x, size.y, 3);
+        this.chroma.setSize(size.x, size.y, this.shadowLayers);
         renderer.initTexture(this.chroma);
         let target = backend.get(this.chroma).texture;
         if (resolve) {
           this.chromaRaw ??= device.createTexture({
-            size: [stats.rayWidth, stats.rayHeight, 3],
+            size: [stats.rayWidth, stats.rayHeight, this.shadowLayers],
             format: "rgba8unorm",
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
           });
@@ -628,6 +651,10 @@ export class VisibilityPass {
         const ratio = rgb.rgb.div(rgb.a.max(1 / 255));
         return rgb.a.greaterThan(0).select(ratio, vec3(1)).mul(energy);
       });
+      // The RGB of each extra layer is already visibility, including
+      // shadow intensity. Only the first three need temporal energy.
+      for (let i = 3; i < lights.length; i++)
+        channels.push(textureLoad(this.chroma, ivec2(screenCoordinate)).depth(int(i)).rgb);
       // r187 merges nested contexts by key, without chaining the callbacks.
       // Compose renderer hooks explicitly. Material-local hooks still win.
       const hooks = flow(original);

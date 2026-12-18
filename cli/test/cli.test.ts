@@ -22,9 +22,9 @@ test("desktop markup resolves relative to the project and still needs an applica
 test("desktop builds forward the project entry, staged assets and render options", () => {
   const root = project({ "src/main.ts": "", "museum/horse.glb": "" }, { assets: "museum" });
   const args = desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--project", root,
-    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--diffuse-bounces", "2", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
+    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--diffuse-bounces", "2", "--shadow-lights=11", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
   assert.deepEqual(args, ["--renderer", "hybrid", "--quality", "ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3",
-    "--diffuse-bounces", "2", "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
+    "--diffuse-bounces", "2", "--shadow-lights", "11", "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
     "--render-scale", "0.75", "--upscaler", "fsr", "--js-only", "--base", root, "--entry", join(root, "src/main.ts"),
     "--out", join(root, ".threert/desktop"), "--assets", join(root, "museum")]);
   assert.throws(() => desktopArgs(parseArgs(["build", "android", "--renderer", "hybrid"])), /desktop/);
@@ -192,10 +192,13 @@ test("projects for the desktop clients describe a hybrid renderer, a web page an
   const root = project({ "web/main.ts": "", "web/page.html": "", "web/scene/a.bin": "", "poster.webp": "" });
   const problems = (extra: Record<string, unknown>) => validateManifest({ name: "G", id: "com.example.g", version: "1", build: 1, entry: "web/main.ts", input, ...extra }, root);
   assert.deepEqual(problems({ description: "A street.", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid",
-    hybrid: { quality: "balanced", renderScale: 0.75, diffuseBounces: 4 }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
+    hybrid: { quality: "balanced", renderScale: 0.75, diffuseBounces: 4, maxShadowLights: 11 }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
   assert.match(problems({ renderer: "webgl2" }).join(), /renderer/);
   assert.match(problems({ hybrid: { quality: "balanced" } }).join(), /hybrid/);
   assert.match(problems({ renderer: "hybrid", hybrid: { sparkle: 1 } }).join(), /hybrid\.sparkle/);
+  for (const maxShadowLights of [0, -1, 1.5, 12, "8", false, null]) {
+    assert.match(problems({ renderer: "hybrid", hybrid: { maxShadowLights } }).join(), /hybrid\.maxShadowLights/);
+  }
   for (const diffuseBounces of [0, -1, 1.5, 5, "2", false, null]) {
     assert.match(problems({ renderer: "hybrid", hybrid: { diffuseBounces } }).join(), /hybrid\.diffuseBounces/);
   }

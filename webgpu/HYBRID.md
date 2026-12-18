@@ -241,6 +241,10 @@ Use `light.castShadow`, `mesh.castShadow` and `mesh.receiveShadow` as in three.j
 
 ## Diffuse paths and changing light
 
+A night scene with several local lights can set `hybrid.maxShadowLights` in the project manifest or use `--shadow-lights 11` in a desktop build. In scene order, the pass selects up to that many visible directional, point and spot lights with `castShadow` and a standard shadow node. The default is three. Three.js handles any later lights as before. Secondary hits keep their own complete light list.
+
+The first three lights share the temporal mask. Additional lights use a spatially filtered RGB visibility layer each, including shadow strength and transmission. Adaptive sampling uses the configured shadow budget on these extra layers. Finite ranges help avoid tracing shadows and reading distant layers outside a lamp’s reach. Only scenes with more than three selected lights need the expanded texture. Budget four bytes per pixel per selected light for the RGB array and four bytes per ray-grid cell per light when spatial filtering is active.
+
 The hybrid and path renderers can share the size of each light. Set `sun.userData.angularDiameter = 0.5357` and `lamp.userData.radius = 0.02` to use the path renderer’s default sun and local light sizes. These values control the shadow disk and secondary specular width. Setting either value to zero gives a hard shadow. Omit the property to inherit the pass's `lightRadius`. Changing the sizes does not require a shader rebuild.
 
 Set `diffuseBounces: 2` on a hybrid pass or use `--diffuse-bounces 2` when building or launching a native application. Each diffuse sample can travel up to two segments. A ray that hits a wall can pick up the wall's emission and direct light, then sample the sky or another surface from that wall. One segment measures sky visibility and first-hit light. The allowed range is 1 to 4. Extra segments increase traversal and shading cost. This setting leaves the specular `--bounces` budget and the independent glass and transparent-layer limits unchanged.
@@ -359,6 +363,7 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 
 | Controls | Behavior |
 | --- | --- |
+| `maxShadowLights` | `--shadow-lights 1..11` sets the primary shadow budget. The first three lights use temporal visibility. Additional lights use spatial RGB layers |
 | `shadowSamples`, `lightRadius` | 1–128 samples, default radius 0.06 in world units for local lights and tangent of the angular radius for distant lights. Zero radius gives a hard edge. For a specific light set `userData.radius` (point or spot, world units) or `userData.angularDiameter` (directional, full angle in degrees) |
 | `aoRadius`, `aoSamples`, `aoStrength` | Default distance 1, 0–128 samples, strength 0–1. Zero distance or samples disables AO |
 | `diffuseSamples`, `reflectionSamples`, `reflectionBounces` | 0–64 samples and 1–4 specular segments (`--bounces`) |

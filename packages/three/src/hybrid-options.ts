@@ -16,8 +16,12 @@ export interface HybridOptions {
   diagnostics?: boolean;
   /** Replace main-view surface colors with the coverage legend. Implies diagnostics. */
   debugView?: "coverage";
-  /** Up to three castShadow directional, point or spot lights. */
+  /** Trace shadows for directional, point and spot lights with castShadow enabled. */
   shadows?: boolean;
+  /** Primary shadow budget from 1 to 11, in scene order. The default
+   * three use the temporal visibility mask. Extra lights use spatially
+   * filtered RGB layers, allocated only when those lights are present. */
+  maxShadowLights?: number;
   /** Default disk size. Local lights can override the world-space radius with userData.radius.
    * Distant lights use the tangent of the angular radius unless userData.angularDiameter gives the full angle in degrees. */
   lightRadius?: number;

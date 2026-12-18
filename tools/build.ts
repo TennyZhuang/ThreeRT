@@ -16,7 +16,7 @@ import { windowsJsc } from "./windows-jsc.ts";
 
 const root = join(import.meta.dirname, "..");
 
-type Settings = { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; diffuseBounces?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
+type Settings = { prewarm?: boolean; effects?: string; raySampling?: string; reflectionSamples?: number; diffuseBounces?: number; maxShadowLights?: number; reflectionBounces?: number; maxTransparentLayers?: number; maxTransmissionCrossings?: number; reflectionMode?: string; quality?: string; upscaler?: string; denoiser?: string; renderScale?: number };
 type BuildOptions = {
   entry?: string;
   html?: string;
@@ -61,12 +61,16 @@ function parseArgs(argv: string[]) {
       const v = a === "--bundler" ? argv[++i] : a.slice(10);
       if (v !== "auto" && v !== "vite" && v !== "esbuild") throw new Error("Expected --bundler auto|vite|esbuild");
       opts.bundler = v;
-    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|diffuse-bounces|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|html|base)(=|$)/.test(a)) {
+    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|diffuse-bounces|shadow-lights|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|html|base)(=|$)/.test(a)) {
       const name = a.slice(2).split("=")[0];
       const v = a.includes("=") ? a.slice(a.indexOf("=")+1) : argv[++i];
       if (!v || v.startsWith("--")) throw new Error("--" + name + " needs a value");
       if (name === "out" || name === "html" || name === "assets" || name === "base") opts[name] = resolve(v);
-      else if (name === "reflection-samples") {
+      else if (name === "shadow-lights") {
+        if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 11)
+          throw new Error("--shadow-lights must be an integer from 1 to 11");
+        opts.defaults.maxShadowLights = Number(v);
+      } else if (name === "reflection-samples") {
         if (!/^\d+$/.test(v) || Number(v) > 64) throw new Error("--reflection-samples must be an integer from 0 to 64");
         opts.defaults.reflectionSamples = Number(v);
       } else if (name === "bounces" || name === "diffuse-bounces" || name === "transparent-layers" || name === "transmission-crossings") {
@@ -104,7 +108,7 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
       console.log("--bundler auto|vite|esbuild runs project Vite config and plugins for declared Vite projects by default. Select esbuild to bypass them.");
       process.exit(0);
     } else {
