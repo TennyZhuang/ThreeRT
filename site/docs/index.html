@@ -95,7 +95,7 @@
     <section id="install">
       <span class="num">01</span>
       <h2>Install the client</h2>
-      <p>The client is the runtime: it fetches a game’s code, runs it and traces it on the device’s own GPU. There is one for macOS (macOS 14 or later, Apple silicon), one for iPhone and iPad (iOS 17 or later), one for the Steam Deck and Linux (x86_64) and a legacy Android APK (arm64, Android 10 or later). The Android path-tracing client is retired. The macOS one also carries the <code>threert</code> command line you develop with (<a href="#dev">step 4</a>): that is ThreeRT for macOS <a href="../releases/ThreeRT-0.5.3-macos-arm64.dmg">0.5.3</a>. Version 0.6 is a player for three.js projects, the Meshy Land games and <a href="https://github.com/meshy-dev/ThreeRT/blob/main/docs/PROJECTS.md">GitHub projects</a> such as <a href="https://edinburgh.threert.app/">EdinburghRT</a>, and does not carry the command line.</p>
+      <p>The client is the runtime: it fetches a game’s code, runs it and traces it on the device’s own GPU. There is one for macOS (macOS 14 or later, Apple silicon), one for Windows (10 or 11, x64, DirectX 12), one for iPhone and iPad (iOS 17 or later), one for the Steam Deck and Linux (x86_64) and a legacy Android APK (arm64, Android 10 or later). The Android path-tracing client is retired. The macOS one also carries the <code>threert</code> command line you develop with (<a href="#dev">step 4</a>): that is ThreeRT for macOS <a href="../releases/ThreeRT-0.5.3-macos-arm64.dmg">0.5.3</a>. Version 0.6, on macOS, Windows and iPhone, is a player for three.js projects, the Meshy Land games and <a href="https://github.com/meshy-dev/ThreeRT/blob/main/docs/PROJECTS.md">GitHub projects</a> such as <a href="https://edinburgh.threert.app/">EdinburghRT</a>, and does not carry the command line.</p>
       <div class="acts"><a class="btn primary sm" href="../download/" data-dl><span>Download</span></a></div>
     </section>
 
@@ -159,7 +159,7 @@ export default defineGame({
 <span class="c">$</span> threert dev          <span class="c"># bundles on save, serves the package, prints a QR code</span></pre>
       <ul>
         <li><b style="color:var(--bone)">On the Mac</b>, ThreeRT for macOS opens the game as the server starts.</li>
-        <li><b style="color:var(--bone)">On an iPhone</b>, scan the QR code with the ThreeRT app (or the camera): it carries <code>threert://</code> and your machine’s address.</li>
+        <li><b style="color:var(--bone)">On an iPhone</b>, scan the QR code with ThreeRT for iPhone 0.5.3 (in the TestFlight app: ThreeRT → Previous Builds; 0.6 plays GitHub projects instead): it carries <code>threert://</code> and your machine’s address.</li>
         <li><b style="color:var(--bone)">In any browser</b>, the server’s address shows the same game as three.js.</li>
       </ul>
       <p>Save the file and every client reloads. A build error shows over the last good build, and the game’s <code>console.*</code> lines print in the terminal that runs the server.</p>

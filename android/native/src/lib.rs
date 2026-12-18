@@ -5,15 +5,18 @@ use jsc::{Ctx, Value};
 use pocket_host::{HostConfig, UiHost};
 use std::cell::{Cell, RefCell};
 
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", windows, test))]
 mod acquire;
 #[cfg(any(target_os = "android", test))]
 mod present;
 #[cfg(target_os = "android")]
 mod android;
-// The same page in the iOS shell (ios/README.md) and the desktop client for macOS (macos/README.md).
-#[cfg(any(target_os = "ios", target_os = "macos"))]
+// The same page in the iOS shell (ios/README.md) and the desktop clients for macOS and Windows
+// (macos/README.md, windows/README.md): one C ABI, named for the first of them.
+#[cfg(any(target_os = "ios", target_os = "macos", windows))]
 mod ios;
+#[cfg(windows)]
+mod win;
 #[cfg(any(target_os = "android", test))]
 mod cache;
 mod decode_pool;

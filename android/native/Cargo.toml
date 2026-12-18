@@ -30,8 +30,8 @@ serde_json = "1"
 sha2 = "0.10"
 meshopt = "=0.7.0"
 
-# The desktop client opens hybrid projects (renderer "hybrid"): native ray queries.
-[target.'cfg(target_os = "macos")'.dependencies]
+# The desktop clients open hybrid projects (renderer "hybrid"): native ray queries.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 webgpu = { package = "threert-webgpu", path = "../../webgpu", features = ["ray-query"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -110,7 +110,7 @@ simulator to see the new colour at launch.
 | `threert run android\|ios` | Builds, installs and launches the standalone app |
 | `threert build android\|ios` | `build/android/<Name>.apk`, or `build/ios/<Name>.app` for the simulator |
 | `threert bundle` | Only the script and files, staged in `.threert/bundle` |
-| `threert package [--out D]` | The package ThreeRT for macOS and Windows downloads to play the project from GitHub: `.threert/package` ([docs/PROJECTS.md](../docs/PROJECTS.md)) |
+| `threert package [--out D]` | The package ThreeRT for macOS, Windows and iPhone downloads to play the project from GitHub: `.threert/package` ([docs/PROJECTS.md](../docs/PROJECTS.md)) |
 | `threert doctor` | Checks the tools for both platforms |
 
 Options: `--project <dir>` (default: the current folder), `--release`, `--device <adb serial | simulator UDID or name>`,
@@ -141,9 +141,9 @@ A release build ignores dev servers: it reads only the files inside the app.
   writes `build/iphone/<Name>.app`. The profile must cover the app's id. Install it with
   `xcrun devicectl device install app --device <id> build/iphone/<Name>.app`. App Store packaging is not automated yet.
 
-## ThreeRT for macOS and Windows
+## ThreeRT for macOS, Windows and iPhone
 
-The desktop apps open three.js projects from GitHub: a repository with `threert.json` at its root and a published
+The ThreeRT apps open three.js projects from GitHub: a repository with `threert.json` at its root and a published
 package. `threert package` builds that package (`index.html`, one `game.js` module, the asset folder and
 `files.json` with every file's SHA-256). Upload the folder to any `https` host, set `package` in `threert.json` to
 its address, and the project opens from `threert://github.com/<owner>/<repo>`. `renderer: "hybrid"` turns on

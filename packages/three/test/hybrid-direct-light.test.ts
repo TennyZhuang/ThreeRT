@@ -193,7 +193,7 @@ test("the dispatch is present only in views with a custom model and reports proj
   assert.doesNotMatch(hits.code, /fn directModel\(/);
   assert.equal(hits.projectedLighting, false);
   for (const reuse of [true, false]) {
-    const code = visibilityWGSL("", hits.code, false, true, reuse);
+    const code = visibilityWGSL("", { bounce: hits.code, temporal: true, reflection: reuse ? "hit-reuse" : "hardware" });
     assert.match(code, /media: array<LocalMedium,\d+>,\s*clipFromWorld: mat4x4f/);
   }
   hits.dispose();
