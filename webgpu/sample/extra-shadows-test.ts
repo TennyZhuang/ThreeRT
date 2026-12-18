@@ -39,6 +39,8 @@ async function main() {
       await next();
       pass.render(scene,camera);
       if(!pass.stats.active || pass.stats.lights !== n) throw Error(name+JSON.stringify(pass.stats));
+      if (adaptive && name === "back" && pass.stats.historyFrames !== 1)
+        throw Error("a change outside the three temporal shadow channels kept stale history");
       __native.sys.shot(__THREERT_SHOT_DIR__ + "/shadows-" + (adaptive ? "half-" : "full-") + name + ".png");
     };
     await draw(11,"all");
