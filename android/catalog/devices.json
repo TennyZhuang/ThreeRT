@@ -1,5 +1,5 @@
 {
-  "$comment": "Reference devices for the static input matrix (node android/catalog/admit.ts). Each lists the capability ids its shell provides (capabilities.ts). On a device, Capabilities.java detects them; this file only answers 'would it run there?' before anything is installed.",
+  "$comment": "Reference devices for the static input matrix (node android/catalog/admit.ts). Each lists the capability ids its shell provides (capabilities.ts). On a device the client detects them (Capabilities.java, iphone/ThreeRT/Page.swift, macos/ThreeRT/Page.swift, windows/app/Page.cs); this file only answers 'would it run there?' before anything is installed.",
   "devices": [
     {
       "id": "retroid-pocket-duo-lite",
@@ -25,6 +25,21 @@
       "id": "dpad-only",
       "name": "D-pad only (remote control)",
       "capabilities": ["input.buttons"]
+    },
+    {
+      "id": "iphone",
+      "name": "ThreeRT for iPhone",
+      "capabilities": ["input.touch"]
+    },
+    {
+      "id": "iphone-controller",
+      "name": "ThreeRT for iPhone with a controller",
+      "capabilities": ["input.buttons", "input.analog.left", "input.analog.right", "input.touch"]
+    },
+    {
+      "id": "desktop",
+      "name": "ThreeRT for Mac or Windows",
+      "capabilities": ["input.pointer", "input.text"]
     }
   ]
 }

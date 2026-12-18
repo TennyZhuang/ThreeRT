@@ -198,7 +198,13 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let hybrid = launch.renderer == "hybrid"
         let three = asset(hybrid ? "three-hybrid.js" : "three.js")
         if (hybrid || launch.renderer == "webgl"), three == nil { return fail("ThreeRT is missing three.js. Reinstall the app.") }
-        let caps = capabilities()
+        // What this Mac has and the scheme the title declares for it (android/INPUT.md): the keyboard mode, so the page
+        // runs as the desktop page it was written as. The library has already said when a title cannot be played
+        // here; this refuses one that got past it.
+        let device = InputDevice.shared
+        device.update()
+        let admission = device.admit(launch.game["input"])
+        guard admission.ok, let scheme = admission.scheme else { return fail("\(launch.title): \(admission.reason)") }
         var boot: [String: Any] = [
             "game": launch.game,
             "url": launch.url.absoluteString,
@@ -219,10 +225,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "companion": false,
             "lang": pageLanguage(),
             "desktop": "macos",
-            // A keyboard and a mouse (and a controller, if one is connected): the
-            // desktop pages these titles were written as. "gamepad" is the scheme
-            // that gives a page a fine pointer (catalog/capabilities.ts).
-            "input": ["capabilities": caps, "mode": "gamepad", "scheme": "gamepad"],
+            "input": ["capabilities": device.capabilities.sorted(), "mode": device.mode.rawValue, "scheme": scheme.rawValue],
         ]
         if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { boot["diagnostic"] = true }
         threert_set_sink(sink, Unmanaged.passUnretained(self).toOpaque())
@@ -425,11 +428,6 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     // ---- Keyboard, mouse and controllers -------------------------------------------------
-
-    private func capabilities() -> [String] {
-        // The keyboard stands in for a controller's buttons and sticks: these pages were desktop pages first.
-        ["input.pointer", "input.text", "input.buttons", "input.analog.left", "input.analog.right"]
-    }
 
     private func installInput() {
         removeInput()

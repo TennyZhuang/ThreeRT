@@ -1,0 +1,17 @@
+<!-- windows/app/Input.cs against the admission fixtures every implementation reads (android/catalog/test/admission.tsv).
+     Plain .NET on any OS; the Windows client's workflow runs it from the repository root before building
+     (dotnet run, with this folder as the project). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../app/Input.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>

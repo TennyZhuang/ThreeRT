@@ -50,6 +50,17 @@ public final class AdmissionTest {
         assert Admission.mode(Set.of("input.buttons", "input.touch"), "touch").equals("touch");
         assert Admission.mode(Set.of("input.buttons"), "touch").equals("gamepad");
         assert Admission.mode(Set.of("input.touch"), null).equals("touch");
+        // A desktop: the keyboard is its own mode, and the words name it.
+        assert Admission.modes(Set.of("input.pointer", "input.text", "input.buttons")).equals(List.of("gamepad", "keyboard"));
+        Map<String, List<String>> desktop = new LinkedHashMap<>();
+        desktop.put("gamepad", List.of("input.buttons"));
+        desktop.put("keyboard", List.of("input.text", "input.pointer"));
+        Admission phone = Admission.admit(desktop, Set.of("input.touch"), "touch");
+        assert phone.badge().equals("Unavailable") && phone.detail().equals("Not available on this device · Needs a controller or a keyboard and a mouse") : phone.detail();
+        Admission typed = Admission.admit(desktop, Set.of("input.touch", "input.text", "input.pointer"), "touch");
+        assert typed.badge().equals("Keyboard only") && typed.detail().equals("Plays with a keyboard and mouse · This title has no touch controls") : typed.detail();
+        Admission pad = Admission.admit(Map.of("gamepad", List.of("input.buttons")), Set.of("input.buttons", "input.pointer", "input.text"), "keyboard");
+        assert pad.badge().equals("Controller only") && pad.detail().equals("Plays with the controller · This title has no keyboard controls") : pad.detail();
         System.out.println("AdmissionTest passed (" + n + " fixtures)");
     }
 }

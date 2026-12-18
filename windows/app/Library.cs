@@ -68,6 +68,9 @@ public sealed class Project
     public string? Installed { get; set; }
     public long? Bytes { get; set; }
     public bool Featured { get; set; }
+    /// What each way of playing it needs (threert.json `input`; android/INPUT.md). null: it declares none, and plays
+    /// in the device's mode.
+    public JsonObject? Input { get; set; }
 
     public string Id => "github.com/" + Repo;
     public string Owner => Repo.Split('/')[0];
@@ -92,6 +95,11 @@ public sealed class Project
         Summary = "Walk the Royal Mile past St Giles' Cathedral, ray traced: 3.95 million triangles of Edinburgh's Old Town, with hardware ray-traced shadows, reflections and indirect light.",
         Renderer = "hybrid", Package = "https://edinburgh.threert.app/threert/", Web = "https://edinburgh.threert.app/play/",
         Poster = "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/royal-mile.webp", Resolution = 1080, Featured = true,
+        Input = new JsonObject
+        {
+            ["touch"] = new JsonObject { ["needs"] = new JsonArray("input.touch"), ["controls"] = "page" },
+            ["keyboard"] = new JsonObject { ["needs"] = new JsonArray("input.text", "input.pointer") },
+        },
     };
 }
 
@@ -208,7 +216,7 @@ public sealed class Library
         try { list = JsonSerializer.Deserialize<List<Project>>(File.ReadAllText(ProjectsFile)) ?? []; } catch { }
         var edinburgh = ThreeRT.Project.Edinburgh();
         var i = list.FindIndex(p => p.Id.Equals(edinburgh.Id, StringComparison.OrdinalIgnoreCase));
-        if (i >= 0) list[i].Featured = true; else list.Insert(0, edinburgh);
+        if (i >= 0) { list[i].Featured = true; list[i].Input ??= edinburgh.Input; } else list.Insert(0, edinburgh);
         Projects = list;
         var featured = Path.Combine(Program.Resources, "featured", "edinburghrt.jpg");
         if (File.Exists(featured)) Covers[edinburgh.Id] = featured;
@@ -221,6 +229,16 @@ public sealed class Library
     }
 
     public Project? Project(string id) => Projects.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+
+    /// A title's or project's `input` (android/INPUT.md), for admission; null when it declares none.
+    public JsonNode? Input(string id) => entries.TryGetValue(id, out var entry) ? entry["input"] : Project(id)?.Input;
+
+    /// Whether this PC can play a title or project, and how (Page.Capabilities, the keyboard mode).
+    public Admission Admit(string id)
+    {
+        var caps = ThreeRT.Page.Capabilities();
+        return InputModel.Admit(Input(id), caps, InputModel.Mode(caps, "keyboard"));
+    }
 
     /// "owner/repo", "github.com/owner/repo", an https://github.com address or a threert:// link → "owner/repo".
     public static string? Repo(string text)
@@ -260,6 +278,7 @@ public sealed class Library
         if (J.S(m["package"]) is { } pkg) p.Package = pkg;
         if (J.S(m["web"]) is { } web) p.Web = web;
         if (J.S(m["version"]) is { } v) p.Version = v;
+        if (m["input"] is JsonObject input) p.Input = (JsonObject)input.DeepClone();
         if (J.I(m["resolution"]) is { } res) p.Resolution = res;
         if (J.S(m["poster"]) is { } poster)
             p.Poster = poster.StartsWith("https://") ? poster : $"https://raw.githubusercontent.com/{p.Repo}/HEAD/" + poster.Trim('/');
@@ -427,9 +446,10 @@ public sealed class Library
         var game = new JsonObject
         {
             ["slug"] = p.Id, ["id"] = p.Id, ["title"] = p.Name, ["author"] = p.Owner, ["entry"] = files.Entry,
-            ["renderer"] = renderer, ["input"] = new JsonObject(),
+            ["renderer"] = renderer,
             ["revision"] = new JsonObject { ["modules"] = files.Modules.DeepClone() },
         };
+        if (p.Input != null) game["input"] = p.Input.DeepClone();
         if (files.Hybrid != null) game["hybrid"] = files.Hybrid.DeepClone();
         var origin = new Uri($"https://{filesUrl.Host}/");
         return new Launch(p.Id, p.Name, game, index, renderer, new Resources.Scope.Package(origin, new Uri(filesUrl, ".")), pins, files.Resolution ?? p.Resolution ?? 0);

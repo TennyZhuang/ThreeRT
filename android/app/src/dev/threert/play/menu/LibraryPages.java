@@ -626,14 +626,17 @@ final class LibraryPages {
         /** The device's input modes: a choice where it has both, a statement where it has one. */
         void input() {
             List<String> modes = menu.inputModes();
-            boolean both = modes.size() > 1, touch = menu.touchMode();
+            // The switch offers the controller and touch. A keyboard and a mouse play the titles that declare them
+            // (android/INPUT.md), whichever of the two is chosen.
+            boolean both = modes.contains("gamepad") && modes.contains("touch"), touch = menu.touchMode();
             mode.setVisibility(both ? VISIBLE : GONE);
             if (both) mode.select(touch ? 1 : 0);
             modeNote.setText(both
                 ? touch ? "Games show their touch controls, and the menu button stays in view. The controller still works."
                         : "Games show controller and keyboard hints. Touch still reaches them."
                 : modes.contains("touch") ? "Touch. No controller is connected: titles that need one say so in the library."
-                : "Controller. This device has no touchscreen: titles that need touch say so in the library.");
+                : modes.contains("gamepad") ? "Controller. This device has no touchscreen: titles that need touch say so in the library."
+                : "Keyboard and mouse. Titles that need a controller or touch say so in the library.");
         }
 
         void focus(JSONObject state) {

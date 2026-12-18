@@ -4,3 +4,5 @@ app/bin/
 app/obj/
 app/check/bin/
 app/check/obj/
+tests/bin/
+tests/obj/

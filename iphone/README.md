@@ -10,11 +10,13 @@ ray-traced shadows, reflections and indirect light. The HUD of a title is a WKWe
   added by link (`threert://github.com/owner/repo`) or with **+** ([docs/PROJECTS.md](../docs/PROJECTS.md)). The
   library, project files and preferences are shared code with the Mac app (`macos/ThreeRT/{AppState,Hooks,Launch,
   Library,Preferences,Resources,Theme}.swift`); the screens are in [ThreeRT/](ThreeRT).
-- **Player.** Sideways, full screen, 960 × 540 stage scaled to fit. Touches reach the page as pointer events (one id
-  per finger) and the titles draw their own touch controls. A Meshy Land title that aims with the mouse and has no
-  touch controls (Lockdown) gets an on-screen controller ([VirtualPad.swift](ThreeRT/VirtualPad.swift)): sticks that
-  appear under the thumbs, the buttons of the title's control guide, and a tap on the screen as a click. A connected
-  controller replaces it. The round buttons at the top are Back and, for hybrid projects, the ray tracing switch.
+- **Player.** Sideways, full screen, 960 × 540 stage scaled to fit. Input follows [android/INPUT.md](../android/INPUT.md):
+  the phone reports `input.touch`, and a connected controller adds `input.buttons` and both sticks
+  ([Controls.swift](../macos/ThreeRT/Controls.swift)). A title plays in a scheme it declares for what the phone has, and
+  shows that scheme's controls itself: in touch mode the page is told the pointer is coarse and draws its own touch
+  controls. Touches reach the page as pointer events (one id per finger). The app draws no controls for a title; one
+  the phone cannot play is dimmed in the library with its badge ("Needs controller"). With a controller connected,
+  **Settings › Controls** picks Controller (the default) or Touch. The round buttons at the top are Back and, for hybrid projects, the ray tracing switch.
 - **Downloads.** As on the Mac: Meshy Land titles through a cache, packages once into a content-addressed store,
   updated when their `files.json` changes. Settings shows the size and clears it.
 

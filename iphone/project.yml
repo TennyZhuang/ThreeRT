@@ -21,6 +21,10 @@ targets:
         group: Shared
       - path: ../macos/ThreeRT/Hooks.swift
         group: Shared
+      - path: ../macos/ThreeRT/Input.swift
+        group: Shared
+      - path: ../macos/ThreeRT/Controls.swift
+        group: Shared
       - path: ../macos/ThreeRT/Launch.swift
         group: Shared
       - path: ../macos/ThreeRT/Library.swift

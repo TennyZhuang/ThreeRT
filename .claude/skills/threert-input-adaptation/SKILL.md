@@ -1,6 +1,6 @@
 ---
 name: threert-input-adaptation
-description: Adapt a ThreeRT Android title to the input capability framework — read the game's source for touch and controller handling, declare what each way of playing needs (`input` in android/catalog/profiles.ts or sources.json), regenerate the catalog, check the static matrix, and verify controller and touch modes on a handheld. Use when adding or updating a Meshy Land title or a built-in scene, when a title shows the wrong controls in touch or controller mode, when a device says "Needs touch"/"Needs controller"/"Unavailable" unexpectedly, or when changing capabilities.ts, Admission.java or Capabilities.java.
+description: Adapt a ThreeRT Android title to the input capability framework — read the game's source for touch and controller handling, declare what each way of playing needs (`input` in android/catalog/profiles.ts or sources.json), regenerate the catalog, check the static matrix, and verify controller and touch modes on a handheld. Use when adding or updating a Meshy Land title or a built-in scene, when a title shows the wrong controls in touch or controller mode, when a device says "Needs touch"/"Needs controller"/"Unavailable" unexpectedly, or when changing capabilities.ts, Admission.java, Capabilities.java, or the Mac, iPhone or Windows client's input (Input.swift, Controls.swift, Input.cs).
 ---
 
 # ThreeRT input adaptation
@@ -17,6 +17,11 @@ Two rules decide most declarations:
   not the cursor.
 - **Touch mode changes what is shown, never what works.** The controller must keep working in touch mode, and real
   touches reach the page in controller mode too. Never gate a binding on the mode.
+- **A declaration is a claim about the page's code; a client never makes up for a false one.** `controls: "page"`
+  means the page tests for a coarse pointer or touch and then shows controls that can finish a session. If it doesn't,
+  fix the page (give it touch controls) or leave `touch` out, so a phone badges it **Needs controller**. Never add a
+  shell-side substitute (an on-screen gamepad, faked capabilities) in a client: Lockdown's catalog entry once said
+  `page` while its page had no touch controls, and the iPhone client drew a handheld's buttons over it.
 
 ## Workflow (in order)
 
@@ -67,8 +72,8 @@ Two rules decide most declarations:
    | Does the page read the controller itself? | `navigator.getGamepads()`. The shell's profile and the page's own pad code must not both act on one press. |
    | Does it check something `runtime/dom.ts` does not answer, such as the user agent? | Then the page keeps its own idea of the device: say so in the profile comment. |
 
-3. **Declare `input`.** Meshy Land titles take it in `android/catalog/profiles.ts`, next to `controls`; built-in and
-   other sources in `android/catalog/sources.json`.
+3. **Declare `input`.** Catalog titles take it in `android/catalog/games/<slug>/threert.json`, next to `controls`;
+   built-in and other sources in `android/catalog/sources.json`; a GitHub project in its own `threert.json`.
 
    | The page | Declare |
    |---|---|
@@ -78,6 +83,7 @@ Two rules decide most declarations:
    | Has no controller mapping that can finish a session | Leave `gamepad` out: the title becomes **Touch only** on controller devices and **Needs touch** without a touchscreen |
    | Cannot be played by touch at all | Leave `touch` out |
    | A binding needs a stick the D-pad cannot stand in for | Add `input.analog.left` or `input.analog.right` to `gamepad.needs` |
+   | Is a desktop page played with its own keys and mouse (every Meshy Land title) | `keyboard: { needs: ["input.text", "input.pointer"] }`: the Mac and Windows clients play this scheme |
 
    Write a one-line comment for anything that is not the default: why a stick is needed, why the pointer is coarse.
 
@@ -91,7 +97,8 @@ Two rules decide most declarations:
    node android/catalog/admit.ts                   # the matrix: read every ✗ and "only" and agree with it
    ```
 
-   `android/build.ts` refuses a shipped title without a valid `input`.
+   `android/build.ts` refuses a shipped title without a valid `input`, and a touch declaration its code does not
+   back (`node android/catalog/touch-evidence.ts` runs that check alone).
 
 5. **Verify on a handheld, both modes.** Build and install per [android/SETUP.md](../../../android/SETUP.md). Then:
 
@@ -118,13 +125,18 @@ Two rules decide most declarations:
 
 A ThreeRT scene that draws its own controls should use the pocket HUD (`ThreeRT.extensions.get('pocket').hooks`):
 `hud.button(x, y, width, key, text, activate)` shows the controller glyph in controller mode and a plain tap target
-in touch mode, and the key presses it in both. Custom UI can read `__boot.input.scheme` (`"gamepad"` or `"touch"`)
+in touch mode, and the key presses it in both. Custom UI can read `__boot.input.scheme` (`"gamepad"`, `"touch"` or `"keyboard"`)
 and `__boot.input.capabilities`.
 
 ## Changing the framework itself
 
 - A new capability id goes in `CAPABILITIES` (capabilities.ts), `Capabilities.ALL` and `detect` (Capabilities.java),
   the words in both `NAMES` and `Admission.name`, and INPUT.md's table.
-- Admission rules live twice, in capabilities.ts and Admission.java. Add a line to `catalog/test/admission.tsv` for
-  every rule change; both `node --test android/catalog/test/` and `bash android/tests/jvm.sh` read it.
-- A new reference device goes in `catalog/devices.json`, with only the ids its shell really provides.
+- Admission rules live in four places: capabilities.ts, Admission.java, macos/ThreeRT/Input.swift (Mac and iPhone)
+  and windows/app/Input.cs. Add a line to `catalog/test/admission.tsv` for every rule change; all four read it
+  (`node --test android/catalog/test/`, `bash android/tests/jvm.sh`, the Swift check the Apple build scripts run, and
+  `dotnet run --project windows/tests`).
+- A client's capabilities are what it delivers to a page: Capabilities.java, macos/ThreeRT/Controls.swift,
+  `Page.Capabilities` in windows/app/Page.cs. A client never claims one capability for another.
+- A new reference device goes in `catalog/devices.json`, with only the ids its shell really provides. The clients are
+  there too (`iphone`, `iphone-controller`, `desktop`).

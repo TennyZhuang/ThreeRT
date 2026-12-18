@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readSources } from "./sources.ts";
-import { admit, inputMode, notice, type Admission, type DeviceProfile, type Scheme, type TitleInput } from "./capabilities.ts";
+import { admit, inputModes, notice, type Admission, type DeviceProfile, type Scheme, type TitleInput } from "./capabilities.ts";
 
 export interface Title { slug: string; title: string; source: string; local: boolean; input?: TitleInput }
 
@@ -40,8 +40,8 @@ function main(args: string[]) {
   if (!list.length) throw Error("No such device. See android/catalog/devices.json.");
   const titles = shippedTitles();
   const rows = list.flatMap(device => {
-    const modes: Scheme[] = flag("--mode") ? [flag("--mode") as Scheme]
-      : [...new Set([inputMode(device.capabilities, "gamepad"), inputMode(device.capabilities, "touch")])];
+    const offered = inputModes(device.capabilities);
+    const modes: Scheme[] = flag("--mode") ? [flag("--mode") as Scheme] : offered.length ? offered : ["gamepad"];
     return modes.map(mode => ({ device: device.id, mode, titles: titles.map(t => ({ slug: t.slug, admission: admit(t.input, device.capabilities, mode) })) }));
   });
   if (args.includes("--json")) { console.log(JSON.stringify(rows, null, 2)); return; }
