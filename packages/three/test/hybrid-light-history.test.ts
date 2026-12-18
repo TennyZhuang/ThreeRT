@@ -251,3 +251,17 @@ test("point and spot range, falloff and cone cuts work with and without a shadow
     }
   }
 });
+
+test("adding or removing a light after the shadow slots starts a fresh accumulation", () => {
+  const { frame } = view();
+  const selected = [new T.DirectionalLight(), new T.PointLight(), new T.SpotLight()];
+  const scene: T.Light[] = selected.slice();
+  assert.equal(frame(selected, scene), 1);
+  assert.equal(frame(selected, scene), 2);
+  scene.push(new T.PointLight(0xff8333, 8));
+  assert.equal(frame(selected, scene), 1);
+  assert.equal(frame(selected, scene), 2);
+  scene.pop();
+  assert.equal(frame(selected, scene), 1);
+  assert.equal(frame(selected, scene), 2);
+});
