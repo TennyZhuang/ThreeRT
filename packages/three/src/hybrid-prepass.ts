@@ -74,6 +74,9 @@ export class NormalMaterials {
     let entry = this.entries.get(key);
     if (!entry) {
       const normal = new THREE.MeshBasicNodeMaterial({ side: mat.side, fog: false, toneMapped: false });
+      // Geometry and coverage only. MeshBasicNodeMaterial normally sets
+      // lights=true even though its outgoing color is unlit.
+      normal.lights = false;
       Object.assign(normal, { flatShading: flat });
       const group = grouped ? mat : undefined;
       const width = uniform(1).onObjectUpdate(({ object }) => {

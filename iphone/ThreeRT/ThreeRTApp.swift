@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     static var orientations: UIInterfaceOrientationMask = .allButUpsideDown
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        RunLog.start()
         Task { @MainActor in Hooks.start() }
         return true
     }
@@ -106,6 +107,14 @@ struct SettingsView: View {
                 } header: { Text("Graphics") } footer: {
                     Text("The most pixels a game draws (its height); the screen scales the picture to fit. Ray tracing needs hardware ray queries: iPhone 15 Pro, iPhone 16 and later, or an iPad with an M-series chip from M3 on. Elsewhere hybrid projects draw raster.")
                 }
+                Section {
+                    Toggle("Diagnostics", isOn: $settings.diagnostics)
+                    if let log = RunLog.previousTail() {
+                        NavigationLink("Last run’s log") { PreviousLog(text: log) }
+                    }
+                } footer: {
+                    Text("Shows the GPU, the ray tracing state and the frame rate over a game, and keeps a log of each run (from the next launch). To report a problem, take a screenshot while it shows and send it as TestFlight feedback; after a crash, open Last run’s log and screenshot or share it.")
+                }
                 Section("Downloads") {
                     LabeledContent("Packages and game files", value: bytes(cache))
                     Button("Clear Downloads", role: .destructive) { library.clearCache(); cache = library.cacheSize() }
@@ -124,5 +133,21 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .onAppear { cache = library.cacheSize() }
+    }
+}
+
+/// The previous run's log (RunLog), newest lines at the bottom, for a screenshot or Share.
+struct PreviousLog: View {
+    let text: String
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView([.vertical, .horizontal]) {
+                Text(text).font(.system(size: 9, design: .monospaced)).textSelection(.enabled).padding(10).id("log")
+            }
+            .onAppear { proxy.scrollTo("log", anchor: .bottomLeading) }
+        }
+        .navigationTitle("Last run’s log")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ShareLink(item: RunLog.previous) }
     }
 }
