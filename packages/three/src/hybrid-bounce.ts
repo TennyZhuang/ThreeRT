@@ -13,7 +13,7 @@ import { transmits, nodeCoverage, cutout as hasCutout, type BlendLayer } from ".
 import { failureMessage, problem, type HybridDraw, type HybridInspector, type HybridIssue } from "./hybrid-diagnostics.ts";
 import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, spectral } from "./hybrid-physical.ts";
 import { HitAttributes, attributesWGSL, channelsWGSL, drawInstances, resolver, inputShape, type Dependency } from "./hybrid-attributes.ts";
-import { SurfacePrograms } from "./hybrid-programs.ts";
+import { SurfaceDispatch, SurfacePrograms } from "./hybrid-programs.ts";
 import { sameInputs, surfaceRevision } from "./hybrid-material-cache.ts";
 import { HitMedia, mediaWGSL, volumeCapacity } from "./hybrid-media.ts";
 import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
@@ -136,6 +136,7 @@ export class BounceMaterials {
   version = 0;
   code = "";
   private program = "";
+  dispatch?: SurfaceDispatch;
   uploadBytes = 0;
   dropped = 0;
   partial = 0;
@@ -150,6 +151,11 @@ export class BounceMaterials {
     if (previous) {
       this.cache = previous.cache;
       this.volumePrograms = previous.volumePrograms;
+      // A preview of a subset may use the existing masked cases too.
+      this.program = previous.program;
+      this.dispatch = previous.dispatch;
+      this.coverage = previous.coverage;
+      this.code = previous.code;
     }
     this.renderer = renderer;
     this.functions = new SurfacePrograms(previous?.functions);
@@ -758,6 +764,7 @@ export class BounceMaterials {
     }
     if (this.visibilityOnly && !this.candidates) {
       this.program = this.coverage = this.code = "";
+      this.dispatch = undefined;
       return 0;
     }
     const { rows, groups, materials, normals, corners, textures, attributes } = this;
@@ -779,10 +786,20 @@ export class BounceMaterials {
     return this.coverageSlots.size > 0 && this.coverageSlots.size < this.functions.size;
   }
 
+  // Global programs have no individual TLAS instance that we can omit.
+  pendingSurfaces(ready: SurfaceDispatch) {
+    const missing = ready.missing(this.functions, this.coverageSlots);
+    if (missing) {
+      for (const id of missing) if (this.lightSlots.has(id) || this.volumeSlots.has(id)) return;
+    }
+    return missing;
+  }
+
   // Code generation needs the table layout, never a BLAS, upload or draw.
   assemble(groups = this.parts > 0) {
     if (this.visibilityOnly && !this.candidates) {
       this.program = this.coverage = this.code = "";
+      this.dispatch = undefined;
       return;
     }
     const { textures, corners, attributes } = this;
@@ -793,11 +810,17 @@ export class BounceMaterials {
     }
     const listed = !!this.lightLists?.rows.bytes;
     const mediumLayout = Math.min(2,this.media.count);
-    const key = [listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
-      this.physicalFlags, !!attributes.bytes, this.channels, this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, this.functions.finish(), "vol", ...this.volumeSlots, "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, ...Array.from(this.coverageSlots).sort((a,b)=>a-b)].join(",");
-    const variant = key + ",light," + Array.from(this.lightSlots).sort((a,b)=>a-b).join(",") + ",storage," + this.storage.length;
-    if (this.program === variant) return;
+    const layout = [listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups,
+      this.candidates, this.decals, this.layers, this.tintedShadows, this.physicalFlags, !!attributes.bytes, this.channels,
+      this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, "vol", ...this.volumeSlots,
+      "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, !!this.coverageSlots.size, this.coverageSlots.has(0),
+      "light", ...Array.from(this.lightSlots).sort((a,b)=>a-b), "storage", this.storage.length].join(",");
+    const variant = layout + "," + this.functions.finish();
+    // A masked mesh leaving the view does not require a new switch. Check
+    // coverage for every still active case, including a change to opaque.
+    if (this.program === variant && this.dispatch && !this.dispatch.missing(this.functions, this.coverageSlots)) return;
     this.program = variant;
+    this.dispatch = new SurfaceDispatch(layout, this.functions, this.coverageSlots);
     const tables = tablesWGSL(textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, !!attributes.bytes, this.channels);
     const { functions } = this;
     const custom = this.coverageSlots.size > 0;

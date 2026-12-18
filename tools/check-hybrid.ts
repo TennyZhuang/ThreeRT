@@ -373,6 +373,16 @@ if (!log.includes("hardware ray queries: true")) {
   equivalent("compile-first","compile-cold");
   equivalent("compile-return","compile-cold");
   equivalent("compile-manual","compile-cold");
+  // The second green cutout is camera-visible throughout. Its shadow
+  // appears on admission, while the blue reflection and the hole persist.
+  for (const stage of ["pending", "admitted"]) {
+    const shot = PNG.sync.read(readFileSync(file("compile-" + stage)));
+    const at = (x: number, y: number, channel = 0) => shot.data[(y * shot.width + x) * 4 + channel];
+    assert.ok(at(515, 180, 1) > 220 && at(515, 180) < 5, stage + " primary cutout");
+    assert.ok(at(320, 200, 2) > 220 && at(320, 200, 1) > 180, stage + " existing reflection");
+    assert.ok(at(449, 226) > 50, stage + " alpha hole");
+    assert.ok(stage === "pending" ? at(449, 179) > 50 : at(449, 179) < 5, stage + " shadow");
+  }
   await runFixture("shadow-layers",/shadow layer checks passed/);
   // The left half of the shadow proxy is cut out. On the right half
   // only the lights selecting its layers should be blocked. Reverse the

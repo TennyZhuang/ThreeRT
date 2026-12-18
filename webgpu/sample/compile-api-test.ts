@@ -1,6 +1,6 @@
 // Test native compileAsync through the real Three renderer and ray device.
 import * as T from "three/webgpu";
-import { lights, pass, positionWorld, uniform, vec3, vec4 } from "three/tsl";
+import { lights, pass, positionWorld, uniform, uv, vec3, vec4 } from "three/tsl";
 import { createHybridPass, enableHybridRayTracing } from "@threert/three/hybrid";
 declare const __threertGpuCanvas: HTMLCanvasElement;
 declare const __THREERT_SHOT_DIR__: string;
@@ -134,6 +134,53 @@ async function main(){
     await next();
     live.render(scene,camera);
     check(live.stats.active && live.stats.pipelineSource==="cache","reuse deferred variant");
+
+    // Introducing the first cutout changes the shader layout. A second
+    // cutout needs just a new switch case. Its primary draw remains visible
+    // while the mirror continues to trace the rest of the scene.
+    const cutout=(x:number, vertical:boolean)=>{
+      const m=new T.MeshBasicNodeMaterial({side:T.DoubleSide,alphaTest:.5,color:vertical?0x00ff00:0xff0000});
+      m.opacityNode=vertical?uv().y:uv().x;
+      const o=new T.Mesh(new T.PlaneGeometry(.8,.8),m);
+      o.position.set(x,0,1);
+      o.castShadow=true;
+      scene.add(o);
+      return o;
+    };
+    const first=cutout(-2,false);
+    await next();
+    live.render(scene,camera);
+    check(!live.stats.active && live.stats.rasterReason==="pipeline-compiling" && !live.stats.pendingMeshes,
+      "incompatible coverage layout must defer");
+    await live.compileAsync(scene,camera);
+    await next();
+    live.render(scene,camera);
+    check(live.stats.active && live.stats.instances===3 && live.stats.visibilityPasses===2,"first mask");
+    const second=cutout(2,true);
+    await next();
+    live.render(scene,camera);
+    check(live.stats.active && live.stats.pipelineSource==="cache" && live.stats.instances===3 &&
+      live.stats.pendingMeshes===1 && live.stats.pendingPrograms===1 && live.stats.visibilityPasses===2,
+      "pending surface "+JSON.stringify(live.stats));
+    check(live.diagnostics?.draws.some(d=>d.objectId===second.id && d.role==="raster" &&
+      d.issues.some(i=>i.reason==="surface-compiling")),"pending draw diagnostic");
+    __native.sys.shot(__THREERT_SHOT_DIR__+"/compile-pending.png");
+    await live.compileAsync(scene,camera);
+    await next();
+    live.render(scene,camera);
+    check(live.stats.active && live.stats.pipelineSource==="compileAsync" && live.stats.instances===4 &&
+      !live.stats.pendingMeshes && !live.stats.pendingPrograms,"activate new mask");
+    __native.sys.shot(__THREERT_SHOT_DIR__+"/compile-admitted.png");
+    for(const visible of [false,true]){
+      first.visible=visible;
+      await live.compileAsync(scene,camera);
+      await next();
+      live.render(scene,camera);
+      check(live.stats.active && live.stats.pipelineSource==="cache" && live.stats.instances===(visible?4:3) &&
+        !live.stats.pendingPrograms,"reuse subset of coverage cases");
+    }
+    scene.remove(first,second);
+    for(const o of [first,second]){o.material.dispose();o.geometry.dispose();}
   } finally {
     await r.setAnimationLoop(null);
     live.dispose();

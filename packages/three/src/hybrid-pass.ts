@@ -46,6 +46,7 @@ import { counterBinding, RayProbe } from "./hybrid-counters.ts";
 import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
 import { LightWriter, type DirectLight as Light } from "./hybrid-lights.ts";
 import { BounceMaterials } from "./hybrid-bounce.ts";
+import type { SurfaceDispatch } from "./hybrid-programs.ts";
 import { clamp, emptyStats, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
 import { SceneDraws, type Preview } from "./hybrid-gather.ts";
 
@@ -116,6 +117,7 @@ export class VisibilityPass {
   private readonly draws: SceneDraws;
   private readonly lights: Light[] = [];
   private readonly pipelines: VisibilityPipelines;
+  private current?: { features: string; dispatch: SurfaceDispatch };
   private resolve?: GPUComputePipeline;
   private readonly denoise: boolean;
   private readonly half: boolean;
@@ -286,7 +288,12 @@ export class VisibilityPass {
       }
     }
     const variant = this.variant(bounce, this.origins, stats);
-    const { batch, source, switched } = this.pipelines.use(variant.key, variant.code);
+    const { batch, source, switched } = stats.pendingPrograms
+      ? this.pipelines.reuse()
+      : this.pipelines.use(variant.key, variant.code);
+    if (!stats.pendingPrograms && (switched || this.current?.dispatch !== bounce.dispatch)) {
+      this.current = bounce.dispatch && { features: variant.features, dispatch: bounce.dispatch };
+    }
     this.colored = stats.coloredShadows;
     stats.pipelineSource = source;
     stats.visibilityPasses = batch.indirectLight ? 2 : 1;
@@ -311,15 +318,14 @@ export class VisibilityPass {
       this.raySampling === "adaptive" && (!this.temporal?.accumulateLighting || this.temporal.joint)
         ? "sobol"
         : this.raySampling);
-    const key =
+    const features =
       sampling +
-      bounce.code +
-      bounce.coverage +
       Number(bounce.tintedShadows) +
       Number(colored) +
       Number(origins) +
       Number(vertexMotion) +
       Number(split);
+    const key = features + bounce.code + bounce.coverage;
     const code = () => {
       const options = {
         bounce: bounce.code,
@@ -338,7 +344,7 @@ export class VisibilityPass {
       const wgsl = visibilityWGSL(this.rays.library, options);
       return split ? { code: wgsl, traceLayout: traceLayout(this.device, bounce, options, groups) } : wgsl;
     };
-    return { key, code };
+    return { key, code, features };
   }
 
   // The main entry reads motion (28), screen-space depth ranges (37) and
@@ -422,8 +428,30 @@ export class VisibilityPass {
       this.group = undefined;
     }
     view.hits.layout(this.device.limits.maxStorageBufferBindingSize);
-    if (!preview) this.draws.submit(camera, view);
-    return view;
+    const background = !preview && this.backgroundCompile && !!this.renderer.getAnimationLoop?.();
+    const pending = background ? this.pendingSurfaces(stats) : undefined;
+    if (!preview) {
+      view.pending = pending?.slots;
+      this.draws.submit(camera, view);
+    }
+    return { origins, vertexMotion, background, pending };
+  }
+
+  // Only the surface switch may change. Check the rest of the shader and
+  // all its resource bindings before leaving pending instances out of the
+  // TLAS. A cached or completed request can use the full scene immediately.
+  private pendingSurfaces(stats: HybridStats) {
+    const { current, hits } = this;
+    if (!current || hits.shadowLayers.overflow) return;
+    const slots = hits.pendingSurfaces(current.dispatch);
+    if (!slots) return;
+    const groups = this.draws.grouped;
+    if (!this.prepareVisibility(hits, groups) || hits.dispatch?.layout !== current.dispatch.layout) return;
+    const next = this.variant(hits, this.origins, stats, this.vertexMotion, groups);
+    if (next.features !== current.features) return;
+    if (this.pipelines.defer(next.key, next.code, this.draws.frame) === "pipeline-compiling") {
+      return { key: next.key, slots };
+    }
   }
 
   private receives(object: THREE.Object3D, material: THREE.Material) {
@@ -767,13 +795,12 @@ export class VisibilityPass {
   }
 
   render(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats): RasterReason | null {
-    const { renderer } = this;
-    this.gather(scene, camera, stats);
+    const { background, pending } = this.gather(scene, camera, stats);
     if (this.hits.shadowLayers.overflow) return "shadow-layers";
     if (!stats.instances) {
       this.rays.build(); // release slots when the last eligible object disappears
       stats.instanceUpdates = this.rays.changes;
-      return "no-geometry";
+      return pending ? "pipeline-compiling" : "no-geometry";
     }
     if (!stats.lights && !this.sampling[2] && !this.bounce) return "no-effects";
     if (
@@ -784,10 +811,17 @@ export class VisibilityPass {
     if (!this.prepareVisibility(this.hits)) return "storage-limit";
     // A loader can add materials between compileAsync and the first draw.
     // Only defer when a subsequent frame can actually consume the result.
-    if (this.backgroundCompile && renderer.getAnimationLoop?.()) {
+    if (background) {
       const variant = this.variant(this.hits, this.origins, stats);
-      const reason = this.pipelines.defer(variant.key, variant.code, this.draws.frame);
-      if (reason) return reason;
+      if (pending) {
+        // A singular transform or a filtered shadow proxy can remove the
+        // final group binding during submission. Never reuse a stale layout.
+        if (variant.key !== pending.key) return "pipeline-compiling";
+        stats.pendingPrograms = pending.slots.size;
+      } else {
+        const reason = this.pipelines.defer(variant.key, variant.code, this.draws.frame);
+        if (reason) return reason;
+      }
     }
     stats.bounce = !!this.bounce;
     if (this.particles.active) {
@@ -890,6 +924,7 @@ export class VisibilityPass {
 
   dispose() {
     this.pipelines.dispose();
+    this.current = undefined;
     this.probe?.buffer.destroy();
     this.reflections?.dispose();
     this.reconstruction?.dispose();

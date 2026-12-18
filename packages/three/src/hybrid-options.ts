@@ -7,8 +7,8 @@ import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
 export interface HybridOptions {
   /** Opt in to preparing hidden and offscreen node materials on first use of a view. */
   prewarm?: boolean;
-  /** Keep presenting raster frames in a running animation loop while a new
-   * visibility pipeline compiles. Explicit compileAsync still waits. */
+  /** Keep rendering during background compilation. Compatible surfaces
+   * can still be traced. Explicit compileAsync waits for the full view. */
   backgroundCompile?: boolean;
   /** Trace shadows and AO separately from indirect light. By default this
    * applies when custom coverage and separate surface programs coexist. */
@@ -107,6 +107,10 @@ export interface HybridStats {
   lights: number;
   instances: number;
   skippedMeshes: number;
+  /** Meshes visible to the camera but temporarily withheld from secondary rays during background compilation. */
+  pendingMeshes: number;
+  /** Surface programs still compiling while a compatible visibility pipeline runs. */
+  pendingPrograms: number;
   /** All BLAS commands this frame, including refits. */
   blasBuilds: number;
   /** Full builds, including new geometries and changes to topology. */
@@ -185,6 +189,8 @@ export const emptyStats = (): HybridStats => ({
   lights: 0,
   instances: 0,
   skippedMeshes: 0,
+  pendingMeshes: 0,
+  pendingPrograms: 0,
   upscaler: "off",
   rasterReason: null,
   reconstructionFallback: null,

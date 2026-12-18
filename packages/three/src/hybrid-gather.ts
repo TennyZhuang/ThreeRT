@@ -75,6 +75,7 @@ interface View extends ScenePrograms {
   inspector?: HybridInspector;
   origins: boolean;
   vertexMotion: boolean;
+  pending?: ReadonlySet<number>;
 }
 
 export class SceneDraws {
@@ -630,10 +631,17 @@ export class SceneDraws {
     visible.push({ o, owner, geometry, mask, parts, sections, triangles, deformed, batch, shadowOnly });
   }
 
+  // Estimate the group binding for a background request. Submit still checks
+  // transforms, shadow layers and actual ray slots before the final layout.
+  get grouped() {
+    return this.visible.some(v => v.parts[0].hit && (v.parts.length > 1 || v.deformed?.instances));
+  }
+
   submit(camera: THREE.Camera, view: View) {
     const { renderer, rays, motion } = this.input;
     const { matrix, local, visible } = this;
-    const { hits, inspector, stats, particles } = view;
+    const { hits, inspector, stats, particles, pending } = view;
+    const waiting = pending && new Set<THREE.Mesh>();
     for (const {
       o,
       owner,
@@ -648,7 +656,15 @@ export class SceneDraws {
     } of visible) {
       // Filter just the shadow bit. A camera-visible mesh can still be hit
       // by AO and reflection rays when a light excludes its layer.
-      const mask = categories & 1 ? (categories & ~1) | hits.shadowLayers.caster(o) : categories;
+      let mask = categories & 1 ? (categories & ~1) | hits.shadowLayers.caster(o) : categories;
+      // A cutout with no compiled case must not block rays as a solid.
+      // Preserve its camera draw, animation and history. Exclude the entire
+      // instance when any of its material sections needs the new switch.
+      if (mask && pending && parts.some(p => p.hit && pending.has(p.hit.values[7]))) {
+        mask = 0;
+        waiting?.add(o);
+        for (const part of parts) if (part.diagnostic) inspector?.reject(part.diagnostic, "surface-compiling");
+      }
       if (inspector)
         for (const part of parts) {
           if (part.diagnostic && part.hit)
@@ -807,6 +823,7 @@ export class SceneDraws {
       }
       stats.triangles += triangles * (stats.instances - start);
     }
+    stats.pendingMeshes = waiting?.size ?? 0;
     visible.length = 0;
     this.input.deformations.end();
     particles.end();

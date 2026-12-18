@@ -56,6 +56,7 @@ export interface HybridReport {
 }
 
 function action(reason: string) {
+  if (reason === "surface-compiling") return "正在后台编译新材质。主画面保留此对象，编译完成前二次光线暂时跳过该绘制。";
   if (reason === "drawing-pipeline") return "自定义绘制管线控制剔除和提交。本视图沿用原管线，未注入逐物体回调。";
   if (reason === "indirect-draw") return "间接绘制由 GPU 决定实际几何范围。主视图保留原绘制，光线跳过该对象。";
   if (reason === "ray-coverage") return "主视图保留 Three 覆盖率。光线按命中点估算像素宽度和线框边距，用单次采样近似散列和多重采样边缘。";
