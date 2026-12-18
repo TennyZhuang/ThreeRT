@@ -47,6 +47,78 @@ async function main(){
   };
   await draw("base");
   const application = renderer.contextNode;
+  // A quality change often marks the whole scene dirty. The left receiver
+  // uses ray queries. On the right only the transparent overlay needs the
+  // application's shadow map. Toggle both ways, including while hidden.
+  const overlay = new T.Mesh(new T.PlaneGeometry(3.2, 4), new T.MeshStandardNodeMaterial({
+    transparent: true, opacity: 0.95, roughness: 1,
+  }));
+  overlay.position.set(1.6, 0, 0.1);
+  overlay.receiveShadow = true;
+  let rebuilds = 0;
+  const debug = renderer.debug.onNodeBuilderCreated;
+  renderer.debug.onNodeBuilderCreated = builder => {
+    if (builder.object === receiver) rebuilds++;
+  };
+  const toggle = async (enabled: boolean, name?: string) => {
+    await next();
+    renderer.shadowMap.enabled = enabled;
+    neutral.needsUpdate = overlay.material.needsUpdate = plain.needsUpdate = true;
+    pass.render(scene, camera);
+    check(pass.stats.active && renderer.contextNode === application && renderer.shadowMap.enabled === enabled,
+      "shadow toggle leaked state");
+    check(rebuilds === 0, "shadow toggle rebuilt traced receiver " + rebuilds);
+    if (name) __native.sys.shot(__THREERT_SHOT_DIR__ + "/shadow-scope-" + name + ".png");
+  };
+  await toggle(true);
+  scene.add(overlay);
+  await toggle(false, "off");
+  await toggle(true, "on");
+  overlay.visible = false;
+  await toggle(false);
+  overlay.visible = true;
+  await toggle(false, "return");
+  // The receiver is now opaque, but its local light isn't in the ray mask.
+  const local = sun.clone();
+  local.updateMatrixWorld();
+  overlay.material.transparent = false;
+  overlay.material.opacity = 1;
+  overlay.material.lightsNode = lights([local]);
+  await toggle(false, "local-off");
+  await toggle(true, "local-on");
+  await toggle(false, "local-return");
+  scene.remove(overlay);
+  local.dispose();
+  // Three also builds a lighting graph for its basic material. Its shadow
+  // hook must not make an unrelated traced surface depend on shadow maps.
+  const unlit = new T.Mesh(overlay.geometry, new T.MeshBasicNodeMaterial());
+  unlit.receiveShadow = true;
+  unlit.position.copy(overlay.position);
+  scene.add(unlit);
+  await toggle(true);
+  await toggle(false);
+  scene.remove(unlit);
+  unlit.material.dispose();
+  overlay.material.dispose();
+  overlay.geometry.dispose();
+  renderer.debug.onNodeBuilderCreated = debug;
+  // Force a failure before the lighting pass, while the shadow override
+  // is already active. A later regular draw must see the application state.
+  const interrupted = new Error("interrupt normal pass");
+  const render = renderer.render;
+  let caught = false;
+  renderer.render = () => { throw interrupted; };
+  try {
+    pass.render(scene, camera);
+  } catch (error) {
+    if (error !== interrupted) throw error;
+    caught = true;
+  } finally {
+    renderer.render = render;
+  }
+  check(caught && !renderer.shadowMap.enabled && renderer.contextNode === application &&
+    renderer.getRenderObjectFunction() === null && renderer.getRenderTarget() === null,
+    "interrupted prepass leaked render state");
   const custom = builtinShadowContext(vec3(1,0.1,0.2),sun);
   renderer.contextNode=custom;
   await draw("tint");
