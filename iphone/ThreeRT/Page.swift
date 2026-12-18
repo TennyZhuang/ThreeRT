@@ -396,6 +396,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if (m["grab"] as? Bool) == true { DispatchQueue.main.async { self.send(["type": "pointerLock", "active": false]) } }
         case "rayTracing":
             let on = (m["enabled"] as? Bool) ?? false, available = (m["available"] as? Bool) ?? false
+            NSLog("ThreeRT ray tracing: %@, %@", available ? "available" : "unavailable", on ? "on" : "off")
             DispatchQueue.main.async {
                 self.state.rayTracingAvailable = available
                 self.state.rayTracing = available ? on : nil

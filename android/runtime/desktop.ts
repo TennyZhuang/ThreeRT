@@ -11,8 +11,8 @@
 //   {type:"mouse", down, button}                     buttons while locked
 //   {type:"wheel", x, y, dx, dy}
 //   {type:"pointerLock", active}                     the window grabbed (or released) the cursor
-//   {type:"rayTracing", enabled}                     a hybrid project's ray tracing switch
-// Messages to the shell: {type:"cursor", grab}, {type:"rayTracing", enabled, available}.
+// Messages to the shell: {type:"cursor", grab}. The ray tracing switch is not
+// desktop-only: dom.ts answers it for every client (ThreeRT for iPhone too).
 import { installPointerLock } from '../../webgpu/entry/pointer-lock.ts';
 
 interface Dom {
@@ -65,13 +65,6 @@ export function installDesktopInput(dom:Dom,post:(message:object)=>void){
       case 'pointerLock':
         host.pointerLockChanged(!!e.active);
         return true;
-      case 'rayTracing':{
-        // The shell's ray tracing switch, for a hybrid project (three-hybrid.ts).
-        const rt=g.__threeRTHybrid;
-        if(rt)rt.enabled=!!e.enabled;
-        post({type:'rayTracing',enabled:!!rt?.enabled,available:!!rt?.available});
-        return true;
-      }
       case 'motion':{
         const target=locked();
         if(target)mouse(target,'pointermove',{button:-1,movementX:Number(e.dx)||0,movementY:Number(e.dy)||0});
