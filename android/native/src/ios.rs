@@ -106,12 +106,11 @@ impl MetalWindow {
         if layer.is_null() {
             return Err(format!("{SURFACE} missing"));
         }
-        // The desktop clients also open hybrid projects: ask for ray queries where the
-        // GPU has them (the device is created once per process).
-        #[cfg(any(target_os = "macos", windows))]
+        // The Mac, Windows and iPhone clients also open hybrid projects: ask for ray
+        // queries where the GPU has them (Apple M3 and A17 Pro or later, DirectX 12
+        // ray queries; the device is created once per process, and only what the
+        // adapter has is requested).
         let options = webgpu::GpuOptions { extra_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY, ..Default::default() };
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let options = webgpu::GpuOptions::default();
         let gpu = webgpu::init(&options)?;
         // SAFETY: the shell passes a CAMetalLayer (Windows: an ISwapChainPanelNative)
         // it owns for the surface's lifetime.
