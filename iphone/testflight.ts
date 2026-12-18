@@ -2,7 +2,8 @@
 // Connect, processed, then given to testers.
 //   node iphone/testflight.ts [--version 0.6.0] [--notes "<what to test>"] [--public] [--tester <email>]… [--skip-js] [--skip-cargo]
 //                             [--reuse-archive]   export the archive an earlier run of this version and build left
-//   node iphone/testflight.ts --build <n> [--public] …    the groups and review for build <n> already uploaded, no new build
+//   node iphone/testflight.ts --build <n> [--public] …    the groups and review for build <n> already uploaded, no new build;
+//                                                         it keeps the build's notes unless --notes is given
 // The app record exists in App Store Connect (ThreeRT, bundle id THREERT_BUNDLE_ID, default dev.threert.ios, team
 // THREERT_TEAM, default 9FDAZCRAN3, TypeSafe Limited); the API cannot create one. The key (iphone/asc.ts:
 // THREERT_ASC_KEY, THREERT_ASC_KEY_ID, THREERT_ASC_ISSUER) needs the Admin role: xcodebuild makes the distribution
@@ -24,9 +25,10 @@ const opt = (k: string) => (args.includes(k) ? args[args.indexOf(k) + 1] : undef
 const all = (k: string) => args.flatMap((a, i) => (a === k ? [args[i + 1]] : []));
 const team = process.env.THREERT_TEAM || "9FDAZCRAN3";
 const bundleId = process.env.THREERT_BUNDLE_ID || "dev.threert.ios";
-const version = opt("--version") ?? "0.6.0";
+let version = opt("--version") ?? "0.6.0";
 const key = ascKey();
-const notes = opt("--notes") ?? `ThreeRT ${version}: the Meshy Land games and GitHub projects such as EdinburghRT, ray traced on iPhone 15 Pro and later.`;
+const given = opt("--notes");
+const notes = () => given ?? `ThreeRT ${version}: the Meshy Land games and GitHub projects such as EdinburghRT, ray traced on iPhone 15 Pro and later.`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What a tester sees about the app (the external group's test information). */
@@ -48,6 +50,8 @@ const latestBuild = async () => {
 };
 
 let number = opt("--build");
+// --build <n>: a build already uploaded keeps its notes unless --notes is given (the default names --version).
+const uploaded = !!number;
 if (!number) {
   number = String((await latestBuild()) + 1);
   const work = join(here, "build/testflight");
@@ -99,12 +103,17 @@ for (;;) {
   await sleep(30_000);
 }
 console.log(`\nbuild ${number}: processed`);
+if (uploaded) {
+  const pre: Resource = await asc(key, "GET", `/v1/builds/${build.id}/preReleaseVersion?fields[preReleaseVersions]=version`);
+  version = pre.attributes.version;
+}
 
 // What to test, on the build.
 const locs: Resource[] = await asc(key, "GET", `/v1/builds/${build.id}/betaBuildLocalizations`);
 const en = locs.find((l) => l.attributes.locale === "en-US");
-if (en) await asc(key, "PATCH", `/v1/betaBuildLocalizations/${en.id}`, { data: { type: "betaBuildLocalizations", id: en.id, attributes: { whatsNew: notes } } });
-else await asc(key, "POST", "/v1/betaBuildLocalizations", { data: { type: "betaBuildLocalizations", attributes: { locale: "en-US", whatsNew: notes }, relationships: { build: { data: { type: "builds", id: build.id } } } } });
+if (uploaded && given === undefined && en?.attributes.whatsNew) console.log(`build ${number}: keeps its notes`);
+else if (en) await asc(key, "PATCH", `/v1/betaBuildLocalizations/${en.id}`, { data: { type: "betaBuildLocalizations", id: en.id, attributes: { whatsNew: notes() } } });
+else await asc(key, "POST", "/v1/betaBuildLocalizations", { data: { type: "betaBuildLocalizations", attributes: { locale: "en-US", whatsNew: notes() }, relationships: { build: { data: { type: "builds", id: build.id } } } } });
 
 const groups = async (): Promise<Resource[]> => asc(key, "GET", `/v1/apps/${app.id}/betaGroups?fields[betaGroups]=name,isInternalGroup,publicLink,publicLinkEnabled`);
 async function group(name: string, attributes: Record<string, unknown>): Promise<Resource> {
