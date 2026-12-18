@@ -33,9 +33,15 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ inputs.version || '0.6.0' }}
+      # The catalog's verified module plans (android/tools/plan-cache.ts): made here from the publishers' pages and
+      # checked against android/catalog/plans.sha256.
+      THREERT_ANDROID_HOME: ${{ github.workspace }}/../threert-android
       RELEASE: ${{ (github.event_name != 'workflow_dispatch' || inputs.release) && '--release' || '' }}
     steps:
-      - run: git config --system core.longpaths true
+      # Long paths, and the files as the repository has them (LF), as on the Mac builds.
+      - run: |
+          git config --system core.longpaths true
+          git config --system core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -55,6 +61,11 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { throw "Inno Setup 6 did not install" }
+      - uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/../threert-android/plans
+          key: windows-client-plans-${{ hashFiles('android/catalog/plans.sha256') }}
+      - run: node android/tools/prepare.ts --ensure
       # Cargo's downloads and android/native's Windows build, kept between runs (also when a later step fails).
       - uses: actions/cache/restore@v6
         with:

@@ -1,6 +1,7 @@
 // Three r187 has a fallback renderer in its default WebGPU entry. Build our local
 // runtime from upstream sources with only the WebGPU backend. Keep the upstream
-// renderer, device, node library and material code shared with three/tsl.
+// renderer, device, node library and material code shared with three/tsl. (The load filters take either path
+// separator: esbuild passes Windows paths with backslashes.)
 import type {Plugin} from 'esbuild';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -12,7 +13,7 @@ export function nativeThree():Plugin{
       build.onResolve({filter:/^three\/(webgpu|tsl)$/},({path})=>({
         path:resolve(base,path==='three/webgpu'?'Three.WebGPU.js':'Three.TSL.js')
       }));
-      build.onLoad({filter:/\/src\/Three\.WebGPU\.js$/},async ({path})=>{
+      build.onLoad({filter:/[\\/]src[\\/]Three\.WebGPU\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');
         return {contents:source.split('\n').filter(line=>!line.includes('/webgl-fallback/')).join('\n')};
       });
@@ -21,7 +22,7 @@ export function nativeThree():Plugin{
       // a device. Keep its public promise and managers intact. A secondary
       // renderer borrowing the ready device skips acquisition and lets the
       // owner retain the loss/error handlers for the lifetime of the device.
-      build.onLoad({filter:/\/src\/renderers\/common\/Renderer\.js$/},async ({path})=>{
+      build.onLoad({filter:/[\\/]src[\\/]renderers[\\/]common[\\/]Renderer\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');
         const begin=source.indexOf('async init() {');
         const at=source.indexOf('await backend.init( this );',begin);
@@ -31,7 +32,7 @@ export function nativeThree():Plugin{
           'backend.__threeRTBind( this, backend.parameters.device, true ); } else ';
         return {contents:source.slice(0,at)+fast+source.slice(at)};
       });
-      build.onLoad({filter:/\/src\/renderers\/webgpu\/WebGPUBackend\.js$/},async ({path})=>{
+      build.onLoad({filter:/[\\/]src[\\/]renderers[\\/]webgpu[\\/]WebGPUBackend\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');
         const parent=await readFile(resolve(base,'renderers/common/Backend.js'),'utf8');
         const bind=source.indexOf('this.compatibilityMode = ! device.features.has');
@@ -47,7 +48,7 @@ export function nativeThree():Plugin{
           'if ( borrowed ) this.renderer = renderer;\n'+
           source.slice(bind,loss)+'if ( ! borrowed ) {\n'+source.slice(loss,assign)+'}\n'+source.slice(assign)};
       });
-      build.onLoad({filter:/\/src\/renderers\/webgpu\/WebGPURenderer\.js$/},async ({path})=>{
+      build.onLoad({filter:/[\\/]src[\\/]renderers[\\/]webgpu[\\/]WebGPURenderer\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');
         const begin=source.indexOf('let BackendClass;'),end=source.indexOf('const backend = new BackendClass( parameters );');
         if(begin<0||end<begin)throw Error('Review Three renderer selection before upgrading');
