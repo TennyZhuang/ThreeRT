@@ -373,6 +373,16 @@ if (!log.includes("hardware ray queries: true")) {
   equivalent("compile-first","compile-cold");
   equivalent("compile-return","compile-cold");
   equivalent("compile-manual","compile-cold");
+  // The second green cutout is camera-visible throughout. Its shadow
+  // appears on admission, while the blue reflection and the hole persist.
+  for (const stage of ["pending", "admitted"]) {
+    const shot = PNG.sync.read(readFileSync(file("compile-" + stage)));
+    const at = (x: number, y: number, channel = 0) => shot.data[(y * shot.width + x) * 4 + channel];
+    assert.ok(at(515, 180, 1) > 220 && at(515, 180) < 5, stage + " primary cutout");
+    assert.ok(at(320, 200, 2) > 220 && at(320, 200, 1) > 180, stage + " existing reflection");
+    assert.ok(at(449, 226) > 50, stage + " alpha hole");
+    assert.ok(stage === "pending" ? at(449, 179) > 50 : at(449, 179) < 5, stage + " shadow");
+  }
   await runFixture("shadow-layers",/shadow layer checks passed/);
   // The left half of the shadow proxy is cut out. On the right half
   // only the lights selecting its layers should be blocked. Reverse the
@@ -621,8 +631,10 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(blue>160 && blue-pick("6-6",true)[2]>35,"refraction limit lost background or attenuation");
   }
   await runFixture("vertex-stack",/vertex stack checks passed/);
-  for (const prefix of ["stack-","stack-instanced-","stack-morph-","stack-groups-"]) {
-    for (let i=0;i<(prefix==="stack-" ? 2 : 3);i++) {
+  await runFixture("placed-history",/placed history checks passed/);
+  for (const [prefix,poses] of [["stack-",2],["stack-instanced-",4],["stack-prefix-",5],
+    ["stack-morph-",3],["stack-groups-",3]] as const) {
+    for (let i=0;i<poses;i++) {
       equivalent(prefix+"raw"+i,prefix+"camera"+i);
       const reflected=PNG.sync.read(readFileSync(file(prefix+"mirror"+i)));
       const baked=PNG.sync.read(readFileSync(file(prefix+"baked"+i)));
@@ -1277,6 +1289,12 @@ if (process.argv.includes("--window") || checkDx12) {
   }
   const once = run(["--window-bench", "--frames", "1", "--script", still], true);
   assert.match(once, /\[present-us\] \[\d+\]/);
+  const clear = run(["--window-bench", "--frames", "4", "--script", join(root, "webgpu/tests/present-clear.js")], true);
+  const intervalsUs: number[] = JSON.parse(clear.match(/\[present-us\] (\[[^\n]+\])/)![1]);
+  const stagesUs: number[][] = JSON.parse(clear.match(/\[present-parts-us\] (\[[^\n]+\])/)![1]);
+  assert.equal(intervalsUs.length, 4);
+  assert.ok(stagesUs.every(row => row.length === 6));
+  assert.deepEqual(stagesUs.map(row => row.reduce((a, b) => a + b, 0)), intervalsUs);
   const events = run(["--window-test", "--script", canvas], true);
   assert.match(events, /canvas pointer true/);
   assert.match(events, /presented 18 application frames/);

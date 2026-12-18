@@ -6,7 +6,7 @@ import { compileNodeMaterial } from "../src/tsl.ts";
 import { MaterialWarmup, renderRasterView } from "../src/hybrid.ts";
 import { HitAttributes, inputShape, resolver, type Dependency } from "../src/hybrid-attributes.ts";
 import { HitMedia, mediaFloats, volumeCapacity } from "../src/hybrid-media.ts";
-import { SurfacePrograms } from "../src/hybrid-programs.ts";
+import { SurfaceDispatch, SurfacePrograms } from "../src/hybrid-programs.ts";
 import { Rows } from "../src/hybrid-surface.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
 import type { NodeMaterialFrame } from "../src/types.ts";
@@ -70,6 +70,39 @@ test("storage and 3D texture layouts consider only programs reached by this pass
   p.finish();
   assert.equal(p.usesStorage(),false);
   assert.equal(p.usesFields(),false);
+});
+
+test("in-flight visibility compares executable cases and coverage even when slots are recycled", () => {
+  const p = new SurfacePrograms();
+  const shader = (name: string) => ({ name, code: "// " + name, helpers: "" });
+  const a = shader("opaque"), b = shader("leaves"), c = shader("glass");
+  p.begin();
+  const first = p.use(a), second = p.use(b);
+  p.finish();
+  const coverage = new Set([second]);
+  const ready = new SurfaceDispatch("layout", p, coverage);
+  coverage.clear();
+  assert.deepEqual(ready.missing(p, coverage), new Set([second]));
+  assert.deepEqual(ready.missing(p, new Set([first, second])), new Set([first]));
+  p.begin();
+  p.use(a);
+  p.finish();
+  assert.equal(ready.missing(p, coverage), undefined);
+  p.begin();
+  p.use(a);
+  const third = p.use(c);
+  p.finish();
+  assert.deepEqual(ready.missing(p, coverage), new Set([third]));
+  p.begin();
+  p.use(a);
+  const recycled = p.use(shader("another mask"));
+  p.finish();
+  assert.equal(recycled, second);
+  assert.deepEqual(ready.missing(p, new Set([recycled])), new Set([recycled]));
+  p.begin();
+  p.use(a, true);
+  p.finish();
+  assert.deepEqual(ready.missing(p, coverage), new Set([first]));
 });
 
 test("reordered draws, subsets, decals and streamed programs retain valid bounded slots",()=>{

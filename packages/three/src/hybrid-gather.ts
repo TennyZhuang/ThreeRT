@@ -75,6 +75,7 @@ interface View extends ScenePrograms {
   inspector?: HybridInspector;
   origins: boolean;
   vertexMotion: boolean;
+  pending?: ReadonlySet<number>;
 }
 
 export class SceneDraws {
@@ -490,6 +491,7 @@ export class SceneDraws {
     const track = !shadowOnly && !!motion && opaque && !!parts[0].vertex;
     const source =
       preview || batch ? o.geometry : this.geometry.align(owner, animated ? o.geometry : this.geometry.get(o), parts);
+    const sections = preview ? undefined : sectionPacket(source, parts, glass && (opaque || layers || tinted));
     let geometry = source;
     let deformed: ReturnType<DeformationPass["add"]>;
     const first = parts[0].material as Surface;
@@ -500,7 +502,7 @@ export class SceneDraws {
         first,
         parts[0].vertex,
         false,
-        parts.length,
+        sections,
         owner,
         pose,
         track
@@ -525,7 +527,6 @@ export class SceneDraws {
     }
     if (preview ? track : deformed?.track) view.vertexMotion = true;
     const participates = mask !== 0;
-    const sections = preview ? undefined : sectionPacket(geometry, parts, glass && (opaque || layers || tinted));
     // A shadow projection replaces positionNode in local space. It must
     // neither move the camera mesh nor be intersected by AO and mirrors.
     if (!preview && mask & 1 && parts.some(part => (part.material as Surface).castShadowPositionNode)) {
@@ -535,7 +536,7 @@ export class SceneDraws {
       const issue = deformationIssue(o, first, projection);
       const caster =
         !same && !issue && projection && (!placedVertex(o, projection) || rays.supportsSections)
-          ? this.input.deformations.add(o, source, first, projection, true, parts.length, owner, pose)
+          ? this.input.deformations.add(o, source, first, projection, true, sections, owner, pose)
           : undefined;
       for (const part of parts) {
         const row = part.diagnostic;
@@ -630,10 +631,17 @@ export class SceneDraws {
     visible.push({ o, owner, geometry, mask, parts, sections, triangles, deformed, batch, shadowOnly });
   }
 
+  // Estimate the group binding for a background request. Submit still checks
+  // transforms, shadow layers and actual ray slots before the final layout.
+  get grouped() {
+    return this.visible.some(v => v.parts[0].hit && (v.parts.length > 1 || v.deformed?.instances));
+  }
+
   submit(camera: THREE.Camera, view: View) {
     const { renderer, rays, motion } = this.input;
     const { matrix, local, visible } = this;
-    const { hits, inspector, stats, particles } = view;
+    const { hits, inspector, stats, particles, pending } = view;
+    const waiting = pending && new Set<THREE.Mesh>();
     for (const {
       o,
       owner,
@@ -648,7 +656,15 @@ export class SceneDraws {
     } of visible) {
       // Filter just the shadow bit. A camera-visible mesh can still be hit
       // by AO and reflection rays when a light excludes its layer.
-      const mask = categories & 1 ? (categories & ~1) | hits.shadowLayers.caster(o) : categories;
+      let mask = categories & 1 ? (categories & ~1) | hits.shadowLayers.caster(o) : categories;
+      // A cutout with no compiled case must not block rays as a solid.
+      // Preserve its camera draw, animation and history. Exclude the entire
+      // instance when any of its material sections needs the new switch.
+      if (mask && pending && parts.some(p => p.hit && pending.has(p.hit.values[7]))) {
+        mask = 0;
+        waiting?.add(o);
+        for (const part of parts) if (part.diagnostic) inspector?.reject(part.diagnostic, "surface-compiling");
+      }
       if (inspector)
         for (const part of parts) {
           if (part.diagnostic && part.hit)
@@ -677,7 +693,7 @@ export class SceneDraws {
       if (motion && !shadowOnly)
         for (const part of parts) {
           if (part.decal || part.layer || transmits(part.material)) continue;
-          part.history = tracks?.get(part.material) ?? motion.register(o, count, array ? part.material : undefined);
+          part.history = tracks?.get(part.material) ?? motion.register(o, count, array ? part.material : undefined, !!placed);
           tracks?.set(part.material, part.history);
         }
       const history = first.history;
@@ -698,11 +714,12 @@ export class SceneDraws {
       const base = owner.id * 0x100000 + (shadowOnly && o.layers.test(camera.layers) ? 0xfffff : 0);
       if (placed) {
         // The compute pass already applied the instance matrices. A shared
-        // BLAS has one section per (copy, draw), all in object space.
+        // BLAS can use a single section for consecutive complete copies.
         const world = o.matrixWorld,
           det = world.determinant();
         if (!Number.isFinite(det) || det === 0) continue;
         const range = geometry.index?.count ?? p.count;
+        const packet = placed.packet(range, sections);
         const slot = positions
           ? rays.add(
               base,
@@ -710,26 +727,33 @@ export class SceneDraws {
               deformed.total,
               pv,
               indices,
-              idx?.count ?? 0,
+              placed.indexCount,
               idx?.array.BYTES_PER_ELEMENT ?? 0,
               iv,
               mask,
               world.elements,
-              placed.packet(range, sections),
+              packet.sections,
               deforming
             )
           : -1;
-        if (slot >= 0 && first.hit) hits.startGroup(slot);
-        for (let i = 0; i < count; i++) {
-          if (tracks) {
-            for (const [material, track] of tracks)
+        if (tracks) {
+          for (const [material, track] of tracks)
+            for (let i = 0; i < track.instances.length; i++)
               motion!.add(o, track, i, world, geometry, material, deformed.historyRevision);
-          } else if (history) motion!.add(o, history, i, world, geometry, undefined, deformed.historyRevision);
-          if (slot < 0 || !first.hit) continue;
-          for (const part of parts) {
-            const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer, (i * range) / 3);
-            const id = this.input.reflections?.mode === "hit-reuse" ? part.history?.instances[i]?.id : undefined;
-            hits.add(data, slot, part.hit!.attr?.morphed ? undefined : (tint ?? undefined), i, id, true);
+        } else if (history) {
+          for (let i = 0; i < history.instances.length; i++)
+            motion!.add(o, history, i, world, geometry, undefined, deformed.historyRevision);
+        }
+        if (slot >= 0 && first.hit) {
+          const reuse = this.input.reflections?.mode === "hit-reuse";
+          const shared = !!packet.trianglesPerCopy && !reuse && (!tint || !!first.hit.attr?.morphed);
+          hits.startGroup(slot, packet.trianglesPerCopy, shared);
+          for (let i = 0; i < (shared ? 1 : count); i++) {
+            for (const part of parts) {
+              const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer, (i * range) / 3);
+              const id = reuse ? part.history?.instances[i]?.id : undefined;
+              hits.add(data, slot, part.hit!.attr?.morphed ? undefined : (tint ?? undefined), i, id, true);
+            }
           }
         }
         if (slot >= 0) {
@@ -799,6 +823,7 @@ export class SceneDraws {
       }
       stats.triangles += triangles * (stats.instances - start);
     }
+    stats.pendingMeshes = waiting?.size ?? 0;
     visible.length = 0;
     this.input.deformations.end();
     particles.end();

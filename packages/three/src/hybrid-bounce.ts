@@ -13,12 +13,13 @@ import { transmits, nodeCoverage, cutout as hasCutout, type BlendLayer } from ".
 import { failureMessage, problem, type HybridDraw, type HybridInspector, type HybridIssue } from "./hybrid-diagnostics.ts";
 import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, spectral } from "./hybrid-physical.ts";
 import { HitAttributes, attributesWGSL, channelsWGSL, drawInstances, resolver, inputShape, type Dependency } from "./hybrid-attributes.ts";
-import { SurfacePrograms } from "./hybrid-programs.ts";
+import { SurfaceDispatch, SurfacePrograms } from "./hybrid-programs.ts";
 import { sameInputs, surfaceRevision } from "./hybrid-material-cache.ts";
 import { HitMedia, mediaWGSL, volumeCapacity } from "./hybrid-media.ts";
 import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
 import { inputsWGSL, storageBinding, storageWGSL } from "./hybrid-inputs.ts";
 import type { ParticleBatch } from "./hybrid-particles.ts";
+import { hitRowsWGSL } from "./hybrid-hit-rows.ts";
 import { HitNormals } from "./hybrid-normals.ts";
 import { MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
 import { attributeBuffer } from "./three-compat.ts";
@@ -136,6 +137,7 @@ export class BounceMaterials {
   version = 0;
   code = "";
   private program = "";
+  dispatch?: SurfaceDispatch;
   uploadBytes = 0;
   dropped = 0;
   partial = 0;
@@ -150,6 +152,11 @@ export class BounceMaterials {
     if (previous) {
       this.cache = previous.cache;
       this.volumePrograms = previous.volumePrograms;
+      // A preview of a subset may use the existing masked cases too.
+      this.program = previous.program;
+      this.dispatch = previous.dispatch;
+      this.coverage = previous.coverage;
+      this.code = previous.code;
     }
     this.renderer = renderer;
     this.functions = new SurfacePrograms(previous?.functions);
@@ -698,10 +705,12 @@ export class BounceMaterials {
 
   retain(slot: number) { this.rows.retain(slot); }
 
-  // One TLAS slot even with many materials. A negative normal offset
-  // addresses consecutive rows by the BLAS geometry index.
-  startGroup(slot: number) {
+  // A negative normal offset points at groupMaterials. A zero stride
+  // indexes by geometry. Full copies index by primitive, with a negative
+  // stride when a single row can describe all their per-copy offsets.
+  startGroup(slot: number, trianglesPerCopy = 0, shared = false) {
     this.pointer[8] = -1 - this.parts;
+    this.pointer[9] = shared ? -trianglesPerCopy : trianglesPerCopy;
     this.rows.set(slot, this.pointer);
   }
 
@@ -753,6 +762,7 @@ export class BounceMaterials {
     }
     if (this.visibilityOnly && !this.candidates) {
       this.program = this.coverage = this.code = "";
+      this.dispatch = undefined;
       return 0;
     }
     const { rows, groups, materials, normals, corners, textures, attributes } = this;
@@ -774,10 +784,20 @@ export class BounceMaterials {
     return this.coverageSlots.size > 0 && this.coverageSlots.size < this.functions.size;
   }
 
+  // Global programs have no individual TLAS instance that we can omit.
+  pendingSurfaces(ready: SurfaceDispatch) {
+    const missing = ready.missing(this.functions, this.coverageSlots);
+    if (missing) {
+      for (const id of missing) if (this.lightSlots.has(id) || this.volumeSlots.has(id)) return;
+    }
+    return missing;
+  }
+
   // Code generation needs the table layout, never a BLAS, upload or draw.
   assemble(groups = this.parts > 0) {
     if (this.visibilityOnly && !this.candidates) {
       this.program = this.coverage = this.code = "";
+      this.dispatch = undefined;
       return;
     }
     const { textures, corners, attributes } = this;
@@ -788,11 +808,17 @@ export class BounceMaterials {
     }
     const listed = !!this.lightLists?.rows.bytes;
     const mediumLayout = Math.min(2,this.media.count);
-    const key = [listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
-      this.physicalFlags, !!attributes.bytes, this.channels, this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, this.functions.finish(), "vol", ...this.volumeSlots, "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, ...Array.from(this.coverageSlots).sort((a,b)=>a-b)].join(",");
-    const variant = key + ",light," + Array.from(this.lightSlots).sort((a,b)=>a-b).join(",") + ",storage," + this.storage.length;
-    if (this.program === variant) return;
+    const layout = [listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups,
+      this.candidates, this.decals, this.layers, this.tintedShadows, this.physicalFlags, !!attributes.bytes, this.channels,
+      this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, "vol", ...this.volumeSlots,
+      "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, !!this.coverageSlots.size, this.coverageSlots.has(0),
+      "light", ...Array.from(this.lightSlots).sort((a,b)=>a-b), "storage", this.storage.length].join(",");
+    const variant = layout + "," + this.functions.finish();
+    // A masked mesh leaving the view does not require a new switch. Check
+    // coverage for every still active case, including a change to opaque.
+    if (this.program === variant && this.dispatch && !this.dispatch.missing(this.functions, this.coverageSlots)) return;
     this.program = variant;
+    this.dispatch = new SurfaceDispatch(layout, this.functions, this.coverageSlots);
     const tables = tablesWGSL(textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, !!attributes.bytes, this.channels);
     const { functions } = this;
     const custom = this.coverageSlots.size > 0;
@@ -953,9 +979,8 @@ fn mapOffset(slot: f32, uv: vec2f, transform: bool, level: f32, offset: vec2f) -
 }
 
 const tablesWGSL = (textures: number, packed: boolean, cubes: number, fields: number, uv: boolean, groups: boolean, extra: boolean, channels: boolean) => /* wgsl */ `
-struct MaterialRow { albedo: vec4f, emission: vec4f, geometry: vec4f, maps: vec4f, optics: vec4f, inputs: vec4f }
+${hitRowsWGSL(groups)}
 struct Material { mp: array<vec4f,8>, mt: array<vec4f,2>, detail: vec4f, attenuation: vec4f, coverage: vec4f, coat: vec4f, ${physicalFields}, spill: vec4f }
-@group(0) @binding(6) var<storage, read> materials: array<MaterialRow>;
 ${uv ? "@group(0) @binding(12) var<storage, read> corners: array<vec4u>;" : ""}
 @group(0) @binding(13) var<storage, read> properties: array<Material>;
 ${packed || cubes ? "@group(0) @binding(15) var linearSampler: sampler;" : ""}
@@ -966,13 +991,6 @@ ${cubeWGSL(cubes)}
 ${fieldsWGSL(fields)}
 fn mapLevel(slot: f32, uv: vec2f, transform: bool, level: f32) -> vec4f { return mapOffset(slot,uv,transform,level,vec2f(0)); }
 fn mapAt(slot: f32, uv: vec2f, transform: bool) -> vec4f { return mapLevel(slot, uv, transform, 0.0); }
-
-${groups ? "@group(0) @binding(39) var<storage,read> groupMaterials: array<MaterialRow>;" : ""}
-fn hitRow(slot: u32, part: u32) -> MaterialRow {
-  let row = materials[slot];
-  ${groups ? "if (row.geometry.x < 0.0) { return groupMaterials[u32(-1.0-row.geometry.x)+part]; }" : ""}
-  return row;
-}
 `;
 
 // Avoid inlining every surface program a second time inside a projection
@@ -1228,7 +1246,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     // Keep the march outside both branches, before loading the surface.
     ${sceneFog ? `var inFog = false;
     if (hit.kind != 0u) {
-      let opt = hitRow(hit.instance_custom_data,hit.geometry_index).optics;
+      let opt = resolveHit(hit.instance_custom_data,hit.geometry_index,hit.primitive_index).row.optics;
       inFog = properties[u32(select(opt.y,-1.0-opt.y,opt.y<0.0))].bump.w == 0.0;
     }` : ""}
     let endpoint = origin+d*select(hit.t,params.up.w,hit.kind==0u);
@@ -1246,12 +1264,13 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       break;
     }
     if (ix == 0u) { firstHit = min(hit.t, 65504.0); }
-    var row = hitRow(hit.instance_custom_data, hit.geometry_index);${reflection.hit}
+    let resolved = resolveHit(hit.instance_custom_data, hit.geometry_index, hit.primitive_index);
+    var row = resolved.row;${reflection.hit}
     let p = origin + d * hit.t;
     rayFront = hit.front_face;
     rayModel = hit.object_to_world;
     rayInverse = hit.world_to_object;
-    ${soft ? "var" : "let"} h = readSurface(row, hit.primitive_index, hit.instance_custom_data, hit.barycentrics, p, d, step+1u);
+    ${soft ? "var" : "let"} h = readSurface(resolved, hit.barycentrics, p, d, step+1u);
     ${soft ? "if (row.inputs.x < 0.0 && (u32(row.inputs.y) & 4u) != 0u) { h.input.power = nextOpaqueDistance(p,d); }" : ""}
     let ng = h.input.ng;
     let props = properties[u32(select(row.optics.y, -1.0-row.optics.y, row.optics.y < 0.0))];
@@ -1269,7 +1288,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let coatF = coat.x * f_schlick(vec3f(0.04), vec3f(1), saturate(dot(-d,fx.coatNormal))).x;
     let baseWeight = 1.0 - coatF;
     ${layers ? `if (row.optics.z >= 2.0) {
-      setChannels(row,hit.primitive_index,hit.barycentrics);
+      setChannels(row,resolved.triangle,hit.barycentrics);
       let vertexAlpha = select(1.0,-1.0-row.optics.w,row.optics.w < 0.0);
       var alpha = saturate(vertexAlpha * m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
       if (alpha <= 0.0 && row.optics.z < 17.0) {
@@ -1307,7 +1326,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     }` : ""}
     var coverage = 1.0;
     if ((u32(row.inputs.w) & 2u) != 0u) {
-      setChannels(row,hit.primitive_index,hit.barycentrics);
+      setChannels(row,resolved.triangle,hit.barycentrics);
       coverage = saturate(m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
     }
     ${outputCases ? `var radiance = baseWeight*m.emissive;
