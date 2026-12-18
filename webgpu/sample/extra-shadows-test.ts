@@ -65,6 +65,32 @@ async function main() {
     await next();
     pass.dispose();
   }
+  // This scene has no tinted sheets. Binding 48 is still required for
+  // the eight local lights when the indirect entry has its own pipeline.
+  let combined = "";
+  for (const splitVisibility of [false,true]) {
+    const pass = createHybridPass(renderer, {
+      shadows:true, maxShadowLights:11, lightRadius:0, shadowSamples:1, aoSamples:0,
+      diffuseSamples:1, diffuseBounces:2, reflectionSamples:1, raySampling:"adaptive",
+      denoiser:"temporal", rayScale:0.5, splitVisibility, samplingCounters:true,
+    });
+    const frames = [];
+    for (let frame = 1; frame <= 3; frame++) {
+      await next();
+      pass.render(scene,camera);
+      const stats = pass.stats;
+      if (!stats.active || stats.lights !== 11 || stats.coloredShadows || stats.historyFrames !== frame ||
+          stats.visibilityPasses !== (splitVisibility ? 2 : 1)) throw Error(JSON.stringify(stats));
+      const counts = await pass.readSamplingCounters();
+      if (!counts?.receivers || !counts.shadowRays) throw Error("missing shadow samples");
+      frames.push(counts);
+    }
+    if (!splitVisibility) combined = JSON.stringify(frames);
+    else if (JSON.stringify(frames) !== combined) throw Error("split sample counts differ");
+    __native.sys.shot(__THREERT_SHOT_DIR__ + "/shadows-" + (splitVisibility ? "split" : "combined") + ".png");
+    await next();
+    pass.dispose();
+  }
   for (const maxShadowLights of [undefined, 1]) {
     const pass = createHybridPass(renderer, { shadows: true, maxShadowLights, lightRadius:0, denoiser:"off" });
     await next();

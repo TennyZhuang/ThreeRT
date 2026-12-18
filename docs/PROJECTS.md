@@ -1,6 +1,6 @@
 # Open a GitHub project in ThreeRT
 
-ThreeRT for macOS and Windows plays three.js projects straight from GitHub. A repository qualifies when its root
+ThreeRT for macOS, Windows and iPhone plays three.js projects straight from GitHub. A repository qualifies when its root
 has a `threert.json` that names a published **package**: the built page, ready to download. The app reads the
 manifest, downloads the package once, checks every file against its SHA-256 and plays it on the native renderer,
 with hardware ray tracing for projects that ask for it. [EdinburghRT](https://github.com/threert/EdinburghRT) is
@@ -15,7 +15,7 @@ offer the same link as an "Open in ThreeRT" button next to its browser version.
 
 ## threert.json
 
-The same file configures [`threert` app builds](../cli/README.md). The fields the desktop clients read:
+The same file configures [`threert` app builds](../cli/README.md). The fields the clients read:
 
 | Field | |
 | --- | --- |
@@ -31,7 +31,7 @@ The same file configures [`threert` app builds](../cli/README.md). The fields th
 | `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. |
 | `web` | The browser version, if any (`https`). The app links to it. |
 | `package` | Where the package is published (`https`): a folder URL ending in `/`, or the address of its `files.json`. |
-| `input` | What each way of playing needs ([docs/CAPABILITIES.md](CAPABILITIES.md)). Desktop clients play the `gamepad` scheme with the keyboard and the mouse: list `input.buttons`, plus `input.pointer` and `input.text` if the game uses them. |
+| `input` | What each way of playing needs ([docs/CAPABILITIES.md](CAPABILITIES.md)). Desktop clients play the `gamepad` scheme with the keyboard and the mouse: list `input.buttons`, plus `input.pointer` and `input.text` if the game uses them. ThreeRT for iPhone plays the `touch` scheme (`"needs": ["input.touch"]`); a project without one does not start there. |
 
 EdinburghRT's manifest:
 
@@ -52,7 +52,10 @@ EdinburghRT's manifest:
   "poster": "docs/royal-mile.webp",
   "web": "https://edinburgh.threert.app/play/",
   "package": "https://edinburgh.threert.app/threert/",
-  "input": { "gamepad": { "needs": ["input.buttons", "input.pointer", "input.text"] } }
+  "input": {
+    "gamepad": { "needs": ["input.buttons", "input.pointer", "input.text"] },
+    "touch": { "needs": ["input.touch"], "controls": "page" }
+  }
 }
 ```
 
@@ -96,14 +99,18 @@ set `package` to its address and push `threert.json`. The app reads `threert.jso
 ## What the page runs in
 
 The package plays in the same native page as the Meshy Land titles on Android: JavaScriptCore with a browser-shaped
-DOM, `WebGPURenderer` on Metal (macOS) or Direct3D 12 / Vulkan (Windows), and the HTML of `index.html` in a web view
+DOM, `WebGPURenderer` on Metal (macOS, iPhone) or Direct3D 12 / Vulkan (Windows), and the HTML of `index.html` in a web view
 over the game ([android/README.md](../android/README.md)).
 
 - **Keyboard and mouse.** `keydown`/`keyup` with `code` and `key`, pointer events from the mouse, `wheel`, and
   `requestPointerLock()` for mouse look (`movementX`/`movementY` while locked; Esc releases it). Game controllers
   play Meshy Land titles through their control profiles; packages get the keyboard and mouse for now
   (`navigator.getGamepads()` is empty).
+- **Touch (iPhone, iPad).** Pointer events with `pointerType: "touch"` and one `pointerId` per finger, and
+  `matchMedia("(pointer: coarse)")` matches. The page draws its own touch controls, as EdinburghRT does (left thumb
+  walks, right thumb looks).
 - **Ray tracing switch.** For `"hybrid"` projects the window has a ray tracing switch (⌘T on the Mac). It turns
-  the ray-traced passes off and on; the game does not need to handle it.
+  the ray-traced passes off and on; the game does not need to handle it. On iPhone it takes
+  an iPhone 15 Pro or later (hardware ray queries); older iPhones draw raster.
 - **Size.** The page is a 960 × 540 CSS-pixel stage scaled to the window, 16:9 with bars if needed. The drawable is
   up to `resolution` pixels tall.

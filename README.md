@@ -275,7 +275,7 @@ The project started inside another repository and was extracted on 2026-11-10; P
 
 ## Licence and credits
 
-ThreeRT is under the [MIT licence](LICENSE). The clients for macOS and iOS are free to use and closed source.
+ThreeRT is under the [MIT licence](LICENSE), and so are the ThreeRT apps for macOS ([`macos/`](macos/)) and iPhone ([`iphone/`](iphone/)) in this repository.
 
 The assets are not in the repository; `bun scripts/setup.ts` fetches them. Third-party content keeps its own terms, listed in [`docs/ASSETS.md`](docs/ASSETS.md):
 

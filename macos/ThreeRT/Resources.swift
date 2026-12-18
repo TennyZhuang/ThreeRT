@@ -76,7 +76,11 @@ final class HTTP: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
         config.httpMaximumConnectionsPerHost = 8
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 60 * 60
+        #if os(macOS)
         config.httpAdditionalHeaders = ["User-Agent": "ThreeRT/\(Bundle.main.shortVersion) (Macintosh)"]
+        #else
+        config.httpAdditionalHeaders = ["User-Agent": "ThreeRT/\(Bundle.main.shortVersion) (iPhone)"]
+        #endif
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 

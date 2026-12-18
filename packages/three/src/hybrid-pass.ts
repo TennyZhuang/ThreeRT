@@ -30,6 +30,7 @@ import {
   vec4,
 } from "three/tsl";
 import { visibilityWGSL, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
+import { traceLayout } from "./hybrid-trace-layout.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
@@ -82,6 +83,7 @@ export class VisibilityPass {
   private readonly position = new THREE.Vector3();
   readonly warmup?: MaterialWarmup;
   private readonly backgroundCompile: boolean;
+  private readonly splitVisibility?: boolean;
   private readonly draws: SceneDraws;
   private readonly lights: Light[] = [];
   private readonly pipelines: VisibilityPipelines;
@@ -129,6 +131,7 @@ export class VisibilityPass {
     this.inspector = inspector;
     this.warmup = options.prewarm ? new MaterialWarmup() : undefined;
     this.backgroundCompile = !!options.backgroundCompile;
+    this.splitVisibility = options.splitVisibility;
     this.renderer = renderer;
     this.device = device;
     this.rays = rays;
@@ -271,19 +274,27 @@ export class VisibilityPass {
       this.group = this.filterGroup = undefined;
     }
     stats.pipelineSource = source;
+    stats.visibilityPasses = batch.indirectLight ? 2 : 1;
     if (switched) {
       this.group = this.filterGroup = undefined;
       this.resolve = batch.resolve;
       this.temporal?.usePipelines(batch.reproject!, batch.accumulate);
     }
-    return batch.main;
+    return batch;
   }
 
   private get traceGloss() {
     return !!this.diffuseBounces && !!this.bounceSamples[1];
   }
 
-  private variant(bounce: BounceMaterials, origins: boolean, stats: HybridStats, vertexMotion = this.vertexMotion) {
+  private variant(
+    bounce: BounceMaterials,
+    origins: boolean,
+    stats: HybridStats,
+    vertexMotion = this.vertexMotion,
+    groups?: boolean
+  ) {
+    const split = !!bounce.code && (this.splitVisibility ?? bounce.separateCoverage);
     const colored = (stats.coloredShadows = bounce.tintedShadows && stats.lights > 0);
     const sampling = (stats.raySampling =
       this.raySampling === "adaptive" && (!this.temporal?.accumulateLighting || this.temporal.joint)
@@ -298,24 +309,28 @@ export class VisibilityPass {
       Number(origins) +
       Number(vertexMotion) +
       Number(this.traceGloss) +
-      Number(stats.lights > 3);
-    const code = () =>
-      visibilityWGSL(
-        this.rays.library,
-        bounce.code,
-        this.half,
-        !!this.temporal,
-        this.reflections?.reuse,
+      Number(stats.lights > 3) +
+      Number(split);
+    const code = () => {
+      const options = {
+        bounce: bounce.code,
+        coverage: bounce.coverage,
+        half: this.half,
+        temporal: !!this.temporal,
+        reflection: this.reflections?.mode,
         sampling,
-        this.probe,
-        bounce.coverage,
+        counters: this.probe,
         colored,
-        bounce.tintedShadows,
+        tinted: bounce.tintedShadows,
         origins,
-        vertexMotion,
-        this.traceGloss,
-        stats.lights > 3
-      );
+        deformed: vertexMotion,
+        traceGloss: this.traceGloss,
+        extraShadows: stats.lights > 3,
+        split,
+      };
+      const wgsl = visibilityWGSL(this.rays.library, options);
+      return split ? { code: wgsl, traceLayout: traceLayout(this.device, bounce, options, groups) } : wgsl;
+    };
     return { key, code };
   }
 
@@ -360,7 +375,7 @@ export class VisibilityPass {
       if (hits.shadowLayers.overflow || !stats.instances || (!stats.lights && !this.sampling[2] && !this.bounce))
         return;
       if (!this.prepareVisibility(hits, preview.groups)) return;
-      const variant = this.variant(hits, attachments.origins, stats, attachments.vertexMotion);
+      const variant = this.variant(hits, attachments.origins, stats, attachments.vertexMotion, preview.groups);
       await Promise.all([
         this.pipelines.compileAsync(variant.key, variant.code),
         this.particles.compileAsync(preview.particles),
@@ -489,7 +504,7 @@ export class VisibilityPass {
 
   private trace(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, color?: GPUTexture) {
     const { rays, device, renderer, backend, uniform, lights, params, position, gbuffer, size } = this;
-    const pipeline = this.prepare(stats);
+    const { main: pipeline, indirectLight } = this.prepare(stats);
     const adaptive = stats.raySampling === "adaptive";
     const earlyMotion = adaptive || !!this.reflections?.reuse;
     stats.renderWidth = size.x;
@@ -627,6 +642,7 @@ export class VisibilityPass {
     if (this.probe) encoder.clearBuffer(this.probe.buffer);
     if (earlyMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
     dispatch(pipeline, this.group, stats.rayWidth, stats.rayHeight);
+    if (indirectLight) dispatch(indirectLight, this.group, stats.rayWidth, stats.rayHeight);
     if (resolve && this.filterGroup) dispatch(resolve, this.filterGroup, size.x, size.y);
     this.temporal?.encode(encoder, this.outputTextures, earlyMotion);
     device.queue.submit([encoder.finish()]);

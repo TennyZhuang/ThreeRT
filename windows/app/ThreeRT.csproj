@@ -1,0 +1,53 @@
+<!-- ThreeRT for Windows (windows/README.md): WinUI 3, unpackaged, self-contained. The page is threert_android.dll
+     (android/native, the library the macOS and iOS clients link), which windows/build.ts builds and puts next to
+     ThreeRT.exe with JavaScriptCore, DXC and Resources\ (the page's JavaScript, the catalog, fonts, brand). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>ThreeRT</RootNamespace>
+    <AssemblyName>ThreeRT</AssemblyName>
+    <Platforms>x64</Platforms>
+    <Platform>x64</Platform>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>ThreeRT.ico</ApplicationIcon>
+    <!-- Program.cs is the entry: one instance, links forwarded to it, before any window. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <Version>$(ThreeRTVersion)</Version>
+    <Version Condition="'$(ThreeRTVersion)' == ''">0.0.0</Version>
+    <Product>ThreeRT</Product>
+    <Company>ThreeRT</Company>
+    <AssemblyTitle>ThreeRT</AssemblyTitle>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="check/**" />
+    <None Remove="check/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The Windows App SDK's parts the app uses (as 0.4: its AI and ML parts are 200 MB). The versions are those
+         Microsoft.WindowsAppSDK 1.8.260921001 names. WebView2 draws the HUD. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="1.8.251216001" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="1.8.260803002" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="1.8.260708001" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260803003" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="1.8.25122902" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="ThreeRT.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -53,7 +53,7 @@ The markup is repeated in each page; change it in all of them (the privacy page 
 | Page | What is on it |
 |---|---|
 | `index.html` | The landing page (below). |
-| `download/` | The five clients, a card each (below), then how a client loads a game: `threert dev`, scan, traced and live. |
+| `download/` | The five clients, a card each (below), then how a client opens a project from GitHub: `threert package`, publish, open the `threert://github.com/…` link (EdinburghRT's, as a QR code). |
 | `docs/` | Getting started: install the client, open an example, write a scene, the dev loop with the `threert` CLI, the package format and building standalone native apps, links to the reference documents in `docs/` on GitHub. |
 | `docs/desktop/` | Desktop apps: desk pets, screensavers and overlays in three.js as native Mac apps on the desktop host of [threert/examples](https://github.com/threert/examples). Written from that repository's code (`hosts/desktop/src/{lib,bridge,mac}.rs`, `build.mjs`, the apps, `bench/README.md`) and ThreeRT's `docs/OS-ASSETS.md` and `docs/WEB-AUDIO.md`: window kinds, the bridge as reference tables, frames on demand, `ThreeRT.os`, Web Audio, Rapier, three recipes (each built and run headless against the examples' commit the page names), tests and recordings, signing, sizes, the Electron numbers, the examples. Re-check it when the host's bridge changes. |
 | `blog/` | The blog: an index (`blog/index.html`, a row per post, newest first) and a directory a post (`blog/ps3/`). A post is the docs article layout (contents on the left) with its own figures drawn in HTML and SVG, its own `og:image` and `og:type` article. The first: three.js on a Sony PS3. |

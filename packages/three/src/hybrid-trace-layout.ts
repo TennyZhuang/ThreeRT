@@ -1,0 +1,51 @@
+/// <reference types="@webgpu/types" />
+
+import type { BounceMaterials } from "./hybrid-bounce.ts";
+import { counterBinding } from "./hybrid-counters.ts";
+import { fieldBinding } from "./hybrid-fields.ts";
+import { mapSamplerBinding } from "./hybrid-surface.ts";
+import type { VisibilityOptions } from "./hybrid-visibility.ts";
+
+// An automatic layout is exclusive to its entry point and drops resources
+// unreachable from that entry. Share the draw's complete trace group instead.
+// Preview must be able to describe it without allocating any scene buffers.
+export function traceLayout(device: GPUDevice, hits: BounceMaterials, inputs: VisibilityOptions, groups?: boolean) {
+  const entries: GPUBindGroupLayoutEntry[] = [];
+  type Resource = Omit<GPUBindGroupLayoutEntry, "binding" | "visibility"> & { accelerationStructure?: object };
+  const add = (binding: number, resource: Resource) => {
+    entries.push({ binding, visibility: GPUShaderStage.COMPUTE, ...resource });
+  };
+  const read = (binding: number) => add(binding, { buffer: { type: "read-only-storage" } });
+  const load = (binding: number) => add(binding, { texture: { sampleType: "unfilterable-float" } });
+  add(0, { accelerationStructure: {} });
+  add(1, { texture: { sampleType: "depth" } });
+  load(2);
+  add(3, { storageTexture: { format: "rgba8unorm" } });
+  add(4, { buffer: { type: "uniform" } });
+  add(7, { storageTexture: { format: "rgba16float" } });
+  add(8, { storageTexture: { format: "rgba16float" } });
+  if (inputs.temporal) read(28);
+  const reuse = inputs.reflection === "screen-first" || inputs.reflection === "hit-reuse";
+  if (inputs.sampling === "adaptive" || reuse) load(32);
+  if (reuse) load(36);
+  if (inputs.reflection === "screen-first") read(37);
+  if (inputs.counters) add(counterBinding, { buffer: { type: "storage" } });
+  if (inputs.colored || inputs.extraShadows) add(48, { storageTexture: { format: "rgba8unorm", viewDimension: "2d-array" } });
+  if (inputs.origins) load(51);
+
+  hits.storageBuffers(groups, read);
+  const { bindings, packed, cubes, volumes } = hits.textures;
+  if (cubes || packed) add(15, { sampler: {} });
+  for (let i = 0; i < bindings; i++) {
+    add(16 + i, { texture: {} });
+    add(mapSamplerBinding + i, { sampler: {} });
+  }
+  if (packed) add(16 + bindings, { texture: { viewDimension: "2d-array" } });
+  for (let i = 0; i < cubes; i++) add(40 + i, { texture: { viewDimension: "cube" } });
+  for (let i = 0; i < volumes; i++) {
+    add(fieldBinding + 2 * i, { texture: { viewDimension: "3d" } });
+    add(fieldBinding + 2 * i + 1, { sampler: {} });
+  }
+
+  return device.createPipelineLayout({ bindGroupLayouts: [device.createBindGroupLayout({ entries })] });
+}
