@@ -31,12 +31,21 @@ export interface Resource { id: string; type: string; attributes: Record<string,
 
 /** One API call: `data` of the answer (a resource, a list, or null for 204). Errors carry Apple's own detail. */
 export async function asc(k: AscKey, method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+  const call = () => fetch(`https://api.appstoreconnect.apple.com${path}`, {
     method,
     headers: { authorization: `Bearer ${token(k)}`, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(60_000),
   });
+  // A dropped connection (the API closes idle sockets) is tried again; reads only, as a write may have landed.
+  let r: Response;
+  for (let attempt = 1; ; attempt++) {
+    try { r = await call(); break; }
+    catch (e) {
+      if (method !== "GET" || attempt === 4) throw e;
+      await new Promise((done) => setTimeout(done, 2_000 * attempt));
+    }
+  }
   if (r.status === 204) return null;
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok) {
