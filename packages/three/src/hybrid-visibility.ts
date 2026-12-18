@@ -4,13 +4,14 @@
 import { mediaFields } from "./hybrid-media.ts";
 import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
 import { counterWGSL, type RayProbe } from "./hybrid-counters.ts";
-import { samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
+import { interleavedPhaseWGSL, samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
 import { decodeMotion, decodeOctWGSL, temporalWGSL } from "./hybrid-temporal.ts";
 
 export function visibilityWGSL(library: string, bounce = "", half = false, temporal = false, reuse = false,
     sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colored = false, tinted = colored, origins = false, deformed = false,
     traceGloss = false) {
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
+  const interleave = half && temporal && traceGloss && sampling !== "fixed";
   const metalness = !traceGloss ? "0.0" : temporal
     ? "movement[rowId(textureLoad(normals,pixel,0))].info.w"
     : "textureLoad(normals,pixel,0).z";
@@ -129,8 +130,10 @@ fn receiver(p: vec2i) -> vec4f {
 
 // The same mapping is used when generating and when filtering the rays.
 const stride = ${half ? 2 : 1}i;
+${interleave ? interleavedPhaseWGSL : ""}
 fn sourcePixel(cell: vec2i, size: vec2u) -> vec2i {
-  let phase = i32(params.history.w);
+  ${interleave ? `let base = i32(params.history.w);
+  let phase = select(base, interleavedPhase(cell, base), params.history.z > 0.0);` : "let phase = i32(params.history.w);"}
   let offset = vec2i(phase & 1, phase >> 1u) * (stride - 1);
   return min(cell * stride + offset, vec2i(size) - 1);
 }

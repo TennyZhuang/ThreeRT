@@ -2,6 +2,7 @@
 // constant blue sky. Only the green channel of the roughness map varies.
 import * as T from "three/webgpu";
 import { createHybridPass } from "@threert/three/hybrid";
+import { interleavedPhaseWGSL } from "../../packages/three/src/hybrid-sampling.ts";
 import { guideDecodeWGSL, mappedGuideWGSL } from "../../packages/three/src/hybrid-temporal.ts";
 
 declare const __threertGpuCanvas: HTMLCanvasElement;
@@ -13,12 +14,29 @@ const next = () => new Promise<void>(resolve => requestAnimationFrame(() => reso
 // addresses in the small test scene. Check both encodings on the actual GPU.
 async function verifyRows(device: GPUDevice) {
   const module = device.createShaderModule({ code: `
+${interleavedPhaseWGSL}
 ${mappedGuideWGSL}
 ${guideDecodeWGSL}
 @group(0) @binding(0) var<storage,read_write> status: array<atomic<u32>>;
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let id = gid.x;
+  if (id < 4u) {
+    // Check the four spatial lanes of one tile at each phase, then
+    // follow a single cell through all phases of a complete rotation.
+    var columns = 0u;
+    var rows = 0u;
+    var visits = 0u;
+    let cell = vec2i(i32(id & 1u), i32(id >> 1u));
+    for (var i = 0; i < 4; i++) {
+      let xy = vec2i(i & 1, i >> 1u);
+      let q = interleavedPhase(xy, i32(id));
+      columns |= 1u << u32(2 * xy.x + (q & 1));
+      rows |= 1u << u32(2 * xy.y + (q >> 1u));
+      visits |= 1u << u32(interleavedPhase(cell, i));
+    }
+    if (columns != 15u || rows != 15u || visits != 15u) { atomicAdd(&status[0],1u); }
+  }
   let w = (id + (id >> 14u)) & 127u;
   let mapped = vec4f(0, 0, quantizeToF16(mappedGuide(f32(id), f32(w)/127.0)));
   let plain = vec4f(0, 0, quantizeToF16(vec2f(f32(id % 2048u), f32(id / 2048u))));
@@ -44,7 +62,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   await read.mapAsync(GPUMapMode.READ);
   const [failed, ran] = new Uint32Array(read.getMappedRange());
   read.unmap(); read.destroy(); dst.destroy();
-  if (failed || !ran) throw Error("Invalid motion rows " + failed + " " + ran);
+  if (failed || !ran) throw Error("Invalid ray grid or motion rows " + failed + " " + ran);
 }
 
 async function main() {
