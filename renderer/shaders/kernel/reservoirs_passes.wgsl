@@ -1541,17 +1541,9 @@ fn cache_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var c = 0u; c < 8u; c++) { cache_acc_clear(i * 8u + c); }
     let prox_ema = select(mix(prev_prox, mean_prox, clamp(f32(n) / (hist_prev + f32(n)), 0.08, 1.0)), mean_prox, hist_prev < 0.5);
 
-    var hist = min(hist_prev + f32(n), P.cache.y);
-    var a: f32;
-    if (cz <= 8.0) {
-        // Active lighting edit / spark burst (`live_lighting`): include `stale` frames so sparsely hit voxels flush immediately.
-        hist = min(hist, cz * 6.0);
-        a = clamp(max(f32(n) / max(hist, 1.0), (stale + 1.0) / cz), 0.0, 1.0);
-    } else {
-        // Stationary lighting: weight strictly by arrived sample count `f32(n)` (never empty `stale` frames!) so sparsely
-        // hit reflection / off-axis voxels never pop by `(stale + 1) / P.cache.z` on single-ray updates.
-        a = clamp(max(f32(n) / max(hist, 1.0), f32(n) / cz), 0.0, 1.0);
-    }
+    let update = radiance_history(hist_prev, n, P.cache.y, cz, stale);
+    let hist = update.x;
+    let a = update.y;
     v = vec4<f32>(mix(v.rgb, cur_tot, a), floor(hist));
     ind = vec4<f32>(mix(ind.rgb, cur_ind, a), cache_encode_prox(prox_ema));
     cache_val_store(i * 2u, v);

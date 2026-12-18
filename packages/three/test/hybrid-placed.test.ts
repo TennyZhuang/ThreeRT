@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 import * as T from "three/webgpu";
+import { float } from "three/tsl";
 import { InstanceVertices, trianglesPerCopy } from "../src/hybrid-instance-vertices.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
 
@@ -180,6 +181,95 @@ test("motion keeps dense addresses for legacy guides, color validation and out-o
   motion.register(new T.Mesh(), 2048 * 2048, undefined, true);
   assert.equal(motion.fits, false);
   motion.dispose();
+});
+
+test("adaptive history packs shared appearance and switches to per-instance color tracking", t => {
+  const { device, words } = buffers(t);
+  const motion = new MotionTable(true, true);
+  const material = new T.MeshStandardMaterial();
+  const geometry = new T.PlaneGeometry();
+  const mesh = new T.InstancedMesh(geometry, material, 65);
+  function frame() {
+    motion.begin();
+    const batch = motion.register(mesh, mesh.count, undefined, true);
+    for (let i = 0; i < batch.instances.length; i++) motion.add(mesh, batch, i, mesh.matrixWorld);
+    motion.rows.upload(device);
+    return Array.from({ length: mesh.count }, (_, i) => words[Math.floor(i / batch.span) * 16 + 12] + (i % batch.span));
+  }
+  const changedIndices = (before: number[], after: number[]) => after.flatMap((id, i) => (id !== before[i] ? [i] : []));
+  const initial = frame();
+  assert.equal(motion.rows.bytes, 2 * 64);
+  assert.equal(new Set(initial).size, mesh.count);
+  assert.deepEqual(frame(), initial);
+  material.color.g = 0.25;
+  const recolored = frame();
+  assert.ok(recolored.every(id => !initial.includes(id)));
+  assert.deepEqual(frame(), recolored);
+
+  mesh.setColorAt(2, new T.Color(0xff0000));
+  const dense = frame();
+  assert.equal(motion.rows.bytes, mesh.count * 64);
+  assert.ok(dense.every(id => !recolored.includes(id)));
+  mesh.setColorAt(2, new T.Color(0x00ff00));
+  const changed = frame();
+  assert.deepEqual(changedIndices(dense, changed), [2]);
+  assert.deepEqual(frame(), changed);
+  mesh.instanceColor = null;
+
+  geometry.morphAttributes.position = [geometry.attributes.position.clone() as T.BufferAttribute];
+  geometry.morphAttributes.color = [geometry.attributes.normal.clone() as T.BufferAttribute];
+  const source = new T.Mesh(geometry, material);
+  mesh.setMorphAt(0, source);
+  frame();
+  assert.equal(motion.rows.bytes, 2 * 64);
+  material.vertexColors = true;
+  const morphs = frame();
+  assert.equal(motion.rows.bytes, mesh.count * 64);
+  source.morphTargetInfluences![0] = 0.5;
+  mesh.setMorphAt(64, source);
+  const moved = frame();
+  assert.deepEqual(changedIndices(morphs, moved), [64]);
+  assert.deepEqual(frame(), moved);
+  motion.dispose();
+  mesh.dispose();
+  material.dispose();
+  geometry.dispose();
+});
+
+test("changing the reflection flag preserves roughness and every packed copy's identity", t => {
+  const { device, words } = buffers(t);
+  const motion = new MotionTable(true, true);
+  motion.classifyReflections = true;
+  const material = new T.MeshStandardNodeMaterial();
+  const mesh = new T.InstancedMesh(new T.PlaneGeometry(), material, 65);
+  function frame(skip: boolean) {
+    motion.begin();
+    const batch = motion.register(mesh, mesh.count, undefined, true);
+    motion.add(mesh, batch, 0, mesh.matrixWorld);
+    const uploaded = motion.rows.upload(device);
+    assert.equal(batch.skipReflection, skip);
+    assert.equal(motion.rows.bytes, 128);
+    const base = batch.instances[0]!.id;
+    for (let row = 0; row < 2; row++) {
+      assert.equal(words[16 * row + 12], (skip ? -1 : 1) * (base + row * 64));
+      assert.equal(words[16 * row + 13], 1);
+    }
+    return { base, uploaded };
+  }
+  const first = frame(true);
+  assert.ok(first.base > 0);
+  assert.equal(first.uploaded, 128);
+  assert.deepEqual(frame(true), { base: first.base, uploaded: 0 });
+  // Changing a TSL input can change the budget without editing scalar roughness.
+  material.roughnessNode = float(0.25);
+  assert.deepEqual(frame(false), first);
+  assert.deepEqual(frame(false), { base: first.base, uploaded: 0 });
+  material.roughnessNode = null;
+  assert.deepEqual(frame(true), first);
+  motion.dispose();
+  mesh.geometry.dispose();
+  mesh.dispose();
+  material.dispose();
 });
 
 test("hit reuse still tests tint separately for every placed copy", () => {
