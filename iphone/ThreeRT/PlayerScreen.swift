@@ -19,6 +19,7 @@ struct PlayerScreen: View {
                 if !state.presented && state.failure == nil { loading.transition(.opacity) }
                 if let failure = state.failure { stopped(failure) }
                 controls(bar: bar, size: size)
+                if Preferences.shared.diagnostics, !state.diagnostics.isEmpty { diagnostics(bar: bar) }
             }
         }
         .ignoresSafeArea()
@@ -26,6 +27,22 @@ struct PlayerScreen: View {
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
         .animation(.easeOut(duration: 0.25), value: state.presented)
+    }
+
+    /// Settings → Diagnostics: what the page reports, at the picture's bottom left, for a screenshot.
+    private func diagnostics(bar: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(state.diagnostics.enumerated()), id: \.offset) { Text($0.element) }
+        }
+        .font(.system(size: 10, weight: .medium, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(8)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: 520, alignment: .leading)
+        .padding(.leading, bar + 10)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .allowsHitTesting(false)
     }
 
     private var id: String { if case .player(let id) = app.screen { return id } else { return "" } }
