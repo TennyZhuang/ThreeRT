@@ -125,7 +125,35 @@ npm run reel:hybrid:reflections
 - [wgpu 31 实例](https://github.com/gfx-rs/wgpu/blob/v31.0.1/wgpu/src/api/blas.rs#L58-L73)需要几何引用、变换与掩码。ThreeRT 在 [JS 收集阶段](../packages/three/src/hybrid.ts#L500)计算世界变换，并为时域重建保留运动信息。连续更新 64 个实例时，混合缓冲写入包括 4,096 B 局部变换、4,096 B 运动数据和 608 B 其他参数，另提交 5,376 B 光追记录。传输占计时整帧的中位数为 **0.84%**，全部运动时升到 **4.74%**。整帧差距还包括光栅附加通道、加速结构、射线、着色和等待。
 - 场景由引擎管理时，可以通过[实例句柄更新](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Rendering.RayTracingAccelerationStructure.UpdateInstanceTransform.html)直接提供变化。也可以像 [NVIDIA 示例](https://github.com/nvpro-samples/vk_partitioned_tlas/blob/main/shaders/animation_physics.comp.glsl#L642-L715)一样在计算着色器内生成实例描述。这需要相应底层接口。这里保留普通 Three.js 场景与调用方式。
 
+## WebGPU 提交与渲染线程
+
+光栅和混合渲染共用[命令回放](../webgpu/src/replay.rs)。可以在进程启动前用 `THREERT_WEBGPU_SUBMIT` 选择模式。
+
+| 值 | 命令编码 | 队列提交 |
+| --- | --- | --- |
+| `threaded`（Windows 默认） | 每个页面按需创建一个渲染线程，按顺序处理命令 | 合并到下一次需要保证顺序的操作或帧尾 |
+| `batch`（其他平台默认） | 在页面线程编码 | 同样合并 |
+| `each` | 在页面线程编码 | 每次 `queue.submit()` 就提交 |
+
+渲染线程最多排队 8 个任务。页面移交已复制的命令和写入数据，首包建立[资源镜像](../webgpu/src/res.rs)，后续只同步有变化的资源槽及其代号。渲染线程不访问 JS 对象。原生加速结构构建和相关写入随对应的命令一起排队。映射、读回、纹理上传、销毁、切换错误作用域和呈现等边界会等前序 CPU 工作完成。帧尾不会因此额外等 GPU 空闲，也不会把提交推迟一帧。启用了上传去重的页面、GPU 计时和页面错误作用域内的命令保留同步编码。
+
+构建混合宿主后，可用同一个二进制分别测 `batch` 和 `threaded`，保持分辨率、场景和预热帧数一致。
+
+```sh
+node tools/profile-hybrid-cpu.ts --out out/hybrid --instances --compare-raster --frames 60 --warmup 30 --size 960x540
+```
+
+`asyncSubmits` 统计交给渲染线程的逻辑提交数。`submitWorkNs` 是页面线程处理提交的时间，队列满时的等待也在其中。`replayWaitNs` 记录页面在同步点等待渲染线程的时间。`replayNs` 是渲染线程的总工作时间，包含上传暂存 `replayStageNs` 和实际队列提交 `replayQueueNs`。两个线程能同时工作，不能将这些数字相加推算帧耗时。应用帧率应单独关掉探针测量。
+
 ## 大场景变化追踪
+
+[场景收集](../packages/three/src/hybrid-gather.ts)每帧仍会检查可见对象和世界矩阵，保留屏幕外投射阴影或参与反射的物体。应用可以直接替换父节点、修改材质数组或改写实例缓冲。保留这次 O(N) 检查后，无需改动 Three.js 或要求游戏标记脏对象。
+
+- 普通 `Mesh`、`InstancedMesh`、局部绘制和多材质分组可复用上一帧成功提交的原生槽。检查变换、几何和缓冲身份、版本、掩码、分段及各材质的运动历史。隐藏后重现或上次收集未提交时重新建立记录。动态几何、粒子和顶点形变保留完整更新路径。
+- 分段数据没变时复用不可变的[区间表](../packages/three/src/hybrid-sections.ts)。材质颜色、透明裁切、纹理和运动历史仍能独立更新。TSL 属性布局可复用，具名属性替换会重新绑定。仅当编译器明确判定参数与对象无关时，同一视图内的同材质形变才共享绑定。
+- `HybridStats.reusedInstances` 统计本帧沿用的槽位，包含普通网格。`instanceUpdates` 统计实际需要传给原生的记录。即便两次测量的记录字节数相同，跳过世界变换计算和记录打包也能减少 JS 工作。
+
+### 早期仅针对 InstancedMesh 的测量
 
 同机同一可执行文件，分别运行改动前后的脚本。下表是独立配对测试，与上一节的光栅对照分开采样。整帧计时包含 GPU 等待，排除窗口呈现。JS 场景整理扣除其间的原生调用。数值为 P50 毫秒。
 

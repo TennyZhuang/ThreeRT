@@ -136,7 +136,13 @@ pub fn vulkan_timestamp_bits() -> u32 {
 pub fn enable_with_passes(valid_bits: u32, profile_passes: bool) -> bool {
     let timer = crate::gpu().and_then(|g| Timer::new(g.as_ref(), valid_bits, profile_passes));
     let supported = timer.is_some();
-    STATE.with(|s| s.borrow_mut().timer = timer);
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.replay.pending() {
+            crate::replay::flush(&mut st);
+        }
+        st.timer = timer;
+    });
     supported
 }
 

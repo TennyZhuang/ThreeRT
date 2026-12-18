@@ -16,6 +16,7 @@ pub enum MapState {
     Mapped,
 }
 
+#[derive(Clone)]
 pub struct BufferRes {
     pub buf: wgpu::Buffer,
     pub size: u64,
@@ -29,6 +30,7 @@ pub struct BufferRes {
     pub destroyed: bool,
 }
 
+#[derive(Clone)]
 pub struct TextureRes {
     pub tex: wgpu::Texture,
     pub format: wgpu::TextureFormat,
@@ -41,6 +43,7 @@ pub struct TextureRes {
     pub canvas: bool,
 }
 
+#[derive(Clone)]
 pub struct ViewRes {
     pub view: wgpu::TextureView,
     /// id of the texture (for canvas lazy clears)
@@ -53,11 +56,13 @@ pub struct ShaderRes {
     pub module: wgpu::ShaderModule,
 }
 
+#[derive(Clone)]
 pub struct ComputeRes {
     pub pipeline: wgpu::ComputePipeline,
     pub label: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct QuerySetRes {
     pub set: wgpu::QuerySet,
     pub ty: wgpu::QueryType,
@@ -84,6 +89,21 @@ pub enum Res {
 }
 
 impl Res {
+    // Only objects read by cmd::encode_into or the staging copies are mirrored.
+    // In particular, a ray scene, pipeline descriptor or command stream stays on its owner.
+    fn for_replay(&self) -> Option<Self> {
+        Some(match self {
+            Self::Buffer(v) => Self::Buffer(v.clone()),
+            Self::Texture(v) => Self::Texture(v.clone()),
+            Self::View(v) => Self::View(v.clone()),
+            Self::BindGroup(v) => Self::BindGroup(v.clone()),
+            Self::RenderPipeline(v) => Self::RenderPipeline(v.clone()),
+            Self::ComputePipeline(v) => Self::ComputePipeline(v.clone()),
+            Self::QuerySet(v) => Self::QuerySet(v.clone()),
+            _ => return None,
+        })
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             #[cfg(feature = "ray-query")]
@@ -115,6 +135,7 @@ pub(crate) enum RasterAccess {
 #[derive(Default)]
 struct Slot {
     generation: u32,
+    dirty: bool,
     res: Option<Res>,
     #[cfg(feature = "native-raster")]
     raster: Option<RasterAccess>,
@@ -125,6 +146,7 @@ pub struct Slab {
     slots: Vec<Slot>,
     free: Vec<u32>,
     pub live: usize,
+    changes: Option<Vec<u32>>,
 }
 
 macro_rules! getter {
@@ -139,12 +161,82 @@ macro_rules! getter {
     };
 }
 
+/// The producer stamps the generation. A snapshot taken before a release or slot
+/// reuse owns the wgpu handles until the corresponding submit has been encoded.
+pub(crate) struct Change {
+    index: u32,
+    generation: u32,
+    res: Option<Res>,
+}
+
+fn mark(changes: &mut Option<Vec<u32>>, index: u32, slot: &mut Slot) {
+    if let Some(changes) = changes {
+        if !slot.dirty && !matches!(slot.res, Some(Res::CommandBuffer(_))) {
+            slot.dirty = true;
+            changes.push(index);
+        }
+    }
+}
+
 impl Slab {
+    pub(crate) fn changes(&mut self) -> Vec<Change> {
+        // The first packet seeds the mirror. Further packets visit dirty slots only,
+        // once per slot even if a resource has been created and released in between.
+        if self.changes.is_none() {
+            self.changes = Some(Vec::new());
+            return self.slots.iter().enumerate().filter_map(|(index, slot)| {
+                let res = slot.res.as_ref()?.for_replay()?;
+                Some(Change { index: index as u32, generation: slot.generation, res: Some(res) })
+            }).collect();
+        }
+        let dirty = self.changes.as_mut().unwrap();
+        dirty.drain(..).map(|index| {
+            let slot = &mut self.slots[index as usize];
+            slot.dirty = false;
+            Change { index, generation: slot.generation, res: slot.res.as_ref().and_then(Res::for_replay) }
+        }).collect()
+    }
+
+    /// The worker drops direct targets at every queue boundary. Re-send
+    /// their current handles if the page continues in the same frame.
+    pub(crate) fn resend(&mut self, id: u32) {
+        let index = id & INDEX_MASK;
+        if let Some(slot) = self.slots.get_mut(index as usize) {
+            if slot.generation == id >> INDEX_BITS {
+                mark(&mut self.changes, index, slot);
+            }
+        }
+    }
+
+    /// The mirror never allocates ids, so it needs no free list.
+    pub(crate) fn discard(&mut self, id: u32) {
+        if let Some(slot) = self.slots.get_mut((id & INDEX_MASK) as usize) {
+            if slot.generation == id >> INDEX_BITS && slot.res.take().is_some() {
+                self.live -= 1;
+            }
+        }
+    }
+
+    pub(crate) fn apply(&mut self, changes: Vec<Change>) {
+        for Change { index, generation, res } in changes {
+            let index = index as usize;
+            if self.slots.len() <= index {
+                self.slots.resize_with(index + 1, Slot::default);
+            }
+            let slot = &mut self.slots[index];
+            self.live -= slot.res.is_some() as usize;
+            self.live += res.is_some() as usize;
+            slot.generation = generation;
+            slot.res = res;
+        }
+    }
+
     pub fn insert(&mut self, res: Res) -> u32 {
         self.live += 1;
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.res = Some(res);
+            mark(&mut self.changes, index, slot);
             return index | (slot.generation << INDEX_BITS);
         }
         // index 0 is never handed out, so 0 can mean "none" in the command stream
@@ -157,7 +249,9 @@ impl Slab {
             self.live -= 1;
             return 0;
         }
-        self.slots.push(Slot { res: Some(res), ..Default::default() });
+        let mut slot = Slot { res: Some(res), ..Default::default() };
+        mark(&mut self.changes, index, &mut slot);
+        self.slots.push(slot);
         index
     }
 
@@ -179,6 +273,7 @@ impl Slab {
         if slot.generation != id >> INDEX_BITS {
             return None;
         }
+        mark(&mut self.changes, id & INDEX_MASK, slot);
         slot.res.as_mut()
     }
 
@@ -202,6 +297,7 @@ impl Slab {
         if slot.generation != id >> INDEX_BITS || slot.res.is_none() {
             return None;
         }
+        mark(&mut self.changes, index, slot);
         let res = slot.res.take();
         #[cfg(feature = "native-raster")]
         { slot.raster = None; }
@@ -217,6 +313,7 @@ impl Slab {
     }
 
     pub fn clear(&mut self) {
+        self.changes = None;
         self.slots.clear();
         self.free.clear();
         self.live = 0;
@@ -269,6 +366,54 @@ mod tests {
         assert!(s.remove(expired).is_none());
         assert!(s.get(id).is_some());
         assert_eq!(s.live, 1);
+    }
+
+    #[test]
+    fn replay_only_transfers_changed_slots_and_keeps_old_generations_alive() {
+        let (device, _) = wgpu::Device::noop(&Default::default());
+        let make = || {
+            let usage = wgpu::BufferUsages::COPY_DST;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: 4, usage, mapped_at_creation: false,
+            });
+            Res::Buffer(BufferRes {
+                buf, size: 4, usage, map: MapState::Unmapped, map_range: 0..0,
+                map_write: false, map_token: 0., destroyed: false,
+            })
+        };
+        let mut page = Slab::default();
+        let mut mirror = Slab::default();
+        let a = page.insert(make());
+        let cmd = page.insert(cb());
+        let queued = page.changes();
+        assert_eq!(queued.len(), 1);
+        page.remove(cmd);
+        page.remove(a);
+        let b = page.insert(make());
+        assert_eq!(a & INDEX_MASK, b & INDEX_MASK);
+        page.buffer_mut(b).unwrap().map = MapState::Pending;
+        page.buffer_mut(b).unwrap().map = MapState::Mapped;
+        let replacement = page.changes();
+        assert_eq!(replacement.len(), 1);
+        assert!(page.changes().is_empty());
+
+        mirror.apply(queued);
+        assert_eq!(mirror.buffer(a).unwrap().map, MapState::Unmapped);
+        assert!(mirror.get(b).is_none());
+        mirror.apply(replacement);
+        assert!(mirror.get(a).is_none());
+        assert_eq!(mirror.buffer(b).unwrap().map, MapState::Mapped);
+        mirror.discard(a);
+        assert_eq!(mirror.live, 1);
+        mirror.discard(b);
+        assert_eq!(mirror.live, 0);
+        page.resend(b);
+        mirror.apply(page.changes());
+        assert_eq!(mirror.live, 1);
+        page.remove(b);
+        page.insert(cb());
+        mirror.apply(page.changes());
+        assert_eq!(mirror.live, 0);
     }
 
     #[test]
