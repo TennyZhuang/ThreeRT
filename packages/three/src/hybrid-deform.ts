@@ -2,7 +2,7 @@
 // packed GPU result drives the visible surface, depth/normal pass and BLAS.
 import * as T from "three/webgpu";
 import { ComputePrograms } from "./hybrid-pipelines.ts";
-import { InstanceVertices, instanceNormalWGSL } from "./hybrid-instance-vertices.ts";
+import { InstanceVertices, instanceNormalWGSL, trianglesPerCopy } from "./hybrid-instance-vertices.ts";
 import { drawInstances } from "./hybrid-attributes.ts";
 import { morphView } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
@@ -542,7 +542,7 @@ export class DeformationPass {
     return entry;
   }
 
-  add(o: T.Mesh, g: T.BufferGeometry, m: T.Material, vertex: Vertex, shadow = false, parts=1, owner:object=o, pose=false, track=false) {
+  add(o: T.Mesh, g: T.BufferGeometry, m: T.Material, vertex: Vertex, shadow = false, sections?: Uint32Array, owner:object=o, pose=false, track=false) {
     const count = g.getAttribute("position").count;
     const limits = this.device.limits as GPUSupportedLimits & { maxBlasGeometryCount?: number; maxBlasPrimitiveCount?: number };
     const max = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
@@ -557,7 +557,8 @@ export class DeformationPass {
     const copies = layout.placed ? drawInstances(o) : 0;
     const total = count * (copies || 1), corners = indices * (copies || 1);
     const stride = 8 + extras.length*4;
-    if (copies*parts > (limits.maxBlasGeometryCount ?? 4096) || corners/3 > (limits.maxBlasPrimitiveCount ?? Infinity) ||
+    const ranges = copies && trianglesPerCopy(indices, sections) ? 1 : copies * (sections ? sections.length / 3 : 1);
+    if (ranges > (limits.maxBlasGeometryCount ?? 4096) || corners/3 > (limits.maxBlasPrimitiveCount ?? Infinity) ||
         count*stride*4 > max || corners*4 > max || total*resultWidth*4 > max || words*4 > max ||
         copies*(16+width*4)*4 > max ||
         Math.max(total, corners/3) > 64*limits.maxComputeWorkgroupsPerDimension) return;

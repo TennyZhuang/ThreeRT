@@ -124,9 +124,14 @@ async function main(){
         p.setXYZ(k,v.x,v.y+.2*v.x+values.getX(i),v.z+i*.02);
       }
       const m=new T.MeshBasicNodeMaterial({side:T.DoubleSide});
-      const color=new T.Color();
-      field.getColorAt(i,color);
-      m.colorNode=tint.mul(vec3(color.r,color.g,color.b));
+      if(field.instanceColor) {
+        const color=new T.Color();
+        field.getColorAt(i,color);
+        m.colorNode=tint.mul(vec3(color.r,color.g,color.b));
+      } else {
+        m.colorNode=tint.mul(.55+.15*i);
+        m.maskNode=uv().x.greaterThan(.13+.15*i);
+      }
       const o=new T.Mesh(g,m);
       o.position.copy(field.position);
       o.quaternion.copy(field.quaternion);
@@ -134,7 +139,7 @@ async function main(){
     });
   }
   await pass.compileAsync(scene,camera);
-  for(let i=0;i<3;i++){
+  for(let i=0;i<4;i++){
     if(i===1) {
       values.setX(0,-.8);values.needsUpdate=true;
       place(3,3.1,.7);
@@ -142,6 +147,14 @@ async function main(){
       field.count=3;
       field.geometry=base.toNonIndexed();
       field.geometry.setAttribute("sway",values);
+    } else if(i===3) {
+      // No instanceColor. A single shared hit row must still expose the
+      // local triangle, UVs and instanceIndex to both mask and color.
+      field.instanceColor=null;
+      shifted.colorNode=tint.mul(instanceIndex.toFloat().mul(.15).add(.55));
+      shifted.maskNode=uv().x.greaterThan(instanceIndex.toFloat().mul(.15).add(.13));
+      shifted.needsUpdate=true;
+      place(0,-2.9,.3);
     }
     await capture("instanced-raw"+i,true,true);
     await capture("instanced-camera"+i,true);

@@ -2,11 +2,12 @@
 // camera and screen coverage. Test both adjacent and scattered changes.
 import {
   WebGPURenderer, Scene, OrthographicCamera, DirectionalLight, HemisphereLight,
-  InstancedMesh, BoxGeometry, MeshStandardMaterial, Matrix4,
+  InstancedMesh, BoxGeometry, MeshStandardMaterial, MeshStandardNodeMaterial, Matrix4,
 } from "three/webgpu";
+import { positionLocal, uv, vec3 } from "three/tsl";
 
-const [width, moving, batches, spread] = (globalThis as typeof globalThis & {
-  instanceGrid: [number, number, number, boolean];
+const [width, moving, batches, spread, deform] = (globalThis as typeof globalThis & {
+  instanceGrid: [number, number, number, boolean, boolean?];
 }).instanceGrid;
 const renderer = new WebGPURenderer();
 await renderer.init();
@@ -21,7 +22,14 @@ sun.castShadow = true;
 scene.add(sun, new HemisphereLight(0xcceeff, 0x335566, 0.5));
 const pitch = 1.95 / width;
 const geometry = new BoxGeometry(pitch * 0.85, pitch * 0.85, pitch);
-const material = new MeshStandardMaterial({ color: 0x78a7cf, roughness: 0.55 });
+const settings = { color: 0x78a7cf, roughness: 0.55 };
+const material = deform ? new MeshStandardNodeMaterial(settings) : new MeshStandardMaterial(settings);
+if (material instanceof MeshStandardNodeMaterial) {
+  // Different bends after instance placement. A cutout also exercises
+  // candidate intersections and the local UV lookup for each copy.
+  material.positionNode = positionLocal.add(vec3(0, 0, positionLocal.x.mul(6).sin().mul(pitch * 0.15)));
+  material.maskNode = uv().x.greaterThan(0.125);
+}
 const matrix = new Matrix4();
 const total = width * width, size = total / batches;
 const stride = moving && spread ? total / moving : 1;

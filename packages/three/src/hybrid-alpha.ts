@@ -9,9 +9,10 @@ export function traceQuery(query: string, mask: string, distance: string, direct
   return /* wgsl */ `${init}
     while (rayQueryProceed(&${query})) {
       let c = rayQueryGetCandidateIntersection(&${query});
-      let candidate = hitRow(c.instance_custom_data, c.geometry_index);
+      let resolved = resolveHit(c.instance_custom_data, c.geometry_index, c.primitive_index);
+      let candidate = resolved.row;
       ${skipLayers ? "if (sheets >= layerBudget && candidate.optics.z >= 2.0) { continue; }" : ""}
-      if (covered(candidate, c.primitive_index, c.barycentrics, c.front_face, ${coverageMask}, origin+${direction}*c.t, ${direction}, c.object_to_world, c.world_to_object)) {
+      if (covered(candidate, resolved.triangle, c.barycentrics, c.front_face, ${coverageMask}, origin+${direction}*c.t, ${direction}, c.object_to_world, c.world_to_object)) {
         rayQueryConfirmIntersection(&${query});
       }
     }`;
@@ -234,12 +235,13 @@ fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32, casterMask: u
   rayQueryInitialize(&query, scene, RayDesc(4u,casterMask,0.0,distance,origin,direction));
   while (rayQueryProceed(&query)) {
     let c = rayQueryGetCandidateIntersection(&query);
-    let row = hitRow(c.instance_custom_data, c.geometry_index);
+    let resolved = resolveHit(c.instance_custom_data, c.geometry_index, c.primitive_index);
+    let row = resolved.row;
     let ink = (u32(row.inputs.w) & 16u) != 0u;
     if (row.optics.z >= 2.0 || (ink && row.optics.z >= 0.0)) {
       if (row.optics.z >= 2.0 &&
           ((row.optics.z >= 5.0 && row.optics.z < 8.0) || !acceptsFace(row,c.front_face))) { continue; }
-      let sampled = candidateColor(row,c.primitive_index,c.barycentrics,c.front_face,
+      let sampled = candidateColor(row,resolved.triangle,c.barycentrics,c.front_face,
         origin+direction*c.t,direction,c.object_to_world,c.world_to_object,true);
       if (sampled.a < 0.0) { continue; }
       let dye = saturate(sampled.rgb);
@@ -249,7 +251,7 @@ fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32, casterMask: u
       else if (row.optics.z >= 11.0) { through *= filterColor; }
       else { through *= select((1.0-sampled.a)*filterColor,filterColor,ink); }
       if (max(max(through.r,through.g),through.b) < 0.001) { return vec3f(0); }
-    } else if (covered(row,c.primitive_index,c.barycentrics,c.front_face,1u,origin+direction*c.t,direction,c.object_to_world,c.world_to_object)) {
+    } else if (covered(row,resolved.triangle,c.barycentrics,c.front_face,1u,origin+direction*c.t,direction,c.object_to_world,c.world_to_object)) {
       rayQueryConfirmIntersection(&query);
     }
   }` : traceQuery("query", "casterMask", "distance", "direction", candidates, true, false, "1u")}

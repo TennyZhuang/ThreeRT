@@ -698,10 +698,15 @@ export class BounceMaterials {
 
   retain(slot: number) { this.rows.retain(slot); }
 
-  // One TLAS slot even with many materials. A negative normal offset
-  // addresses consecutive rows by the BLAS geometry index.
-  startGroup(slot: number) {
+  // A negative normal offset points at groupMaterials. A zero stride
+  // indexes by geometry. Full copies index by primitive, with a negative
+  // stride when a single row can describe all their per-copy offsets.
+  startGroup(slot: number, trianglesPerCopy = 0, shared?: ReturnType<BounceMaterials["reserve"]>) {
+    const attr = shared?.attr;
     this.pointer[8] = -1 - this.parts;
+    this.pointer[9] = shared ? -trianglesPerCopy : trianglesPerCopy;
+    this.pointer[10] = shared?.normal ? 1 : 0;
+    this.pointer[11] = attr ? (attr.textured ? attr.stride : -attr.stride) : 0;
     this.rows.set(slot, this.pointer);
   }
 
@@ -968,10 +973,29 @@ fn mapLevel(slot: f32, uv: vec2f, transform: bool, level: f32) -> vec4f { return
 fn mapAt(slot: f32, uv: vec2f, transform: bool) -> vec4f { return mapLevel(slot, uv, transform, 0.0); }
 
 ${groups ? "@group(0) @binding(39) var<storage,read> groupMaterials: array<MaterialRow>;" : ""}
-fn hitRow(slot: u32, part: u32) -> MaterialRow {
+struct ResolvedHit { row: MaterialRow, group: u32, triangle: u32 }
+fn resolveHit(slot: u32, part: u32, primitive: u32) -> ResolvedHit {
   let row = materials[slot];
-  ${groups ? "if (row.geometry.x < 0.0) { return groupMaterials[u32(-1.0-row.geometry.x)+part]; }" : ""}
-  return row;
+  ${groups ? `if (row.geometry.x < 0.0) {
+    let base = u32(-1.0 - row.geometry.x);
+    let stride = u32(abs(row.geometry.y));
+    var group = part;
+    var triangle = primitive;
+    if (stride != 0u) {
+      group = primitive / stride;
+      triangle = primitive - group * stride;
+    }
+    let single = row.geometry.y < 0.0;
+    var surface = groupMaterials[base + select(group, 0u, single)];
+    if (single) {
+      let offset = f32(group * stride);
+      surface.geometry.x += offset * row.geometry.z;
+      surface.optics.x += offset * row.geometry.w;
+      surface.inputs.z = f32(group);
+    }
+    return ResolvedHit(surface, group, triangle);
+  }` : ""}
+  return ResolvedHit(row, part, primitive);
 }
 `;
 
@@ -1228,7 +1252,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     // Keep the march outside both branches, before loading the surface.
     ${sceneFog ? `var inFog = false;
     if (hit.kind != 0u) {
-      let opt = hitRow(hit.instance_custom_data,hit.geometry_index).optics;
+      let opt = resolveHit(hit.instance_custom_data,hit.geometry_index,hit.primitive_index).row.optics;
       inFog = properties[u32(select(opt.y,-1.0-opt.y,opt.y<0.0))].bump.w == 0.0;
     }` : ""}
     let endpoint = origin+d*select(hit.t,params.up.w,hit.kind==0u);
@@ -1246,12 +1270,13 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       break;
     }
     if (ix == 0u) { firstHit = min(hit.t, 65504.0); }
-    var row = hitRow(hit.instance_custom_data, hit.geometry_index);${reflection.hit}
+    let resolved = resolveHit(hit.instance_custom_data, hit.geometry_index, hit.primitive_index);
+    var row = resolved.row;${reflection.hit}
     let p = origin + d * hit.t;
     rayFront = hit.front_face;
     rayModel = hit.object_to_world;
     rayInverse = hit.world_to_object;
-    ${soft ? "var" : "let"} h = readSurface(row, hit.primitive_index, hit.instance_custom_data, hit.barycentrics, p, d, step+1u);
+    ${soft ? "var" : "let"} h = readSurface(row, resolved.triangle, hit.instance_custom_data, hit.barycentrics, p, d, step+1u);
     ${soft ? "if (row.inputs.x < 0.0 && (u32(row.inputs.y) & 4u) != 0u) { h.input.power = nextOpaqueDistance(p,d); }" : ""}
     let ng = h.input.ng;
     let props = properties[u32(select(row.optics.y, -1.0-row.optics.y, row.optics.y < 0.0))];
@@ -1269,7 +1294,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let coatF = coat.x * f_schlick(vec3f(0.04), vec3f(1), saturate(dot(-d,fx.coatNormal))).x;
     let baseWeight = 1.0 - coatF;
     ${layers ? `if (row.optics.z >= 2.0) {
-      setChannels(row,hit.primitive_index,hit.barycentrics);
+      setChannels(row,resolved.triangle,hit.barycentrics);
       let vertexAlpha = select(1.0,-1.0-row.optics.w,row.optics.w < 0.0);
       var alpha = saturate(vertexAlpha * m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
       if (alpha <= 0.0 && row.optics.z < 17.0) {
@@ -1307,7 +1332,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     }` : ""}
     var coverage = 1.0;
     if ((u32(row.inputs.w) & 2u) != 0u) {
-      setChannels(row,hit.primitive_index,hit.barycentrics);
+      setChannels(row,resolved.triangle,hit.barycentrics);
       coverage = saturate(m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
     }
     ${outputCases ? `var radiance = baseWeight*m.emissive;

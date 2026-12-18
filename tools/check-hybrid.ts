@@ -622,7 +622,8 @@ if (!log.includes("hardware ray queries: true")) {
   }
   await runFixture("vertex-stack",/vertex stack checks passed/);
   for (const prefix of ["stack-","stack-instanced-","stack-morph-","stack-groups-"]) {
-    for (let i=0;i<(prefix==="stack-" ? 2 : 3);i++) {
+    const poses=prefix==="stack-" ? 2 : prefix==="stack-instanced-" ? 4 : 3;
+    for (let i=0;i<poses;i++) {
       equivalent(prefix+"raw"+i,prefix+"camera"+i);
       const reflected=PNG.sync.read(readFileSync(file(prefix+"mirror"+i)));
       const baked=PNG.sync.read(readFileSync(file(prefix+"baked"+i)));

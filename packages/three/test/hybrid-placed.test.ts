@@ -1,0 +1,125 @@
+import { strict as assert } from "node:assert";
+import { test, type TestContext } from "node:test";
+import * as T from "three/webgpu";
+import { InstanceVertices, trianglesPerCopy } from "../src/hybrid-instance-vertices.ts";
+import { MotionTable } from "../src/hybrid-temporal.ts";
+
+function buffers(t: TestContext) {
+  if (!("GPUBufferUsage" in globalThis)) {
+    Object.defineProperty(globalThis, "GPUBufferUsage", { value: { STORAGE: 1, COPY_DST: 2 }, configurable: true });
+    t.after(() => {
+      Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+    });
+  }
+  const words = new Float32Array(512);
+  const device = {
+    limits: { maxStorageBufferBindingSize: words.byteLength },
+    createBuffer: ({ size }: { size: number }) => ({ size, destroy() {} }),
+    queue: {
+      writeBuffer(_buffer: GPUBuffer, offset: number, data: Float32Array, start: number, length: number) {
+        words.set(data.subarray(start, start + length), offset / 4);
+      },
+    },
+  } as unknown as GPUDevice;
+  return { device, words };
+}
+
+test("placed copies concatenate complete triangles and preserve coverage boundaries", t => {
+  const { device } = buffers(t);
+  const g = new T.PlaneGeometry();
+  const o = new T.InstancedMesh(g, new T.MeshBasicMaterial(), 3);
+  const copies = new InstanceVertices(device, o.count, 0);
+  copies.update(device, o, g, []);
+  assert.deepEqual([...copies.index!.array], [0, 2, 1, 2, 3, 1, 4, 6, 5, 6, 7, 5, 8, 10, 9, 10, 11, 9]);
+  const full = copies.packet(6);
+  assert.equal(full.trianglesPerCopy, 2);
+  assert.equal(full.sections, undefined);
+  assert.equal(copies.packet(6), full);
+  const cutout = new Uint32Array([0, 6, 1]);
+  const masked = copies.packet(6, cutout);
+  assert.deepEqual(masked, { sections: new Uint32Array([0, 18, 1]), trianglesPerCopy: 2 });
+  assert.equal(copies.packet(6, cutout.slice()), masked);
+  cutout[2] = 0;
+  assert.deepEqual(copies.packet(6, cutout), full);
+  cutout.set([3, 3, 1]);
+  assert.deepEqual(copies.packet(6, cutout), {
+    sections: new Uint32Array([3, 3, 1, 9, 3, 1, 15, 3, 1]),
+    trianglesPerCopy: 0,
+  });
+  assert.deepEqual(copies.packet(6, new Uint32Array([0, 3, 0, 3, 3, 1])), {
+    sections: new Uint32Array([0, 3, 0, 3, 3, 1, 6, 3, 0, 9, 3, 1, 12, 3, 0, 15, 3, 1]),
+    trianglesPerCopy: 0,
+  });
+  copies.update(device, o, g.toNonIndexed(), []);
+  assert.equal(copies.index, undefined);
+  assert.deepEqual(copies.packet(6), full);
+  assert.equal(trianglesPerCopy(7), 0);
+  assert.equal(trianglesPerCopy(3 * (2 ** 24 + 1)), 0);
+  copies.dispose();
+});
+
+test("shared placement keeps one world transform and distinct motion IDs through movement and reordering", t => {
+  const { device, words } = buffers(t);
+  const motion = new MotionTable();
+  const mesh = new T.InstancedMesh(new T.PlaneGeometry(), new T.MeshStandardMaterial(), 3);
+  const other = new T.Mesh(new T.PlaneGeometry());
+  function frame(x: number, prefix = false, revision = 1) {
+    motion.begin();
+    if (prefix) motion.add(other, motion.register(other, 1), 0, other.matrixWorld);
+    mesh.matrixWorld.makeTranslation(x, 0, 0);
+    const batch = motion.register(mesh, mesh.count, undefined, true);
+    assert.equal(batch.instances.length, 1);
+    motion.add(mesh, batch, 0, mesh.matrixWorld, mesh.geometry, undefined, revision);
+    assert.equal(motion.rows.bytes, (batch.offset + mesh.count) * 64);
+    const uploaded = motion.rows.upload(device);
+    const field = (n: number) => Array.from({ length: mesh.count }, (_, i) => words[16 * (batch.offset + i) + n]);
+    return { ids: field(12), dx: field(3), roughness: field(13), uploaded };
+  }
+  const initial = frame(0);
+  assert.equal(new Set(initial.ids).size, 3);
+  assert.ok(initial.ids.every(id => id > 0));
+  assert.equal(frame(0).uploaded, 0);
+  assert.deepEqual(frame(2).dx, [-2, -2, -2]);
+  assert.equal(motion.moving, 3);
+  assert.deepEqual(frame(2).dx, [0, 0, 0]);
+  assert.equal(motion.moving, 0);
+  assert.equal(frame(2).uploaded, 0);
+  const reordered = frame(2, true);
+  assert.deepEqual(reordered.ids, initial.ids);
+  assert.ok(!initial.ids.includes(words[12]));
+  mesh.material.roughness = 0.25;
+  assert.deepEqual(frame(2, true).roughness, [0.25, 0.25, 0.25]);
+  assert.deepEqual(frame(2).ids, initial.ids);
+  const edited = frame(2, false, 2);
+  assert.ok(edited.ids.every(id => !initial.ids.includes(id)));
+  motion.begin();
+  assert.ok(frame(2, false, 2).ids.every(id => !edited.ids.includes(id)));
+  mesh.count = 2;
+  assert.equal(new Set(frame(2).ids).size, 2);
+  motion.begin();
+  const regular = motion.register(mesh, mesh.count);
+  for (let i = 0; i < mesh.count; i++) motion.add(mesh, regular, i, mesh.matrixWorld);
+  assert.equal(new Set(regular.instances.map(p => p.id)).size, mesh.count);
+  motion.dispose();
+});
+
+test("hit reuse still tests tint separately for every placed copy", () => {
+  const motion = new MotionTable(true);
+  const mesh = new T.InstancedMesh(new T.PlaneGeometry(), new T.MeshStandardMaterial(), 3);
+  mesh.setColorAt(1, new T.Color(0xff0000));
+  function frame() {
+    motion.begin();
+    const batch = motion.register(mesh, mesh.count, undefined, true);
+    assert.equal(batch.instances.length, mesh.count);
+    for (let i = 0; i < mesh.count; i++) motion.add(mesh, batch, i, mesh.matrixWorld);
+    return batch.instances.map(p => p.id);
+  }
+  const ids = frame();
+  mesh.setColorAt(1, new T.Color(0xff00ff));
+  const next = frame();
+  assert.equal(ids[0], next[0]);
+  assert.notEqual(ids[1], next[1]);
+  assert.equal(ids[2], next[2]);
+  assert.deepEqual(frame(), next);
+  motion.dispose();
+});

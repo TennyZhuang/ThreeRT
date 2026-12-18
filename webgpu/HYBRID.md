@@ -399,6 +399,7 @@ npm run profile:hybrid:cpu -- --instances --require-rt
 npm run profile:hybrid:cpu -- --instances --compare-raster --require-rt
 npm run profile:hybrid:cpu -- --instances --spread --require-rt
 npm run profile:hybrid:cpu -- --instances --batches 128 --spread --require-rt
+npm run profile:hybrid:cpu -- --instances --batches 128 --spread --deform --require-rt
 npm run profile:hybrid -- --paths
 npm run profile:hybrid -- --app out/hybrid-app --window --require-rt --warmup 40 --frames 208
 node tools/compare-hybrid-paths.ts
@@ -406,6 +407,7 @@ npm run compare:hybrid:coverage
 ```
 
 - [CPU measurements](../tools/profile-hybrid-cpu.ts) use normal and instrumented runs in both orders. The default is 60 warmup and 120 measured frames per run, plus an excluded exit frame. Set `--size`, `--warmup` or `--frames` to override. With `--app`, use the packaged application's quality settings and its own clock. Freeze simulation inputs if comparing precise camera paths.
+- `--instances --deform` bends the grid with a TSL position node and masks a strip of each face. The profiler checks that each changed batch sends one 84-byte instance record and one 20-byte candidate range, even with 16,384 copies. Static batches send neither. Reports use the `-deform` suffix.
 - In `cpu-profile.json`, `read` includes native ingress and validation for buffer writes, command streams, submit IDs and ray records. `bulk` measures those calls from JavaScript and subtracts downstream native command replay and acceleration structure handling. It still includes JS timer and dispatch overhead. Image transfers, setup, descriptors and application callbacks outside the animation loop have separate costs. `bytes` counts logical payload bytes. GPU upload bytes are also recorded and can overlap that count.
 - `scene` measures collecting the ray scene including change detection, excluding nested native GPU calls. `rayWork` is CPU time handling the native scene, excluding deferred buffer staging. `turn` ends before the last GPU wait. `frame` includes the wait. `bulkPct` is the percentile of per-frame percentages. `--instances` varies the total and moving instances of [one ordinary InstancedMesh](tests/entries/instances.ts) and writes `cpu-instances.json`.
 - `phases.data` partitions each measured host frame into exclusive JS scopes, native calls, a final queue wait and remaining time. Compare mean shares in the instrumented run. Use `control` for frame time without instrumentation. The r187 list and draw probes are local to the profiled renderer instance.

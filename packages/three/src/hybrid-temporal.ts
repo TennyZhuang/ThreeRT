@@ -25,6 +25,7 @@ type Previous = {
 
 type MotionBatch = {
   instances: Previous[];
+  copies: number;
   offset: number;
   roughness: number;
   color: number;
@@ -148,12 +149,12 @@ export class MotionTable {
     this.frame++;
   }
 
-  register(mesh: THREE.Mesh, count: number, material?: THREE.Material) {
+  register(mesh: THREE.Mesh, count: number, material?: THREE.Material, placed = false) {
     let groups = this.groups.get(mesh);
     if (material && !groups) this.groups.set(mesh, groups = new WeakMap());
     let batch = material ? groups!.get(material) : this.objects.get(mesh);
     if (!batch) {
-      batch = { offset: 0, instances: [], roughness: 0, color: 0, metalness: 0, rewrite: false };
+      batch = { offset: 0, instances: [], copies: 1, roughness: 0, color: 0, metalness: 0, rewrite: false };
       if (material) groups!.set(material, batch);
       else this.objects.set(mesh, batch);
     }
@@ -183,7 +184,13 @@ export class MotionTable {
     batch.color = color;
     batch.metalness = metalness;
     this.count += count;
-    batch.instances.length = count;
+    // The vertex pass already tracks each placed copy's local motion.
+    // They share a world transform but keep distinct IDs in the prepass.
+    // Camera-color reuse still validates every copy's tint and morph weights.
+    const copies = placed && !this.validateColor && count > 1 ? count : 1;
+    if (batch.copies !== copies) batch.instances.length = 0;
+    batch.copies = copies;
+    batch.instances.length = count / copies;
     return batch;
   }
 
@@ -210,7 +217,7 @@ export class MotionTable {
       old.position === revision && old.index === idx && p.usage !== THREE.DynamicDrawUsage &&
       g.index?.usage !== THREE.DynamicDrawUsage;
     if (!old) {
-      old = batch.instances[instance] = { id: ++this.next, matrix: new THREE.Matrix4(), frame: this.frame, moved: false,
+      old = batch.instances[instance] = { id: 0, matrix: new THREE.Matrix4(), frame: -1, moved: false,
         material: m, materialVersion: m.version, geometry: g, positions: p, indices: g.index,
         position: revision, index: idx };
     }
@@ -244,15 +251,24 @@ export class MotionTable {
         valid = false;
       }
     }
+    const stopped = old.moved;
     old.moved = !!valid && !old.matrix.equals(world);
     if (old.moved) {
-      this.moving++;
+      this.moving += batch.copies;
       this.transform.copy(world).invert().premultiply(old.matrix);
     } else this.transform.identity();
     // Invalidate the identity across a missing frame or vertex edit. A
     // reused TLAS slot must never inherit another object's history.
-    if (!valid && old.frame !== this.frame) old.id = ++this.next;
-    this.write(batch, instance, old.id);
+    if (!valid && old.frame !== this.frame) {
+      old.id = this.next + 1;
+      this.next += batch.copies;
+    }
+    if (batch.copies === 1) this.write(batch, instance, old.id);
+    else if (valid && !old.moved && !stopped && !batch.rewrite) {
+      this.rows.retain(batch.offset + batch.copies - 1);
+    } else {
+      for (let i = 0; i < batch.copies; i++) this.write(batch, i, old.id + i);
+    }
     old.frame = this.frame;
     old.material = m;
     old.materialVersion = m.version;

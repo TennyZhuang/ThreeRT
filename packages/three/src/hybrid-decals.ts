@@ -40,13 +40,14 @@ fn projected(p: vec3f, ng: vec3f, view: vec3f, base: HitMaterial, depth: u32) ->
   while (rayQueryProceed(&q)) {
     let c = rayQueryGetCandidateIntersection(&q);
     let slot = c.instance_custom_data;
-    let group = c.geometry_index;
-    let row = hitRow(slot, group);
+    let resolved = resolveHit(slot, c.geometry_index, c.primitive_index);
+    let group = resolved.group;
+    let row = resolved.row;
     let distance = abs(reach - c.t);
     if (row.optics.z >= 0.0 || distance > -row.optics.z) { continue; }
     let side = floor(row.optics.w * 0.5);
     if ((side == 0.0 && !c.front_face) || (side == 1.0 && c.front_face)) { continue; }
-    let tri = triangles[u32(row.geometry.x) + c.primitive_index];
+    let tri = triangles[u32(row.geometry.x) + resolved.triangle];
     let normal = normalize((transpose(c.world_to_object) * unpack(tri.w)).xyz);
     if (abs(dot(normal,ng)) < row.optics.w - side*2.0) { continue; }
     let order = row.geometry.y;
@@ -62,7 +63,7 @@ fn projected(p: vec3f, ng: vec3f, view: vec3f, base: HitMaterial, depth: u32) ->
     rayFront = c.front_face;
     rayModel = c.object_to_world;
     rayInverse = c.world_to_object;
-    let h = readSurface(row, c.primitive_index, slot, c.barycentrics, p + ng * (reach-c.t), -view, depth);
+    let h = readSurface(row, resolved.triangle, slot, c.barycentrics, p + ng * (reach-c.t), -view, depth);
     let props = properties[u32(select(row.optics.y, -1.0-row.optics.y, row.optics.y < 0.0))];
     let finish = decalSurface(h.input,h.row,props);
     let m = finish.value;

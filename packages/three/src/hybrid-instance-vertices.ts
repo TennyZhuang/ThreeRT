@@ -19,9 +19,17 @@ export function instanceMorphIssue(o:T.InstancedMesh) {
       image.data.length<image.width*o.count || !Number.isInteger(o.count) || o.count<1 || o.count>o.instanceMatrix.count) return "instanced-morph";
 }
 
+// The stride crosses the shader interface as an exact f32 integer.
+// A gap or a material boundary requires the original geometry indices.
+export function trianglesPerCopy(length: number, sections?: Uint32Array) {
+  if (length <= 0 || length % 3 !== 0 || length / 3 > 2 ** 24) return 0;
+  if (sections && (sections.length !== 3 || sections[0] !== 0 || sections[1] !== length)) return 0;
+  return length / 3;
+}
+
 // positionNode runs *after* instance placement. A wave in positionLocal can
 // therefore change the shape of every copy independently. Keep one vertex
-// dispatch and one BLAS, with sections identifying the copy at a ray hit.
+// dispatch and one BLAS. A complete draw can address its copies by triangle.
 // Static instancing without a vertex graph still shares its prototype BLAS.
 const identity = new T.Matrix4().elements;
 export class InstanceVertices {
@@ -36,7 +44,7 @@ export class InstanceVertices {
   private readonly columns: Float32Array<ArrayBuffer>;
   private weightVersion?: number;
   private textureVersion?: number;
-  private sections?: Uint32Array;
+  private packetCache?: { sections?: Uint32Array; trianglesPerCopy: number };
   private pattern?: Uint32Array;
   private range = 0;
 
@@ -127,18 +135,28 @@ export class InstanceVertices {
   }
 
   packet(length: number, sections?: Uint32Array) {
+    if (this.packetCache && this.range === length && this.pattern?.length === sections?.length &&
+        (!sections || sections.every((v, i) => this.pattern![i] === v))) return this.packetCache;
+    this.range = length;
+    this.pattern = sections?.slice();
+
+    // The rebased stream is in copy order. Keep the candidate flag for
+    // alpha tests, glass and other surfaces that need a coverage query.
+    const stride = trianglesPerCopy(length, sections);
+    if (stride) {
+      return this.packetCache = {
+        sections: sections?.[2] ? new Uint32Array([0, length * this.count, sections[2]]) : undefined,
+        trianglesPerCopy: stride,
+      };
+    }
     const sample = sections ?? new Uint32Array([0,length,0]);
-    if (this.sections && this.range===length && this.pattern?.length===sample.length &&
-        this.pattern.every((v,i)=>v===sample[i])) return this.sections;
     const out=new Uint32Array(sample.length*this.count);
     for(let i=0;i<this.count;i++) {
       const start=i*sample.length;
       out.set(sample,start);
       for(let j=0;j<sample.length;j+=3) out[start+j]+=length*i;
     }
-    this.range=length;
-    this.pattern=sample.slice();
-    return this.sections=out;
+    return this.packetCache = { sections: out, trianglesPerCopy: 0 };
   }
 
   dispose() {
