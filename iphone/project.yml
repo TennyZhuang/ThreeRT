@@ -45,6 +45,12 @@ targets:
         type: folder
         buildPhase: resources
       - path: build/Assets.xcassets
+    # A hybrid project's ray tracing roughly doubles its memory (EdinburghRT on a Mac: 3.0 -> 5.9 GB footprint, GPU
+    # memory included), past the default limit of an iPhone app: ask for the larger one.
+    entitlements:
+      path: ThreeRT/ThreeRT.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${THREERT_BUNDLE_ID}
