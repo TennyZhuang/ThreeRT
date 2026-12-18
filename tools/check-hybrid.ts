@@ -1289,6 +1289,12 @@ if (process.argv.includes("--window") || checkDx12) {
   }
   const once = run(["--window-bench", "--frames", "1", "--script", still], true);
   assert.match(once, /\[present-us\] \[\d+\]/);
+  const clear = run(["--window-bench", "--frames", "4", "--script", join(root, "webgpu/tests/present-clear.js")], true);
+  const intervalsUs: number[] = JSON.parse(clear.match(/\[present-us\] (\[[^\n]+\])/)![1]);
+  const stagesUs: number[][] = JSON.parse(clear.match(/\[present-parts-us\] (\[[^\n]+\])/)![1]);
+  assert.equal(intervalsUs.length, 4);
+  assert.ok(stagesUs.every(row => row.length === 6));
+  assert.deepEqual(stagesUs.map(row => row.reduce((a, b) => a + b, 0)), intervalsUs);
   const events = run(["--window-test", "--script", canvas], true);
   assert.match(events, /canvas pointer true/);
   assert.match(events, /presented 18 application frames/);
