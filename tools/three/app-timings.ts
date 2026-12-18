@@ -15,7 +15,8 @@ function times(values: number[]) {
   const sorted = values.toSorted((a,b)=>a-b);
   assert.ok(sorted.length && sorted.every(Number.isFinite));
   const mean = sorted.reduce((a,b)=>a+b,0)/sorted.length;
-  return { mean, p50: sorted[Math.ceil(sorted.length*.5)-1], p95: sorted[Math.ceil(sorted.length*.95)-1] };
+  const percentile = (q:number) => sorted[Math.ceil(sorted.length*q)-1];
+  return { mean, p50: percentile(.5), p95: percentile(.95), p99: percentile(.99), max: sorted.at(-1)! };
 }
 
 export function applicationTimings() {
@@ -96,6 +97,17 @@ export function applicationTimings() {
     const device=group.flatMap(r=>r.device);
     const present=group.flatMap(r=>r.present);
     const parts=group.flatMap(r=>r.parts);
+    const intervalsMs = window ? times(present) : undefined;
+    // The slowest callback and the longest acquire need not happen in the
+    // same frame. Keep the actual breakdown of the peak present interval.
+    const peak = intervalsMs ? present.indexOf(intervalsMs.max) : -1;
+    const worstFrame = peak < 0 ? undefined : {
+      trial: group[Math.floor(peak / measured)].trial,
+      frame: warmup + peak % measured,
+      ms: present[peak],
+      stages: parts.length === present.length
+        ? Object.fromEntries(stages.map((name, i) => [name, parts[peak][i]])) : undefined,
+    };
     const windowStages = parts.length ? Object.fromEntries(stages.map((name,i)=>[name,times(parts.map(p=>p[i]))])) : undefined;
     const passes = device.map(sample=>{
       const costs = new Map<string,number>();
@@ -110,8 +122,9 @@ export function applicationTimings() {
     const keys = new Set(passes.flatMap(p=>[...p.keys()]));
     const intervals = Object.fromEntries([...keys].map(k=>[k,times(passes.map(p=>p.get(k) ?? 0))]));
     const result = {mode,gpu:times(device.map(d=>d.ns!/1e6)),intervals,
-      ...(window && {present:times(present),fps:1000/times(present).mean,windowStages})};
+      ...(intervalsMs && {present:intervalsMs,fps:1000/intervalsMs.mean,windowStages,worstFrame})};
     console.log("[timing]",mode,result.gpu,result.present,result.fps);
+    if (worstFrame) console.log("[timing]",mode,"slowest present",worstFrame);
     return result;
   });
   writeFileSync(join(dir,"app-timings.json"),JSON.stringify({adapter,size,warmup,measured,trials:2,presentMode,

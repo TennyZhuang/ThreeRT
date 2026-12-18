@@ -6,6 +6,7 @@ import {
   Builder,
   OverrideContext,
   builderRenderer,
+  textureMatrixUniform,
   T,
   type BuildContext,
   type Flow,
@@ -594,7 +595,10 @@ export class HitBuilder extends Builder {
       if (owner && this.hybrid && this.kind !== "particle") {
         // Do not probe a gameplay callback with synthetic objects. The
         // compute path can allocate a distinct output per mesh when needed.
-        if (owner.updateType === "object" && !owner.isTextureNode) this.perObject = true;
+        if (owner.updateType === "object" && !owner.isTextureNode &&
+            !(this.kind === "hit" && textureMatrixUniform(owner, this.textureUniforms.values()))) {
+          this.perObject = true;
+        }
       } else if (owner !== null && this.kind !== "particle" && ofEachObject(owner, this)) {
         if (this.kind === "hit" && this.carries) return this.carry(owner, uniform.type);
         this.missing(

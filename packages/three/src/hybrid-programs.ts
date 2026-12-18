@@ -3,6 +3,31 @@ import type { CompiledNodeMaterial } from "./types.ts";
 type Kernel = Pick<CompiledNodeMaterial,"name"|"code"|"helpers"|"afterLighting"|"directLighting"|"coverageCode">;
 type Program = Kernel & { slot: number; decal: boolean };
 
+// A compiled switch can stay in use while a newly visible surface compiles.
+// Only keep immutable shader records here. Slot numbers alone are unsafe
+// because a streamed program can reuse a slot from an older switch.
+export class SurfaceDispatch {
+  readonly layout: string;
+  private readonly slots = new Map<number, Program>();
+  private readonly coverage: ReadonlySet<number>;
+
+  constructor(layout: string, programs: SurfacePrograms, coverage: ReadonlySet<number>) {
+    this.layout = layout;
+    for (const fn of programs.programs) this.slots.set(fn.slot, fn);
+    this.coverage = new Set(coverage);
+  }
+
+  missing(programs: SurfacePrograms, coverage: ReadonlySet<number>) {
+    let missing: Set<number> | undefined;
+    for (const fn of programs.used) {
+      if (this.slots.get(fn.slot) !== fn || this.coverage.has(fn.slot) !== coverage.has(fn.slot)) {
+        (missing ??= new Set()).add(fn.slot);
+      }
+    }
+    return missing;
+  }
+}
+
 // Store executable text only. Per-material closures, object parameters,
 // textures and attribute sources must never be captured by another material.
 // Reuse the last switch for permutations and subsets of the same programs.
@@ -35,6 +60,7 @@ export class SurfacePrograms {
   get count() { return this.active.size; }
   get size() { return this.resident.size; }
   get programs() { return this.resident.values(); }
+  get used() { return this.active.values(); }
 
   use(fn: Kernel, decal = false) {
     const {name,code,helpers,afterLighting,directLighting,coverageCode} = fn;

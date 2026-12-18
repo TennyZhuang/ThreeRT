@@ -27,9 +27,10 @@ if (sampling && reflections) throw new Error("Choose either --sampling or --refl
 if (reflections && (grid || app)) throw new Error("--reflections compares the four built-in scenes");
 const batches = Number(option("--batches") ?? 1);
 const spread = process.argv.includes("--spread");
+const deform = process.argv.includes("--deform");
 const compareRaster = process.argv.includes("--compare-raster");
-if (!grid && (option("--batches") || spread || compareRaster)) {
-  throw new Error("--batches, --spread and --compare-raster require --instances");
+if (!grid && (option("--batches") || spread || deform || compareRaster)) {
+  throw new Error("--batches, --spread, --deform and --compare-raster require --instances");
 }
 if (!Number.isSafeInteger(batches) || batches < 1 || 1024 % batches) throw new Error("--batches must divide 1024");
 if (app && grid) throw new Error("--instances is a separate workload. Omit --app");
@@ -45,7 +46,8 @@ const frames = warmup + measured + 1;
 const scenes = skin ? ["skin"] : app ? ["entry"] : grid ? [] : ["circuit", "gallery", "kaleido", "orrery"];
 const modes = skin ? ["pose"] : sampling ? [...(compareRaster ? ["raster"] : []),"fixed","adaptive"] : reflections ? ["hardware", "screen-first", "hit-reuse"] : app ? ["raster", "application"] : !grid ? ["raster", "live", "balanced"] :
   compareRaster ? ["raster", "balanced"] : ["balanced"];
-const layout = (batches === 1 ? "" : "-b" + batches) + (spread ? "-spread" : "");
+const layout = (batches === 1 ? "" : "-b" + batches) + (spread ? "-spread" : "") + (deform ? "-deform" : "");
+const gridUpdates = new Map<string, number>();
 if (skin) {
   const { build } = await import("esbuild");
   await build({
@@ -59,7 +61,9 @@ if (grid) {
   for (const width of [32, 128]) for (const moving of [0, 64, width * width]) {
     const name = "grid-" + width * width + "-" + moving + layout;
     scenes.push(name);
-    writeFileSync(join(out, name + ".js"), "globalThis.instanceGrid=" + JSON.stringify([width, moving, batches, spread]) + ";\n" + source);
+    const touched = spread ? Math.min(moving, batches) : Math.ceil(moving * batches / (width * width));
+    gridUpdates.set(name, deform ? touched : moving);
+    writeFileSync(join(out, name + ".js"), "globalThis.instanceGrid=" + JSON.stringify([width, moving, batches, spread, deform]) + ";\n" + source);
   }
 }
 
@@ -163,7 +167,14 @@ for (const trial of [0, 1]) {
         assert.equal((s.rayBytes-s.raySectionBytes) % 84, 0);
       } else assert.equal(s.rayBytes % 4, 0);
       if (!app) assert.equal(s.js.views, mode === "raster" ? 0 : 1);
-      if (grid && i > 0) assert.equal(s.rayBytes, mode === "raster" ? 0 : 84 * Number(scene.split("-")[2]));
+      if (grid && i > 0) {
+        // Rigid copies have one TLAS slot each. A placed batch writes one
+        // slot and one candidate range (two header words and one triple).
+        const records = mode === "raster" ? 0 : gridUpdates.get(scene)!;
+        const sectionBytes = deform ? records * 20 : 0;
+        assert.equal(s.rayBytes, records * 84 + sectionBytes);
+        if (s.raySectionBytes !== undefined) assert.equal(s.raySectionBytes, sectionBytes);
+      }
     }
     if (profile && mode !== "raster" && process.argv.includes("--require-rt")) {
       assert.match(log, /"active":true/);

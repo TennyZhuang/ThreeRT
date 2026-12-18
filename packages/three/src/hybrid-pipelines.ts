@@ -102,8 +102,13 @@ export class VisibilityPipelines {
     return "pipeline-compiling";
   }
 
+  reuse() {
+    if (!this.active) throw new Error("No active visibility pipeline");
+    return {source:"cache" as const,batch:this.active.batch,switched:false};
+  }
+
   use(key: string, code: Source): {source: PipelineSource; batch: Batch; switched: boolean} {
-    if (this.active?.key === key) return {source:"cache",batch:this.active.batch,switched:false};
+    if (this.active?.key === key) return this.reuse();
     const cached = this.recent.get(key);
     const ready = this.next?.key === key ? this.next.result : undefined;
     let batch = cached ?? ready;

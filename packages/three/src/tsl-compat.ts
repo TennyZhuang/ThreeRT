@@ -9,6 +9,16 @@ import { failureDetail } from "./three-compat.ts";
 export type Node = any;
 export const T = TSL as unknown as Record<string, Node>;
 
+// In r187 TextureNode schedules its UV matrix update per object, but the
+// callback reads only the base texture. Match the actual owned uniform,
+// never a matrix value, a callback's source text or a synthetic probe.
+export function textureMatrixUniform(owner: Node, textures: Iterable<Node>) {
+  for (const base of textures) {
+    if (base.constructor === THREE.TextureNode && base.updateType === "none" && base._matrixUniform === owner) return true;
+  }
+  return false;
+}
+
 export type Override = (builder: Pick<BuilderContract, "shaderStage">) => Node;
 export interface BuildContext {
   overrideNodes?: Map<Node, Override | null>;
