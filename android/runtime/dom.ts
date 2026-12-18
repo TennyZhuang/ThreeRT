@@ -35,6 +35,14 @@ export function installDocument(html:string,coarse=true){
   // A desktop window adds keys, hovering and pointer lock (desktop.ts).
   const desktopInput=desktop?installDesktopInput(dom,message=>g.__androidPost(JSON.stringify(message))):undefined;
   g.__inputEvent=(event:any)=>{
+    // The shell's ray tracing switch for a hybrid project (three-hybrid.ts), on every client
+    // that has one: {type:"rayTracing", enabled} in, {type:"rayTracing", enabled, available} out.
+    if(event.type==='rayTracing'){
+      const rt=g.__threeRTHybrid;
+      if(rt)rt.enabled=!!event.enabled;
+      g.__androidPost(JSON.stringify({type:'rayTracing',enabled:!!rt?.enabled,available:!!rt?.available}));
+      return;
+    }
     if(event.type==='touch'&&event.phase==='down'&&sessionBoot?.benchmark&&!g.__measurementEnded)g.__stopTrial?.();
     if(desktopInput?.(event))return;
     if(!dom.input(event))g.__pad?.(event);

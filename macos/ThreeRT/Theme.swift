@@ -1,9 +1,17 @@
 // The design language (the site's, threert.dev), native: ink surfaces and hairlines, bone for text and the one primary
 // action, tungsten only where light is traced. One control rhythm (36, or 28 inset) with concentric corners
-// (6 / 10 / 16). Geist and Geist Mono, the site's type. 
-import AppKit
+// (6 / 10 / 16). Geist and Geist Mono, the site's type. Shared by ThreeRT for macOS and for iPhone (iphone/).
 import CoreText
 import SwiftUI
+#if os(macOS)
+import AppKit
+typealias PlatformImage = NSImage
+extension Image { init(platform: PlatformImage) { self.init(nsImage: platform) } }
+#else
+import UIKit
+typealias PlatformImage = UIImage
+extension Image { init(platform: PlatformImage) { self.init(uiImage: platform) } }
+#endif
 
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {
@@ -198,14 +206,21 @@ struct Mark: View {
 
 /// The lockup as the site draws it: the picture baked from the site's own markup (host/ui/tools/lockup.ts).
 struct Lockup: View {
-    static let image: NSImage? = {
-        guard let url = Bundle.main.resourceURL?.appendingPathComponent("brand/lockup@2x.png"), let img = NSImage(contentsOf: url) else { return nil }
-        img.size = NSSize(width: 128, height: 32) // the picture's canvas; the lockup is its top left 112 x 31
+    // The picture's canvas is 128 x 32 points; the lockup is its top left 112 x 31.
+    static let image: PlatformImage? = {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("brand/lockup@2x.png") else { return nil }
+        #if os(macOS)
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        img.size = NSSize(width: 128, height: 32)
         return img
+        #else
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data, scale: 2)
+        #endif
     }()
     var body: some View {
         if let img = Lockup.image {
-            Image(nsImage: img).frame(width: 112, height: 31, alignment: .topLeading).clipped()
+            Image(platform: img).frame(width: 112, height: 31, alignment: .topLeading).clipped()
         } else {
             Text("ThreeRT").font(.geist(20, bold: true)).foregroundStyle(Ink.bone)
         }

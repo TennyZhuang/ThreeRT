@@ -67,11 +67,17 @@ async function main() {
   const temporal = createHybridPass(renderer, { ...settings, denoiser: "temporal", rayScale: 0.5 });
   await draw("", camera, temporal);
   await draw("temporal", camera, temporal);
+  // Both entries share the reversed-depth prepass. The blocker must
+  // survive when indirect light is traced in its own dispatch.
+  const split = createHybridPass(renderer, { ...settings, diffuseSamples: 1, splitVisibility: true });
+  await draw("split", camera, split);
+  if (split.stats.visibilityPasses !== 2) throw Error("Expected split visibility");
   const manual = createHybridPass(renderer, { ...settings, normalBias: 0.02 });
   await draw("manual", camera, manual);
   await next();
   pass.dispose();
   temporal.dispose();
+  split.dispose();
   manual.dispose();
   console.log("depth checks passed");
   __native.sys.exit(0);
