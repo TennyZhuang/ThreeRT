@@ -8,46 +8,6 @@ import WebKit
 // presenting into a CAMetalLayer. The library opens one page at a time; the
 // Rust side keeps it on the main thread, where the display link ticks.
 
-/// The stage every page lays out on, as on Android: 960×540 logical pixels.
-let StageWidth: CGFloat = 960
-let StageHeight: CGFloat = 540
-
-/// What the player opens: a checked Meshy Land title or a GitHub project's package.
-struct Launch {
-    enum Kind { case hosted, package }
-    let kind: Kind
-    /// The library id: a catalog slug or "github.com/owner/repo".
-    let id: String
-    let title: String
-    /// The catalog entry the page reads as `boot.game`, its plan in `revision`.
-    let game: [String: Any]
-    /// The publisher's index.html.
-    let url: URL
-    /// "webgpu" | "webgl" | "hybrid".
-    let renderer: String
-    let scope: Resources.Scope
-    let pins: [URL: String]
-    /// The most pixels (height) the title asks for.
-    let resolution: Int
-}
-
-/// What the SwiftUI player shows around the game.
-final class PlayerState: ObservableObject {
-    @Published var stage = "Opening"
-    @Published var presented = false
-    @Published var failure: String?
-    @Published var locked = false
-    /// A hybrid project's ray tracing: nil until the page reports, then whether it is on.
-    @Published var rayTracing: Bool?
-    @Published var rayTracingAvailable = false
-    @Published var received: Int64 = 0
-}
-
-private func json(_ object: Any) -> String {
-    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed]) else { return "{}" }
-    return String(decoding: data, as: UTF8.self)
-}
-
 private let sink: threert_sink = { message, context in
     guard let message, let context else { return }
     let page = Unmanaged<Page>.fromOpaque(context).takeUnretainedValue()
@@ -257,7 +217,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "tune": hybrid ? "stock" : "handheld",
             "storage": UserDefaults.standard.string(forKey: storageKey) ?? "{}",
             "companion": false,
-            "lang": Locale.preferredLanguages.first ?? "en-US",
+            "lang": pageLanguage(),
             "desktop": "macos",
             // A keyboard and a mouse (and a controller, if one is connected): the
             // desktop pages these titles were written as. "gamepad" is the scheme
@@ -638,37 +598,11 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 }
 
-extension Notification.Name {
-    static let pagePresented = Notification.Name("ThreeRT.pagePresented")
-}
-
 /// The HUD's web view: transparent, never a drop target, no context menu.
 final class HUDView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.removeAllItems() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) {}
-
-    /// Blocks every request outside the title's hosts (Resources.allowed in spirit; CSP already limits schemes).
-    static func rules(for scope: Resources.Scope, done: @escaping (WKContentRuleList?) -> Void) {
-        let hosts: [String]
-        switch scope {
-        case .hosted(let base): hosts = [base.host ?? "", "cdn.meshy.ai"]
-        case .package(let origin, _): hosts = [origin.host ?? ""]
-        }
-        var list: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
-        for host in hosts where !host.isEmpty {
-            let escaped = NSRegularExpression.escapedPattern(for: host)
-            list.append(["trigger": ["url-filter": "^https://\(escaped)/"], "action": ["type": "ignore-previous-rules"]])
-        }
-        for scheme in ["data:", "blob:", "about:"] {
-            list.append(["trigger": ["url-filter": "^\(scheme)"], "action": ["type": "ignore-previous-rules"]])
-        }
-        let id = "hud-" + hosts.joined(separator: ",")
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: id, encodedContentRuleList: json(list)) { rules, error in
-            if let error { NSLog("ThreeRT HUD rules: %@", error.localizedDescription) }
-            done(rules)
-        }
-    }
 }
 
 /// macOS virtual key codes → DOM KeyboardEvent.code.

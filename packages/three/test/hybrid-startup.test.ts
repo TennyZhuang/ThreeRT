@@ -4,6 +4,66 @@ import * as THREE from "three/webgpu";
 import { VisibilityPipelines } from "../src/hybrid-pipelines.ts";
 import { HitTextures, mapSamplerBinding } from "../src/hybrid-surface.ts";
 import { BounceMaterials } from "../src/hybrid-bounce.ts";
+import { visibilityWGSL } from "../src/hybrid-visibility.ts";
+
+test("split visibility waits for both entries and restores them together when switching views", async () => {
+  const jobs = new Map<string, () => void>();
+  const device = {
+    createShaderModule: () => ({}),
+    createComputePipelineAsync: ({ compute }: GPUComputePipelineDescriptor) =>
+      new Promise(resolve => jobs.set(compute.entryPoint!, () => resolve({ label: compute.entryPoint }))),
+    createComputePipeline: () => ({ label: "single" }),
+  } as unknown as GPUDevice;
+  const cache = new VisibilityPipelines(device, false);
+  const split = () => ({ code: "split", traceLayout: {} as GPUPipelineLayout });
+  const unexpected = () => assert.fail("regenerated a pending or cached pipeline");
+  assert.equal(cache.defer("split", split), "pipeline-compiling");
+  const ready = cache.compileAsync("split", unexpected);
+  jobs.get("main")!();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(cache.defer("split", unexpected), "pipeline-compiling");
+  jobs.get("indirectLight")!();
+  await ready;
+  const first = cache.use("split", unexpected);
+  assert.equal(first.source, "compileAsync");
+  assert.equal(first.batch.main.label, "main");
+  assert.equal(first.batch.indirectLight?.label, "indirectLight");
+  assert.equal(cache.use("other", () => "other").batch.indirectLight, undefined);
+  const restored = cache.use("split", unexpected);
+  assert.equal(restored.source, "cache");
+  assert.equal(restored.batch, first.batch);
+  assert.ok(restored.switched);
+  cache.dispose();
+});
+
+test("split rays use the same sampling budgets and record diagnostic atomics once", () => {
+  const options = {
+    bounce: "// secondary lighting",
+    sampling: "adaptive" as const,
+    counters: { sampling: true },
+    temporal: true,
+    colored: true,
+    origins: true,
+    half: true,
+    traceGloss: true,
+  };
+  const single = visibilityWGSL("", options);
+  const split = visibilityWGSL("", { ...options, split: true });
+  const direct = split.slice(split.indexOf("fn main("), split.indexOf("fn indirectLight("));
+  const indirect = split.slice(split.indexOf("fn indirectLight("), split.indexOf("fn resolve("));
+  assert.doesNotMatch(single, /fn indirectLight\(/);
+  assert.match(direct, /textureStore\(chroma/);
+  assert.match(direct, /textureLoad\(shadowDelta/);
+  assert.doesNotMatch(direct, /radiance|diffuseOut|specularOut/);
+  assert.match(indirect, /textureDimensions\(diffuseOut\)/);
+  assert.match(indirect, /textureStore\(specularOut/);
+  assert.match(indirect, /movement\[rowId\(textureLoad\(normals,pixel,0\)\)\]\.info\.w/);
+  for (const code of [direct, indirect]) assert.match(code, /let pixel = sourcePixel\(/);
+  assert.match(split, /interleavedPhase\(cell, base\)/);
+  assert.doesNotMatch(indirect, /chroma|shadowDelta|ambient\(|atomicAdd|textureStore\(visibility/);
+  for (const code of [direct, indirect]) assert.match(code, /sampleCountsFor\(limits, flags\)/);
+  assert.deepEqual(split.match(/atomicAdd\(.*\);/g), single.match(/atomicAdd\(.*\);/g));
+});
 
 test("continuous rendering coalesces changed and pending variants and keeps the prepared scene", async () => {
   const jobs: ((p: GPUComputePipeline) => void)[] = [];

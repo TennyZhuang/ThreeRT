@@ -9,7 +9,8 @@ license.workspace = true
 jsc.workspace = true
 rt.workspace = true
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# Windows: the client shell owns HTTPS and WS too (as on Android).
+[target.'cfg(not(any(target_os = "android", windows)))'.dependencies]
 libc = "0.2"
 httparse = "1.10"
 # System TLS (Security.framework on macOS, OpenSSL on Linux) instead of bundling rustls + ring.
@@ -21,7 +22,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 
-[target.'cfg(not(any(target_os = "macos", target_os = "android")))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_os = "android", windows)))'.dependencies]
 flate2 = "1"
 brotli = { version = "7", default-features = false, features = ["std"] }
 

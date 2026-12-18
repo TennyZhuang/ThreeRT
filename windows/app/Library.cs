@@ -1,0 +1,463 @@
+// The library: the Meshy Land titles this build checked (Resources\page\catalog.json, the Android catalog with its
+// module plans), and projects from GitHub. A GitHub project is any repository with a threert.json at its root that
+// names a published package (docs/desktop-client.md): the package's files.json lists every file with its digest, the
+// app downloads them once and opens the project from that copy. macos/ThreeRT/Library.swift is the same on macOS.
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace ThreeRT;
+
+public static class J
+{
+    public static string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    public static int? I(JsonNode? n) => n is JsonValue v ? v.TryGetValue<int>(out var x) ? x : v.TryGetValue<double>(out var d) ? (int)d : null : null;
+    public static long L(JsonNode? n) => n is JsonValue v ? v.TryGetValue<long>(out var x) ? x : v.TryGetValue<double>(out var d) ? (long)d : 0 : 0;
+    public static bool B(JsonNode? n) => n is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+}
+
+/// A package's files.json: what to download, and the plan the page runs.
+public sealed class PackageFiles
+{
+    public sealed record File(string Sha256, long Bytes);
+    public int Format;
+    public string? Name, Version, Renderer, Html;
+    public string Entry = "";
+    public int? Resolution;
+    public Dictionary<string, File> Files = new();
+    /// The page's module plan (android/runtime/modules.ts), kept as JSON.
+    public JsonObject Modules = new();
+    public JsonObject? Hybrid;
+
+    public long Total => Files.Values.Sum(f => f.Bytes);
+
+    public static PackageFiles Parse(byte[] data)
+    {
+        if (JsonNode.Parse(data) is not JsonObject o) throw new Failure("The package's files.json is not valid");
+        var f = new PackageFiles
+        {
+            Format = J.I(o["format"]) ?? 0,
+            Name = J.S(o["name"]), Version = J.S(o["version"]), Renderer = J.S(o["renderer"]), Html = J.S(o["html"]),
+            Entry = J.S(o["entry"]) ?? "",
+            Resolution = J.I(o["resolution"]),
+            Modules = o["modules"]?.DeepClone() as JsonObject ?? new(),
+            Hybrid = o["hybrid"]?.DeepClone() as JsonObject,
+        };
+        if (f.Format != 1) throw new Failure($"This package needs a newer ThreeRT (format {f.Format})");
+        if (o["files"] is JsonObject files)
+            foreach (var (path, v) in files)
+                if (J.S(v?["sha256"]) is { } sha) f.Files[path] = new File(sha, J.L(v?["bytes"]));
+        if (f.Modules[f.Entry] is not JsonObject entry || J.S(entry["sha256"]) == null) throw new Failure($"The package's files.json has no plan for {f.Entry}");
+        return f;
+    }
+}
+
+/// A project from GitHub.
+public sealed class Project
+{
+    public string Repo { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string Renderer { get; set; } = "webgpu";
+    public string? Package { get; set; }
+    public string? Web { get; set; }
+    public string? Poster { get; set; }
+    public string? Version { get; set; }
+    public int? Resolution { get; set; }
+    /// The digest of the files.json installed, and its size on disk.
+    public string? Installed { get; set; }
+    public long? Bytes { get; set; }
+    public bool Featured { get; set; }
+
+    public string Id => "github.com/" + Repo;
+    public string Owner => Repo.Split('/')[0];
+    public string Page => "https://github.com/" + Repo;
+    /// The package's files.json.
+    public Uri? FilesUrl
+    {
+        get
+        {
+            if (Package == null || !Uri.TryCreate(Package, UriKind.Absolute, out var url) || url.Scheme != "https") return null;
+            if (!url.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                url = new Uri(url.AbsoluteUri.EndsWith('/') ? url.AbsoluteUri + "files.json" : url.AbsoluteUri + "/files.json");
+            return url;
+        }
+    }
+
+    public Project Copy() => (Project)MemberwiseClone();
+
+    public static Project Edinburgh() => new()
+    {
+        Repo = "threert/EdinburghRT", Name = "EdinburghRT",
+        Summary = "Walk the Royal Mile past St Giles' Cathedral, ray traced: 3.95 million triangles of Edinburgh's Old Town, with hardware ray-traced shadows, reflections and indirect light.",
+        Renderer = "hybrid", Package = "https://edinburgh.threert.app/threert/", Web = "https://edinburgh.threert.app/play/",
+        Poster = "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/royal-mile.webp", Resolution = 1080, Featured = true,
+    };
+}
+
+/// A Meshy Land title from the catalog.
+public sealed record Title(string Id, string Name, string Author, string Genre, string Summary, string Renderer, string? Page, bool Multiplayer);
+
+/// An install under way.
+public sealed class Install
+{
+    public long Done, Total;
+    public string? Failure;
+    public double Fraction => Total > 0 ? Math.Min(1, (double)Done / Total) : 0;
+}
+
+/// What the player opens: a checked Meshy Land title or a GitHub project's package.
+public sealed record Launch(
+    string Id, string Title,
+    /// The catalog entry the page reads as `boot.game`, its plan in `revision`.
+    JsonObject Game,
+    /// The publisher's index.html.
+    Uri Url,
+    /// "webgpu" | "webgl" | "hybrid".
+    string Renderer,
+    Resources.Scope Scope,
+    Dictionary<Uri, string> Pins,
+    /// The most pixels (height) the title asks for.
+    int Resolution);
+
+public sealed class Library
+{
+    public static readonly Library Shared = new();
+
+    public List<Title> Titles { get; } = [];
+    public List<Project> Projects { get; private set; } = [];
+    /// Pictures: a catalog cover's bytes, a bundled file, or a poster's address.
+    public Dictionary<string, string> Covers { get; } = new();
+    public Dictionary<string, Install> Installs { get; } = new();
+    public string? Problem { get; private set; }
+    /// Something in the library changed (on the UI thread).
+    public event Action? Changed;
+    readonly Dictionary<string, JsonObject> entries = new();
+    Microsoft.UI.Dispatching.DispatcherQueue? ui;
+
+    static string Page => Path.Combine(Program.Resources, "page");
+
+    Library() { }
+
+    public void Load()
+    {
+        ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        LoadCatalog();
+        LoadProjects();
+        _ = Refresh();
+    }
+
+    void Notify()
+    {
+        if (ui == null || ui.HasThreadAccess) Changed?.Invoke();
+        else ui.TryEnqueue(() => Changed?.Invoke());
+    }
+
+    // ---- Meshy Land ------------------------------------------------------------------------
+
+    void LoadCatalog()
+    {
+        JsonObject? catalog = null;
+        try { catalog = JsonNode.Parse(File.ReadAllBytes(Path.Combine(Page, "catalog.json"))) as JsonObject; } catch { }
+        if (catalog?["games"] is not JsonArray games)
+        {
+            Problem = "The bundled catalog is missing";
+            return;
+        }
+        foreach (var node in games)
+        {
+            if (node is not JsonObject g || J.S(g["slug"]) is not { } slug || J.S(g["entry"]) == null || J.S(g["playUrl"]) == null || J.S(g["source"]) != "meshy.land") continue;
+            entries[slug] = g;
+            Titles.Add(new Title(slug, J.S(g["title"]) ?? slug, J.S(g["author"]) ?? "", J.S(g["genre"]) ?? "",
+                J.S(g["start"]) ?? J.S(g["description"]) ?? "", J.S(g["renderer"]) ?? "webgpu", J.S(g["pageUrl"]), J.B(g["multiplayer"])));
+            // windows/build.ts writes the catalog's covers out as JPEG (WebP needs a codec Windows may not have).
+            var cover = Path.Combine(Page, "covers", slug + ".jpg");
+            if (File.Exists(cover)) Covers[slug] = cover;
+        }
+    }
+
+    /// What the page needs to open a Meshy Land title.
+    public Launch Launch(Title title)
+    {
+        if (!entries.TryGetValue(title.Id, out var entry) || J.S(entry["playUrl"]) is not { } play || !Uri.TryCreate(play, UriKind.Absolute, out var url)
+            || J.S(entry["entry"]) is not { } main || J.S(entry["entrySha256"]) is not { } sha)
+            throw new Failure($"{title.Name} is not in this build's catalog");
+        JsonObject? revision = null;
+        try { revision = JsonNode.Parse(File.ReadAllBytes(Path.Combine(Page, "plans", sha + ".json"))) as JsonObject; } catch { }
+        if (revision?["modules"] is not JsonObject modules || J.S(modules[main]?["sha256"]) != sha) throw new Failure("Missing verified game revision");
+        var game = (JsonObject)entry.DeepClone();
+        game["revision"] = revision.DeepClone();
+        var b = new Uri(url, ".");
+        var pins = new Dictionary<Uri, string>();
+        foreach (var (path, plan) in modules)
+            if (J.S(plan?["sha256"]) is { } s && Uri.TryCreate(url, path, out var u)) pins[u] = s;
+        if (revision["metadata"] is JsonObject metadata)
+            foreach (var (name, s) in metadata)
+                if (name.EndsWith(".json") && J.S(s) is { } digest && Uri.TryCreate(url, name, out var u) && u.AbsoluteUri.StartsWith(b.AbsoluteUri)) pins[u] = digest;
+        return new Launch(title.Id, title.Name, game, url, title.Renderer, new Resources.Scope.Hosted(b), pins, 0);
+    }
+
+    // ---- GitHub projects --------------------------------------------------------------------
+
+    static string ProjectsFile => Path.Combine(Paths.Support, "projects.json");
+    static string FilesCopy(Project p) => Path.Combine(Paths.Packages, p.Repo.Replace("/", "__") + ".files.json");
+
+    void LoadProjects()
+    {
+        List<Project> list = [];
+        try { list = JsonSerializer.Deserialize<List<Project>>(File.ReadAllText(ProjectsFile)) ?? []; } catch { }
+        var edinburgh = ThreeRT.Project.Edinburgh();
+        var i = list.FindIndex(p => p.Id.Equals(edinburgh.Id, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) list[i].Featured = true; else list.Insert(0, edinburgh);
+        Projects = list;
+        var featured = Path.Combine(Program.Resources, "featured", "edinburghrt.jpg");
+        if (File.Exists(featured)) Covers[edinburgh.Id] = featured;
+        foreach (var p in list) if (!Covers.ContainsKey(p.Id) && p.Poster != null) Covers[p.Id] = p.Poster;
+    }
+
+    void SaveProjects()
+    {
+        try { File.WriteAllText(ProjectsFile, JsonSerializer.Serialize(Projects, new JsonSerializerOptions { WriteIndented = true })); } catch { }
+    }
+
+    public Project? Project(string id) => Projects.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+
+    /// "owner/repo", "github.com/owner/repo", an https://github.com address or a threert:// link → "owner/repo".
+    public static string? Repo(string text)
+    {
+        var s = text.Trim();
+        foreach (var prefix in new[] { "threert://", "threerts://", "https://", "http://" })
+            if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) s = s[prefix.Length..];
+        if (s.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) s = s[4..];
+        if (s.StartsWith("github.com/", StringComparison.OrdinalIgnoreCase)) s = s["github.com/".Length..];
+        var parts = s.Split('/', StringSplitOptions.RemoveEmptyEntries).Take(2).ToArray();
+        if (parts.Length != 2) return null;
+        var name = parts[1].EndsWith(".git") ? parts[1][..^4] : parts[1];
+        var ok = new Regex("^[A-Za-z0-9._-]+$");
+        if (!ok.IsMatch(parts[0]) || !ok.IsMatch(name)) return null;
+        return parts[0] + "/" + name;
+    }
+
+    /// Reads a repository's threert.json and adds (or updates) the project.
+    public async Task<Project> Add(string repo)
+    {
+        var manifest = await FetchManifest(repo);
+        var p = Project("github.com/" + repo)?.Copy() ?? new Project { Repo = repo, Name = repo.Split('/').Last() };
+        Apply(manifest, p);
+        var i = Projects.FindIndex(q => q.Id.Equals(p.Id, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) Projects[i] = p; else Projects.Add(p);
+        if (!Covers.ContainsKey(p.Id) && p.Poster != null) Covers[p.Id] = p.Poster;
+        SaveProjects();
+        Notify();
+        return p;
+    }
+
+    static void Apply(JsonObject m, Project p)
+    {
+        if (J.S(m["name"]) is { Length: > 0 } name) p.Name = name;
+        if (J.S(m["description"]) is { } d) p.Summary = d;
+        if (J.S(m["renderer"]) is { } r) p.Renderer = r;
+        if (J.S(m["package"]) is { } pkg) p.Package = pkg;
+        if (J.S(m["web"]) is { } web) p.Web = web;
+        if (J.S(m["version"]) is { } v) p.Version = v;
+        if (J.I(m["resolution"]) is { } res) p.Resolution = res;
+        if (J.S(m["poster"]) is { } poster)
+            p.Poster = poster.StartsWith("https://") ? poster : $"https://raw.githubusercontent.com/{p.Repo}/HEAD/" + poster.Trim('/');
+    }
+
+    static async Task<JsonObject> FetchManifest(string repo)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://raw.githubusercontent.com/{repo}/HEAD/threert.json");
+        request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+        using var response = await Http.Client.SendAsync(request);
+        var status = (int)response.StatusCode;
+        if (status == 404) throw new Failure($"github.com/{repo} has no threert.json at its root");
+        if (status != 200) throw new Failure($"GitHub answered HTTP {status} for {repo}");
+        try { return JsonNode.Parse(await response.Content.ReadAsStringAsync()) as JsonObject ?? throw new Failure("not an object"); }
+        catch (Exception e) { throw new Failure($"{repo}'s threert.json is not valid: {e.Message}"); }
+    }
+
+    /// Fresh manifests for every project (quietly: the library works offline).
+    public async Task Refresh()
+    {
+        foreach (var p in Projects.ToList())
+        {
+            try
+            {
+                var m = await FetchManifest(p.Repo);
+                var i = Projects.FindIndex(q => q.Id == p.Id);
+                if (i < 0) continue;
+                var q = Projects[i].Copy();
+                Apply(m, q);
+                Projects[i] = q;
+                if (!Covers.ContainsKey(q.Id) && q.Poster != null) Covers[q.Id] = q.Poster;
+            }
+            catch { }
+        }
+        SaveProjects();
+        Notify();
+    }
+
+    public void Remove(Project p)
+    {
+        if (p.Featured) return;
+        Projects.RemoveAll(q => q.Id == p.Id);
+        try { File.Delete(FilesCopy(p)); } catch { }
+        SaveProjects();
+        Notify();
+    }
+
+    public bool IsInstalled(Project p) => p.Installed != null && File.Exists(FilesCopy(p));
+
+    /// Brings an installed project up to its published package: reads files.json (briefly; offline, the installed
+    /// copy plays) and, when it changed, downloads the files the new one adds.
+    public async Task UpdateIfNeeded(string id)
+    {
+        if (Project(id) is not { } p || !IsInstalled(p) || p.FilesUrl is not { } filesUrl) return;
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await Http.Client.SendAsync(request, cancel.Token);
+            if ((int)response.StatusCode != 200) return;
+            var data = await response.Content.ReadAsByteArrayAsync(cancel.Token);
+            if (Hash.Hex(data) == p.Installed) return;
+            PackageFiles.Parse(data);
+        }
+        catch { return; }
+        try { await Install(id); } catch { }
+    }
+
+    /// Downloads the project's package: files.json, then every file it lists (checked against its digest).
+    public async Task Install(string id)
+    {
+        var p = Project(id);
+        if (p?.FilesUrl is not { } filesUrl) throw new Failure("This project has not published a ThreeRT package yet");
+        var install = new Install();
+        Installs[id] = install;
+        Notify();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await Http.Client.SendAsync(request);
+            if ((int)response.StatusCode != 200) throw new Failure($"No package at {filesUrl.AbsoluteUri}");
+            var data = await response.Content.ReadAsByteArrayAsync();
+            var files = PackageFiles.Parse(data);
+            install.Total = files.Total;
+            var missing = files.Files.Where(f => !Blobs.Has(f.Value.Sha256)).ToList();
+            foreach (var (path, _) in missing)
+                if (!Uri.TryCreate(filesUrl, path, out var u) || u.Host != filesUrl.Host) throw new Failure("The package lists a file outside its own site");
+            Interlocked.Exchange(ref install.Done, files.Total - missing.Sum(f => f.Value.Bytes));
+            Notify();
+            var queue = new System.Collections.Concurrent.ConcurrentQueue<KeyValuePair<string, PackageFiles.File>>(missing);
+            using var cancel = new CancellationTokenSource();
+            var last = DateTime.UtcNow;
+            async Task Worker()
+            {
+                while (queue.TryDequeue(out var item))
+                {
+                    var url = new Uri(filesUrl, item.Key);
+                    var file = await Http.Download(url.AbsoluteUri, cancel.Token, n =>
+                    {
+                        Interlocked.Add(ref install.Done, n);
+                        if ((DateTime.UtcNow - last).TotalMilliseconds > 200) { last = DateTime.UtcNow; Notify(); }
+                    });
+                    if (!Blobs.Adopt(file, item.Value.Sha256))
+                    {
+                        try { File.Delete(file); } catch { }
+                        throw new Failure($"{Path.GetFileName(url.AbsolutePath)} does not match the package's digest");
+                    }
+                }
+            }
+            try { await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(Worker))); }
+            catch { cancel.Cancel(); throw; }
+            if (files.Files.Values.Any(f => !Blobs.Has(f.Sha256))) throw new Failure("Some of the package's files did not arrive");
+            await File.WriteAllBytesAsync(FilesCopy(p), data);
+            var i = Projects.FindIndex(q => q.Id == id);
+            if (i >= 0)
+            {
+                var q = Projects[i].Copy();
+                q.Installed = Hash.Hex(data);
+                q.Bytes = files.Total;
+                if (files.Version != null) q.Version = files.Version;
+                Projects[i] = q;
+            }
+            SaveProjects();
+            Installs.Remove(id);
+            Notify();
+        }
+        catch (Exception e)
+        {
+            install.Failure = e.Message;
+            Notify();
+            throw;
+        }
+    }
+
+    /// Removes a project's downloaded files (blobs no other package lists stay until the cache is cleared).
+    public void Uninstall(string id)
+    {
+        var i = Projects.FindIndex(q => q.Id == id);
+        if (i < 0) return;
+        try { File.Delete(FilesCopy(Projects[i])); } catch { }
+        var q = Projects[i].Copy();
+        q.Installed = null;
+        q.Bytes = null;
+        Projects[i] = q;
+        SaveProjects();
+        Notify();
+    }
+
+    /// What the page needs to open an installed project.
+    public Launch Launch(Project p)
+    {
+        byte[] data;
+        try { data = File.ReadAllBytes(FilesCopy(p)); } catch { throw new Failure($"{p.Name} is not installed"); }
+        if (p.FilesUrl is not { } filesUrl) throw new Failure($"{p.Name} is not installed");
+        var files = PackageFiles.Parse(data);
+        if (!Uri.TryCreate(filesUrl, files.Html ?? "index.html", out var index)) throw new Failure("Invalid package");
+        var pins = new Dictionary<Uri, string>();
+        foreach (var (path, file) in files.Files)
+            if (Uri.TryCreate(filesUrl, path, out var u) && u.Host == filesUrl.Host) pins[u] = file.Sha256;
+        foreach (var (path, plan) in files.Modules)
+            if (J.S(plan?["sha256"]) is { } sha && Uri.TryCreate(index, path, out var u)) pins[u] = sha;
+        var renderer = files.Renderer ?? p.Renderer;
+        var game = new JsonObject
+        {
+            ["slug"] = p.Id, ["id"] = p.Id, ["title"] = p.Name, ["author"] = p.Owner, ["entry"] = files.Entry,
+            ["renderer"] = renderer, ["input"] = new JsonObject(),
+            ["revision"] = new JsonObject { ["modules"] = files.Modules.DeepClone() },
+        };
+        if (files.Hybrid != null) game["hybrid"] = files.Hybrid.DeepClone();
+        var origin = new Uri($"https://{filesUrl.Host}/");
+        return new Launch(p.Id, p.Name, game, index, renderer, new Resources.Scope.Package(origin, new Uri(filesUrl, ".")), pins, files.Resolution ?? p.Resolution ?? 0);
+    }
+
+    /// Bytes the downloaded packages and pinned files take.
+    public long CacheSize() => Blobs.Size();
+
+    public void ClearCache()
+    {
+        Blobs.Clear();
+        Http.ClearCache();
+        Projects = Projects.Select(p => { var q = p.Copy(); q.Installed = null; q.Bytes = null; return q; }).ToList();
+        try { Directory.Delete(Paths.Packages, true); } catch { }
+        SaveProjects();
+        Notify();
+    }
+}
+
+/// What was played last, newest first.
+public static class Recents
+{
+    public static void Played(string id)
+    {
+        var list = Preferences.Shared.Recents;
+        list.Remove(id);
+        list.Insert(0, id);
+        if (list.Count > 12) list.RemoveRange(12, list.Count - 12);
+        Preferences.Shared.Save();
+    }
+}

@@ -12,7 +12,7 @@ final class Preferences: ObservableObject {
 
     private init() {
         let d = UserDefaults.standard
-        d.register(defaults: ["resolutionCap": 1080, "rayTracing": true])
+        d.register(defaults: ["resolutionCap": Preferences.defaultCap, "rayTracing": true])
         resolutionCap = d.integer(forKey: "resolutionCap")
         rayTracing = d.bool(forKey: "rayTracing")
     }
@@ -23,5 +23,12 @@ final class Preferences: ObservableObject {
         return max(360, min(cap, launch.resolution > 0 ? launch.resolution : cap))
     }
 
+    #if os(macOS)
+    static let defaultCap = 1080
     static let caps: [(Int, String)] = [(720, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Display")]
+    #else
+    // A phone's screen is small and its GPU shares the battery: 720p unless the person asks for more.
+    static let defaultCap = 720
+    static let caps: [(Int, String)] = [(540, "540p"), (720, "720p"), (1080, "1080p"), (0, "Display")]
+    #endif
 }

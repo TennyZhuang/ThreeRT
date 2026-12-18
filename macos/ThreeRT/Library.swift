@@ -1,5 +1,5 @@
-import AppKit
 import Foundation
+import SwiftUI
 
 // The library: the Meshy Land titles this build checked (page/catalog.json, the
 // Android catalog with its module plans), and projects from GitHub. A GitHub
@@ -128,7 +128,7 @@ final class Library: ObservableObject {
 
     @Published private(set) var titles: [Title] = []
     @Published private(set) var projects: [Project] = []
-    @Published private(set) var covers: [String: NSImage] = [:]
+    @Published private(set) var covers: [String: PlatformImage] = [:]
     @Published private(set) var installs: [String: Install] = [:]
     @Published private(set) var problem: String?
     private var entries: [String: [String: Any]] = [:]
@@ -158,7 +158,7 @@ final class Library: ObservableObject {
                               summary: (g["start"] as? String) ?? (g["description"] as? String) ?? "",
                               renderer: g["renderer"] as? String ?? "webgpu", page: (g["pageUrl"] as? String).flatMap(URL.init(string:)),
                               multiplayer: g["multiplayer"] as? Bool ?? false))
-            if let uri = images[slug], let comma = uri.firstIndex(of: ","), let bytes = Data(base64Encoded: String(uri[uri.index(after: comma)...])), let image = NSImage(data: bytes) {
+            if let uri = images[slug], let comma = uri.firstIndex(of: ","), let bytes = Data(base64Encoded: String(uri[uri.index(after: comma)...])), let image = PlatformImage(data: bytes) {
                 covers[slug] = image
             }
         }
@@ -201,7 +201,7 @@ final class Library: ObservableObject {
         if let i = list.firstIndex(where: { $0.id.lowercased() == Project.edinburgh.id.lowercased() }) { list[i].featured = true }
         else { list.insert(Project.edinburgh, at: 0) }
         projects = list
-        if let url = Bundle.main.url(forResource: "edinburghrt", withExtension: "webp", subdirectory: "featured"), let image = NSImage(contentsOf: url) {
+        if let url = Bundle.main.url(forResource: "edinburghrt", withExtension: "webp", subdirectory: "featured"), let image = PlatformImage(contentsOfFile: url.path) {
             covers[Project.edinburgh.id] = image
         }
         for p in list where covers[p.id] == nil { loadPoster(p) }
@@ -286,7 +286,7 @@ final class Library: ObservableObject {
     private func loadPoster(_ p: Project) {
         guard let poster = p.poster, let url = URL(string: poster) else { return }
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data) else { return }
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = PlatformImage(data: data) else { return }
             covers[p.id] = image
         }
     }

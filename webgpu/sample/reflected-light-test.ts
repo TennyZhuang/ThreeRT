@@ -53,7 +53,8 @@ async function main() {
 
   for (const [diffuseBounces,reflectionBounces] of [[2,1],[1,2],[2,2]] as const) {
     const pass = createHybridPass(renderer,{diffuseSamples:1,diffuseBounces,reflectionSamples:8,
-      reflectionBounces,aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5});
+      reflectionBounces,aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5,
+      splitVisibility:diffuseBounces === 2 && reflectionBounces === 2});
     await capture(pass, scene, "budget-" + diffuseBounces + reflectionBounces);
     if (diffuseBounces === 2 && reflectionBounces === 2) {
       card.material.metalness = 1;

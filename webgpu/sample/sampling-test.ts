@@ -70,6 +70,12 @@ async function main() {
   check(pass.stats.raySampling === "adaptive" && pass.stats.historyFrames === 1, "adaptive setup");
   check(cold.aoLimit === cold.receivers*7 && cold.diffuseLimit === cold.receivers*3 &&
     cold.reflectionLimit === cold.receivers*4 && cold.shadowLimit > 0, "unexpected limits");
+  const split = setup({splitVisibility:true});
+  const splitCold = await split.draw(true);
+  check(pass.stats.visibilityPasses === 1 && split.pass.stats.visibilityPasses === 2, "visibility entry selection");
+  check(JSON.stringify(splitCold) === JSON.stringify(cold), "split visibility changed the per-pixel sampling budgets");
+  shot("split");
+  split.pass.dispose();
   for (let i=0;i<11;i++) await draw();
   const warm = await draw();
   shot("warm");
@@ -227,7 +233,7 @@ async function main() {
   plane.material.metalness = 1;
   plane.material.roughness = 0.32;
   for (const reflectionMode of ["hardware","screen-first","hit-reuse"] as const) {
-    const a = setup({ reflectionMode, rayScale:1, reflectionSamples:1, shadowSamples:1, aoSamples:0, diffuseSamples:0 });
+    const a = setup({ reflectionMode, splitVisibility:true, rayScale:1, reflectionSamples:1, shadowSamples:1, aoSamples:0, diffuseSamples:0 });
     await a.draw(true);
     const b = await a.draw();
     check(b.reflectionSamples === b.receivers && b.shadowRays === b.shadowLimit && b.aoRays+b.diffuseRays === 0,

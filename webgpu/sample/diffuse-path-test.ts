@@ -32,12 +32,14 @@ async function main() {
     const pass = createHybridPass(r, {
       diffuseSamples: 4, diffuseBounces, aoSamples: 0, reflectionSamples: 0,
       raySampling: "sobol", denoiser: "temporal", rayScale: 0.5,
+      splitVisibility: diffuseBounces === 2,
     });
     async function shot(label: string, age: number) {
       await next();
       pass.render(scene, camera);
       const { active, tracedSky, historyFrames, blasBuilds } = pass.stats;
       if (!active || !tracedSky || historyFrames !== age || pass.stats.diffuseBounces !== diffuseBounces ||
+          pass.stats.visibilityPasses !== (diffuseBounces === 2 ? 2 : 1) ||
           ((label === "night" || label.startsWith("emission") || label.startsWith("lamp")) &&
            (blasBuilds !== 0 || pass.stats.tlasBuilt))) throw Error(JSON.stringify(pass.stats));
       __native.sys.shot(__THREERT_SHOT_DIR__ + "/diffuse-" + label + ".png");

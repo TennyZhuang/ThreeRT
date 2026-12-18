@@ -5,7 +5,8 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-function msvc() {
+/** The x64 MSVC tools' directory (dumpbin, lib), from the newest Visual Studio with the C++ tools. */
+export function msvc() {
   const vswhere = join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft Visual Studio", "Installer", "vswhere.exe");
   if (!existsSync(vswhere)) throw new Error("Install Visual Studio Build Tools with Desktop development with C++");
   const vs = execFileSync(vswhere, [
