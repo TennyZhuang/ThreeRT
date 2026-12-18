@@ -321,17 +321,23 @@ export class VisibilityPass {
     vertexMotion = this.vertexMotion,
     groups?: boolean
   ) {
-    const split = !!bounce.code && (this.splitVisibility ?? bounce.separateCoverage);
+    const { code: bounceCode, coverage } = bounce;
+    const split = !!bounceCode && (this.splitVisibility ?? bounce.separateCoverage);
     const colored = (stats.coloredShadows = bounce.tintedShadows && stats.lights > 0);
     const sampling = (stats.raySampling =
       this.raySampling === "adaptive" && (!this.temporal?.accumulateLighting || this.temporal.joint)
         ? "sobol"
         : this.raySampling);
+    // Visibility-only programs have no indirect entry. Use the same optional
+    // module for the pipeline key, WGSL, binding layout and resolve dispatch.
     stats.radianceCacheReason = this.radiance?.blocker(
-      this.bounceSamples[0], !!this.temporal?.accumulateLighting && !this.temporal.joint,
-      this.traceBuffers(bounce, groups), this.device.limits
+      bounceCode ? this.bounceSamples[0] : 0,
+      !!this.temporal?.accumulateLighting && !this.temporal.joint,
+      this.traceBuffers(bounce, groups),
+      this.device.limits
     ) ?? null;
-    const radianceCache = (stats.radianceCache = !!this.radiance && !stats.radianceCacheReason);
+    const radianceLibrary = stats.radianceCacheReason ? undefined : this.radiance?.library;
+    const radianceCache = (stats.radianceCache = !!radianceLibrary);
     const features =
       sampling +
       Number(radianceCache) +
@@ -340,17 +346,17 @@ export class VisibilityPass {
       Number(origins) +
       Number(vertexMotion) +
       Number(split);
-    const key = features + bounce.code + bounce.coverage;
+    const key = features + bounceCode + coverage;
     const code = () => {
       const options = {
-        bounce: bounce.code,
-        coverage: bounce.coverage,
+        bounce: bounceCode,
+        coverage,
         half: this.half,
         temporal: !!this.temporal,
         reflection: this.reflections?.mode,
         sampling,
         counters: this.probe,
-        radianceLibrary: radianceCache ? this.radiance?.library : undefined,
+        radianceLibrary,
         colored,
         tinted: bounce.tintedShadows,
         origins,

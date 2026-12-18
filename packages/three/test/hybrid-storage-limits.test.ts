@@ -285,3 +285,28 @@ test("world-space cache uses a spare trace binding or keeps the entire uncached 
     }
   }
 });
+
+test("shadow and reflection-only views never schedule an irradiance resolve", async t => {
+  installUsageFlags(t);
+  for (const reflectionSamples of [0, 1]) {
+    for (const cutout of [false, true]) {
+      const options = { radianceCache: true, diffuseSamples: 0, reflectionSamples, splitVisibility: true };
+      const view = fixture(16, options, cutout, true);
+      try {
+        assert.equal(view.draw(), "pipeline-compiling");
+        await view.compile();
+        assert.equal(view.stats.radianceCache, false);
+        assert.equal(view.stats.radianceCacheReason, "no-diffuse");
+        assert.equal(view.modules.length, 1);
+        const code = view.modules[0]!;
+        assert.doesNotMatch(code, /IrradianceCell|resolveIrradiance|optional irradiance helpers/);
+        const entries = view.pipelines.map(p => p.compute.entryPoint!);
+        assert.ok(entries.includes("main"));
+        assert.equal(entries.includes("indirectLight"), reflectionSamples > 0);
+        for (const entry of entries) assert.ok(code.includes("fn " + entry + "("), entry);
+      } finally {
+        view.dispose();
+      }
+    }
+  }
+});
