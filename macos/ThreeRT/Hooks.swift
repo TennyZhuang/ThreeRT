@@ -8,8 +8,13 @@
 //   THREERT_STATE=<path>       writes where the app is as JSON every second
 //                              (screen, stage, presented, failure, rayTracing)
 //   THREERT_QUIT=<seconds>     quits that long after the first frame
-import AppKit
+//
+// Shared with ThreeRT for iPhone (iphone/): there the variables come from `simctl launch` (SIMCTL_CHILD_THREERT_…) or
+// `devicectl device process launch --environment-variables`.
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 
 @MainActor
 enum Hooks {
@@ -62,7 +67,11 @@ enum Hooks {
             }
         }
         if let s = env["THREERT_QUIT"], let seconds = Double(s) {
+            #if os(macOS)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { NSApp.terminate(nil) }
+            #else
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { Page.shared.close(); exit(0) }
+            #endif
         }
     }
 
@@ -74,13 +83,15 @@ enum Hooks {
         case .detail(let id): screen = "detail:" + id
         case .player(let id): screen = "player:" + id
         }
-        let now: [String: Any] = [
+        var now: [String: Any] = [
             "screen": screen, "stage": s.stage, "presented": s.presented, "failure": s.failure ?? NSNull(),
             "rayTracing": s.rayTracing.map { $0 as Any } ?? NSNull(), "rayTracingAvailable": s.rayTracingAvailable,
             "locked": s.locked, "received": s.received, "notice": AppState.shared.notice ?? NSNull(),
             "installs": Library.shared.installs.mapValues { ["done": $0.done, "total": $0.total, "failure": $0.failure ?? ""] },
-            "window": NSApp.windows.first(where: \.isVisible).map { "\(Int($0.windowNumber))" } ?? "",
         ]
+        #if os(macOS)
+        now["window"] = NSApp.windows.first(where: \.isVisible).map { "\(Int($0.windowNumber))" } ?? ""
+        #endif
         if let data = try? JSONSerialization.data(withJSONObject: now, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
