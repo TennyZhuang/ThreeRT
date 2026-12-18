@@ -455,6 +455,12 @@ if (!log.includes("hardware ray queries: true")) {
   assert.equal(sampleRGB("shadow-disk-lamp",.61)[0],0);
   assert.equal(sampleRGB("shadow-disk-none",.61)[0],0);
   assert.equal(sampleRGB("shadow-disk-none",.69)[1],0);
+  for (const scope of ["shadow-scope-", "shadow-scope-local-"]) {
+    equivalent(scope + "off", scope + "return");
+    assert.deepEqual(sampleRGB(scope + "off", .45), sampleRGB(scope + "on", .45));
+    assert.ok(sampleRGB(scope + "off", .55)[0] > 150 && sampleRGB(scope + "on", .55)[0] < 10,
+      scope + "receiver did not follow the application's shadow toggle");
+  }
   // Temporal filtering softens the boundary. Check both sides of the offset
   // shadow while the receiver exports its world origin and motion together.
   for (const x of [.15,.30,.5,.7]) {

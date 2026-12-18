@@ -36,6 +36,8 @@ final class PlayerState: ObservableObject {
     @Published var rayTracing: Bool?
     @Published var rayTracingAvailable = false
     @Published var received: Int64 = 0
+    /// The diagnostics panel's lines (ThreeRT for iPhone, Settings → Diagnostics).
+    @Published var diagnostics: [String] = []
 }
 
 func json(_ object: Any) -> String {

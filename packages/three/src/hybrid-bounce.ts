@@ -1,8 +1,8 @@
 // One secondary material table, indexed by stable TLAS slots. Shared shader
 // types, tangent normals and BSDF math come from the native GPU library.
 import * as THREE from "three/webgpu";
-import { compileNodeMaterial, inactiveScatterSlot } from "./tsl.ts";
-import { customLighting, directLighting, hitModel, modelFunctions, modelLighting, modelMap, modelMapNames, modelProperties, type HitModel } from "./hybrid-models.ts";
+import { compileNodeMaterial } from "./tsl.ts";
+import { directLighting, hitModel, modelFunctions, modelLighting, modelMap, modelMapNames, modelProperties, type HitModel } from "./hybrid-models.ts";
 import type { CompiledNodeMaterial, NodeMaterialFrame } from "./types.ts";
 import { reflectionWGSL, type ReflectionMode } from "./hybrid-reflections.ts";
 import { decalsWGSL, type Decal } from "./hybrid-decals.ts";
@@ -14,6 +14,7 @@ import { failureMessage, problem, type HybridDraw, type HybridInspector, type Hy
 import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, spectral } from "./hybrid-physical.ts";
 import { HitAttributes, attributesWGSL, channelsWGSL, drawInstances, resolver, inputShape, type Dependency } from "./hybrid-attributes.ts";
 import { SurfacePrograms } from "./hybrid-programs.ts";
+import { sameInputs, surfaceRevision } from "./hybrid-material-cache.ts";
 import { HitMedia, mediaWGSL, volumeCapacity } from "./hybrid-media.ts";
 import { compileVolume, localFalloff, volumeShape } from "./hybrid-volumes.ts";
 import { inputsWGSL, storageBinding, storageWGSL } from "./hybrid-inputs.ts";
@@ -56,22 +57,6 @@ function mapChannels(m: Surface) {
   return mask;
 }
 
-function hasNodes(mat: Surface) {
-  if (!mat.isNodeMaterial) return false;
-  if (customLighting(mat)) return true;
-  // Check once per material version. Unknown slots belong in the report too.
-  const fields = mat as unknown as Record<string, { isNode?: boolean } | null>;
-  for (const name in fields) {
-    if (!name.endsWith("Node")) continue;
-    const node = fields[name];
-    if (inactiveScatterSlot(mat,name)) continue;
-    if (name === "mrtNode" && !mat.mrtNode?.has("output")) continue;
-    if (name === "lightsNode" || name === "receivedShadowPositionNode" || (name === "receivedShadowNode" && typeof node === "function")) continue;
-    if (node?.isNode || typeof node === "function") return true;
-  }
-  return false;
-}
-
 function supported(f: CompiledNodeMaterial) {
   // Keep the validated slots, such as paint colour under a camera-only coat.
   return f.surface && !f.instanced.length &&
@@ -106,7 +91,13 @@ export class BounceMaterials {
   private particles = false;
   private soft = false;
   private gpuNormals?: number;
-  private readonly cache = new WeakMap<Surface, {version:number; displacement: Surface["displacementMap"]; entries:Program[]}>();
+  private readonly cache = new WeakMap<Surface, {
+    version: number;
+    displacement: Surface["displacementMap"];
+    nodes: boolean;
+    inputs?: unknown[];
+    entries: Program[];
+  }>();
   readonly functions: SurfacePrograms;
   private readonly coverageSlots = new Set<number>();
   readonly discards = new Set<THREE.Material>();
@@ -362,21 +353,30 @@ export class BounceMaterials {
   compileMaterial(mat: Surface, geometry: THREE.BufferGeometry, count: number) {
     let variants = this.cache.get(mat);
     if (!variants || variants.version !== mat.version || variants.displacement !== mat.displacementMap) {
-      variants = { version: mat.version, displacement: mat.displacementMap, entries: [] };
+      // A preview and the live draw share this decision. Geometry-dependent
+      // variants still have to match their attribute layouts below.
+      const { nodes, inputs } = surfaceRevision(mat, hitOptions(mat, this.visibilityOnly).surfaceFootprint);
+      const entries = variants?.inputs && variants.displacement === mat.displacementMap && sameInputs(variants.inputs, inputs)
+        ? variants.entries : [];
+      variants = { version: mat.version, displacement: mat.displacementMap, nodes, inputs, entries };
       this.cache.set(mat, variants);
     }
     for (const entry of variants.entries) {
       if (entry.reads.every(d => inputShape(geometry,count,d.name,d.source,d.instanced) === d.signature)) return entry;
     }
     const entry: Program = { reads: [] };
-    if (hasNodes(mat)) {
+    if (variants.nodes) {
       try {
         const attribute = resolver(geometry,count,entry.reads);
         const result = entry.result = compileNodeMaterial(mat, { hybrid: { attribute, ...hitOptions(mat,this.visibilityOnly) } });
         if (result.perObject) entry.objectKeys = new WeakMap();
         if (supported(result)) entry.fn = result;
         else if ((!result.vertex && !result.shadowVertex) || result.surface || result.dropped.length) entry.failure = result.surface ? "unsupported hit attributes" : "no supported surface slot";
-      } catch (error) { entry.failure = String(error); }
+        if (!entry.fn || result.dropped.length) variants.inputs = undefined;
+      } catch (error) {
+        variants.inputs = undefined;
+        entry.failure = String(error);
+      }
     }
     variants.entries.push(entry);
     return entry;

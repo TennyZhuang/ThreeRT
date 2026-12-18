@@ -53,6 +53,39 @@ import { SceneDraws, type Preview } from "./hybrid-gather.ts";
 
 export type Draw = NonNullable<ReturnType<THREE.WebGPURenderer["getRenderObjectFunction"]>>;
 
+function acceptsLighting(material: THREE.Material) {
+  return (
+    !material.transparent &&
+    !(material as THREE.MeshBasicMaterial).isMeshBasicMaterial &&
+    !(material as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial
+  );
+}
+
+// Three calls getShadow while building shaders. Cached draws skip it.
+// Remember reads for the whole lifetime of the cached shaders, including
+// frames when the affected mesh is hidden. Invalidate on either transition.
+class ShadowContext {
+  readonly node: Context;
+  private enabled = false;
+  private used = false;
+
+  constructor(make: (rasterShadows: () => boolean) => Context) {
+    this.node = make(() => {
+      this.used = true;
+      return this.enabled;
+    });
+  }
+
+  update(enabled: boolean) {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    if (this.used) {
+      this.node.needsUpdate = true;
+      this.used = false;
+    }
+  }
+}
+
 export class VisibilityPass {
   private readonly diffuseBounces?: number;
   private gbuffer = normalTarget();
@@ -111,7 +144,7 @@ export class VisibilityPass {
   private colored = false;
   private sceneVersion = -1;
   private textureVersion = -1;
-  private lighting?: Context;
+  private lighting?: { traced: ShadowContext; raster: ShadowContext };
   private dataContext?: Context;
   private dataSource?: Context;
   private dataVersion = -1;
@@ -619,13 +652,11 @@ export class VisibilityPass {
     device.queue.submit([encoder.finish()]);
   }
 
-  private context(original: Context) {
-    const hadShadows = this.renderer.shadowMap.enabled;
+  private context(original: Context, enabled: boolean) {
     const tracedEnvironment = this.params[96] !== 0;
     const media = this.hits.media;
     const key = [
       original.version,
-      hadShadows,
       tracedEnvironment,
       media.cameraCount,
       this.colored,
@@ -647,12 +678,8 @@ export class VisibilityPass {
       // r187 merges nested contexts by key, without chaining the callbacks.
       // Compose renderer hooks explicitly. Material-local hooks still win.
       const hooks = flow(original);
-      const accepts = (b: Builder) =>
-        this.receives(b.object, b.material) &&
-        !b.material.transparent &&
-        !(b.material as THREE.MeshBasicMaterial).isMeshBasicMaterial &&
-        !(b.material as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial;
-      this.lighting = context({
+      const accepts = (b: Builder) => this.receives(b.object, b.material) && acceptsLighting(b.material);
+      const make = (rasterShadows: () => boolean) => context({
         ...hooks,
         ...(this.bounce && {
           getGI(input: THREE.Node<"vec3"> | null, builder: Builder) {
@@ -721,7 +748,7 @@ export class VisibilityPass {
           // Replace only this light's visibility. Do not multiply the final
           // image, other lights, emissive surfaces or the sky by a shadow.
           if (i < 0 || !accepts(builder)) {
-            if (!hadShadows) return baseColorNode;
+            if (!rasterShadows()) return baseColorNode;
             return hooks.getShadow ? hooks.getShadow(source, builder) : shadowColorNode;
           }
           // r187 invokes the receive hook after shadow intensity and
@@ -743,10 +770,13 @@ export class VisibilityPass {
           return !accepts(builder) ? input : input ? input.mul(mask.a) : mask.a;
         },
       });
+      this.lighting = { traced: new ShadowContext(make), raster: new ShadowContext(make) };
       this.lightKey = key;
       this.previousContext = original;
     }
-    return this.lighting;
+    this.lighting.traced.update(enabled);
+    this.lighting.raster.update(enabled);
+    return this.lighting.traced.node;
   }
 
   viewIssue(camera: THREE.Camera): RasterReason | null {
@@ -836,59 +866,49 @@ export class VisibilityPass {
   // lighting. Keep their render objects apart so switching the lighting
   // context does not tear down both sets of uniforms and shaders every frame.
   private drawLit: Draw = (object, scene, camera, geometry, material, group, lights, clipping, id) => {
-    if (this.deformations.has(object)) {
-      const visual = this.inspector?.visual;
-      const output = visual ? this.inspector!.color(object, material) : material;
-      const pass = visual ? "threeRT:coverage" : "threeRT:lit";
-      this.deformations.draw(
-        this.renderer,
-        [object, scene, camera, geometry, material, group, lights, clipping, id],
-        output,
-        id == null ? pass : pass + ":" + id
-      );
-      return;
+    // A transparent receiver or a material-local light list can require
+    // raster shadows even when all the scene's shadow lights are traced.
+    const receives = this.receives(object, material);
+    const { renderer } = this;
+    const previous = renderer.contextNode;
+    const separate =
+      object.receiveShadow && (!receives || !acceptsLighting(material) || !!(material as Surface).lightsNode);
+    const visual = this.inspector?.visual;
+    const output = visual ? this.inspector!.color(object, material) : material;
+    const deformed = this.deformations.has(object);
+    const pass = visual ? "threeRT:coverage" : deformed || receives ? "threeRT:lit" : "threeRT:raster";
+    const passId = id == null || (visual && !deformed) ? pass : pass + ":" + id;
+    try {
+      if (separate) renderer.contextNode = this.lighting!.raster.node;
+      if (deformed) {
+        this.deformations.draw(
+          renderer,
+          [object, scene, camera, geometry, material, group, lights, clipping, id],
+          output,
+          passId
+        );
+      } else renderer.renderObject(object, scene, camera, geometry, output, group, lights, clipping, passId);
+    } finally {
+      if (separate) renderer.contextNode = previous;
     }
-    if (this.inspector?.visual) {
-      this.renderer.renderObject(
-        object,
-        scene,
-        camera,
-        geometry,
-        this.inspector.color(object, material),
-        group,
-        lights,
-        clipping,
-        "threeRT:coverage"
-      );
-      return;
-    }
-    const pass = this.receives(object, material) ? "threeRT:lit" : "threeRT:raster";
-    this.renderer.renderObject(
-      object,
-      scene,
-      camera,
-      geometry,
-      material,
-      group,
-      lights,
-      clipping,
-      id == null ? pass : pass + ":" + id
-    );
   };
 
   private draw(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, color?: GPUTexture) {
     const { renderer } = this;
-    this.prepass(scene, camera);
-    this.trace(scene, camera, stats, color);
     const original = renderer.contextNode;
     const enabled = renderer.shadowMap.enabled;
     try {
-      renderer.contextNode = this.context(original);
+      // The same cutout and vertex graphs run in both camera passes. They
+      // must see the same effective shadow state. Three's analytic lights
+      // only invoke getShadow when shadows are enabled.
+      if (stats.lights) renderer.shadowMap.enabled = true;
+      this.prepass(scene, camera);
+      this.trace(scene, camera, stats, color);
+      renderer.contextNode = this.context(original, enabled);
       const before = this.warmup?.prepared ?? 0;
       renderer.setRenderObjectFunction(
         this.warmup && !this.inspector?.visual ? this.warmup.wrap(scene, camera, this.drawLit, true) : this.drawLit
       );
-      if (stats.lights) renderer.shadowMap.enabled = true;
       renderer.render(scene, camera);
       stats.prewarmedDraws = (this.warmup?.prepared ?? 0) - before;
       stats.active = true;

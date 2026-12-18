@@ -9,12 +9,15 @@ final class Preferences: ObservableObject {
     @Published var resolutionCap: Int { didSet { UserDefaults.standard.set(resolutionCap, forKey: "resolutionCap") } }
     /// Ray tracing in hybrid projects, where the Mac has the hardware.
     @Published var rayTracing: Bool { didSet { UserDefaults.standard.set(rayTracing, forKey: "rayTracing") } }
+    /// The iPhone app's diagnostics panel over a game (GPU, ray tracing state, frame rate, the page's warnings).
+    @Published var diagnostics: Bool { didSet { UserDefaults.standard.set(diagnostics, forKey: "diagnostics") } }
 
     private init() {
         let d = UserDefaults.standard
         d.register(defaults: ["resolutionCap": Preferences.defaultCap, "rayTracing": true])
         resolutionCap = d.integer(forKey: "resolutionCap")
         rayTracing = d.bool(forKey: "rayTracing")
+        diagnostics = d.bool(forKey: "diagnostics")
     }
 
     /// The drawable height for a title: its own resolution and the setting, whichever is less.

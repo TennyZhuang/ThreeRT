@@ -22,19 +22,29 @@ class WebGPURenderer extends THREE.WebGPURenderer {
     // the stage is 960×540 logical pixels, the drawable up to the client's resolution.
     this.setPixelRatio(host.devicePixelRatio||1);
     try{this.rayTracing=enableHybridRayTracing(this,options);}
-    catch(error){console.warn('Hybrid ray tracing is off: '+String(error));}
+    catch(error){host.__hybridError=String(error);console.warn('Hybrid ray tracing is off: '+String(error));}
     host.__threeRTHybrid=this.rayTracing;
-    if(diagnostic&&!host.__hybridReport)host.__hybridReport=setInterval(report,2000);
   }
 }
-// With the shell's diagnostic switch (THREERT_DIAGNOSTIC=1): whether the main view is ray traced, and if not why
-// (stats.rasterReason), every two seconds in the client's log.
+// With the shell's diagnostic switch (THREERT_DIAGNOSTIC=1, or Diagnostics in the iPhone app's settings): the GPU,
+// whether the device opened with ray queries, and whether the main view is ray traced and if not why
+// (stats.rasterReason), every two seconds. From the start, so a page that never makes our renderer says so too.
+if(diagnostic)setInterval(report,2000);
 function report(){
+  const gpu=host.__native?.gpu;
+  let device='';
+  try{device=JSON.parse(gpu?.info?.()??'null')?.info?.device??'';}catch{}
   const rt=host.__threeRTHybrid;
-  const s=rt?.stats;
-  host.__androidPost?.(JSON.stringify({type:'diagnostic',hybrid:rt?{available:rt.available,enabled:rt.enabled,active:s?.active,
-    rasterReason:s?.rasterReason,size:`${s?.renderWidth}x${s?.renderHeight}`,denoiser:s?.denoiser,upscaler:s?.upscaler,
-    instances:s?.instances,skippedMeshes:s?.skippedMeshes,lights:s?.lights}:'not installed'}));
+  let hybrid:any=rt?{}:(host.__hybridError?{error:host.__hybridError}:'no hybrid renderer yet');
+  if(rt){
+    try{
+      const s=rt.stats;
+      hybrid={available:rt.available,enabled:rt.enabled,active:s?.active,rasterReason:s?.rasterReason,
+        size:`${s?.renderWidth}x${s?.renderHeight}`,denoiser:s?.denoiser,upscaler:s?.upscaler,
+        instances:s?.instances,skippedMeshes:s?.skippedMeshes,lights:s?.lights};
+    }catch(error){hybrid={error:String(error)};}
+  }
+  host.__androidPost?.(JSON.stringify({type:'diagnostic',gpu:device,rayQueries:typeof gpu?.createRayScene==='function',hybrid}));
 }
 host.THREE={...THREE,WebGPURenderer};
 host.TSL=TSL;
