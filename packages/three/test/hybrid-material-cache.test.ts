@@ -9,6 +9,7 @@ import {
   positionLocal,
   positionWorld,
   sin,
+  tangentView,
   texture,
   time,
   uniform,
@@ -215,4 +216,88 @@ test("a texture's own UV matrix is shared within a view and refreshed on the nex
   m.colorNode = dynamic;
   m.needsUpdate = true;
   assert.ok(hits.compileMaterial(m, g, 1).fn?.perObject);
+});
+
+test("shader UV requirements follow program changes and live texture bindings", () => {
+  const hits = table();
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const m = new T.MeshStandardNodeMaterial();
+  const geometry = new T.PlaneGeometry();
+  const mesh = new T.Mesh(geometry, m);
+  const map = new T.Texture();
+  let slot = 0;
+  hits.textures.add = t => (t === map ? slot : 0);
+  function draw() {
+    hits.begin(scene, camera, new Float32Array(128), 0);
+    return hits.reserve(m, geometry, mesh);
+  }
+
+  m.roughnessNode = uv().x;
+  const first = draw();
+  assert.ok(first.info.fn);
+  assert.ok(first.attr);
+  assert.equal(draw().info.fn, first.info.fn);
+
+  m.roughnessNode = uniform(0.4);
+  m.needsUpdate = true;
+  const constant = draw();
+  assert.ok(constant.info.fn);
+  assert.notEqual(constant.info.fn, first.info.fn);
+  assert.equal(constant.attr, undefined);
+
+  m.map = map;
+  slot = 2;
+  const textured = draw();
+  assert.equal(textured.info.fn, constant.info.fn);
+  assert.ok(textured.attr);
+  assert.equal(textured.values[12], 2);
+  map.channel = 1;
+  slot = 0;
+  const missing = draw();
+  assert.equal(missing.info.fn, constant.info.fn);
+  assert.equal(missing.info.uvMask, 2);
+  assert.equal(missing.attr, undefined);
+  slot = 3;
+  const rebound = draw();
+  assert.ok(rebound.attr);
+  assert.equal(rebound.values[12], 3);
+});
+
+test("UV streams follow the selected shader when a texture becomes unavailable", () => {
+  const hits = table();
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const image = new T.Texture();
+  const m = new T.MeshStandardNodeMaterial();
+  m.roughnessNode = uniform(0.3);
+  m.colorNode = texture(image);
+  const geometry = new T.PlaneGeometry();
+  const mesh = new T.Mesh(geometry, m);
+  let available = true;
+  hits.textures.add = t => (t === image && available ? 1 : 0);
+  function draw() {
+    hits.begin(scene, camera, new Float32Array(128), 0);
+    return hits.reserve(m, geometry, mesh);
+  }
+
+  const full = draw();
+  assert.equal(full.info.fn?.inputs.uv, true);
+  assert.ok(full.attr);
+  available = false;
+  const reduced = draw();
+  assert.deepEqual(reduced.info.fn?.used, ["roughnessNode"]);
+  assert.equal(reduced.info.fn?.inputs.uv, false);
+  assert.equal(reduced.attr, undefined);
+  available = true;
+  const restored = draw();
+  assert.equal(restored.info.fn, full.info.fn);
+  assert.ok(restored.attr);
+
+  m.colorNode = tangentView;
+  m.needsUpdate = true;
+  const tangent = draw();
+  assert.equal(tangent.info.fn?.inputs.uv, false);
+  assert.equal(tangent.info.fn?.inputs.tangentFrame, true);
+  assert.ok(tangent.attr, "tangent reconstruction needs corner UVs without a direct uv() read");
 });

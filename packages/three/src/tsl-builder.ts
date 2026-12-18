@@ -15,10 +15,26 @@ import {
   type Uniform,
 } from "./tsl-compat.ts";
 import { Overrides, NestedOverrides, ColorCheck, SurfaceOutputs, UniformRead, StorageRead } from "./tsl-overrides.ts";
-import { ATTRIBUTES, VERTEX_ATTRIBUTES, FLOATS, PART, fromFloats, type Carried, type Row } from "./tsl-inputs.ts";
+import {
+  ATTRIBUTES,
+  VERTEX_ATTRIBUTES,
+  FLOATS,
+  PART,
+  expression,
+  fromFloats,
+  type Carried,
+  type Row,
+} from "./tsl-inputs.ts";
 import { ofEachObject, type Param } from "./tsl-bindings.ts";
 
 const integerFormats = new Set<number>([THREE.RedIntegerFormat, THREE.RGIntegerFormat, THREE.RGBAIntegerFormat]);
+
+// A surface read needs the binding during visibility and lighting. A
+// lighting-only read belongs to direct() or a post-lighting output.
+export interface BindingReads {
+  fields?: "surface" | "lighting";
+  storage?: "surface" | "lighting";
+}
 
 export class HitBuilder extends Builder {
   constructor(material: THREE.Material, kind: HitBuilder["kind"], hybrid?: NodeMaterialContext["hybrid"]) {
@@ -51,6 +67,21 @@ export class HitBuilder extends Builder {
     return !(this.hybrid && this.kind === "vertex");
   }
   perObject = false;
+  inputs = {
+    uv: false,
+    tangentFrame: false,
+    normal: false,
+    restPosition: false,
+    restNormal: false,
+    instanceIndex: false,
+    time: false,
+    particleDepth: false,
+    litOutput: false,
+  };
+  vertexSamplers = 0;
+  bindingsUsed?: BindingReads;
+  private readsField = false;
+  private readsStorage = false;
   readonly attributes: HybridAttribute[] = [];
   readonly storage: THREE.BufferAttribute[] = [];
   /** The parameters' array as the function names it: a material function's material's, a vertex or particle function's own. */
@@ -160,6 +191,9 @@ export class HitBuilder extends Builder {
   keep(): () => void {
     const h = this.hit;
     const kept = {
+      inputs: { ...this.inputs },
+      vertexSamplers: this.vertexSamplers,
+      bindingsUsed: this.bindingsUsed && { ...this.bindingsUsed },
       attributes: this.attributes.length,
       storage: this.storage.length,
       perObject: this.perObject,
@@ -176,6 +210,9 @@ export class HitBuilder extends Builder {
       updates: new Set(h.updates),
     };
     return () => {
+      this.inputs = kept.inputs;
+      this.vertexSamplers = kept.vertexSamplers;
+      this.bindingsUsed = kept.bindingsUsed;
       this.attributes.length = kept.attributes;
       this.storage.length = kept.storage;
       this.perObject = kept.perObject;
@@ -325,6 +362,11 @@ export class HitBuilder extends Builder {
     const build = (value: Node) => {
       this.globalCache = new THREE.NodeCache();
       this.unboundVarying = false;
+      // Only the emitted flow determines the scope of a resource. A
+      // retry can read different bindings from the rejected expression.
+      this.inputs.litOutput = false;
+      this.readsField = false;
+      this.readsStorage = false;
       const overrides = new Overrides(inputs, n => this.attributeBuffer(n));
       const mode = this.hybrid?.surfaceFootprint;
       const checked = mode === "rgb" && value instanceof ColorCheck ? value : undefined;
@@ -356,7 +398,7 @@ export class HitBuilder extends Builder {
       if (this.hybrid && this.carries && this.kind === "hit")
         overrides.depth = () => {
           this.approx("soft particle gap uses the next opaque hit along the secondary ray");
-          return T.expression("hit.power", "float");
+          return expression("hit.power", "float", "particleDepth");
         };
       // Three's transformNormalToView consults this context hook. Ray
       // lighting uses world axes, so the camera rotation must not enter
@@ -389,6 +431,12 @@ export class HitBuilder extends Builder {
     }
     if (this.hybrid)
       this.computeFlow(flow.code + "\n" + (node instanceof SurfaceOutputs ? node.values.join("\n") : flow.result));
+    if (this.readsField || this.readsStorage) {
+      const scope = this.directInputs || this.inputs.litOutput ? "lighting" : "surface";
+      const used = (this.bindingsUsed ??= {});
+      if (this.readsField && used.fields !== "surface") used.fields = scope;
+      if (this.readsStorage && used.storage !== "surface") used.storage = scope;
+    }
     return flow;
   }
   // Resolve by the actual geometry rather than guessing a vec4 layout.
@@ -499,6 +547,7 @@ export class HitBuilder extends Builder {
           new StorageRead(
             node.indexNode,
             () => {
+              this.readsStorage = true;
               const binding = this.storage.indexOf(input);
               if (binding >= 0) return binding;
               if (this.storage.length >= 4) {
@@ -670,6 +719,7 @@ export class HitBuilder extends Builder {
         this.missing("more than 8 vertex textures");
         return "vec4<f32>(0.0)";
       }
+      this.vertexSamplers |= 1 << k;
       return `textureSampleLevel(vertexMap${k}, vertexSampler${k}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
     }
     if (this.kind !== "hit") {
@@ -704,7 +754,10 @@ export class HitBuilder extends Builder {
       return "vec4<f32>(0.0)";
     }
     if (fieldNode) this.fields[k] = fieldNode;
-    if (this.hybrid && field) return `sampleField(${this.mapAt(k)}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    if (this.hybrid && field) {
+      this.readsField = true;
+      return `sampleField(${this.mapAt(k)}, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    }
     if (this.hybrid && texture.isCubeTexture)
       return `msample_cube(m, ${k}u, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
     if (this.hybrid && lod) {

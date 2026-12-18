@@ -1,6 +1,9 @@
-import type { CompiledNodeMaterial } from "./types.ts";
+import type { TSLMaterial } from "./tsl.ts";
 
-type Kernel = Pick<CompiledNodeMaterial,"name"|"code"|"helpers"|"afterLighting"|"directLighting"|"coverageCode">;
+type Kernel = Pick<
+  TSLMaterial,
+  "name" | "code" | "helpers" | "afterLighting" | "directLighting" | "coverageCode" | "bindings"
+>;
 type Program = Kernel & { slot: number; decal: boolean };
 
 // A compiled switch can stay in use while a newly visible surface compiles.
@@ -28,8 +31,8 @@ export class SurfaceDispatch {
   }
 }
 
-// Store executable text only. Per-material closures, object parameters,
-// textures and attribute sources must never be captured by another material.
+// Share only shader text and binding requirements. A program must never
+// capture a material's closures, parameters, textures or attribute sources.
 // Reuse the last switch for permutations and subsets of the same programs.
 // On a new variant retain only this frame's programs, bounding residency
 // without a material count limit or an unbounded history of old scenes.
@@ -63,18 +66,25 @@ export class SurfacePrograms {
   get used() { return this.active.values(); }
 
   use(fn: Kernel, decal = false) {
-    const {name,code,helpers,afterLighting,directLighting,coverageCode} = fn;
+    const { name, code, helpers, afterLighting, directLighting, coverageCode, bindings } = fn;
     let row = this.active.get(name) ?? this.resident.get(name);
     if (row && (row.code !== code || row.helpers !== helpers || row.afterLighting !== afterLighting ||
-        row.directLighting !== directLighting || row.coverageCode !== coverageCode)) {
+        row.directLighting !== directLighting || row.coverageCode !== coverageCode ||
+        row.bindings?.fields !== bindings?.fields || row.bindings?.storage !== bindings?.storage)) {
       throw new Error("Different shader functions have the same program name: " + name);
     }
     if (!row || (decal && !row.decal)) {
       // Allocate around the currently resident switch. A long sequence of
       // streamed materials must never exhaust the exact float32 slot range.
       while (this.occupied.has(this.next)) this.next++;
-      row = { name, code, helpers, afterLighting, ...(directLighting && {directLighting}),
-        ...(coverageCode && {coverageCode}), slot:row?.slot ?? this.next++, decal };
+      row = {
+        name, code, helpers, afterLighting,
+        ...(directLighting && { directLighting }),
+        ...(coverageCode && { coverageCode }),
+        ...(bindings && { bindings }),
+        slot: row?.slot ?? this.next++,
+        decal,
+      };
       this.changed = true;
     }
     this.active.set(name,row);
@@ -93,18 +103,17 @@ export class SurfacePrograms {
   }
 
   usesFields(subset?: ReadonlySet<number>) {
-    return this.references("sampleField(",subset);
+    return this.references("fields", subset);
   }
 
   usesStorage(subset?: ReadonlySet<number>) {
-    return this.references("rtStorage(",subset);
+    return this.references("storage", subset);
   }
 
-  private references(call: string, subset?: ReadonlySet<number>) {
+  private references(key: keyof NonNullable<Kernel["bindings"]>, subset?: ReadonlySet<number>) {
     for (const fn of this.active.values()) {
-      if (subset && !subset.has(fn.slot)) continue;
-      if (fn.code.includes(call) || fn.helpers.includes(call) || (!subset &&
-          (fn.afterLighting?.includes(call) || fn.directLighting?.includes(call)))) return true;
+      const scope = fn.bindings?.[key];
+      if (scope && (!subset || (scope === "surface" && subset.has(fn.slot)))) return true;
     }
     return false;
   }
