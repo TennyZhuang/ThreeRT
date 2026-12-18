@@ -98,6 +98,7 @@ export class SceneDraws {
   }[] = [];
   private readonly geometry = new RayGeometry();
   private readonly instances = new InstanceTracker();
+  private readonly sections = new WeakMap<object, Uint32Array>();
   private currentFrame = 0;
   get frame() {
     return this.currentFrame;
@@ -316,7 +317,7 @@ export class SceneDraws {
           (!rays.supportsSections && (discards || group >= 0 || needsSections(o.geometry, start, count, material))
             ? "native-sections"
             : undefined) ??
-          hits.alphaIssue(material, o.geometry, layer, copies, batch, discards, colorMorph));
+          hits.alphaIssue(material, o.geometry, layer, copies, batch, discards, colorMorph, surface));
       const diagnostic = inspector?.record(effect ?? o, material, group, start, count, reason);
       if (!shadowOnly && !reason && o.receiveShadow && this.input.shadows && !layer && !decal && !transmits(m)) {
         if (typeof m.receivedShadowNode === "function") diagnostic?.compiled.push("receivedShadowNode");
@@ -491,7 +492,9 @@ export class SceneDraws {
     const track = !shadowOnly && !!motion && opaque && !!parts[0].vertex;
     const source =
       preview || batch ? o.geometry : this.geometry.align(owner, animated ? o.geometry : this.geometry.get(o), parts);
-    const sections = preview ? undefined : sectionPacket(source, parts, glass && (opaque || layers || tinted));
+    const previous = this.sections.get(owner);
+    const sections = preview ? undefined : sectionPacket(source, parts, glass && (opaque || layers || tinted), previous);
+    if (sections && sections !== previous) this.sections.set(owner, sections);
     let geometry = source;
     let deformed: ReturnType<DeformationPass["add"]>;
     const first = parts[0].material as Surface;
@@ -701,9 +704,14 @@ export class SceneDraws {
       const pv =
         particle?.revision ?? deformed?.revision ?? (p.usage === THREE.DynamicDrawUsage ? this.frame : p.version);
       const iv = idx?.usage === THREE.DynamicDrawUsage ? this.frame : (idx?.version ?? 0);
+      // A rigid object already moving in the previous frame has its last
+      // world matrix in the motion table. While it keeps moving the full
+      // update is mandatory, so avoid maintaining a second snapshot.
+      const prior = !instances && !deformed && history?.instances[0];
+      const moving = prior && prior.moved && !prior.matrix.equals(o.matrixWorld);
       const batch =
-        !placed && !array && !sections && instances && instances.count === count && positions && rays.retain
-          ? this.instances.begin(instances, this.frame, geometry, positions, indices, mask, history)
+        !moving && !deformed && !particle && owner === o && o.count === count && positions && rays.retain
+          ? this.instances.begin(o, this.frame, geometry, positions, indices, mask, history, sections, tracks)
           : undefined;
       let surface: Float32Array | undefined;
       let sameSurface = false;
@@ -768,7 +776,9 @@ export class SceneDraws {
         if (retained) {
           if (slot < 0) continue;
           rays.retain!(slot);
-          if (history) motion!.retain(history, i);
+          if (tracks) {
+            for (const track of tracks.values()) motion!.retain(track, i);
+          } else if (history) motion!.retain(history, i);
           stats.reusedInstances++;
         } else {
           if (instances) {
@@ -813,7 +823,9 @@ export class SceneDraws {
           } else {
             if (!surface) {
               surface = hits.surface(first.hit, first.start / 3, first.decal, first.side, first.layer);
-              sameSurface = batch?.sameSurface(surface) ?? false;
+              // The row table already compares a single hit. A separate
+              // surface snapshot pays for itself only across multiple copies.
+              sameSurface = !!instances && !!batch?.sameSurface(surface);
             }
             if (retained && sameSurface && !(history?.recolored && reuse)) hits.retain(slot);
             else hits.add(surface, slot, tint ?? undefined, i, reuse ? history?.instances[i]?.id : undefined);

@@ -70,7 +70,13 @@ type Slot = TriangleBlock & {
   channels: number[];
 };
 
+type AttributeLayout = { key: string; columns: HybridAttribute[]; channels: number[] };
+const noColumns: readonly HybridAttribute[] = [];
+
 export class HitAttributes extends TriangleTable<Slot> {
+  // Compiled declarations are immutable. Geometry bindings are checked
+  // separately, even if their column arrangement has not changed.
+  private readonly plans = new WeakMap<readonly HybridAttribute[], Map<number,AttributeLayout>>();
   private readonly layouts = new Map<string,WeakMap<T.BufferGeometry,Slot>>();
   private readonly usedLayouts = new Set<string>();
   private readonly ids = new WeakMap<Attribute,number>();
@@ -93,39 +99,63 @@ export class HitAttributes extends TriangleTable<Slot> {
     for (const key of this.layouts.keys()) if (!this.usedLayouts.has(key)) this.layouts.delete(key);
   }
 
-  add(g: T.BufferGeometry, declared: readonly HybridAttribute[] | undefined, uvMask: number) {
-    if (!declared?.length && !uvMask) return;
-    const columns = declared?.slice() ?? [];
+  private plan(declared: readonly HybridAttribute[], uvMask: number) {
+    let variants = this.plans.get(declared);
+    if (!variants) this.plans.set(declared,variants=new Map());
+    const previous = variants.get(uvMask);
+    if (previous) return previous;
+    const columns = declared.slice();
     const channels = [0,0,0];
     for (let channel = 1; channel <= 3; channel++) {
       if (!(uvMask & (1 << channel))) continue;
       const name = "uv" + channel;
-      if (inputShape(g,1,name) !== 2) continue;
       let id = columns.findIndex(a => !a.source && a.name === name);
       if (id < 0) id = columns.push({ name,size:2,instanced:false }) - 1;
       channels[channel-1] = id+1;
     }
-    if (!columns.length) return;
     const key = JSON.stringify([channels,columns.map(a=>[this.key(a),a.instanced])]);
+    const plan = {key, columns, channels};
+    variants.set(uvMask,plan);
+    return plan;
+  }
+
+  add(g: T.BufferGeometry, declared: readonly HybridAttribute[] | undefined, uvMask: number) {
+    // Only additional UV channels with a usable source get a column.
+    let mask = uvMask & 0b1110;
+    for (let i=1; mask && i<=3; i++) {
+      if ((mask & (1<<i)) && inputShape(g,1,"uv"+i) !== 2) mask &= ~(1<<i);
+    }
+    if (!declared?.length && !mask) return;
+    const {key, columns, channels} = this.plan(declared ?? noColumns,mask);
     this.usedLayouts.add(key);
     let cache = this.layouts.get(key);
     if (!cache) this.layouts.set(key, cache = new WeakMap());
     const known = cache.get(g);
     if (known?.frame === this.frame) return known;
-    const inputs = columns.map(a => a.source ?? g.getAttribute(a.name));
-    const divisors = inputs.map((a,k) => divisor(a,columns[k].instanced));
     const index = g.index;
-    const indexed = index && divisors.some(d => !d);
-    const length = 1 + columns.length + (indexed ? Math.floor(index.count/3) : 0) +
-      inputs.reduce((size,a) => size+a.count,0);
+    let changed = !known || known.index !== index || known.indexVersion !== index?.version ||
+      index?.usage === T.DynamicDrawUsage;
+    let length = 1 + columns.length;
+    let indexed = false;
+    for (let i=0; i<columns.length; i++) {
+      const col = columns[i];
+      const input = col.source ?? g.getAttribute(col.name);
+      const stride = divisor(input,col.instanced);
+      indexed ||= !stride;
+      length += input.count;
+      if (!changed && known) {
+        const source = raw(input);
+        changed = input !== known.inputs[i] || stride !== known.divisors[i] ||
+          source.version !== known.versions[i] || source.usage === T.DynamicDrawUsage;
+      }
+    }
+    if (index && indexed) length += Math.floor(index.count/3);
     const b = this.claim(cache,g,length);
-    if (b.index !== index || b.indexVersion !== index?.version || index?.usage === T.DynamicDrawUsage ||
-        inputs.some((a,j) => a !== b.inputs?.[j] || b.divisors[j] !== divisors[j] ||
-          raw(a).version !== b.versions[j] || raw(a).usage === T.DynamicDrawUsage)) {
+    if (changed || b !== known) {
       b.dirty = true;
-      b.inputs = inputs;
-      b.divisors = divisors;
-      b.versions = inputs.map(a => raw(a).version);
+      b.inputs = columns.map(a => a.source ?? g.getAttribute(a.name));
+      b.divisors = b.inputs.map((a,k) => divisor(a,columns[k].instanced));
+      b.versions = b.inputs.map(a => raw(a).version);
       b.index = index;
       b.indexVersion = index?.version;
       b.channels = channels;

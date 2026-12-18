@@ -254,6 +254,39 @@ test("a named UV already used by a node is not duplicated for a standard texture
   assert.equal(table.bytes,0);
 });
 
+test("cached attribute plans follow replacement buffers and available UV channels",()=>{
+  const g = new T.PlaneGeometry();
+  const extra = g.getAttribute("uv").clone();
+  const inputs = [resolver(g,1,[])("uv")!];
+  const table = new HitAttributes();
+  const {device,buffer} = transfer(128);
+  table.buffer = buffer;
+  const collect = () => {
+    table.begin();
+    const slot = table.add(g,inputs,4)!;
+    table.layout(buffer.size);
+    return {slot,bytes:table.upload(device)};
+  };
+  assert.deepEqual(collect().slot.channels,[0,0,0]);
+  assert.equal(collect().bytes,0);
+  g.setAttribute("uv2",extra);
+  const both = collect();
+  assert.deepEqual(both.slot.channels,[0,2,0]);
+  assert.equal(both.slot.inputs[1],extra);
+  assert.ok(both.bytes);
+  assert.equal(collect().bytes,0);
+  const replacement = extra.clone();
+  replacement.setXY(0,0.25,0.5);
+  assert.equal(replacement.version,extra.version);
+  g.setAttribute("uv2",replacement);
+  const changed = collect();
+  assert.equal(changed.slot.inputs[1],replacement);
+  assert.ok(changed.bytes);
+  g.deleteAttribute("uv2");
+  assert.deepEqual(collect().slot.channels,[0,0,0]);
+  assert.equal(collect().bytes,0);
+});
+
 test("sparse rows send only changed words even after a cancelled frame",()=>{
   const {device,buffer,spans,asFloats} = transfer(512);
   const rows = new Rows(96,true);

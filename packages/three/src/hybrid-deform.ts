@@ -441,7 +441,7 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   if (colors) extras.push(...colors);
   const width = columns.length+Math.ceil(targets/4);
   const slots = vertex.parameterSlots ?? 8;
-  const variant = [vertex.name,slots,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
+  const variant = [vertex.name,slots,extras.length,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
   const resultWidth = morphC >= 0 ? 8 : placed || pose ? 4 : 3;
   return {restP,restN,extras,columns,variant,placed,width,targets,morphP,morphN,morphC,baseColor,alpha,tint,
     skin,words,relative,resultWidth,track,slots};
@@ -462,7 +462,15 @@ function motionReader(d: Deformed) {
   return {result,enabled,delta,frame:d.frame};
 }
 
+interface VertexBindings {
+  material: T.Material;
+  params: number[];
+  images: ImageBinding[];
+  clock: number;
+}
+
 export class DeformationPass {
+  private readonly bindings = new Map<Vertex,VertexBindings>();
   private readonly motionReaders = new Map<string,ReturnType<typeof motionReader>>();
   private readonly inputs = new DeformationInputs();
   private displacementMaps = new WeakMap<T.Material,ReturnType<typeof displacement>>();
@@ -475,6 +483,7 @@ export class DeformationPass {
   private draws = new Map<T.Object3D, Deformed | Map<T.Material,Deformed>>();
   private live: Deformed[] = [];
   private readonly pipelines = new ComputePrograms();
+  private readonly layouts = new WeakMap<T.BufferGeometry,WeakMap<Vertex,VertexLayout>>();
   private frame = 0;
   private readonly device: GPUDevice;
   private readonly allocate: ReadStorage;
@@ -495,6 +504,7 @@ export class DeformationPass {
       if (view.frame !== this.frame) this.motionReaders.delete(key);
     }
     this.inputs.begin(++this.frame);
+    this.bindings.clear();
     this.live.length = 0;
     this.bytes = this.dispatched = 0;
     this.params.scene = scene;
@@ -550,16 +560,63 @@ export class DeformationPass {
     return entry;
   }
 
+  // The graph declares whether it reads object-local uniforms. Resolve a
+  // shared material's bindings once per view, but always evaluate object
+  // callbacks separately. Pose, instance and attribute data stay per draw.
+  private bind(o: T.Mesh, m: T.Material, vertex: Vertex, slots: number) {
+    const shared = this.bindings.get(vertex);
+    if (shared?.material === m) return shared;
+    this.params.material = m;
+    this.params.object = o;
+    let params: number[];
+    try { params = vertex.params(this.params); }
+    catch { return; }
+    if (params.length !== slots*4 || !params.every(Number.isFinite)) return;
+    const images: ImageBinding[] = [];
+    for (const texture of vertex.textures ?? []) {
+      const entry = this.image(texture);
+      if (!entry) return;
+      images.push(entry);
+    }
+    const clock = vertex.code.includes("vert.time") ? this.params.time : 0;
+    const bindings = {material:m,params,images,clock};
+    if (vertex.perObject === false) this.bindings.set(vertex,bindings);
+    return bindings;
+  }
+
+  // A running TSL graph can change its output every frame without changing
+  // the program or its input layout. Named attributes may still be replaced
+  // directly on the geometry. Skin/morph layouts depend on the current pose.
+  private layout(o: T.Mesh, vertex: Vertex, pose: boolean, track: boolean) {
+    const g = o.geometry;
+    if (pose || o instanceof T.SkinnedMesh || (o instanceof T.InstancedMesh && o.morphTexture) ||
+        g.morphAttributes.position?.length || g.morphAttributes.normal?.length) {
+      return vertexLayout(o,vertex,pose,track);
+    }
+    let entries = this.layouts.get(g);
+    if (!entries) this.layouts.set(g,entries=new WeakMap());
+    const prior = entries.get(vertex);
+    if (prior && prior.track === track && prior.placed === placedVertex(o,vertex)) {
+      let col = 0, extra = 0;
+      const same = !vertex.attributes || vertex.attributes.every(a =>
+        (a.source ?? g.getAttribute(a.name)) === (a.instanced ? prior.columns[col++] : prior.extras[extra++]));
+      if (same && col === prior.columns.length && extra === prior.extras.length) return prior;
+    }
+    const layout = vertexLayout(o,vertex,false,track);
+    entries.set(vertex,layout);
+    return layout;
+  }
+
   add(o: T.Mesh, g: T.BufferGeometry, m: T.Material, vertex: Vertex, shadow = false, sections?: Uint32Array, owner:object=o, pose=false, track=false) {
     const count = g.getAttribute("position").count;
     const limits = this.device.limits as GPUSupportedLimits & { maxBlasGeometryCount?: number; maxBlasPrimitiveCount?: number };
     const max = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
     const indices = g.index?.count ?? count;
-    let layout=vertexLayout(o,vertex,pose,track);
+    let layout=this.layout(o,vertex,pose,track);
     if (track && count*drawInstances(o)*(layout.resultWidth+3)*4 > max) {
       // Keep rendering, with conservative invalidation on every pose edit.
       track = false;
-      layout = vertexLayout(o,vertex,pose,track);
+      layout = this.layout(o,vertex,pose,track);
     }
     const {extras,columns,width,variant,words,resultWidth}=layout;
     const copies = layout.placed ? drawInstances(o) : 0;
@@ -592,19 +649,9 @@ export class DeformationPass {
       group.set(key,d = new Deformed(this.device,count,this.allocate,stride,reserve,layout));
     }
     if (d.frame !== this.frame) {
-      this.params.material = m;
-      this.params.object = o;
-      const t = vertex.code.includes("vert.time") ? this.params.time : 0;
-      let params: number[];
-      try { params = vertex.params(this.params); }
-      catch { return; }
-      if (params.length !== layout.slots*4 || !params.every(Number.isFinite)) return;
-      const images: ImageBinding[] = [];
-      for (const texture of vertex.textures ?? []) {
-        const entry = this.image(texture);
-        if (!entry) return;
-        images.push(entry);
-      }
+      const bindings = this.bind(o,m,vertex,layout.slots);
+      if (!bindings) return;
+      const {params,images,clock} = bindings;
       if (d.pose) {
         const bytes = d.pose.update(this.device,o);
         this.bytes += bytes;
@@ -619,7 +666,7 @@ export class DeformationPass {
       const pipeline = this.pipelines.use(this.device,variant,() => positionShader(vertex,layout));
       const before = this.inputs.bytes;
       const rest = this.inputs.rest(this.device,g,extras);
-      this.bytes += this.inputs.bytes-before + d.update(this.device,g,pipeline,params,t,images,rest,vertex);
+      this.bytes += this.inputs.bytes-before + d.update(this.device,g,pipeline,params,clock,images,rest,vertex);
       d.frame = this.frame;
       d.normal = undefined;
       d.corners.length = 0;
@@ -791,12 +838,14 @@ export class DeformationPass {
       }
       if (!group.size) this.entries.delete(geometry);
     }
+    this.bindings.clear();
     this.params.object = this.params.material = null;
     this.params.camera = this.params.scene = null;
   }
 
   dispose() {
     for (const group of this.entries.values()) for (const d of group.values()) d.dispose();
+    this.bindings.clear();
     this.motionReaders.clear();
     this.inputs.dispose();
     this.entries.clear();

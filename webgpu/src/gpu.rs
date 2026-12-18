@@ -262,6 +262,10 @@ pub fn validation(msg: impl Into<String>) {
     report(ErrKind::Validation, msg.into());
 }
 
+pub(crate) fn has_scope() -> bool {
+    !sink().scopes.is_empty()
+}
+
 pub fn push_scope(filter: ErrKind) {
     sink().scopes.push((filter, None));
 }

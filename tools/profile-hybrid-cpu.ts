@@ -73,6 +73,7 @@ interface Point {
   rayBytes: number; raySectionBytes?: number; writeBytes: number; commandBytes: number; submitBytes: number; uploadBytes: number;
   rayReadNs: number; writeReadNs: number; commandReadNs: number; submitReadNs: number;
   stageNs: number; submitWorkNs: number; rayWorkNs: number; rayStagingNs: number;
+  asyncSubmits?: number; replayNs?: number; replayWaitNs?: number; replayStageNs?: number; replayQueueNs?: number;
   js: { calls: number; bulkCalls: number; textureCalls: number; nativeMs: number; bulkMs: number;
     sceneMs: number; nestedMs: number; rayCallMs: number; views: number;
     nodeBuilds?: Record<string, { count: number; ms: number; peakMs: number; object?: string; material?: string; materialId?: number }>;
@@ -82,7 +83,8 @@ interface Point {
 function metrics(s: Point) {
   const frame = s.frameNs / 1e6;
   // The native work intervals start after acquiring the typed arrays.
-  // They include any deferred uploads triggered by a build or submit.
+  // Deferred work on the page is included. Concurrent replay belongs to
+  // the worker and must never be subtracted from a JS call or added to turn.
   const bulk = s.js.bulkMs - (s.rayWorkNs + s.submitWorkNs) / 1e6;
   const read = (s.rayReadNs + s.commandReadNs + s.writeReadNs + s.submitReadNs) / 1e6;
   const scene = s.js.sceneMs - s.js.nestedMs;
@@ -93,6 +95,8 @@ function metrics(s: Point) {
     read, bulk, readPct: read * 100 / frame, bulkPct: bulk * 100 / frame, bulkPctTurn: bulk * 100 / turn,
     scenePct: scene * 100 / frame, rayRead: s.rayReadNs / 1e6, rayTransfer: s.js.rayCallMs - s.rayWorkNs / 1e6,
     rayWork: (s.rayWorkNs - s.rayStagingNs) / 1e6, stage: s.stageNs / 1e6,
+    asyncSubmits: s.asyncSubmits ?? 0, replay: (s.replayNs ?? 0) / 1e6, replayWait: (s.replayWaitNs ?? 0) / 1e6,
+    replayStage: (s.replayStageNs ?? 0) / 1e6, replayQueue: (s.replayQueueNs ?? 0) / 1e6,
     submitWork: s.submitWorkNs / 1e6, drawItems: s.js.draws ?? 0, renderLists: s.js.lists ?? 0,
     writeRead: s.writeReadNs / 1e6, commandRead: (s.commandReadNs + s.submitReadNs) / 1e6,
     bytes: s.rayBytes + s.commandBytes + s.writeBytes + s.submitBytes,
@@ -197,6 +201,10 @@ const results = scenes.flatMap(scene => modes.map(mode => {
   const summary = Object.fromEntries(keys.map(k => [k, quantiles(points.map(p => p[k]))]));
   if (points.some(p => p.textureCalls)) console.warn("Texture transfers are separate from the bulk buffer metric",scene,mode);
   console.log(scene, mode, "read / inclusive / scene / frame (P50 ms)", ...["read","bulk","scene","frame"].map(k => summary[k].p50.toFixed(4)));
+  if (points.some(p => p.asyncSubmits)) {
+    console.log("[cpu] page submit / worker replay / page wait (P50 ms)",
+      ...["submitWork","replay","replayWait"].map(k => summary[k].p50.toFixed(4)));
+  }
   const phases = summarizeHostPhases(all.flatMap(r => r.points));
   if (phases) {
     console.log("[cpu] Exclusive host frame (mean ms)", phases.mean.toFixed(3));

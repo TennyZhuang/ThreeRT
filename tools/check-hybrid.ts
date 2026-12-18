@@ -1083,7 +1083,10 @@ if (!log.includes("hardware ray queries: true")) {
     writeFileSync(source, `globalThis.readThrough=${readThrough};\n` + history);
     const samples = readings(run(["--script", source, "--frames", String(frames), "--sequence", dir], true));
     assert.ok(samples.every(f => f.active));
-    assert.equal(samples.at(-1)!.reusedInstances, readThrough ? 0 : 5);
+    // The scalar floor is retained in either mode. Only stock getters
+    // allow the other five instance matrices to skip recomputation.
+    assert.equal(samples.at(-1)!.instances, 6);
+    assert.equal(samples.at(-1)!.reusedInstances, readThrough ? 1 : 6);
     for (const [i, path] of paths.entries()) {
       const data = PNG.sync.read(readFileSync(path)).data;
       if (readThrough) baseline.push(data);
