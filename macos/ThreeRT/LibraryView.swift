@@ -5,6 +5,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @ObservedObject private var device = InputDevice.shared
 
     var body: some View {
         GeometryReader { geo in
@@ -19,8 +20,9 @@ struct LibraryView: View {
                         .padding(.bottom, 14)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), spacing: 20) {
                         ForEach(library.titles) { t in
+                            let admission = device.admit(library.input(t.id))
                             Card(id: t.id, name: t.name, line: [t.author, t.genre.capitalized].filter { !$0.isEmpty }.joined(separator: " · "),
-                                 badge: t.multiplayer ? "Online" : nil, cover: library.covers[t.id])
+                                 badge: !admission.badge.isEmpty ? admission.badge : t.multiplayer ? "Online" : nil, cover: library.covers[t.id], dim: !admission.ok)
                         }
                     }
                     .padding(.bottom, 40)
@@ -28,7 +30,9 @@ struct LibraryView: View {
                         .padding(.bottom, 14)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), spacing: 20) {
                         ForEach(library.projects) { p in
-                            Card(id: p.id, name: p.name, line: p.repo, badge: p.renderer == "hybrid" ? "Ray traced" : nil, cover: library.covers[p.id], lit: p.renderer == "hybrid")
+                            let admission = device.admit(library.input(p.id))
+                            Card(id: p.id, name: p.name, line: p.repo, badge: !admission.badge.isEmpty ? admission.badge : p.renderer == "hybrid" ? "Ray traced" : nil,
+                                 cover: library.covers[p.id], lit: admission.badge.isEmpty && p.renderer == "hybrid", dim: !admission.ok)
                         }
                         AddCard()
                     }
@@ -117,9 +121,13 @@ struct PlayButton: View {
     var wide = false
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @ObservedObject private var device = InputDevice.shared
 
     var body: some View {
-        if let install = library.installs[project.id], install.failure == nil {
+        let admission = device.admit(library.input(project.id))
+        if !admission.ok {
+            Badge(text: admission.badge, tone: .warn)
+        } else if let install = library.installs[project.id], install.failure == nil {
             HStack(spacing: 10) {
                 ProgressView(value: install.fraction).progressViewStyle(.linear).tint(Ink.tungsten).frame(width: wide ? 220 : 160)
                 Text(install.total > 0 ? "\(bytes(install.done)) of \(bytes(install.total))" : "Reading the package…").font(.mono(11)).foregroundStyle(Ink.bone2)
@@ -149,6 +157,8 @@ struct Card: View {
     var badge: String? = nil
     let cover: NSImage?
     var lit = false
+    /// This Mac cannot play it (InputDevice): dimmed, with its badge.
+    var dim = false
     @EnvironmentObject var app: AppState
     @State private var hover = false
 
@@ -167,12 +177,13 @@ struct Card: View {
                     HStack(spacing: 8) {
                         Text(name).font(.title).foregroundStyle(Ink.bone).lineLimit(1)
                         Spacer(minLength: 0)
-                        if let badge { Badge(text: badge, tone: lit ? .light : .plain) }
+                        if let badge { Badge(text: badge, tone: dim ? .warn : lit ? .light : .plain) }
                     }
                     Text(line).font(.caption).foregroundStyle(Ink.mute).lineLimit(1)
                 }
                 .padding(12)
             }
+            .opacity(dim ? 0.55 : 1)
             .raised(lit: hover)
             .clipShape(RoundedRectangle(cornerRadius: Radius.card))
             .scaleEffect(hover ? 1.01 : 1)
@@ -212,10 +223,12 @@ struct DetailView: View {
     let id: String
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @ObservedObject private var device = InputDevice.shared
 
     var body: some View {
         let title = library.titles.first { $0.id == id }
         let project = library.project(id)
+        let admission = device.admit(library.input(id))
         GeometryReader { geo in
             let width = max(320, min(1080, geo.size.width - 56))
             ScrollView {
@@ -236,20 +249,26 @@ struct DetailView: View {
                             if let failure = library.installs[id]?.failure {
                                 Notice(symbol: "exclamationmark.triangle", text: failure, tone: .fault)
                             }
+                            // Why it can't be played here, or how it plays when not the Mac's own way (android/INPUT.md).
+                            if !admission.detail.isEmpty {
+                                Notice(symbol: admission.ok ? "gamecontroller" : "hand.raised", text: admission.detail, tone: admission.ok ? .plain : .warn)
+                                    .frame(maxWidth: 620)
+                            }
                         }
                         Spacer(minLength: 0)
                         VStack(alignment: .leading, spacing: 10) {
                             if let title {
                                 Button { app.play(title.id) } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(InkButtonStyle(kind: .primary, wide: true))
+                                    .disabled(!admission.ok)
                                 if let page = title.page { LinkLine(symbol: "globe", text: "On Meshy Land", url: page) }
-                                Facts(rows: [("Renderer", title.renderer == "webgl" ? "three.js WebGL → WebGPU" : "three.js WebGPU"), ("Controls", "Keyboard and mouse, or a controller"), ("Source", "meshy.land")])
+                                Facts(rows: [("Renderer", title.renderer == "webgl" ? "three.js WebGL → WebGPU" : "three.js WebGPU"), ("Controls", InputModel.ways(library.input(id))), ("Source", "meshy.land")])
                             }
                             if let p = project {
                                 PlayButton(project: p, wide: true)
                                 LinkLine(symbol: "chevron.left.forwardslash.chevron.right", text: p.repo, url: p.page)
                                 if let web = p.web, let url = URL(string: web) { LinkLine(symbol: "safari", text: "Web preview (no ray tracing)", url: url) }
-                                Facts(rows: [("Renderer", p.renderer == "hybrid" ? "Hybrid ray tracing" : "three.js WebGPU"), ("Version", p.version ?? "–"),
-                                             ("Download", p.bytes.map(bytes) ?? "–")])
+                                Facts(rows: [("Renderer", p.renderer == "hybrid" ? "Hybrid ray tracing" : "three.js WebGPU"), ("Controls", InputModel.ways(library.input(id))),
+                                             ("Version", p.version ?? "–"), ("Download", p.bytes.map(bytes) ?? "–")])
                                 if library.installed(p) {
                                     Button("Remove download") { library.uninstall(p.id) }.buttonStyle(InkButtonStyle(kind: .ghost, inset: true))
                                 }

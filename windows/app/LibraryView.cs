@@ -54,14 +54,21 @@ public sealed class LibraryView
         stack.Children.Add(meshy);
         var titles = new AdaptiveGrid { Min = 240, Spacing = 16, Margin = new Thickness(0, 0, 0, 40) };
         foreach (var t in Library.Titles)
-            titles.Children.Add(Card(t.Id, t.Name, string.Join(" · ", new[] { t.Author, Format.Capitalized(t.Genre) }.Where(s => s.Length > 0)), t.Multiplayer ? "Online" : null, false));
+        {
+            var said = Library.Admit(t.Id).Badge;
+            titles.Children.Add(Card(t.Id, t.Name, string.Join(" · ", new[] { t.Author, Format.Capitalized(t.Genre) }.Where(s => s.Length > 0)),
+                said.Length > 0 ? said : t.Multiplayer ? "Online" : null, false));
+        }
         stack.Children.Add(titles);
         var github = SectionHead("From GitHub", "Any repository with a threert.json and a published package opens here", null);
         github.Margin = new Thickness(0, 0, 0, 14);
         stack.Children.Add(github);
         var projects = new AdaptiveGrid { Min = 240, Spacing = 16 };
         foreach (var p in Library.Projects)
-            projects.Children.Add(Card(p.Id, p.Name, p.Repo, p.Renderer == "hybrid" ? "Ray traced" : null, p.Renderer == "hybrid"));
+        {
+            var said = Library.Admit(p.Id).Badge;
+            projects.Children.Add(Card(p.Id, p.Name, p.Repo, said.Length > 0 ? said : p.Renderer == "hybrid" ? "Ray traced" : null, said.Length == 0 && p.Renderer == "hybrid"));
+        }
         projects.Children.Add(AddCard());
         stack.Children.Add(projects);
         column.Children.Clear();
@@ -155,6 +162,7 @@ public sealed class LibraryView
             var bar = new ProgressBar { Value = install.Fraction * 100, Maximum = 100, Width = wide ? 220 : 160, Foreground = Ink.Tungsten, VerticalAlignment = VerticalAlignment.Center };
             return UI.H(10, bar, UI.Text(install.Total > 0 ? $"{Format.Bytes(install.Done)} of {Format.Bytes(install.Total)}" : "Reading the package…", 11, false, Ink.Bone2, mono: true));
         }
+        if (Library.Admit(project.Id) is { Ok: false } refused) return UI.Badge(refused.Badge, Tone.Warn);
         Button b;
         if (Library.IsInstalled(project)) b = UI.Button("Play", Glyph.Play, Kind.Primary, () => window.Start(project));
         else if (project.FilesUrl == null) return UI.Badge("No package published yet", Tone.Warn);
@@ -251,6 +259,9 @@ public sealed class LibraryView
         if (project?.Renderer == "hybrid")
             left.Children.Add(Notice("Hybrid ray tracing: three.js draws the picture, the GPU's ray queries trace shadows, reflections and indirect light. Toggle it with Ctrl+Shift+T while playing.", Tone.Plain));
         if (Library.Installs.TryGetValue(id, out var install) && install.Failure != null) left.Children.Add(Notice(install.Failure, Tone.Fault));
+        // Why it can't be played here, or how it plays when not the PC's own way (android/INPUT.md).
+        var admission = Library.Admit(id);
+        if (admission.Detail.Length > 0) left.Children.Add(Notice(admission.Detail, admission.Ok ? Tone.Plain : Tone.Warn));
 
         var right = UI.V(10);
         right.Width = 280;
@@ -258,6 +269,7 @@ public sealed class LibraryView
         {
             var play = UI.Button("Play", Glyph.Play, Kind.Primary, () => window.Play(title.Id));
             play.HorizontalAlignment = HorizontalAlignment.Stretch;
+            play.IsEnabled = admission.Ok;
             right.Children.Add(play);
             if (title.Page != null) right.Children.Add(LinkLine(Glyph.Link, "On Meshy Land", title.Page));
             right.Children.Add(Facts([("Renderer", title.Renderer == "webgl" ? "three.js WebGL → WebGPU" : "three.js WebGPU"), ("Controls", "Keyboard and mouse, or a controller"), ("Source", "meshy.land")]));

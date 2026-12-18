@@ -53,6 +53,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
+      # The client's admission (windows/app/Input.cs) against the fixtures every implementation reads (android/INPUT.md).
+      - run: dotnet run --project windows/tests -- android/catalog/test/admission.tsv
       - run: npm ci
       - run: npm ci
         working-directory: android

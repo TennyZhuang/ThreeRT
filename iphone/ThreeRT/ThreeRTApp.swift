@@ -4,8 +4,10 @@
 //   Library   Meshy Land's checked titles (the Android client's catalog) and projects from GitHub (a repository with
 //             a threert.json, such as EdinburghRT). A card opens its page; Play opens the player.
 //   Player    the page, held sideways: JavaScriptCore + WebGPU on Metal (android/native), three.js r187, and for
-//             hybrid projects hardware ray tracing (iPhone 15 Pro and later). The titles draw their own touch
-//             controls; one that aims with the mouse gets the on-screen controller (VirtualPad); a controller works too.
+//             hybrid projects hardware ray tracing (iPhone 15 Pro and later). Input follows android/INPUT.md: the
+//             phone has touch, and a connected controller adds buttons and sticks (macos/ThreeRT/Controls.swift). A
+//             title plays in a scheme it declares for what the phone has and shows that scheme's controls itself; the
+//             app draws none. A title the phone cannot play says so in the library.
 //
 // Links: threert://github.com/<owner>/<repo> adds a GitHub project and shows it.
 import SwiftUI
@@ -93,6 +95,7 @@ struct RootView: View {
 struct SettingsView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var settings: Preferences
+    @ObservedObject private var device = InputDevice.shared
     @Environment(\.dismiss) private var dismiss
     @State private var cache: Int64 = 0
 
@@ -106,6 +109,23 @@ struct SettingsView: View {
                     Toggle("Ray tracing in hybrid projects", isOn: $settings.rayTracing)
                 } header: { Text("Graphics") } footer: {
                     Text("The most pixels a game draws (its height); the screen scales the picture to fit. Ray tracing needs hardware ray queries: iPhone 15 Pro, iPhone 16 and later, or an iPad with an M-series chip from M3 on. Elsewhere hybrid projects draw raster.")
+                }
+                Section {
+                    if device.offersChoice {
+                        Picker("With a controller", selection: $settings.controls) {
+                            Text("Controller").tag("gamepad")
+                            Text("Touch").tag("touch")
+                        }
+                        .pickerStyle(.segmented)
+                    } else {
+                        LabeledContent("Mode", value: "Touch")
+                    }
+                } header: { Text("Controls") } footer: {
+                    Text(device.offersChoice
+                         ? device.mode == .touch
+                            ? "Games show their touch controls. The controller still works."
+                            : "Games play with the controller and show its hints. Touch still reaches them."
+                         : "Games show their own touch controls. Connect a controller to play the games that need one; the library says which.")
                 }
                 Section {
                     Toggle("Diagnostics", isOn: $settings.diagnostics)

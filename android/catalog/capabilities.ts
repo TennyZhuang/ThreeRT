@@ -10,6 +10,12 @@
 // title is opened. Admission.java applies the same rules on the device; both
 // read catalog/test/admission.tsv.
 //
+// Every client is such a device: the Android handhelds and phones, ThreeRT
+// for iPhone, Mac and Windows. A client reports only what it has, and it
+// never draws controls of its own for a title: what a player sees comes from
+// the title's declaration, through the scheme admission picks. A title that
+// cannot be played in a way a device has says so in that device's library.
+//
 // The idea follows PocketJS (pocket-nexus/pocketjs, contracts/spec/
 // capabilities.ts, modality.ts and admission.ts): a registry of ids, a
 // profile per host, a requirement per application, and a list of misses
@@ -35,8 +41,10 @@ export const CAPABILITIES = [
 ] as const;
 export type Capability = typeof CAPABILITIES[number];
 
-/** The ways to play a title. A device offers the schemes it has the capabilities for. */
-export const SCHEMES = ["gamepad", "touch"] as const;
+/** The ways to play a title. A device offers the schemes it has the capabilities for:
+ * `gamepad` a controller, `touch` the screen, `keyboard` a keyboard and a mouse
+ * (the desktop page as it was written). */
+export const SCHEMES = ["gamepad", "touch", "keyboard"] as const;
 export type Scheme = typeof SCHEMES[number];
 
 /** What a page is told about its primary pointer: `(pointer: fine)` and
@@ -63,23 +71,32 @@ export interface TouchInput {
   controls: "page" | "direct";
 }
 
+/** The page as a desktop browser runs it: its own keys and mouse, a fine pointer. */
+export interface KeyboardInput {
+  /** `input.text`, `input.pointer` or both. */
+  needs: Capability[];
+}
+
 /** A title's `input` in the catalog. An absent scheme cannot play the title. */
 export interface TitleInput {
   gamepad?: GamepadInput;
   touch?: TouchInput;
+  keyboard?: KeyboardInput;
 }
 
 export type Admission =
   | {
     ok: true;
     scheme: Scheme;
+    /** The device's input mode the title was admitted in. */
+    mode: Scheme;
     /** False when the title plays another way than the device's input mode. */
     preferred: boolean;
     /** False for a title without an `input` declaration (a local project). */
     declared: boolean;
     pointer: PagePointer;
   }
-  | { ok: false; misses: Partial<Record<Scheme, Capability[]>> };
+  | { ok: false; mode: Scheme; misses: Partial<Record<Scheme, Capability[]>> };
 
 const has = (caps: readonly string[], id: string) => caps.includes(id);
 
@@ -88,17 +105,20 @@ export function misses(needs: readonly string[], caps: readonly string[]): Capab
   return needs.filter(id => !has(caps, id)) as Capability[];
 }
 
-/** The input modes a device can be put in. Without a touchscreen it is always a
- * controller device; without buttons it is always a touch device. */
+/** The input modes a device can be put in, in this order: the controller with
+ * buttons, touch with a touchscreen, the keyboard with a keyboard and a mouse.
+ * Without a touchscreen a handheld is always a controller device; without
+ * buttons a phone is always a touch device. */
 export function inputModes(caps: readonly string[]): Scheme[] {
   const modes: Scheme[] = [];
   if (has(caps, "input.buttons")) modes.push("gamepad");
   if (has(caps, "input.touch")) modes.push("touch");
+  if (has(caps, "input.text") && has(caps, "input.pointer")) modes.push("keyboard");
   return modes;
 }
 
-/** The mode in effect: the user's choice when the device offers it, otherwise
- * the controller when there is one. */
+/** The mode in effect: the user's choice (or the client's, a desktop's
+ * keyboard) when the device offers it, otherwise the first it offers. */
 export function inputMode(caps: readonly string[], preference?: string): Scheme {
   const modes = inputModes(caps);
   if (modes.includes(preference as Scheme)) return preference as Scheme;
@@ -108,6 +128,7 @@ export function inputMode(caps: readonly string[], preference?: string): Scheme 
 /** What the page is told about its pointer under a scheme. */
 export function pagePointer(input: TitleInput | undefined, scheme: Scheme): PagePointer {
   if (scheme === "touch") return "coarse";
+  if (scheme === "keyboard") return "fine";
   return input?.gamepad?.pointer ?? "fine";
 }
 
@@ -118,17 +139,17 @@ export function pagePointer(input: TitleInput | undefined, scheme: Scheme): Page
  * device's mode: nothing about it is known before it runs.
  */
 export function admit(input: TitleInput | undefined, caps: readonly string[], mode: Scheme): Admission {
-  if (!input) return { ok: true, scheme: mode, preferred: true, declared: false, pointer: pagePointer(undefined, mode) };
-  const order: Scheme[] = mode === "touch" ? ["touch", "gamepad"] : ["gamepad", "touch"];
+  if (!input) return { ok: true, scheme: mode, mode, preferred: true, declared: false, pointer: pagePointer(undefined, mode) };
+  const order: Scheme[] = [mode, ...SCHEMES.filter(s => s !== mode)];
   for (const scheme of order) {
     const spec = input[scheme];
     if (spec && misses(spec.needs, caps).length === 0) {
-      return { ok: true, scheme, preferred: scheme === mode, declared: true, pointer: pagePointer(input, scheme) };
+      return { ok: true, scheme, mode, preferred: scheme === mode, declared: true, pointer: pagePointer(input, scheme) };
     }
   }
   const out: Partial<Record<Scheme, Capability[]>> = {};
   for (const scheme of SCHEMES) if (input[scheme]) out[scheme] = misses(input[scheme]!.needs, caps);
-  return { ok: false, misses: out };
+  return { ok: false, mode, misses: out };
 }
 
 const NAMES: Record<Capability, string> = {
@@ -154,20 +175,25 @@ export function need(scheme: Scheme, missing: readonly Capability[]): string {
   return missing.map(id => NAMES[id]).join(" and ");
 }
 
+/** Per scheme: the badge of a title that plays only that way, how it plays, the
+ * sentence for a mode the title lacks, and the badge of a title that needs it. */
+const WORDS: Record<Scheme, { only: string; plays: string; lacks: string; needs: string }> = {
+  gamepad: { only: "Controller only", plays: "Plays with the controller", lacks: "This title has no controller support", needs: "Needs controller" },
+  touch: { only: "Touch only", plays: "Plays by touch", lacks: "This title has no touch controls", needs: "Needs touch" },
+  keyboard: { only: "Keyboard only", plays: "Plays with a keyboard and mouse", lacks: "This title has no keyboard controls", needs: "Needs keyboard" },
+};
+
 /** The words the library and the second screen show for a title. A short badge
  * for the tile, and a sentence for the hint line. Absent when there is nothing to say. */
 export function notice(admission: Admission): { badge: string; detail: string } | undefined {
   if (admission.ok) {
     if (admission.preferred) return;
-    return admission.scheme === "touch"
-      ? { badge: "Touch only", detail: "Plays by touch · This title has no controller support" }
-      : { badge: "Controller only", detail: "Plays with the controller · This title has no touch controls" };
+    return { badge: WORDS[admission.scheme].only, detail: WORDS[admission.scheme].plays + " · " + WORDS[admission.mode].lacks };
   }
-  const needs = SCHEMES.filter(s => admission.misses[s]).map(s => need(s, admission.misses[s]!));
-  const touchOnly = !!admission.misses.touch && !admission.misses.gamepad;
-  const padOnly = !!admission.misses.gamepad && !admission.misses.touch;
+  const missed = SCHEMES.filter(s => admission.misses[s]);
+  const needs = missed.map(s => need(s, admission.misses[s]!));
   return {
-    badge: touchOnly ? "Needs touch" : padOnly ? "Needs controller" : "Unavailable",
+    badge: missed.length === 1 ? WORDS[missed[0]].needs : "Unavailable",
     detail: "Not available on this device · Needs " + needs.join(" or "),
   };
 }
@@ -192,6 +218,10 @@ export function validateInput(input: unknown, where: string): string[] {
     if (scheme === "gamepad") {
       if (!value.needs.includes("input.buttons")) problems.push(`${where}: gamepad needs input.buttons`);
       if (value.pointer !== undefined && value.pointer !== "fine" && value.pointer !== "coarse") problems.push(`${where}: gamepad.pointer must be fine or coarse`);
+    } else if (scheme === "keyboard") {
+      if (!value.needs.length || value.needs.some(id => id !== "input.text" && id !== "input.pointer")) {
+        problems.push(`${where}: keyboard needs input.text, input.pointer or both`);
+      }
     } else if (value.controls !== "page" && value.controls !== "direct") problems.push(`${where}: touch.controls must be page or direct`);
   }
   return problems;

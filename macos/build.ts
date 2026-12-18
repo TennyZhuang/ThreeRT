@@ -77,6 +77,9 @@ const icns = join(out, "AppIcon.icns");
 }
 
 // 4. The app.
+// The clients' admission (macos/ThreeRT/Input.swift) against the fixtures every implementation reads (android/INPUT.md).
+run("swiftc", ["-parse-as-library", "macos/ThreeRT/Input.swift", "macos/tests/admission.swift", "-o", join(out, "admission-test")]);
+run(join(out, "admission-test"), ["android/catalog/test/admission.tsv"]);
 run("xcodegen", ["generate", "--spec", join(here, "project.yml"), "--project", here], { cwd: here });
 const derived = join(out, "dd");
 const env = { ...process.env, THREERT_VERSION: version, THREERT_BUILD: buildNumber };

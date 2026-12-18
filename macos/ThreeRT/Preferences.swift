@@ -11,13 +11,17 @@ final class Preferences: ObservableObject {
     @Published var rayTracing: Bool { didSet { UserDefaults.standard.set(rayTracing, forKey: "rayTracing") } }
     /// The iPhone app's diagnostics panel over a game (GPU, ray tracing state, frame rate, the page's warnings).
     @Published var diagnostics: Bool { didSet { UserDefaults.standard.set(diagnostics, forKey: "diagnostics") } }
+    /// The iPhone app's input mode while a controller is connected (android/INPUT.md): "gamepad" (the default, as on
+    /// Android) or "touch". Without a controller the phone is always in touch mode.
+    @Published var controls: String { didSet { UserDefaults.standard.set(controls, forKey: "controls") } }
 
     private init() {
         let d = UserDefaults.standard
-        d.register(defaults: ["resolutionCap": Preferences.defaultCap, "rayTracing": true])
+        d.register(defaults: ["resolutionCap": Preferences.defaultCap, "rayTracing": true, "controls": "gamepad"])
         resolutionCap = d.integer(forKey: "resolutionCap")
         rayTracing = d.bool(forKey: "rayTracing")
         diagnostics = d.bool(forKey: "diagnostics")
+        controls = d.string(forKey: "controls") ?? "gamepad"
     }
 
     /// The drawable height for a title: its own resolution and the setting, whichever is less.
