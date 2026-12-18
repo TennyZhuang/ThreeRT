@@ -216,6 +216,7 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
       value: { STORAGE: 1, COPY_DST: 2, UNIFORM: 4 },
       configurable: true,
     });
+  const shaders: string[] = [];
   const device = {
     limits: { maxStorageBufferBindingSize: 1 << 20, maxBufferSize: 1 << 20 },
     queue: { writeBuffer() {}, submit() {} },
@@ -226,7 +227,10 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
     createBuffer: ({ size }: GPUBufferDescriptor) => ({ size, destroy() {} }),
     createBindGroup: () => ({}),
     createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
-    createShaderModule: () => ({}),
+    createShaderModule: ({ code }: GPUShaderModuleDescriptor) => {
+      shaders.push(code);
+      return {};
+    },
   } as unknown as GPUDevice;
   const pass = new DeformationPass(
     device,
@@ -253,19 +257,23 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
     code: "return vert.p;",
     helpers: "",
     perObject: false,
-    attributes: [{ name: "offset", size: 3, instanced: false }],
+    attributes: [
+      { name: "offset", size: 3, instanced: false },
+      { name: "uv", size: 2, instanced: false },
+    ],
     params(frame) {
       calls.push(frame.object);
       return new Array(32).fill(frame.time);
     },
   };
-  const frame = (v: Vertex, t: number) => {
+  const frame = (v: Vertex, t: number, stride = 16) => {
     calls.length = 0;
     pass.begin(scene, camera, t);
     const first = pass.add(a, a.geometry, material, v)!;
     const second = pass.add(b, b.geometry, material, v)!;
     pass.end();
     pass.dispatch();
+    assert.deepEqual([first.stride, second.stride], [stride, stride]);
     return [first.revision, second.revision];
   };
   try {
@@ -278,6 +286,13 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
     assert.deepEqual(frame(vertex, 2), [3, 2]);
     frame({ ...vertex, perObject: true }, 2);
     assert.deepEqual(calls, [a, b]);
+    // Shrink the same program in place, then remove all its named inputs.
+    vertex.attributes!.pop();
+    frame(vertex, 2, 12);
+    assert.match(shaders.at(-1)!, /extra: array<vec4f,1>/);
+    delete vertex.attributes;
+    frame(vertex, 2, 8);
+    assert.doesNotMatch(shaders.at(-1)!, /extra: array/);
   } finally {
     pass.dispose();
     if (!usage) Reflect.deleteProperty(globalThis, "GPUBufferUsage");

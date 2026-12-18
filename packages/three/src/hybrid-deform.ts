@@ -441,7 +441,7 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   if (colors) extras.push(...colors);
   const width = columns.length+Math.ceil(targets/4);
   const slots = vertex.parameterSlots ?? 8;
-  const variant = [vertex.name,slots,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
+  const variant = [vertex.name,slots,extras.length,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
   const resultWidth = morphC >= 0 ? 8 : placed || pose ? 4 : 3;
   return {restP,restN,extras,columns,variant,placed,width,targets,morphP,morphN,morphC,baseColor,alpha,tint,
     skin,words,relative,resultWidth,track,slots};
@@ -600,7 +600,7 @@ export class DeformationPass {
       let col = 0, extra = 0;
       const same = !vertex.attributes || vertex.attributes.every(a =>
         (a.source ?? g.getAttribute(a.name)) === (a.instanced ? prior.columns[col++] : prior.extras[extra++]));
-      if (same) return prior;
+      if (same && col === prior.columns.length && extra === prior.extras.length) return prior;
     }
     const layout = vertexLayout(o,vertex,false,track);
     entries.set(vertex,layout);
