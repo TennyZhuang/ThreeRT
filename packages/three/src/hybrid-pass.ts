@@ -267,7 +267,8 @@ export class VisibilityPass {
     if (this.shadowLayers !== layers) {
       this.shadowLayers = layers;
       this.chromaRaw?.destroy();
-      this.chromaRaw = this.group = this.filterGroup = undefined;
+      this.chromaRaw = undefined;
+      this.group = this.filterGroup = undefined;
     }
     stats.pipelineSource = source;
     if (switched) {

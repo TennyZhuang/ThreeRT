@@ -13,9 +13,9 @@ export const extraShadowCapacity = 8;
 export const extraShadowStride = 20;
 
 export function visibilityWGSL(library: string, bounce = "", half = false, temporal = false, reuse = false,
-    sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colored = false, tinted = colored, origins = false, deformed = false,
+    sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colorLayers = false, tinted = colorLayers, origins = false, deformed = false,
     traceGloss = false, extraShadows = false) {
-  const layered = colored || extraShadows;
+  const colored = colorLayers || extraShadows;
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
   const metalness = !traceGloss ? "0.0" : temporal
     ? "movement[rowId(textureLoad(normals,pixel,0))].info.w"
@@ -64,7 +64,7 @@ ${origins ? "@group(0) @binding(51) var shadowDelta: texture_2d<f32>;" : ""}
 ${coverage}
 // Mask bits 1/64/128 select shadow cameras, 2 AO and 4 secondary shading.
 ${shadowQuery(!!coverage,tinted)}
-${layered ? `
+${colored ? `
 @group(0) @binding(48) var chroma: texture_storage_2d_array<rgba8unorm,write>;
 @group(0) @binding(49) var chromaIn: texture_2d_array<f32>;` : ""}
 
@@ -177,12 +177,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let rgb = mix(vec3f(1), lit, lamp.energy.w);
       let energy = max(max(rgb.r,rgb.g),rgb.b);
       ${extraShadows ? "if (i < 3u) { result[i] = energy; }" : "result[i] = energy;"}
-      ${layered ? "textureStore(chroma, id.xy, i, vec4f(rgb,energy));" : ""}
+      ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,energy));" : ""}
     }
     result.a = ambient(origin, normal, phase, id.xy, counts.x);
     ${bounce ? `radiance = indirect(origin, normal, phase, material.w, ${metalness}, id.xy, counts.y, counts.z);` : ""}
   }
-  ${layered ? `if (z >= 1.0 || material.w < 0.0) {
+  ${colored ? `if (z >= 1.0 || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
   }` : ""}
   textureStore(visibility, id.xy, result);
@@ -202,7 +202,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let z = textureLoad(depth, p, 0);
   if (z >= 1.0 || receiver(p).w < 0.0) {
     textureStore(visibility, p, vec4f(1.0));
-    ${layered ? "for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,p,i,vec4f(1)); }" : ""}
+    ${colored ? "for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,p,i,vec4f(1)); }" : ""}
     ${bounce ? `
     textureStore(diffuseOut, p, vec4f(0));
     textureStore(specularOut, p, vec4f(0));` : ""}
@@ -212,7 +212,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let n = normalize(receiver(p).xyz);
   let slope = f32(size.y) / max(0.001, surface.w);
   var sum = vec4f(0);
-  ${layered ? `var colors: array<vec4f,${extraShadows ? 3 + extraShadowCapacity : 3}>;` : ""}
+  ${colored ? `var colors: array<vec4f,${extraShadows ? 3 + extraShadowCapacity : 3}>;` : ""}
   ${extraShadows ? `// Avoid 25 texture reads per distant or inactive light.
   var live = 7u;
   for (var j = 3u; j < u32(params.sampling.x); j++) {
@@ -246,7 +246,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       let r2 = dot(deltaPixel,deltaPixel);
       let w = exp2(-0.25 * r2 - 4.0 * plane * plane) * pow(similarity, 32.0);
       sum += textureLoad(raw, cell, 0) * w;
-      ${layered ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
+      ${colored ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
         ${extraShadows ? "if ((live & (1u << j)) == 0u) { continue; }" : ""}
         colors[j] += textureLoad(chromaIn,cell,j,0)*w;
       }` : ""}
@@ -265,7 +265,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       total += w;
     }
   }
-  ${layered ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
+  ${colored ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
     textureStore(chroma,p,j,select(vec4f(1),colors[j]/max(total,1e-6),total>1e-4${extraShadows ? " && (live & (1u << j)) != 0u" : ""}));
   }` : ""}
   // Leave sub-pixel surfaces unshadowed if no sample belongs to them.

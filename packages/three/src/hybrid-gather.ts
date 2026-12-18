@@ -258,7 +258,7 @@ export class SceneDraws {
 
     // Secondary hits can use the compact uniform for at most three
     // lights. A fourth light already selects the full scene list.
-    if (this.input.bounce) hits.finishLights(lights.length > 3 ? lights.slice(0,3) : lights, params);
+    if (this.input.bounce) hits.finishLights(lights.length > 3 ? lights.slice(0, 3) : lights, params);
     if (proxies) for (const proxy of proxies) if (hits.shadowLayers.caster(proxy)) addMesh(proxy, true);
     stats.lights = this.input.shadows ? lights.length : 0;
 
