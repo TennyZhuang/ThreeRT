@@ -979,6 +979,40 @@ if (!log.includes("hardware ray queries: true")) {
       moving.reduce((sum, v) => sum + v) / moving.length < (scale === "full" ? 23 : 32),
       "mirror reprojection lost detail, ghosted or became unstable");
   }
+  const irradianceShots = ["reference", "ordinary", "dense", "cold", "reset", "split", "warm", "fade-3", "fade-8", "gone", "relit-1", "relit"];
+  for (const name of irradianceShots) {
+    const path = file("irradiance-" + name);
+    if (existsSync(path)) unlinkSync(path);
+  }
+  await runFixture("radiance", /irradiance checks passed/);
+  for (const name of ["cold", "reset", "split"]) compare("irradiance-reference", "irradiance-" + name, true);
+  // The off-screen panel is the only source of light. Compare equal-duration
+  // runs against a denser reference rendered on the same device. Red has the
+  // largest signal. Check the peak of all channels after the emitter disappears.
+  const irradianceImage = (name: string) => PNG.sync.read(readFileSync(file("irradiance-" + name)));
+  const denseLight = irradianceImage("dense");
+  const measureLight = (name: string) => {
+    const { data, width, height } = irradianceImage(name);
+    assert.equal(data.length, denseLight.data.length);
+    let red = 0, squared = 0, peak = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      red += data[i]!;
+      squared += (data[i]! - denseLight.data[i]!) ** 2;
+      peak = Math.max(peak, data[i]!, data[i + 1]!, data[i + 2]!);
+    }
+    return { red: red / (width * height), rmse: Math.sqrt(squared / (width * height)), peak };
+  };
+  const referenceLight = measureLight("dense").red;
+  const ordinaryLight = measureLight("ordinary"), cachedLight = measureLight("warm");
+  console.log("[hybrid] indirect illumination", { referenceLight, ordinaryLight, cachedLight });
+  assert.ok(referenceLight > 20 && Math.abs(cachedLight.red / referenceLight - 1) < 0.05, "biased diffuse irradiance");
+  assert.ok(cachedLight.rmse <= ordinaryLight.rmse * 1.2 + 0.15, "noisy or spatially biased cache");
+  const fadingLight = measureLight("fade-3");
+  assert.ok(fadingLight.red < referenceLight * 0.02 && fadingLight.peak < 12, "persistent blocks after light removal");
+  assert.ok(measureLight("fade-8").peak < 3 && measureLight("gone").peak < 3, "stale indirect illumination");
+  assert.ok(measureLight("relit-1").red > 0.7 * referenceLight, "delayed response on a dark receiver");
+  assert.ok(Math.abs(measureLight("relit").red / referenceLight - 1) < 0.05, "black cells stayed dark after relighting");
+
   const samplingTest = join(out, "test/sampling.js");
   for (const name of ["cold", "split", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
       "glossy-0","glossy-1","glossy-12","glossy-13","glossy-reference","glossy-dark","glossy-off"]) {
@@ -1181,6 +1215,12 @@ if (!log.includes("hardware ray queries: true")) {
     assert.equal(b.reflectionLimit,b.receivers*3);
     assert.ok(b.reflectionLimit >= b.reflectionSamples && b.reflectionSamples >= queries[i].rays && queries[i].rays > 0);
   }
+
+  const cached = readings(run([...traced, "--radiance-cache", "--shot", file("cached-orrery")], true)).at(-1);
+  assert.partialDeepStrictEqual(cached, { active: true, radianceCache: true, radianceCacheReason: null });
+  const spatial = readings(run([...traced, "--radiance-cache", "--denoiser", "spatial",
+    "--shot", file("spatial-orrery")], true)).at(-1);
+  assert.partialDeepStrictEqual(spatial, { active: true, radianceCache: false, radianceCacheReason: "temporal-required" });
 
   // Test a regular application with top-level await and a standard GLTFLoader.
   // Its three textures, two morphed meshes and original code travel unchanged.

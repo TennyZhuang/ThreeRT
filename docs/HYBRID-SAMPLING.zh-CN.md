@@ -6,6 +6,8 @@
 node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --ray-sampling adaptive --reflection-samples 4 --out out/hybrid-app
 ```
 
+下面的数字来自最初版自适应采样。新增的材质反射预算和可选的世界空间间接光缓存，见[实现、验证和限制](HYBRID-RADIANCE.zh-CN.md)。
+
 ## 什么时候值得开启
 
 在下述笔记本的四个场景里，自适应相对固定 4 的 GPU 中位耗时下降 **4.0%–16.5%**，串行整帧中位耗时下降 **5.0%–13.5%**。20 组配对里，GPU 计时 20 组更快，串行整帧 18 组更快。星轨仪省得最多，霓虹赛道省得最少。与固定 1 比，画廊和万花筒的 GPU 时间非常接近。赛道固定 1 或 2 更快。
@@ -99,9 +101,9 @@ Windows x64，NVIDIA GeForce RTX 5070 Laptop GPU，Vulkan，wgpu 31，Three.js r
 ## 实现与边界
 
 1. [底层采样](../gpu/shaders/sequence.wgsl)和[镜面几何计算](../gpu/shaders/reflection.wgsl)来自仓库原有路径追踪器。两端共享数学函数，保留各自的场景布局与历史管理。Sobol 的两个维度用于每帧的分层采样扰动，按光源与效果分开。
-2. [重投影](../packages/three/src/hybrid-temporal.ts)提前验证深度、世界法线和物体身份。相机切换、尺寸变化、历史重置、被遮挡区域重新显露都会恢复完整预算。游戏明确切镜时也可调用 `resetHistory()`。
-3. [预算分类](../packages/three/src/hybrid-history.ts)用上一帧的可见性判断阴影和遮蔽，用相对亮度误差的指数移动均方根、粗糙度、金属度、视角和速度估算间接光与反射预算。这是启发式误差估计。两个 5 位误差值放入漫反射历史的空闲通道，8 位分类结果复用运动纹理的空闲通道。常规渲染没有额外的全屏反馈纹理或 CPU 读回。
-4. [射线生成](../packages/three/src/hybrid-sampling.ts)使用实际样本数归一化，每个开启的信号至少采一次。光滑反射面会尝试用虚像位置查历史，检查旧表面身份、平面、法线和命中距离。[运动历史](HYBRID-MOTION.zh-CN.md)会结合局部曲率和虚像位移，在已验证的相邻样本之间插值。极光滑的镜面失去命中时清空旧反射。[实机测试](../webgpu/sample/sampling-test.ts)验证画外物体仍可反射、移除后当帧旧轮廓消失。
+2. [重投影](../packages/three/src/hybrid-temporal.ts)提前验证深度、世界法线和物体身份。相机切换、尺寸变化、历史重置、被遮挡区域重新显露都会为可能有贡献的分量恢复完整预算。游戏明确切镜时也可调用 `resetHistory()`。
+3. [预算分类](../packages/three/src/hybrid-history.ts)用上一帧的可见性判断阴影和遮蔽，用相对亮度误差的指数移动均方根、粗糙度、金属度、视角和速度估算间接光与反射预算。这是启发式误差估计。两个 5 位误差值放入漫反射历史的空闲通道，9 位分类结果复用运动纹理的空闲通道。第 9 位表示可以确定附加反射为零。常规渲染没有额外的全屏反馈纹理或 CPU 读回。
+4. [射线生成](../packages/three/src/hybrid-sampling.ts)使用实际样本数归一化，确定没有附加反射的材质可以跳过反射采样。启用世界空间缓存时，可信的接收点可以复用漫反射估计。其余开启的信号至少采一次。光滑反射面会尝试用虚像位置查历史，检查旧表面身份、平面、法线和命中距离。[运动历史](HYBRID-MOTION.zh-CN.md)会结合局部曲率和虚像位移，在已验证的相邻样本之间插值。极光滑的镜面失去命中时清空旧反射。[实机测试](../webgpu/sample/sampling-test.ts)验证画外物体仍可反射、移除后当帧旧轮廓消失。
 5. 预通道主要使用材质级粗糙度和金属度。复杂 TSL、贴图逐像素变化、运动中的被反射物和半透明多层光路都可能让分类不准。对复杂材质的还原能力仍受[原有边界](HYBRID-COSTS.zh-CN.md#材质与几何的边界在哪里)约束。静态图和细高光尤其值得目视核对。
 6. 启用联合重建或关闭内置时域照明累积时，`adaptive` 请求回退到固定预算的 `sobol`。可读 `stats.raySampling` 确认实际模式。光栅回退时该值为 `null`。计数器仅供诊断，`samplingCounters` 和 `reflectionCounters` 默认关闭。
 
