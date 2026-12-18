@@ -1,10 +1,17 @@
 /// <reference types="@webgpu/types" />
 
 export type PipelineSource = "render" | "compileAsync" | "cache";
-type Entry = "main" | "resolve" | "reproject" | "accumulate";
+type Entry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight";
+type Source = () => string | { code: string; traceLayout: GPUPipelineLayout };
 type Batch = Partial<Record<Entry,GPUComputePipeline>> & { main: GPUComputePipeline };
 type Job = { key: string; promise: Promise<void>; result?: Batch };
-const labels = {main:"visibility", resolve:"visibility resolve", reproject:"reproject", accumulate:"accumulate"};
+const labels: Record<Entry, string> = {
+  main: "visibility",
+  resolve: "visibility resolve",
+  reproject: "reproject",
+  accumulate: "accumulate",
+  indirectLight: "indirect light",
+};
 
 // A transient effect or alternate view can disappear and reappear. Keep a
 // small set of recent variants in addition to a pending explicit compile.
@@ -25,18 +32,24 @@ export class VisibilityPipelines {
     if (temporal?.accumulateLighting) this.entries.push("accumulate");
   }
 
-  private descriptors(code: string) {
+  private descriptors(source: ReturnType<Source>) {
+    const { code, traceLayout } = typeof source === "string" ? { code: source, traceLayout: undefined } : source;
     const module = this.device.createShaderModule({label:"ThreeRT visibility",code});
-    return this.entries.map((entryPoint): GPUComputePipelineDescriptor => ({
-      label:"ThreeRT "+labels[entryPoint], layout:"auto", compute:{module,entryPoint},
+    // Queue the expensive indirect entry last. Resolve and the temporal
+    // passes keep their own inferred layouts in either variant.
+    const entries = traceLayout ? this.entries.concat("indirectLight") : this.entries;
+    return entries.map((entryPoint): GPUComputePipelineDescriptor => ({
+      label: "ThreeRT " + labels[entryPoint],
+      layout: traceLayout && (entryPoint === "main" || entryPoint === "indirectLight") ? traceLayout : "auto",
+      compute: { module, entryPoint },
     }));
   }
 
-  private batch(pipelines: GPUComputePipeline[]) {
-    return Object.fromEntries(this.entries.map((name,i)=>[name,pipelines[i]])) as Batch;
+  private batch(descriptors: GPUComputePipelineDescriptor[], pipelines: GPUComputePipeline[]) {
+    return Object.fromEntries(descriptors.map((d, i) => [d.compute.entryPoint!, pipelines[i]])) as Batch;
   }
 
-  async compileAsync(key: string, code: () => string) {
+  async compileAsync(key: string, code: Source) {
     this.pendingView = undefined;
     if (this.active?.key === key || this.recent.has(key)) return;
     if (this.next?.key === key) return this.next.promise;
@@ -46,7 +59,7 @@ export class VisibilityPipelines {
       ? this.device.createComputePipelineAsync(descriptor) : this.device.createComputePipeline(descriptor)));
     const job: Job = { key, promise:promise.then(pipelines => {
       // An intervening draw, disposal or newer compile request wins.
-      if (this.next === job) job.result = this.batch(pipelines);
+      if (this.next === job) job.result = this.batch(descriptors, pipelines);
     }).catch(error => {
       if (this.next === job) this.next = undefined;
       throw error;
@@ -62,7 +75,7 @@ export class VisibilityPipelines {
 
   // Only continuous draws can present a raster frame and try again. Keep
   // at most one driver job in flight even if effects change every frame.
-  defer(key:string, code:()=>string, draw?:number): "pipeline-compiling" | "pipeline-error" | null {
+  defer(key:string, code:Source, draw?:number): "pipeline-compiling" | "pipeline-error" | null {
     if (!this.device.createComputePipelineAsync || this.active?.key === key ||
         this.recent.has(key) || (this.next?.key === key && this.next.result)) return null;
     if (this.deferred?.key === key && this.deferred.failed) return "pipeline-error";
@@ -89,11 +102,15 @@ export class VisibilityPipelines {
     return "pipeline-compiling";
   }
 
-  use(key: string, code: () => string): {source: PipelineSource; batch: Batch; switched: boolean} {
+  use(key: string, code: Source): {source: PipelineSource; batch: Batch; switched: boolean} {
     if (this.active?.key === key) return {source:"cache",batch:this.active.batch,switched:false};
     const cached = this.recent.get(key);
     const ready = this.next?.key === key ? this.next.result : undefined;
-    const batch = cached ?? ready ?? this.batch(this.descriptors(code()).map(d=>this.device.createComputePipeline(d)));
+    let batch = cached ?? ready;
+    if (!batch) {
+      const descriptors = this.descriptors(code());
+      batch = this.batch(descriptors, descriptors.map(d => this.device.createComputePipeline(d)));
+    }
     if (this.next?.key === key) this.next = undefined;
     if (cached) this.recent.delete(key);
     if (this.active) this.remember(this.active.key,this.active.batch);

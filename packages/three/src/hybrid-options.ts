@@ -10,6 +10,9 @@ export interface HybridOptions {
   /** Keep presenting raster frames in a running animation loop while a new
    * visibility pipeline compiles. Explicit compileAsync still waits. */
   backgroundCompile?: boolean;
+  /** Trace shadows and AO separately from indirect light. By default this
+   * applies when custom coverage and separate surface programs coexist. */
+  splitVisibility?: boolean;
   /** Include depth-tested world effects or only those marked with threeRTEffect. */
   effects?: "marked" | "world";
   /** Collect a JSON-compatible report for the last main view. Off by default. */
@@ -88,6 +91,8 @@ export type RasterReason =
 export interface HybridStats {
   /** How the visibility compute pipelines for this draw were obtained. */
   pipelineSource: PipelineSource | null;
+  /** Ray query dispatches, excluding reprojection, resolve and accumulation. */
+  visibilityPasses: 0 | 1 | 2;
   active: boolean;
   /** Why the whole view used the regular draw. Partial material or mesh
    * coverage and reconstruction provider fallback have separate counters. */
@@ -170,6 +175,7 @@ export function clamp(v: number, lo: number, hi: number) {
 
 export const emptyStats = (): HybridStats => ({
   pipelineSource: null,
+  visibilityPasses: 0,
   active: false,
   bounce: false,
   raySampling: null,
