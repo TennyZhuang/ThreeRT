@@ -7,7 +7,7 @@ import { createHybridPass, type HybridOptions } from "../src/hybrid.ts";
 
 // Exercise the real preview and draw gathers, stopping at the first
 // background request. No GPU or native host is needed.
-function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
+function fixture(limit: number, options: HybridOptions = {}, cutout = false, cacheLibrary = false) {
   const modules: string[] = [];
   const layouts: GPUBindGroupLayoutEntry[][] = [];
   const pipelines: GPUComputePipelineDescriptor[] = [];
@@ -45,7 +45,8 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
     },
     createRayScene: () => ({
       supportsSections: true,
-      library: "fn clearcoat_ggx(",
+      library: "fn clearcoat_ggx( // fn radiance_history( is not a capability",
+      radianceLibrary: cacheLibrary ? "// optional irradiance helpers" : undefined,
       begin() {
         calls.begin++;
       },
@@ -108,6 +109,7 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
   });
   return {
     modules,
+    stats: pass.stats,
     layouts,
     pipelines,
     material,
@@ -254,5 +256,32 @@ test("split visibility shares a trace layout, retains preview-only groups and ne
   } finally {
     mixed.dispose();
     shadows.dispose();
+  }
+});
+
+test("world-space cache uses a spare trace binding or keeps the entire uncached pass", async t => {
+  installUsageFlags(t);
+  const options = { radianceCache: true, diffuseSamples: 2, splitVisibility: true, samplingCounters: true };
+  for (const [limit, library, reason] of [
+    [11, true, null],
+    [10, true, "storage-limit"],
+    [11, false, "native-library"],
+  ] as const) {
+    const view = fixture(limit, options, true, library);
+    try {
+      assert.equal(view.draw(), "pipeline-compiling");
+      assert.equal(view.stats.radianceCacheReason, reason);
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      const bindings = new Map(view.layouts[0]!.map(entry => [entry.binding, entry]));
+      assert.equal(bindings.get(71)?.buffer?.type, reason ? undefined : "storage");
+      assert.equal(!!bindings.get(32)?.texture, !reason);
+      assert.equal(view.pipelines.some(p => p.compute.entryPoint === "resolveIrradiance"), !reason);
+      assert.equal(view.modules[0]!.includes("struct IrradianceCell"), !reason);
+      assert.equal(view.modules[0]!.includes("// optional irradiance helpers"), !reason);
+      assert.ok(view.pipelines.some(p => p.compute.entryPoint === "indirectLight"));
+    } finally {
+      view.dispose();
+    }
   }
 });

@@ -25,7 +25,11 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32) -> u32 {
   let contribution = (1.0-rough) * mix(max(0.1,info.w),1.0,grazing*grazing);
   if (rough > 0.025) {
     let risk = specular * (0.65 + contribution) + min(speed * 0.015,0.19);
-    if (risk > 0.08 || contribution > 0.16) { flags |= 32u; }
+    // Low-contrast broad lobes need extra samples chiefly when moving or
+    // changing. Preserve the full budget on high residuals and cold pixels.
+    let broad = rough >= 0.55 && info.w < 0.25 && facing > 0.22;
+    let second = select(risk > 0.08 || contribution > 0.16, risk > 0.2 || speed > 3.0, broad);
+    if (second) { flags |= 32u; }
     if (risk > 0.34) { flags |= 64u; }
   }` : ""}
   return flags;

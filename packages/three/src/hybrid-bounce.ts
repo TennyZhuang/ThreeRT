@@ -757,6 +757,8 @@ export class BounceMaterials {
     return this.normals.buffer!;
   }
 
+  lightListsChanged = false;
+
   upload(device: GPUDevice) {
     this.uploadBytes = 0;
     // Borrow the buffer created by Three, never copy it through JS or own
@@ -778,7 +780,9 @@ export class BounceMaterials {
     const listed = !!lists?.bytes;
     const before = lists?.buffer;
     const a = rows.buffer, b = materials.buffer, c = normals.buffer, d = corners.buffer, e = groups.buffer, f = attributes.buffer;
-    this.uploadBytes = (listed ? lists!.upload(device) : 0) + rows.upload(device) + materials.upload(device) + textures.upload() +
+    const lightBytes = listed ? lists!.upload(device) : 0;
+    this.lightListsChanged = lightBytes !== 0;
+    this.uploadBytes = lightBytes + rows.upload(device) + materials.upload(device) + textures.upload() +
       corners.upload(device) + attributes.upload(device) + (this.parts ? groups.upload(device) : 0);
     const bytes = this.visibilityOnly && !this.coverageSlots.size && !normals.bytes ? 0 : this.gpuNormals ?? normals.upload(device);
     if (before !== lists?.buffer || a !== rows.buffer || b !== materials.buffer || c !== normals.buffer ||

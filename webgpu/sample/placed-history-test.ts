@@ -149,6 +149,53 @@ async function main() {
   }
   await checkLargeHit(view.device);
   pass.dispose();
+
+  // Adaptive validation can share a world transform without sharing a
+  // history ID. Check the cache-enabled path on the same cutout field.
+  const adaptive = createHybridPass(r, {
+    shadows: false,
+    aoSamples: 0,
+    diffuseSamples: 1,
+    reflectionSamples: 2,
+    samplingCounters: true,
+    raySampling: "adaptive",
+    radianceCache: true,
+    denoiser: "temporal",
+  });
+  for (let i = 0; i < 2; i++) {
+    await next();
+    adaptive.render(scene, camera);
+    const s = adaptive.stats;
+    check(s.active && s.radianceCache, "adaptive placement inactive " + JSON.stringify(s));
+    check(s.motionUploadBytes === (i ? 0 : 34 * 64), "adaptive upload " + s.motionUploadBytes);
+  }
+  const counters = await adaptive.readSamplingCounters();
+  check(
+    counters &&
+      counters.receivers > 0 &&
+      counters.reflectionBypasses === counters.receivers &&
+      counters.reflectionSamples === 0,
+    "rough receivers traced extra reflections"
+  );
+  const words = await readTiles(view);
+  check(words[0] > 0, "missing adaptive field");
+  for (let i = 0; i < field.count; i++)
+    check(words[2 * i] === words[0] + i && words[2 * i + 1] === 2, "adaptive history alias " + i);
+  material.color.r = 0.4;
+  await next();
+  adaptive.render(scene, camera);
+  const edited = await readTiles(view);
+  for (let i = 0; i < field.count; i++)
+    check(edited[2 * i] !== words[2 * i] && edited[2 * i + 1] === 1, "stale shared color " + i);
+  material.roughness = 0.25;
+  await next();
+  adaptive.render(scene, camera);
+  const glossy = await adaptive.readSamplingCounters();
+  check(
+    glossy && glossy.reflectionSamples > 0 && glossy.reflectionBypasses < glossy.receivers,
+    "glossy receivers kept a stale reflection bypass"
+  );
+  adaptive.dispose();
   r.dispose();
   console.log("placed history checks passed");
   __native.sys.exit(0);

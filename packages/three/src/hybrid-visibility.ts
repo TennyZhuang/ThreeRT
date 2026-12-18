@@ -3,6 +3,7 @@
 // alpha attenuates indirect light. Three.js still evaluates the material.
 import { mediaFields } from "./hybrid-media.ts";
 import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
+import { irradianceTrace, radianceWGSL } from "./hybrid-radiance.ts";
 import { counterWGSL, type RayProbe } from "./hybrid-counters.ts";
 import { samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
 import { decodeMotion, temporalWGSL } from "./hybrid-temporal.ts";
@@ -15,6 +16,7 @@ export interface VisibilityOptions {
   half?: boolean;
   reflection?: ReflectionMode;
   sampling?: RaySampling;
+  radianceLibrary?: string;
   counters?: Pick<RayProbe, "sampling">;
   colored?: boolean;
   tinted?: boolean;
@@ -30,8 +32,11 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
   } = options;
   const reuse = reflection !== "hardware";
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
-  // Both entries reconstruct exactly the same receiver, sample phase and
-  // adaptive budgets. Only the first records the shared sampling counters.
+  const cache = options.radianceLibrary && bounce && temporal
+    ? irradianceTrace(sampler.adaptive, !!counters?.sampling)
+    : undefined;
+  // Keep the ordinary counters in main. With the cache, only the indirect
+  // entry knows how many secondary samples were actually scheduled.
   const trace = (entry: "main" | "indirectLight") => {
     const direct = entry === "main";
     const indirect = !!bounce && (!split || !direct);
@@ -45,12 +50,13 @@ fn ${entry}(@builtin(global_invocation_id) id: vec3u) {
   ${direct ? "var result = vec4f(1.0);" : ""}
   ${indirect ? "var radiance: mat2x4f;" : ""}
   if (z < 1.0 && material.w >= 0.0) {
-    let pos = unproject(pixel, size, z).xyz;
+    let world = unproject(pixel, size, z);
+    let pos = world.xyz;
     let normal = normalize(material.xyz);
     let origin = pos + normal * params.settings.x;
     let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
     ${direct && origins ? "let delta = textureLoad(shadowDelta,pixel,0).xyz;" : ""}
-    ${direct ? sampler.budgets : samplingWGSL(sampling, false).budgets}
+    ${direct ? sampler.budgets : samplingWGSL(sampling, false).budgets}${direct && !cache ? sampler.indirect : ""}
 ${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
       let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, params.lights[i], params.radii[i], phase, id.xy, ${sampler.adaptive ? "flags" : "0u"}, i);
       let rgb = mix(vec3f(1), lit, params.intensities[i].w);
@@ -58,7 +64,9 @@ ${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
       ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,result[i]));" : ""}
     }
     result.a = ambient(origin, normal, phase, id.xy, counts.x);` : ""}
-    ${indirect ? "radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);" : ""}
+    ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
+    radiance = indirect(origin, normal, phase, material.w, id.xy, counts.y, counts.z);${sampler.adaptive ? `
+    if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
   }
   ${direct && colored ? `if (z >= 1.0 || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
@@ -116,6 +124,8 @@ ${library}
 
 ${counters ? counterWGSL : ""}
 ${sampler.declarations}
+${cache ? options.radianceLibrary : ""}
+${cache ? radianceWGSL : ""}
 
 fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, light: vec4f, radius: f32, phase: f32,
     cell: vec2u, flags: u32, lightIndex: u32) -> vec3f {
@@ -161,7 +171,7 @@ fn unproject(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
 }
 
 ${bounce}
-${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed) : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
+${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, !!cache) : "fn receiver(p: vec2i) -> vec4f { return textureLoad(normals, p, 0); }"}
 
 // The same mapping is used when generating and when filtering the rays.
 const stride = ${half ? 2 : 1}i;
@@ -224,8 +234,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       ${bounce ? `
       diffuse += textureLoad(diffuseIn, cell, 0) * w;
       let gap = rough - neighbour.w;
-      let ws = w * exp2(-sharp * r2 - 32.0 * gap * gap);
       let sample = textureLoad(specularIn, cell, 0);
+      ${sampler.adaptive ? "if (sample.w < 0.0) { total += w; continue; }" : ""}
+      let ws = w * exp2(-sharp * r2 - 32.0 * gap * gap);
       specular += sample * ws;
       specWeight += ws;
       hitWeight += select(0.0,ws,sample.w > 0.0);` : ""}

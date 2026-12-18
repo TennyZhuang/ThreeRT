@@ -27,6 +27,9 @@ export interface HybridOptions {
   /** Fixed preserves existing output. Sobol uses both sequence dimensions.
    * Adaptive uses temporal feedback within each configured sample ceiling. */
   raySampling?: RaySampling;
+  /** Reuse world-space diffuse irradiance with the built-in temporal filter.
+   * Stable receivers can use fewer diffuse samples, even with a fixed sequence. */
+  radianceCache?: boolean;
   /** Diagnostic atomics, read explicitly using readSamplingCounters(). */
   samplingCounters?: boolean;
   /** World-space occlusion radius. Zero disables AO. */
@@ -99,6 +102,9 @@ export interface HybridStats {
   rasterReason: RasterReason | null;
   bounce: boolean;
   raySampling: RaySampling | null;
+  /** True when the draw uses the world-space cache, including training on cold frames. */
+  radianceCache: boolean;
+  radianceCacheReason: "no-diffuse" | "temporal-required" | "native-library" | "storage-limit" | null;
   reflectionMode: ReflectionMode | null;
   /** A validated previous color view is available. Per-hit validation still applies. */
   reflectionHistory: boolean;
@@ -183,6 +189,8 @@ export const emptyStats = (): HybridStats => ({
   active: false,
   bounce: false,
   raySampling: null,
+  radianceCache: false,
+  radianceCacheReason: null,
   reflectionMode: null,
   reflectionHistory: false,
   reflectionHistoryReason: null,
@@ -254,6 +262,8 @@ export function checkHybridOptions(options: HybridOptions) {
     throw new RangeError("Unknown effect selection " + options.effects);
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
+  if (options.radianceCache !== undefined && typeof options.radianceCache !== "boolean")
+    throw new TypeError("radianceCache must be a boolean");
   for (const [name, max] of [
     ["reflectionBounces", 4],
     ["maxTransparentLayers", 16],

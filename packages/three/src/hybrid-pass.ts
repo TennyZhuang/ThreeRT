@@ -41,6 +41,7 @@ import { MaterialWarmup } from "./hybrid-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
 import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT } from "./hybrid-prepass.ts";
+import { RadianceCache } from "./hybrid-radiance.ts";
 import { ReflectionPass } from "./hybrid-reflections.ts";
 import { counterBinding, RayProbe } from "./hybrid-counters.ts";
 import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
@@ -106,6 +107,7 @@ export class VisibilityPass {
   readonly reflections?: ReflectionPass;
   readonly probe?: RayProbe;
   private readonly raySampling: RaySampling;
+  private readonly radiance?: RadianceCache;
   private readonly size = new THREE.Vector2();
   private readonly viewport = new THREE.Vector4();
   private readonly matrix = new THREE.Matrix4();
@@ -178,6 +180,7 @@ export class VisibilityPass {
     this.shadows = options.shadows ?? true;
     this.half = options.rayScale === 0.5;
     this.raySampling = checkRaySampling(options.raySampling);
+    if (options.radianceCache) this.radiance = new RadianceCache(rays.radianceLibrary);
     const countRays = (options.reflectionSamples ?? 0) >= 1 && !!options.reflectionCounters;
     if (options.samplingCounters || countRays) this.probe = new RayProbe(device, !!options.samplingCounters, countRays);
     const mode = options.reflectionMode ?? "hardware";
@@ -188,9 +191,10 @@ export class VisibilityPass {
     this.sampling = this.params.subarray(32, 36);
     this.settings = this.params.subarray(36, 40);
     this.bounceSamples = this.params.subarray(68, 72);
+    const diffuseCache = !!this.radiance && (options.diffuseSamples ?? 0) >= 1;
     const denoiser =
       options.denoiser ??
-      (options.denoise === false ? "off" : this.raySampling === "adaptive" ? "temporal" : "spatial");
+      (options.denoise === false ? "off" : this.raySampling === "adaptive" || diffuseCache ? "temporal" : "spatial");
     this.denoise = this.half || denoiser !== "off";
     const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
     const upscale = options.upscaler ?? "off";
@@ -203,11 +207,13 @@ export class VisibilityPass {
       this.temporal = new TemporalFilter(
         Math.floor(clamp(options.historyLength ?? 12, 2, 32)),
         accumulate,
-        reuse || this.raySampling === "adaptive",
+        reuse || this.raySampling === "adaptive" || diffuseCache,
         // Native reconstruction guides also read the two unsigned digits.
         // Preserve their storage layout across existing host versions.
         !this.reconstruction
       );
+      this.temporal.motion.classifyReflections =
+        this.raySampling === "adaptive" && accumulate && (options.reflectionSamples ?? 0) >= 1;
     }
     this.pipelines = new VisibilityPipelines(device, this.denoise, this.temporal);
     if ((options.diffuseSamples ?? 0) >= 1 || (options.reflectionSamples ?? 0) >= 1) {
@@ -321,8 +327,14 @@ export class VisibilityPass {
       this.raySampling === "adaptive" && (!this.temporal?.accumulateLighting || this.temporal.joint)
         ? "sobol"
         : this.raySampling);
+    stats.radianceCacheReason = this.radiance?.blocker(
+      this.bounceSamples[0], !!this.temporal?.accumulateLighting && !this.temporal.joint,
+      this.traceBuffers(bounce, groups), this.device.limits
+    ) ?? null;
+    const radianceCache = (stats.radianceCache = !!this.radiance && !stats.radianceCacheReason);
     const features =
       sampling +
+      Number(radianceCache) +
       Number(bounce.tintedShadows) +
       Number(colored) +
       Number(origins) +
@@ -338,6 +350,7 @@ export class VisibilityPass {
         reflection: this.reflections?.mode,
         sampling,
         counters: this.probe,
+        radianceLibrary: radianceCache ? this.radiance?.library : undefined,
         colored,
         tinted: bounce.tintedShadows,
         origins,
@@ -345,21 +358,29 @@ export class VisibilityPass {
         split,
       };
       const wgsl = visibilityWGSL(this.rays.library, options);
-      return split ? { code: wgsl, traceLayout: traceLayout(this.device, bounce, options, groups) } : wgsl;
+      return {
+        code: wgsl,
+        traceLayout: split ? traceLayout(this.device, bounce, options, groups) : undefined,
+        radianceCache,
+      };
     };
     return { key, code, features };
   }
 
-  // The main entry reads motion (28), screen-space depth ranges (37) and
-  // optional counters (38) alongside the hit tables. Check both the number
-  // of bindings and the size of each table before requesting a pipeline.
-  private prepareVisibility(hits: BounceMaterials, groups?: boolean) {
-    const limits = this.device.limits;
-    const buffers =
+  // The optional cache gets a spare binding only after accounting for
+  // the full trace group. It must never push a working view to raster.
+  private traceBuffers(hits: BounceMaterials, groups?: boolean) {
+    return (
       hits.storageBuffers(groups) +
       Number(!!this.temporal) +
       Number(this.reflections?.mode === "screen-first") +
-      Number(!!this.probe);
+      Number(!!this.probe)
+    );
+  }
+
+  private prepareVisibility(hits: BounceMaterials, groups?: boolean) {
+    const limits = this.device.limits;
+    const buffers = this.traceBuffers(hits, groups);
     if (buffers > limits.maxStorageBuffersPerShaderStage || hits.maxBytes > limits.maxStorageBufferBindingSize)
       return false;
     hits.assemble(groups);
@@ -541,9 +562,9 @@ export class VisibilityPass {
 
   private trace(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, color?: GPUTexture) {
     const { rays, device, renderer, backend, uniform, lights, params, position, gbuffer, size } = this;
-    const { main: pipeline, indirectLight } = this.prepare(stats);
+    const { main: pipeline, indirectLight, resolveIrradiance } = this.prepare(stats);
     const adaptive = stats.raySampling === "adaptive";
-    const earlyMotion = adaptive || !!this.reflections?.reuse;
+    const earlyMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
     stats.renderWidth = size.x;
     stats.renderHeight = size.y;
     stats.rayWidth = this.half ? Math.ceil(size.x / 2) : size.x;
@@ -563,6 +584,10 @@ export class VisibilityPass {
     } else {
       camera.getWorldPosition(position).toArray(params, 64);
       params[67] = 1;
+    }
+    if (!resolveIrradiance) this.radiance?.invalidate();
+    else if (this.radiance!.lightingChanged(params, scene.environment, this.hits.lightListsChanged)) {
+      this.temporal!.invalidateLighting();
     }
     stats.historyFrames = this.temporal?.prepare(params, scene, camera, renderer.getRenderTarget(), lights) ?? 0;
     const reflections = this.reflections;
@@ -609,7 +634,9 @@ export class VisibilityPass {
         });
       const targets = this.temporal?.bind(device, shared, this.outputTextures, adaptive) ?? this.outputTextures;
       reflections?.bind(trace, depth, this.temporal?.velocity);
-      if (adaptive && !reflections?.reuse) trace.push({ binding: 32, resource: this.temporal!.velocity!.createView() });
+      if (earlyMotion && !reflections?.reuse)
+        trace.push({ binding: 32, resource: this.temporal!.velocity!.createView() });
+      if (resolveIrradiance) this.radiance!.bind(device, trace, resolveIrradiance);
       if (this.probe) trace.push({ binding: counterBinding, resource: { buffer: this.probe.buffer } });
       for (const [i, texture] of targets.entries()) {
         const output = texture.createView();
@@ -662,9 +689,11 @@ export class VisibilityPass {
     };
     reflections?.encode(encoder, stats.reflectionHistory);
     if (this.probe) encoder.clearBuffer(this.probe.buffer);
+    if (resolveIrradiance) this.radiance!.begin(encoder, stats.historyFrames);
     if (earlyMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
     dispatch(pipeline, this.group, stats.rayWidth, stats.rayHeight);
     if (indirectLight) dispatch(indirectLight, this.group, stats.rayWidth, stats.rayHeight);
+    if (resolveIrradiance) this.radiance!.resolve(encoder, resolveIrradiance);
     if (resolve && this.filterGroup) dispatch(resolve, this.filterGroup, size.x, size.y);
     this.temporal?.encode(encoder, this.outputTextures, earlyMotion);
     device.queue.submit([encoder.finish()]);
@@ -929,6 +958,7 @@ export class VisibilityPass {
     this.pipelines.dispose();
     this.current = undefined;
     this.probe?.buffer.destroy();
+    this.radiance?.dispose();
     this.reflections?.dispose();
     this.reconstruction?.dispose();
     this.temporal?.dispose();
