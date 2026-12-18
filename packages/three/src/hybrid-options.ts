@@ -56,7 +56,9 @@ export interface HybridOptions {
   reflectionMode?: ReflectionMode;
   /** Enable diagnostic GPU atomics. Call readReflectionCounters() explicitly. */
   reflectionCounters?: boolean;
-  /** Specular segments on smooth surfaces. Independent of clear sheets and glass. */
+  /** Segment limit for reflection rays. When both bounce limits exceed one,
+   * a reflected surface can sample indirect light within both budgets.
+   * Clear sheets and refraction crossings have independent limits. */
   reflectionBounces?: 1 | 2 | 3 | 4;
   /** Ordered transparent surfaces per path, 1 to 16. Defaults to four in a standalone pass. */
   maxTransparentLayers?: number;

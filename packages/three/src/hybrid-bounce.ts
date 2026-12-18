@@ -11,7 +11,7 @@ import { customBlendCode } from "./hybrid-blend.ts";
 import { coverageWGSL, traceQuery, softParticleGap } from "./hybrid-alpha.ts";
 import { transmits, nodeCoverage, cutout as hasCutout, type BlendLayer } from "./hybrid-sections.ts";
 import { failureMessage, problem, type HybridDraw, type HybridInspector, type HybridIssue } from "./hybrid-diagnostics.ts";
-import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, spectral } from "./hybrid-physical.ts";
+import { physicalFields, physicalLighting, physicalMaps, physicalProperties, propertyFloats, reflectedLighting, spectral } from "./hybrid-physical.ts";
 import { HitAttributes, attributesWGSL, channelsWGSL, drawInstances, resolver, inputShape, type Dependency } from "./hybrid-attributes.ts";
 import { SurfacePrograms } from "./hybrid-programs.ts";
 import { HitMedia, mediaWGSL, volumeCapacity } from "./hybrid-media.ts";
@@ -781,7 +781,7 @@ export class BounceMaterials {
   }
 
   // Code generation needs the table layout, never a BLAS, upload or draw.
-  assemble(groups = this.parts > 0, diffuseBounces = 0) {
+  assemble(groups = this.parts > 0, diffuseBounces = 0, reflectionBounces = 1) {
     if (this.visibilityOnly && !this.candidates) {
       this.program = this.coverage = this.code = "";
       return;
@@ -794,7 +794,8 @@ export class BounceMaterials {
     }
     const listed = !!this.lightLists?.rows.bytes;
     const mediumLayout = Math.min(2,this.media.count);
-    const key = [diffuseBounces, listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
+    const reflected = diffuseBounces > 1 && reflectionBounces > 1;
+    const key = [diffuseBounces, reflected, listed, textures.bindings, !!textures.packed, textures.cubes, textures.volumes, !!corners.bytes, groups, this.candidates, this.decals, this.layers, this.tintedShadows,
       this.physicalFlags, !!attributes.bytes, this.channels, this.particles, this.soft, this.soft && this.solidCandidates, this.media.fog, mediumLayout, this.functions.finish(), "vol", ...this.volumeSlots, "mask", this.customBlending, this.spatialCoverage, this.solidCoverage, ...Array.from(this.coverageSlots).sort((a,b)=>a-b)].join(",");
     const variant = key + ",light," + Array.from(this.lightSlots).sort((a,b)=>a-b).join(",") + ",storage," + this.storage.length;
     if (this.program === variant) return;
@@ -815,7 +816,7 @@ export class BounceMaterials {
     if (!this.visibilityOnly) {
       this.code = tables + inputs + bounceWGSL(functions.cases(false),functions.cases(true),this.reflection,
         this.candidates,this.decals,this.layers,this.physicalFlags,this.media.fog,mediumLayout,listed,functions.cases(false,this.volumeSlots),this.soft,this.solidCandidates,functions.outputCases(),
-        this.physicalFlags & directLighting ? functions.directCases() : "",functions.cases(false,this.lightSlots),diffuseBounces);
+        this.physicalFlags & directLighting ? functions.directCases() : "",functions.cases(false,this.lightSlots),diffuseBounces,reflected);
     }
   }
 
@@ -1002,7 +1003,7 @@ fn ${name}(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
 const bounceWGSL = (cases: string, decalCases: string,
     reflection: ReturnType<typeof reflectionWGSL>, candidates: boolean, decals: boolean, layers: boolean, physicalFlags: number,
     sceneFog: boolean, localMedia: number, listed: boolean, volumes: string, soft: boolean, solidCandidates: boolean,
-    outputCases: string, directCases: string, lightCases: string, diffuseBounces: number) => /* wgsl */ `
+    outputCases: string, directCases: string, lightCases: string, diffuseBounces: number, reflected: boolean) => /* wgsl */ `
 @group(0) @binding(7) var diffuseOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var specularOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var diffuseIn: texture_2d<f32>;
@@ -1205,6 +1206,7 @@ fn limitRadiance(value: vec3f, ceiling: f32) -> vec3f {
 
 ${decals ? decalsWGSL : ""}
 ${reflection.code}
+${reflected ? reflectedLighting : ""}
 ${sceneFog || localMedia ? mediaWGSL(sceneFog,localMedia,volumes,listed) : ""}
 ${physicalFlags & spectral ? "var<private> splitSpectrum: bool;" : ""}
 ${diffuseBounces > 1 ? "var<private> diffuseSeed: u32;" : ""}
@@ -1381,6 +1383,20 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       localFallback = vec4f(0);
       continue;
     }` : ""}
+    ${reflected ? `// A reflected wall can itself see the sky or a lit object. Keep both
+    // segment limits and leave local probes and layered lobes to their
+    // existing path. No extra query is added to a one-segment reflection.
+    if (specularRay && step < segments && step < ${diffuseBounces}u &&
+        localFallback.w == 0.0 && coat.x == 0.0 && fx.backdrop.a == 0.0 && nov > 0.0${physicalFlags & modelLighting ? " && fx.model.x == 0.0" : ""}) {
+      let pair = sobol_pair(u32(params.radii.w), hash_hp(diffuseSeed ^ step));
+      let bounce = reflectedSample(m,saturate(f0),-d,pair);
+      throughput *= bounce.weight * saturate(fx.ao);
+      if (dot(ng,bounce.direction) <= 0.0 || all(abs(throughput) < vec3f(0.001))) { break; }
+      ${reflection.event("reflectedSegments")}
+      d = bounce.direction;
+      origin = p + ng * params.settings.x;
+      continue;
+    }` : ""}
     // One continuation ray shared by the two lobes. At the final segment
     // a local probe supplies only the unresolved specular term.
     let baseSpec = baseWeight * reflectedColor(f0,mix(m.specular,1.0,m.metallic),nov,fx.film) * saturate(fx.ao) * (1.0-saturate(m.roughness));
@@ -1445,6 +1461,7 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, metalness: f32, cel
     let mirror = ray >= samples;
     var d: vec3f;
     ${diffuseBounces ? "var weight = 1.0;" : ""}
+    ${diffuseBounces > 1 ? "diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (ray * 0x9e3779b9u));" : ""}
     if (mirror) {
       // A single tap without history can't resolve a subpixel lobe.
       var h = n;
@@ -1463,7 +1480,6 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, metalness: f32, cel
       weight = smith * mix(guideF0,1.0,grazing) / referenceF;
       specWeight += weight;` : ""}
     } else {
-      ${diffuseBounces > 1 ? "diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (ray * 0x9e3779b9u));" : ""}
       let xy = disk(ray, samples, phase, cell, 4u);
       d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     }

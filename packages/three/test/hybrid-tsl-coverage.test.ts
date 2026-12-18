@@ -217,3 +217,19 @@ test("coverage counts InstancedBufferGeometry including finite, empty and inferr
   batch.geometry.dispose();
   g.dispose();
 });
+
+test("changing reflection depth recompiles the indirect hit shader only across the single-segment boundary", () => {
+  const hits = materials();
+  hits.assemble(false,2,1);
+  const single = hits.code;
+  assert.doesNotMatch(single,/fn reflectedSample/);
+  hits.assemble(false,2,2);
+  const multi = hits.code;
+  assert.match(multi,/fn reflectedSample/);
+  hits.assemble(false,2,4);
+  assert.equal(hits.code,multi);
+  hits.assemble(false,2,1);
+  assert.equal(hits.code,single);
+  hits.assemble(false,1,4);
+  assert.doesNotMatch(hits.code,/fn reflectedSample/);
+});

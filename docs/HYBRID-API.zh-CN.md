@@ -92,6 +92,7 @@ renderer.setAnimationLoop(() => pipeline.render());
 [流光蝶与运动回归](HYBRID-MOTION.zh-CN.md) 覆盖 `SkinnedMesh`、`morphTargetInfluences` 和 `InstancedMesh.setMorphAt`。继续通过 Three 的 API 更新姿态和材质。切镜或整体替换关卡后，可用混合通道或渲染器接入句柄的 `resetHistory()` 主动清空历史。
 
 - 设置 `diffuseBounces: 2` 时，漫反射最多追踪两段路径，支持的范围为 1 到 4。标准材质和物理材质使用受遮挡的天空光。未指定时保留原有的叠加方式。可用 `stats.tracedSky` 和 `stats.diffuseBounces` 核对实际配置。
+- 要看到镜中墙面收到的间接光，可同时设置 `diffuseBounces: 2` 和 `reflectionBounces: 2`，命令行对应 `--diffuse-bounces 2 --bounces 2`。反射命中粗糙表面后，用一条光线在漫反射与 GGX 反射之间混合采样。后续线段同时受两项上限约束。任一上限为 1 时不编译这段采样逻辑。提高上限会增加部分命中点的光线开销和噪声。清漆、局部探针与自定义背衬保留原有处理。
 - 同时启用天空可见性和反射后，光线采样按材质的 `metalness` 标量估算不同角度的反射权重。普通非金属采用 4% 的垂直入射反射率。颜色、折射率与金属度贴图由 Three.js 最终着色时计算。空间滤波和时间滤波共用这套近似，不增加光线或渲染目标。
 - 天空或光源能量突变时，混合通道会自动清空历史。方向光、点光和聚光灯的位置或方向、光源尺寸、照射距离、衰减与锥角也会影响判定。追踪二次光线时，未占用三个主阴影通道的场景灯也参与检测。缓慢移动与渐变保留历史。
 - 启用 `diffuseBounces` 后，切换视野外的发光材质或更换发光贴图也会触发重置。原地更新贴图内容或修改自定义着色器时，可在突变后的第一帧绘制前调用 `pass.resetHistory()`。桌面打包入口支持 `renderer.resetHybridHistory?.()` 和 `renderer.hybridStats?.historyFrames`。

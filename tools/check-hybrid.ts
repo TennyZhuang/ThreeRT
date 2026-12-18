@@ -637,6 +637,28 @@ if (!log.includes("hardware ray queries: true")) {
     equivalent("diffuse-lamp-moved", "diffuse-lamp-control");
     equivalent("diffuse-lamp-short", "diffuse-night");
   }
+  await runFixture("reflected-light", /reflected light checks passed/);
+  {
+    const center = (name: string) => {
+      const { data, width, height } = PNG.sync.read(readFileSync(file("reflected-" + name)));
+      const rgb = [0,0,0];
+      for (let y=-64; y<=64; y++) for (let x=-64; x<=64; x++) {
+        const i = ((Math.floor(height/2)+y)*width+Math.floor(width/2)+x)*4;
+        for (let c=0;c<3;c++) rgb[c] += data[i+c]/(129*129);
+      }
+      return rgb;
+    };
+    for (const budget of ["21","12"]) {
+      assert.ok(center("budget-"+budget).every(v => v < 3),"respect the shorter path budget");
+    }
+    const [r,g,b] = center("budget-22");
+    assert.ok(r > 135 && r < 185 && g > 39 && g < 75 && b > 15 && b < 50,"reflected red wall receives skylight");
+    const metal = center("metal");
+    assert.ok(metal[0] > 140 && metal[1] > 35 && metal[2] < 40,"reflected metal sees the sky");
+    assert.ok(center("sheltered")[0] < metal[0]*0.35,"roof blocks indirect light in a reflection");
+    assert.ok(center("dim")[0] < metal[0]*0.35,"sky intensity affects the reflected object");
+    equivalent("reflected-metal","reflected-restored");
+  }
   await runFixture("glossy-sky", /glossy sky checks passed/);
   for (const mode of ["spatial","temporal"]) for (const offset of [0,1]) {
     const { data, width, height } = PNG.sync.read(readFileSync(file("glossy-" + mode + offset)));

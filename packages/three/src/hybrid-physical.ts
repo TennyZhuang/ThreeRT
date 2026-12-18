@@ -179,3 +179,52 @@ fn specularBase(m: MatOut, fx: PhysicalHit) -> vec3f {
   return mix(saturate(r*r*fx.specular)*m.specular,m.base,saturate(m.metallic));
 }
 `;
+
+// Only compiled for multi-segment reflection and GI paths. At a rough
+// reflected hit we have one continuation ray, even on a metal/diffuse mix.
+export const reflectedLighting = /* wgsl */ `
+struct ReflectedSample { direction: vec3f, weight: vec3f }
+
+fn reflectedSample(m: MatOut, f0: vec3f, view: vec3f, pair: vec2f) -> ReflectedSample {
+  let n = m.normal;
+  let nv = clamp(dot(n,view),1e-4,1.0);
+  let rough = clamp(m.roughness,0.02,1.0);
+  let alpha = rough*rough;
+  let a2 = alpha*alpha;
+
+  // Use the path tracer's analytic split-sum fit for secondary rays
+  // (env_brdf_approx and spec_terms in bsdf_lighting.wgsl). Allocate the
+  // unreflected energy to diffuse and compensate GGX multiple scattering.
+  let r = rough*vec4f(-1,-0.0275,-0.572,0.022) + vec4f(1,0.0425,1.04,-0.04);
+  let a004 = min(r.x*r.x,exp2(-9.28*nv))*r.x + r.y;
+  let e = saturate(vec2f(-1.04,1.04)*a004+r.zw);
+  let compensation = 1.0 + f0*(1.0/max(e.x+e.y,0.04)-1.0);
+  let f90 = vec3f(saturate(dot(f0,vec3f(50.0/3.0))));
+  let albedo = saturate(compensation*(f0*e.x+f90*e.y));
+  let diffuse = saturate(m.base)*(1.0-m.metallic)*(1.0-albedo);
+  let ws = dot(albedo,vec3f(0.3,0.6,0.1));
+  let wd = dot(diffuse,vec3f(0.3,0.6,0.1));
+  let p = clamp(ws/max(ws+wd,1e-6),0.05,1.0);
+
+  // Select and remap one component of the Sobol pair. Both lobes are
+  // evaluated in the chosen direction, divided by the mixture density.
+  let frame = basis(n);
+  var d: vec3f;
+  if (pair.x < p) {
+    d = reflect(-view,sample_vndf(view,frame,alpha,pair.x/p,pair.y));
+  } else {
+    let phi = 2.0*PI*pair.y;
+    let u = (pair.x-p)/max(1.0-p,1e-7);
+    d = frame * vec3f(sqrt(u)*vec2f(cos(phi),sin(phi)),sqrt(max(0.0,1.0-u)));
+  }
+  let nl = dot(n,d);
+  if (nl <= 0.0) { return ReflectedSample(d,vec3f(0)); }
+  let h = unitOr(view+d,n);
+  let distribution = d_ggx(a2,saturate(dot(n,h)));
+  // VNDF reflection PDF is D*G1/(4*N.V).
+  let pdf = mix(nl/PI,distribution/(2.0*(nv+sqrt(mix(nv*nv,1.0,a2)))),p);
+  let fresnel = f_schlick(f0,f90,saturate(dot(view,h)));
+  let specular = distribution*vis_smith_joint_approx(a2,nv,nl)*fresnel*compensation;
+  return ReflectedSample(d,(diffuse/PI+specular)*(nl/max(pdf,1e-7)));
+}
+`;

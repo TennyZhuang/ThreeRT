@@ -316,7 +316,7 @@ export class VisibilityPass {
       Number(!!this.probe);
     if (buffers > limits.maxStorageBuffersPerShaderStage || hits.maxBytes > limits.maxStorageBufferBindingSize)
       return false;
-    hits.assemble(groups, this.diffuseBounces);
+    hits.assemble(groups, this.diffuseBounces, this.bounceSamples[2]);
     return true;
   }
 
