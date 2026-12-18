@@ -9,6 +9,8 @@ import { createHybridPass, type HybridOptions } from "../src/hybrid.ts";
 // background request. No GPU or native host is needed.
 function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
   const modules: string[] = [];
+  const layouts: GPUBindGroupLayoutEntry[][] = [];
+  const pipelines: GPUComputePipelineDescriptor[] = [];
   let raster = 0;
   const viewport = new T.Vector4(0, 0, 640, 480);
   const calls = { begin: 0, add: 0, destroy: 0 };
@@ -25,7 +27,15 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
       if (descriptor.label === "ThreeRT visibility") modules.push(descriptor.code);
       return descriptor;
     },
-    async createComputePipelineAsync() {
+    createBindGroupLayout({ entries }: GPUBindGroupLayoutDescriptor) {
+      layouts.push(Array.from(entries));
+      return {};
+    },
+    createPipelineLayout({ bindGroupLayouts }: GPUPipelineLayoutDescriptor) {
+      return { bindGroupLayouts };
+    },
+    async createComputePipelineAsync(descriptor: GPUComputePipelineDescriptor) {
+      pipelines.push(descriptor);
       return {};
     },
     createComputePipeline(descriptor: GPUComputePipelineDescriptor) {
@@ -98,6 +108,8 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
   });
   return {
     modules,
+    layouts,
+    pipelines,
     material,
     calls,
     viewport,
@@ -120,6 +132,7 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false) {
 function installUsageFlags(t: TestContext) {
   for (const [key, value] of Object.entries({
     GPUTextureUsage: { TEXTURE_BINDING: 4 },
+    GPUShaderStage: { COMPUTE: 4 },
     GPUBufferUsage: { STORAGE: 128, UNIFORM: 64, COPY_DST: 8, COPY_SRC: 4 },
   })) {
     if (!(key in globalThis)) {
@@ -158,6 +171,7 @@ test("the draw and compile preview enforce the same per-stage storage binding bu
     [{}, 9],
     [{ denoiser: "off" }, 8],
     [{ reflectionMode: "screen-first", reflectionCounters: true, samplingCounters: true }, 11],
+    [{ splitVisibility: true, reflectionMode: "screen-first", samplingCounters: true }, 11, true],
     [{ reflectionSamples: 0 }, 8, true],
     [{ reflectionSamples: 0 }, 1],
   ];
@@ -178,6 +192,7 @@ test("the draw and compile preview enforce the same per-stage storage binding bu
           try {
             await preview.compile();
             assert.deepEqual(preview.modules, view.modules);
+            assert.deepEqual(preview.layouts, view.layouts);
           } finally {
             preview.dispose();
           }
@@ -197,5 +212,47 @@ test("the draw and compile preview enforce the same per-stage storage binding bu
     assert.equal(view.modules.length, 1);
   } finally {
     view.dispose();
+  }
+});
+
+test("split visibility shares a trace layout, retains preview-only groups and never splits a shadow-only view", async t => {
+  installUsageFlags(t);
+  const mixed = fixture(
+    11,
+    {
+      splitVisibility: true,
+      reflectionMode: "screen-first",
+      samplingCounters: true,
+      raySampling: "adaptive",
+    },
+    true
+  );
+  const shadows = fixture(8, { reflectionSamples: 0, splitVisibility: true }, true);
+  try {
+    await mixed.compile();
+    const { layouts, pipelines } = mixed;
+    assert.equal(layouts.length, 1);
+    const bindings = new Map(layouts[0]!.map(entry => [entry.binding, entry]));
+    assert.equal(bindings.size, layouts[0]!.length);
+    for (const id of [6, 11, 12, 13, 14, 28, 37, 39, 50, 52]) {
+      assert.equal(bindings.get(id)?.buffer?.type, "read-only-storage", "buffer " + id);
+    }
+    assert.equal(bindings.get(38)?.buffer?.type, "storage");
+    assert.ok(bindings.get(32)?.texture && bindings.get(36)?.texture);
+    assert.ok(bindings.get(16)?.texture && bindings.get(73)?.sampler);
+    assert.deepEqual(
+      pipelines.map(p => p.compute.entryPoint),
+      ["main", "resolve", "reproject", "accumulate", "indirectLight"]
+    );
+    assert.notEqual(pipelines[0]!.layout, "auto");
+    assert.equal(pipelines[0]!.layout, pipelines.at(-1)!.layout);
+    assert.ok(pipelines.slice(1, -1).every(p => p.layout === "auto"));
+    assert.equal(mixed.calls.begin, 0);
+    await shadows.compile();
+    assert.equal(shadows.layouts.length, 0);
+    assert.doesNotMatch(shadows.modules[0]!, /fn indirectLight\(/);
+  } finally {
+    mixed.dispose();
+    shadows.dispose();
   }
 });

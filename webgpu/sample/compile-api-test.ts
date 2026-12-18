@@ -101,16 +101,18 @@ async function main(){
   const cold=createHybridPass(r,{...opts,backgroundCompile:true});
   await next();
   cold.render(scene,camera);
-  check(cold.stats.pipelineSource==="render" && cold.stats.active,"cold source");
+  check(cold.stats.pipelineSource==="render" && cold.stats.active && cold.stats.visibilityPasses===1,"cold source");
   __native.sys.shot(__THREERT_SHOT_DIR__+"/compile-cold.png");
   await next();
   cold.dispose();
-  const prepared=createHybridPass(r,opts);
+  // Compare with compile-cold on the same device, including a grouped
+  // mesh, a material light list and a displaced shadow receiver.
+  const prepared=createHybridPass(r,{...opts,splitVisibility:true});
   await prepared.compileAsync(scene,camera);
   check(!prepared.stats.active && !prepared.diagnostics,"manual preview changed status");
   await next();
   prepared.render(scene,camera);
-  check(prepared.stats.pipelineSource==="compileAsync" && prepared.stats.active,"manual source");
+  check(prepared.stats.pipelineSource==="compileAsync" && prepared.stats.active && prepared.stats.visibilityPasses===2,"manual source");
   __native.sys.shot(__THREERT_SHOT_DIR__+"/compile-manual.png");
   await next();
   prepared.dispose();

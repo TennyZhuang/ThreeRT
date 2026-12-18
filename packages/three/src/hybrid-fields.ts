@@ -5,7 +5,7 @@ import * as T from "three/webgpu";
 type Field = T.Data3DTexture | T.Storage3DTexture;
 const address=(v:T.Wrapping):GPUAddressMode=>v===T.RepeatWrapping?"repeat":
   v===T.MirroredRepeatWrapping?"mirror-repeat":"clamp-to-edge";
-const binding=53;
+export const fieldBinding=53;
 const first=9; // negative slots -1 to -8 belong to cube maps
 export function isField(t:T.Texture):t is Field {
   return !!((t as T.Data3DTexture).isData3DTexture || (t as T.Storage3DTexture).is3DTexture);
@@ -43,8 +43,8 @@ export class FieldTextures {
   }
   bind(list:GPUBindGroupEntry[]) {
     this.bound.forEach(({gpu,sampler},i)=>{
-      list.push({binding:binding+2*i,resource:gpu.createView({dimension:"3d"})},
-        {binding:binding+2*i+1,resource:sampler});
+      list.push({binding:fieldBinding+2*i,resource:gpu.createView({dimension:"3d"})},
+        {binding:fieldBinding+2*i+1,resource:sampler});
     });
   }
   dispose() {
@@ -56,8 +56,8 @@ export class FieldTextures {
 export function fieldsWGSL(count:number) {
   const indices=Array.from({length:count},(_,i)=>i);
   return /* wgsl */ `
-${indices.map(i=>`@group(0) @binding(${binding+2*i}) var fieldMap${i}: texture_3d<f32>;
-@group(0) @binding(${binding+2*i+1}) var fieldSampler${i}: sampler;`).join("\n")}
+${indices.map(i=>`@group(0) @binding(${fieldBinding+2*i}) var fieldMap${i}: texture_3d<f32>;
+@group(0) @binding(${fieldBinding+2*i+1}) var fieldSampler${i}: sampler;`).join("\n")}
 fn sampleField(slot:f32, p:vec3f, level:f32) -> vec4f {
   switch u32(-slot) {
     ${indices.map(i=>`case ${first+i}u: {return textureSampleLevel(fieldMap${i},fieldSampler${i},p,level);}`).join("\n")}
