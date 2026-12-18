@@ -16,6 +16,12 @@ export function visibilityWGSL(library: string, bounce = "", half = false, tempo
     sampling: RaySampling = "fixed", counters?: RayProbe, coverage = "", colorLayers = false, tinted = colorLayers, origins = false, deformed = false,
     traceGloss = false, extraShadows = false) {
   const colored = colorLayers || extraShadows;
+  // With many lamps most receivers only need a few layers. Iterate set
+  // bits in increasing order on every tap, including the half-rate repair.
+  const eachLayer = extraShadows
+    ? `for (var slots = live; slots != 0u; slots &= slots - 1u) {
+        let j = firstTrailingBit(slots);`
+    : "for (var j = 0u; j < u32(params.sampling.x); j++) {";
   const sampler = samplingWGSL(sampling, !!counters?.sampling);
   const interleave = half && temporal && traceGloss && sampling !== "fixed";
   const metalness = !traceGloss ? "0.0" : temporal
@@ -224,9 +230,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   var nearest2 = dot(reach,reach);` : ""}
   ${colored ? `var colors: array<vec4f,${extraShadows ? 3 + extraShadowCapacity : 3}>;` : ""}
   ${extraShadows ? `// Avoid 25 texture reads per distant or inactive light.
-  var live = 7u;
-  for (var j = 3u; j < u32(params.sampling.x); j++) {
-    let lamp = params.extra[j-3u];
+  var live = 0u;
+  for (var j = 0u; j < u32(params.sampling.x); j++) {
+    let lamp = shadowLamp(j);
     let toLight = lamp.light.xyz - surface.xyz * lamp.light.w;
     let dist = max(length(toLight),1e-5);
     if (shadowRegion(lamp, dist, toLight / dist)) { live |= 1u << j; }
@@ -261,8 +267,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
       let r2 = dot(deltaPixel,deltaPixel);
       let w = exp2(-0.25 * r2 - 4.0 * plane * plane) * pow(similarity, 32.0);
       sum += textureLoad(raw, cell, 0) * w;
-      ${colored ? `for (var j = 0u; j < u32(params.sampling.x); j++) {
-        ${extraShadows ? "if ((live & (1u << j)) == 0u) { continue; }" : ""}
+      ${colored ? `${eachLayer}
         colors[j] += textureLoad(chromaIn,cell,j,0)*w;
       }` : ""}
       ${bounce ? `
@@ -285,8 +290,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let fill = total <= 1e-4 && nearest.x >= 0;
   if (fill) {
     sum = vec4f(textureLoad(raw,nearest,0).rgb,1.0);${colored ? `
-    for (var j = 0u; j < u32(params.sampling.x); j++) {
-      ${extraShadows ? "if ((live & (1u << j)) == 0u) { continue; }" : ""}
+    ${eachLayer}
       colors[j] = textureLoad(chromaIn,nearest,j,0);
     }` : ""}
   }

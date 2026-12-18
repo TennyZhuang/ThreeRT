@@ -632,6 +632,12 @@ if (!log.includes("hardware ray queries: true")) {
     };
     const all = read("all"), four = read("four"), three = read("three");
     assert.deepEqual(read("back").data, all.data, scale + " shadow array after 11 → 4 → 3 → 11 lights");
+    const dark = read("dark"), first = read("first");
+    for (const x of [-2.2, 0, 0.9]) {
+      assert.ok(pixel(dark,x,0) > 120 && pixel(dark,x,1) < 5 && pixel(dark,x,2) < 5, scale + " empty shadow mask");
+      assert.ok(pixel(first,x,2) < 5 && pixel(first,x,1) === pixel(four,x,1), scale + " primary mask");
+    }
+    assert.deepEqual(read("relit").data, all.data, scale + " sparse masks after switching lamps back on");
     // Unshadowed red fill. The fourth (green) and eleventh (blue) lights
     // project the card onto different parts of the same receiver.
     for (const image of [all, four, three])

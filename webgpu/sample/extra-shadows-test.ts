@@ -47,6 +47,15 @@ async function main() {
     await draw(4,"four");
     await draw(3,"three");
     await draw(11,"back");
+    // Change the live mask without changing the pipeline or the light list.
+    lamps[3]!.intensity = lamps[10]!.intensity = 0;
+    await draw(11,"dark");
+    lamps[0]!.intensity = 1.5;
+    await draw(11,"first");
+    lamps[0]!.intensity = 0;
+    lamps[3]!.intensity = 1.5;
+    lamps[10]!.intensity = 1.8;
+    await draw(11,"relit");
     lamps[10]!.shadow.intensity = 0.5;
     await draw(11,"strength");
     lamps[10]!.shadow.intensity = 1;
