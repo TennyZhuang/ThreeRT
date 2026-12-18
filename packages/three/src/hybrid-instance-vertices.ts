@@ -33,7 +33,10 @@ export function trianglesPerCopy(length: number, sections?: Uint32Array) {
 // Static instancing without a vertex graph still shares its prototype BLAS.
 const identity = new T.Matrix4().elements;
 export class InstanceVertices {
-  readonly count: number;
+  readonly capacity: number;
+  private active: number;
+  get count() { return this.active; }
+  get indexCount() { return (this.sourceIndex?.count ?? 0) * this.active; }
   readonly width: number;
   readonly buffer: GPUBuffer;
   readonly stride: number;
@@ -48,20 +51,28 @@ export class InstanceVertices {
   private pattern?: Uint32Array;
   private range = 0;
 
-  constructor(device: GPUDevice, count: number, width: number) {
-    this.count = count;
+  constructor(device: GPUDevice, capacity: number, width: number) {
+    this.active = this.capacity = capacity;
     this.width = width;
     this.stride = 16+4*width;
-    this.columns = new Float32Array(width ? count*this.stride : 0);
-    this.buffer = device.createBuffer({size: count*this.stride*4, usage: GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    this.columns = new Float32Array(width ? capacity*this.stride : 0);
+    this.buffer = device.createBuffer({size: capacity*this.stride*4, usage: GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   }
 
-  update(device: GPUDevice, o: T.Mesh, g: T.BufferGeometry, extra: Attribute[]) {
+  update(device: GPUDevice, o: T.Mesh, g: T.BufferGeometry, extra: Attribute[], count = this.active) {
+    if (count !== this.active) {
+      if (!Number.isInteger(count) || count < 1 || count > this.capacity) throw new RangeError("Invalid placement count");
+      this.active = count;
+      this.packetCache = undefined;
+    }
     // A Mesh with InstancedBufferGeometry has per-instance attributes and
     // instanceIndex, but positionLocal has no implicit instance transform.
     const m=o instanceof T.InstancedMesh ? o.instanceMatrix : undefined;
     const morph=o instanceof T.InstancedMesh ? o.morphTexture : undefined;
-    const stamp: unknown[]=[m,m?.version,morph,morph?.source,morph?.image.data];
+    // An implicit identity transform is valid for the entire allocation.
+    // For supplied columns, populate only copies with live source records.
+    const records = m || extra.length ? count : this.capacity;
+    const stamp: unknown[]=[m,m?.version,morph,morph?.source,morph?.image.data,records];
     let changed=m?.usage===T.DynamicDrawUsage;
     for (const a of extra) {
       const column=raw(a);
@@ -73,8 +84,8 @@ export class InstanceVertices {
       if (m && !extra.length && !morph) {
         device.queue.writeBuffer(this.buffer,0,m.array as Float32Array<ArrayBuffer>,0,this.count*16);
       } else {
-        const columns = this.width ? this.columns : new Float32Array(this.count*this.stride);
-        for (let i=0;i<this.count;i++) {
+        const columns = this.width ? this.columns : new Float32Array(records*this.stride);
+        for (let i=0;i<records;i++) {
           const base=i*this.stride;
           columns.set(m ? m.array.subarray(i*16,i*16+16) : identity,base);
           if (morph) {
@@ -86,10 +97,10 @@ export class InstanceVertices {
             writeAttribute(this.columns,base+16+4*j,a,Math.floor(i/divisor(a,true)));
           }
         }
-        device.queue.writeBuffer(this.buffer,0,columns);
+        device.queue.writeBuffer(this.buffer,0,columns,0,records*this.stride);
       }
       this.stamp.splice(0,this.stamp.length,...stamp);
-      bytes=this.count*this.stride*4;
+      bytes=records*this.stride*4;
     } else if (morph && (this.weightVersion!==morph.version || this.textureVersion!==morph.source.version)) {
       // setMorphAt has no dirty range. Compare only the weight columns,
       // skipping redundant needsUpdate and retaining unrelated transforms.
@@ -119,13 +130,13 @@ export class InstanceVertices {
       this.index?.dispose();
       this.index=this.sourceIndex=undefined;
     } else if (index!==this.sourceIndex || index.version!==this.sourceVersion ||
-        index.usage===T.DynamicDrawUsage || this.index?.count!==index.count*this.count) {
+        index.usage===T.DynamicDrawUsage || this.index?.count!==index.count*this.capacity) {
       const vertices=g.getAttribute("position").count;
-      if (this.index?.count!==index.count*this.count) {
+      if (this.index?.count!==index.count*this.capacity) {
         this.index?.dispose();
-        this.index=new T.BufferAttribute(new Uint32Array(index.count*this.count),1);
+        this.index=new T.BufferAttribute(new Uint32Array(index.count*this.capacity),1);
       }
-      for(let i=0;i<this.count;i++) for(let k=0;k<index.count;k++)
+      for(let i=0;i<this.capacity;i++) for(let k=0;k<index.count;k++)
         this.index.array[i*index.count+k]=index.array[k]+i*vertices;
       this.index.needsUpdate=true;
       this.sourceIndex=index;

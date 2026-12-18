@@ -631,8 +631,8 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(blue>160 && blue-pick("6-6",true)[2]>35,"refraction limit lost background or attenuation");
   }
   await runFixture("vertex-stack",/vertex stack checks passed/);
-  for (const prefix of ["stack-","stack-instanced-","stack-morph-","stack-groups-"]) {
-    const poses=prefix==="stack-" ? 2 : prefix==="stack-instanced-" ? 4 : 3;
+  for (const [prefix,poses] of [["stack-",2],["stack-instanced-",4],["stack-prefix-",5],
+    ["stack-morph-",3],["stack-groups-",3]] as const) {
     for (let i=0;i<poses;i++) {
       equivalent(prefix+"raw"+i,prefix+"camera"+i);
       const reflected=PNG.sync.read(readFileSync(file(prefix+"mirror"+i)));

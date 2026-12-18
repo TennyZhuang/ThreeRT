@@ -58,6 +58,31 @@ test("placed copies concatenate complete triangles and preserve coverage boundar
   copies.dispose();
 });
 
+test("a changing live prefix reuses rebased indices but never exposes unused triangles", t => {
+  const { device } = buffers(t);
+  const g = new T.PlaneGeometry();
+  const field = new T.Mesh(g);
+  const copies = new InstanceVertices(device, 5, 0);
+  const mask = new Uint32Array([0, 6, 1]);
+  assert.equal(copies.update(device, field, g, [], 3), 5 * 64);
+  const index = copies.index!;
+  const version = index.version;
+  for (const count of [3, 1, 5, 2]) {
+    assert.equal(copies.update(device, field, g, [], count), 0);
+    assert.equal(copies.count, count);
+    assert.equal(copies.indexCount, count * 6);
+    assert.equal(copies.index, index);
+    assert.equal(index.version, version);
+    assert.deepEqual(copies.packet(6, mask).sections, new Uint32Array([0, 6 * count, 1]));
+    assert.equal(copies.packet(6, new Uint32Array([3, 3, 0])).sections!.length, 3 * count);
+  }
+  assert.throws(() => copies.update(device, field, g, [], 6), RangeError);
+  copies.update(device, field, g.toNonIndexed(), [], 4);
+  assert.equal(copies.indexCount, 0);
+  assert.equal(copies.index, undefined);
+  copies.dispose();
+});
+
 test("shared placement keeps one world transform and distinct motion IDs through movement and reordering", t => {
   const { device, words } = buffers(t);
   const motion = new MotionTable();

@@ -727,7 +727,7 @@ export class SceneDraws {
               deformed.total,
               pv,
               indices,
-              idx?.count ?? 0,
+              placed.indexCount,
               idx?.array.BYTES_PER_ELEMENT ?? 0,
               iv,
               mask,

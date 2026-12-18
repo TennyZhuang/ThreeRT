@@ -167,7 +167,26 @@ async function main(){
     await capture("instanced-baked"+i);
     scene.remove(...copies).add(field);
   }
+  // Resize the same indexed draw in place. Inserting the references
+  // between steps would retire its buffers and miss stale tail triangles.
+  field.geometry=base;
+  const prefixReferences:T.Mesh[][]=[];
+  for(const [i,n] of [2,4,1,3,4].entries()){
+    field.count=n;
+    await capture("prefix-raw"+i,true,true);
+    await capture("prefix-camera"+i,true);
+    check(pass.stats.deformedVertices===n*base.attributes.position.count &&
+      pass.stats.triangles===2+n*base.index!.count/3,"live prefix "+JSON.stringify(pass.stats));
+    await capture("prefix-mirror"+i);
+    check(!pass.stats.blasBuilds && !pass.stats.deformationUploadBytes,"unchanged prefix rebuilt");
+    prefixReferences.push(bakedInstances());
+  }
   scene.remove(field);
+  for(const [i,copies] of prefixReferences.entries()){
+    scene.add(...copies);
+    await capture("prefix-baked"+i);
+    scene.remove(...copies);
+  }
   // setMorphAt stores each copy's weights in a separate texture row.
   // Five targets cross a vec4 boundary, and authored normals change too.
   const shape=new T.PlaneGeometry(1.4,1.7,4,3);
