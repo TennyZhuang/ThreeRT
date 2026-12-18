@@ -62,6 +62,7 @@ if (application) {
 }
 for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],["--reflection-samples"],
                                     ["--transparent-layers","0"],["--transparent-layers","17"],["--transmission-crossings","2.5"],["--bounces","5"],
+                                    ["--shadow-lights"],["--shadow-lights","0"],["--shadow-lights","1.5"],["--shadow-lights","12"],
                                     ["--diffuse-bounces"],["--diffuse-bounces","0"],["--diffuse-bounces","5"],
                                     ["--reflection-samples","-1"],["--reflection-samples","1.5"],["--reflection-samples","65"]]) {
   const invalid = spawnSync(bin,["--frames","1",flag,...value],{cwd:root,encoding:"utf8",timeout:10_000,windowsHide:true});
@@ -418,6 +419,16 @@ if (!log.includes("hardware ray queries: true")) {
     active:true, upscaler:"off", reconstructionFallback:"multiple-render-targets", renderWidth:641, renderHeight:401,
   });
   equivalent("entry-auto","entry-mrt-upscale");
+  const limitEntry = join(out,"test/shadow-limit.js");
+  writeFileSync(limitEntry,await bundleHybridEntry(join(root,"webgpu/tests/entries/shadow-limit.ts"),
+    {defaults:{quality:"balanced",maxShadowLights:11}}));
+  for (const [hw, mode, budget, extra] of [
+    [true, "hybrid", 11, []], [true, "hybrid", 5, ["--shadow-lights", "5"]],
+    [true, "maps", 0, []], [true, "raster", 0, []], [false, "hybrid", 0, []],
+  ] as const) {
+    const log = run(["--script",limitEntry,"--frames","1","--mode",mode,...extra], hw);
+    assert.ok(log.includes("entry shadow limit " + budget), log);
+  }
   const cutEntry = join(out,"test/history-cut.js");
   writeFileSync(cutEntry,await bundleHybridEntry(join(root,"webgpu/tests/entries/history-cut.ts"),
     {defaults:{quality:"balanced",raySampling:"adaptive",denoiser:"temporal"}}));

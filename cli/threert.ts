@@ -36,7 +36,7 @@ Options
   --out <dir>        destination for the build
   --ray-sampling <name>     fixed, sobol, adaptive
   --reflection-samples <n>  Maximum samples per ray cell (0 to 64)
-  --shadow-lights <n>       Trace primary shadows from up to 1–11 lights (default 3)
+  --shadow-lights <n>       Primary shadow light budget (1 to 11, default 3)
   --diffuse-bounces <n>     Trace diffuse paths to the sky (1 to 4 segments)
   --bounces <n>             Specular segments (1 to 4)
   --transparent-layers <n>  Ordered surface layers (1 to 16)

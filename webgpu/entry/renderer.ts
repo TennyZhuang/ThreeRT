@@ -14,6 +14,7 @@ export class WebGPURenderer extends Base {
   private readonly views = new HybridViews();
   private pass?: ReturnType<typeof createHybridPass>;
   private quality?: number;
+  private shadowLimit = 0;
   private raySampling?: string;
   private reflectionMode?: string;
   private readonly warmup = prewarm ? new MaterialWarmup() : undefined;
@@ -35,6 +36,14 @@ export class WebGPURenderer extends Base {
     return this.pass?.stats;
   }
 
+  /** Query after init, before opting lights into hardware shadows. Preparing
+   * the pass is intentional here. A raster mode or unsupported GPU gets zero. */
+  getHybridShadowLimit() {
+    if (!this.initialized || this.released || sys.mode === "raster" || sys.mode === "maps") return 0;
+    const pass = this.drawing ? this.pass : this.ensurePass();
+    return pass?.available ? this.shadowLimit : 0;
+  }
+
   /** Notify the desktop entry of an application-defined cut before rendering. */
   resetHybridHistory() {
     this.pass?.resetHistory();
@@ -51,7 +60,9 @@ export class WebGPURenderer extends Base {
       this.quality = sys.balanced;
       this.raySampling = sys.raySampling;
       this.reflectionMode = sys.reflectionMode;
-      this.pass = createHybridPass(this, { ...lightingOptions(), backgroundCompile: !!sys.backgroundCompile });
+      const options = lightingOptions();
+      this.shadowLimit = options.shadows ? options.maxShadowLights ?? 3 : 0;
+      this.pass = createHybridPass(this, { ...options, backgroundCompile: !!sys.backgroundCompile });
       this.analyzing = "off";
     }
     return this.pass;
