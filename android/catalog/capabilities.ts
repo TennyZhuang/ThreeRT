@@ -92,6 +92,8 @@ export type Admission =
     mode: Scheme;
     /** False when the title plays another way than the device's input mode. */
     preferred: boolean;
+    /** The preferred scheme exists but needs hardware this device lacks. */
+    missingPreferred?: Capability[];
     /** False for a title without an `input` declaration (a local project). */
     declared: boolean;
     pointer: PagePointer;
@@ -144,7 +146,10 @@ export function admit(input: TitleInput | undefined, caps: readonly string[], mo
   for (const scheme of order) {
     const spec = input[scheme];
     if (spec && misses(spec.needs, caps).length === 0) {
-      return { ok: true, scheme, mode, preferred: scheme === mode, declared: true, pointer: pagePointer(input, scheme) };
+      const preferred = scheme === mode;
+      return { ok: true, scheme, mode, preferred, declared: true, pointer: pagePointer(input, scheme),
+        ...(!preferred && input[mode] ? { missingPreferred: misses(input[mode].needs, caps) } : {}),
+      };
     }
   }
   const out: Partial<Record<Scheme, Capability[]>> = {};
@@ -188,6 +193,11 @@ const WORDS: Record<Scheme, { only: string; plays: string; lacks: string; needs:
 export function notice(admission: Admission): { badge: string; detail: string } | undefined {
   if (admission.ok) {
     if (admission.preferred) return;
+    if (admission.missingPreferred) {
+      const labels = { gamepad: "Controller", touch: "Touch", keyboard: "Keyboard" };
+      const needs = admission.missingPreferred.map(id => NAMES[id]).join(" and ");
+      return { badge: labels[admission.scheme], detail: WORDS[admission.scheme].plays + " · " + labels[admission.mode] + " mode needs " + needs };
+    }
     return { badge: WORDS[admission.scheme].only, detail: WORDS[admission.scheme].plays + " · " + WORDS[admission.mode].lacks };
   }
   const missed = SCHEMES.filter(s => admission.misses[s]);

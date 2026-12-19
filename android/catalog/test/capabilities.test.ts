@@ -77,6 +77,8 @@ test("notices name what is missing", () => {
   assert.deepEqual(notice(admit(either, ["input.buttons"], "gamepad")),
     { badge: "Unavailable", detail: "Not available on this device · Needs a controller with a right stick or a touchscreen" });
   assert.equal(notice(admit(either, ["input.buttons", "input.analog.right", "input.touch"], "touch")), undefined);
+  assert.deepEqual(notice(admit(either, ["input.buttons", "input.touch"], "gamepad")),
+    { badge: "Touch", detail: "Plays by touch · Controller mode needs a right stick" });
   // A desktop page played on a desktop says nothing; on a phone it names both ways it could be played.
   const desktop: TitleInput = { gamepad: { needs: ["input.buttons"] }, keyboard: { needs: ["input.text", "input.pointer"] } };
   assert.equal(notice(admit(desktop, ["input.pointer", "input.text"], "keyboard")), undefined);
@@ -129,18 +131,21 @@ test("the static matrix: what each reference device can play before anything is 
     const caps = devices().find(d => d.id === device)!.capabilities;
     return Object.fromEntries(titles.map(t => [t.slug, cell(admit(t.input, caps, mode))]));
   };
-  // EdinburghRT (the GitHub source) plays by its page's touch controls or with a keyboard and a mouse: a handheld
-  // in controller mode plays it by touch, a device with neither cannot.
+  // The GitHub source now follows the same device contract as hosted games.
   const edinburgh = "github.com/threert/EdinburghRT";
   for (const device of ["ayn-thor", "retroid-pocket-duo-lite", "touch-handheld", "controller-only"]) {
     for (const [slug, value] of Object.entries(row(device, "gamepad"))) {
-      if (slug === edinburgh) continue;
       assert.match(value, slug === "open" ? /^\? gamepad/ : /^✓ gamepad$/, `${device} ${slug}`);
     }
   }
-  assert.equal(row("retroid-pocket-duo-lite", "gamepad")[edinburgh], "✓ touch only");
-  assert.equal(row("touch-handheld", "gamepad")[edinburgh], "✓ touch only");
-  assert.equal(row("controller-only", "gamepad")[edinburgh], "✗ Needs a touchscreen or a keyboard and a mouse");
+  const walk = titles.find(game => game.slug === edinburgh)!.input;
+  for (const stick of ["input.analog.left", "input.analog.right"] as const) {
+    const one = admit(walk, ["input.buttons", stick, "input.touch"], "gamepad");
+    assert.ok(one.ok && one.scheme === "touch" && one.pointer === "coarse");
+    assert.equal(admit(walk, ["input.buttons", stick], "gamepad").ok, false);
+  }
+  assert.equal(row("ayn-thor", "touch")[edinburgh], "✓ touch");
+  assert.match(row("dpad-only", "gamepad")[edinburgh], /^✗ Needs a controller with two sticks/);
   for (const [slug, value] of Object.entries(row("phone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
   // A D-pad alone cannot aim in Snowball.
   const remote = row("dpad-only", "gamepad");
@@ -156,5 +161,5 @@ test("the static matrix: what each reference device can play before anything is 
   for (const [slug, value] of Object.entries(row("desktop", "keyboard"))) assert.match(value, slug === "open" ? /^\? keyboard/ : /^✓ keyboard$/, slug);
   for (const [slug, value] of Object.entries(row("iphone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
   for (const [slug, value] of Object.entries(row("iphone-controller", "gamepad")))
-    assert.match(value, slug === "open" ? /^\? gamepad/ : slug === edinburgh ? /^✓ touch only$/ : /^✓ gamepad$/, slug);
+    assert.match(value, slug === "open" ? /^\? gamepad/ : /^✓ gamepad$/, slug);
 });

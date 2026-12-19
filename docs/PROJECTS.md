@@ -27,37 +27,47 @@ The same file configures [`threert` app builds](../cli/README.md). The fields th
 | `assets` | The folder the game loads at run time. It must be inside `root`. |
 | `renderer` | `"webgpu"` (default): three.js `WebGPURenderer` on the native renderer. `"hybrid"`: the same renderer with ThreeRT's hardware ray-traced shadows, reflections and indirect light where the GPU has ray queries, and raster elsewhere. |
 | `hybrid` | Settings for `"hybrid"`: `quality`, `effects`, `raySampling`, `denoiser`, `upscaler`, `renderScale`, `reflectionMode`, `reflectionSamples`, `reflectionBounces`, `diffuseBounces` (1–4), `maxShadowLights` (1–11), `coverageRepair` and `irradianceProbes` (boolean), `maxTransparentLayers`, `maxTransmissionCrossings`, `ambientOcclusion`, `reflections`, `globalIllumination` ([webgpu/HYBRID.md](../webgpu/HYBRID.md)). |
-| `resolution` | The tallest drawable the project wants: 720 (default), 1080 or 1440. Players can cap it lower. |
+| `resolution` | The tallest drawable the project wants. Choose 540, 720 (default), 900 or 1080. Players can cap it lower. |
 | `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. |
 | `web` | The browser version, if any (`https`). The app links to it. |
 | `package` | Where the package is published (`https`): a folder URL ending in `/`, or the address of its `files.json`. |
-| `input` | The ways the project can be played and what each needs ([android/INPUT.md](../android/INPUT.md)). `keyboard` (`"needs": ["input.text", "input.pointer"]`): the page with its own keys and mouse, as on the Mac and Windows. `touch` (`"needs": ["input.touch"], "controls": "page"`): the page shows its own touch controls when `(pointer: coarse)` matches, as on iPhone; `"direct"` if taps and drags on the scene are the game. `gamepad` only if the page reads a controller itself. A client plays a scheme the project declares for what it has, and draws no controls of its own: a project that declares no `touch` says so on iPhone instead of opening. Without `input`, a project opens in the device's own mode. |
+| `input` | Declare the schemes the project implements and the hardware each needs. See [android/INPUT.md](../android/INPUT.md). |
+| `controls` | For a project that polls the Web Gamepad API use `{ "gamepad": "standard" }`. This is the package default when `input.gamepad` is present and `controls` is omitted. Explicit mappings take priority. |
+| `guide` | The library hint, initial instructions and button rows in the Android Controls page. |
+| `companion` | Optional second-screen shortcuts and the initial tab for a new player. |
 
-EdinburghRT's manifest:
+A shortened [EdinburghRT manifest](https://github.com/threert/EdinburghRT/blob/main/threert.json) shows how a single walk supports a phone, handheld and desktop.
 
 ```json
 {
   "name": "EdinburghRT",
   "id": "app.threert.edinburgh",
-  "version": "1.0.0",
-  "build": 1,
-  "description": "Walk the Royal Mile past St Giles' Cathedral, ray traced …",
-  "root": "viewer",
-  "entry": "viewer/main.ts",
-  "html": "viewer/threert.html",
-  "assets": "viewer/scene",
+  "version": "2.0.0",
+  "build": 3,
+  "root": "walk",
+  "entry": "walk/walk.ts",
+  "html": "walk/threert.html",
+  "assets": "walk/scene",
   "renderer": "hybrid",
-  "hybrid": { "quality": "balanced", "effects": "world", "raySampling": "sobol", "denoiser": "temporal", "renderScale": 0.75 },
-  "resolution": 1080,
-  "poster": "docs/royal-mile.webp",
+  "resolution": 900,
+  "poster": "docs/after-rain.webp",
   "web": "https://edinburgh.threert.app/play/",
-  "package": "https://edinburgh.threert.app/threert/",
+  "package": "https://edinburgh.threert.app/threert/v2/",
   "input": {
+    "gamepad": { "needs": ["input.buttons", "input.analog.left", "input.analog.right"] },
     "touch": { "needs": ["input.touch"], "controls": "page" },
     "keyboard": { "needs": ["input.text", "input.pointer"] }
-  }
+  },
+  "controls": { "gamepad": "standard" },
+  "guide": {
+    "hint": "Left stick walks · Right stick looks · A starts the guided walk",
+    "rows": [["Left stick", "Walk"], ["Right stick", "Look"], ["A", "Guided walk"]]
+  },
+  "companion": { "defaultTab": "controls", "deck": [{ "label": "Tour", "action": "KeyM" }] }
 }
 ```
+
+`input.gamepad` is a promise that the page implements controller play. A phone still needs a declared touch scheme and actual on-screen controls. Use `page` when the page draws them and `direct` when interaction with the scene itself is the game. The open-source [demo-kit](https://github.com/threert/demo-kit) provides twin sticks, labelled actions and a controls legend. The [walk](https://github.com/threert/EdinburghRT/tree/main/walk) shows how to sample them and apply continuous movement in the existing game loop.
 
 ## Build the package
 
@@ -96,6 +106,10 @@ set `package` to its address and push `threert.json`. The app reads `threert.jso
   the host: a `HEAD` for each file with `Accept-Encoding: gzip, deflate, br`, whose `Content-Length` is what the file
   moves. Serve large files pre-compressed with a `Content-Length` (R2 objects stored with `Content-Encoding` do) so
   the size is exact; a file compressed on the fly, with no length, counts at its full size and the size shows as "≈".
+- New format-1 packages carry `input`, `controls`, `guide` and `companion` together. Android reads the
+  repository declaration for library admission and the installed package's profile at launch, including
+  offline. Older plans inherit the repository declaration. The CLI includes a compatibility poller for
+  self-managed standard controllers on older mobile players that forward raw events without a profile.
 - To update, publish the new folder and its `files.json`. When a player presses Play, the app compares `files.json`
   with its installed copy and downloads only the files that changed.
 - The page fetches only from the package's origin. It cannot load other sites, so keep every file in the package.
@@ -107,9 +121,12 @@ DOM, `WebGPURenderer` on Metal (macOS, iPhone), Direct3D 12 / Vulkan (Windows) o
 over the game ([android/README.md](../android/README.md)).
 
 - **Keyboard and mouse.** `keydown`/`keyup` with `code` and `key`, pointer events from the mouse, `wheel`, and
-  `requestPointerLock()` for mouse look (`movementX`/`movementY` while locked; Esc releases it). Game controllers
-  play Meshy Land titles through their control profiles; packages get the keyboard and mouse for now
-  (`navigator.getGamepads()` is empty).
+  `requestPointerLock()` for mouse look (`movementX`/`movementY` while locked, Esc releases it).
+- **Controller on Android.** With a standard profile, poll `navigator.getGamepads()` once per frame.
+  A controller appears on first input. Axes 0/1 and 2/3 are the left and right sticks. Apply a radial
+  dead zone. Use the button's `pressed` flag for holds and detect rising edges for toggles. On blur or
+  disconnection, drop held inputs. `ThreeRT.device.inputScheme` reports the admitted scheme, so a
+  game can show the right controls before the first button press. The pad also works in Touch mode.
 - **Touch (iPhone, iPad, Android).** Pointer events with `pointerType: "touch"` and one `pointerId` per finger, and
   `matchMedia("(pointer: coarse)")` matches. The page draws its own touch controls, as EdinburghRT does (left thumb
   walks, right thumb looks).

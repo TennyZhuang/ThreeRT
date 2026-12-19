@@ -5,6 +5,9 @@ import { extname, join } from "node:path";
 import type { TitleInput } from "./capabilities.ts";
 import {
   manifestToCatalogGame,
+  projectControls,
+  flatControlsSummary,
+  type ControlsSpec,
   validateManifestSchema,
   type ThreeRTManifest,
 } from "./manifest.ts";
@@ -112,14 +115,19 @@ export function readSources(root = import.meta.dirname) {
         games.push(game);
       }
     }
-    for (const { cover, ...entry } of listed as (Listing & { cover?: string })[]) {
+    for (const { cover, ...entry } of listed as (Listing & { cover?: string; controls?: ControlsSpec })[]) {
       // A listed title's cover (a file beside sources.json) travels in catalog.json as hosted covers do.
       if (cover) {
         const type = coverTypes[extname(cover).toLowerCase()];
         if (!type || cover.includes("..") || !existsSync(join(root, cover))) throw Error(`sources.json: cover ${cover} must be a WebP, PNG or JPEG beside it`);
         coverImages[entry.slug] = `data:${type};base64,${readFileSync(join(root, cover)).toString("base64")}`;
       }
-      games.push({ ...entry, source: source.id });
+      // Keep the shipped GitHub snapshot in manifest form. Projects.java
+      // makes the same conversion after a repository refresh or package update.
+      const spec = source.kind === "github" && projectControls(entry.input, entry.controls);
+      games.push({ ...entry, source: source.id,
+        ...(spec ? { controlSpec: spec, controls: flatControlsSummary(spec) } : {}),
+      });
     }
     sources.push(source);
   }

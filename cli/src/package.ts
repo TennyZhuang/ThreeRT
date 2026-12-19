@@ -18,7 +18,8 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } f
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { threeGlobals } from "./bundle.ts";
-import type { AppManifest } from "./manifest.ts";
+import { projectControls } from "../../android/catalog/manifest.ts";
+import { projectInput, type AppManifest } from "./manifest.ts";
 
 const FILES = [".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".glb", ".gltf", ".bin", ".hdr", ".mp3", ".ogg", ".wav", ".m4a", ".txt", ".woff2", ".ttf"];
 /** The page reads one script of up to this size. */
@@ -54,6 +55,9 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   const release = opts.release ?? true;
+  // Packages run in the browser-shaped native page. A standalone app
+  // may instead receive raw Pocket events, so keep this default local.
+  const input = projectInput(m, projectControls(m.input, m.controls));
   let exports: string[] = [];
   try {
     const result = await build({
@@ -73,6 +77,10 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
       assetNames: "_imports/[name]-[hash]",
       define: { "process.env.NODE_ENV": release ? '"production"' : '"development"', "__THREERT__": "true" },
       plugins: [threeGlobals()],
+      // Older mobile players forward hardware events but do not install a
+      // pad for packages. Supply the same poller only for self-managed pads.
+      inject: input.controls?.gamepad === "standard" && !input.controls.bindings
+        ? [join(import.meta.dirname, "../../android/catalog/package-pad.ts")] : [],
       absWorkingDir: project,
     });
     exports = Object.values(result.metafile!.outputs).flatMap(o => o.entryPoint ? o.exports : []);
@@ -102,6 +110,8 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
     name: m.name,
     id: m.id,
     version: m.version,
+    build: m.build,
+    ...input,
     renderer: m.renderer ?? "webgpu",
     entry: "game.js",
     html: "index.html",

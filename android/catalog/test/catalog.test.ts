@@ -27,6 +27,10 @@ test("every catalog game has one valid self-contained threert.json manifest and 
   const edinburgh = catalog.games[0] as Record<string, any>;
   assert.equal(edinburgh.repo, "threert/EdinburghRT");
   assert.equal(edinburgh.renderer, "hybrid");
+  assert.deepEqual(edinburgh.controlSpec, { gamepad: "standard" });
+  assert.ok(edinburgh.guide.rows.some(([key]: string[]) => key.includes("Right stick")));
+  assert.equal(edinburgh.companion.defaultTab, "controls");
+  assert.ok(edinburgh.companion.deck.some(({action}: { action: string }) => action === "KeyM"));
   assert.match(edinburgh.package, /^https:\/\//);
   for (const g of hosted) assert.match(g.pageUrl, new RegExp("^https://meshy\\.land/games/"), g.slug);
   const solo = hosted.filter(g => !g.roomRequired);
