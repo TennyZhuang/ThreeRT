@@ -1,5 +1,7 @@
 //! iOS: the UIKit shell in ios/Shell drives one page through this C ABI, all on
-//! the main thread (CADisplayLink ticks there). It is the Android host's page
+//! one thread (its CADisplayLink ticks there): the shell's and the Mac client's
+//! main thread, the iPhone client's page thread. The page's state is
+//! thread-local, so every call must come from that thread. It is the Android host's page
 //! (android.rs) without JNI and Vulkan: the same JavaScriptCore realm, WebGPU,
 //! raster renderer and PocketJS overlay, presenting into a CAMetalLayer.
 //! The macOS client uses it as is; the Windows client presents into a XAML
