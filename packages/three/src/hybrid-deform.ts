@@ -6,7 +6,7 @@ import { InstanceVertices, instanceNormalWGSL, trianglesPerCopy } from "./hybrid
 import { drawInstances } from "./hybrid-attributes.ts";
 import { morphView } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
-import { DeformationInputs } from "./hybrid-deform-inputs.ts";
+import { DeformationInputs, magnitude } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
 import { compileNodeMaterial, withPositionVaryings } from "./tsl.ts";
 import { sourceGraph } from "./hybrid-source.ts";
@@ -251,6 +251,7 @@ const uniform = (device: GPUDevice, size: number) =>
 
 
 class Deformed {
+  refittable = false;
   readonly geometry = new T.BufferGeometry();
   readonly output: T.StorageBufferAttribute;
   private position?: T.Node<"vec3">;
@@ -298,11 +299,12 @@ class Deformed {
   facesDirty = true;
 
   readonly stride: number;
-  constructor(device: GPUDevice, count: number, allocate: ReadStorage, stride: number, copies: number, {width,words,resultWidth,track,slots}: VertexLayout) {
+  constructor(device: GPUDevice, count: number, allocate: ReadStorage, stride: number, copies: number,
+      {width,words,resultWidth,track,slots}: VertexLayout, trackBounds: boolean) {
     this.resultWidth = resultWidth;
     if (words) this.pose = new MeshPose(device,words);
     this.stride = stride;
-    if (copies) this.instances = new InstanceVertices(device,copies,width);
+    if (copies) this.instances = new InstanceVertices(device,copies,width,trackBounds);
     this.capacity = count*(copies || 1);
     this.count = count;
     // Storage vec3 has a 16-byte stride. Three scalars keep the 12-byte
@@ -318,7 +320,7 @@ class Deformed {
   }
 
   update(device: GPUDevice, g: T.BufferGeometry, pipeline: GPUComputePipeline, params: number[], clock: number,
-      images: ImageBinding[], rest: ReturnType<DeformationInputs["rest"]>, vertex: Vertex) {
+      images: ImageBinding[], rest: ReturnType<DeformationInputs["rest"]>, vertex: Vertex, limit: number) {
     this.geometry.attributes = g.attributes;
     this.geometry.setIndex(g.index);
     const rebound = this.source !== rest.buffer;
@@ -360,6 +362,10 @@ class Deformed {
       this.shape[1] = copies;
       device.queue.writeBuffer(this.motion,0,this.data);
     }
+    // The final three words are unsigned counts. Only the preceding
+    // floats (including the clock) are inputs to the vertex expression.
+    this.refittable = limit > 0 && rest.magnitude <= limit && (this.instances?.magnitude ?? 0) <= limit &&
+      magnitude(this.data,clockOffset+1) <= limit;
     this.revision++;
     this.facesDirty = true;
     return uniformChanged ? this.data.byteLength : 0;
@@ -474,7 +480,7 @@ interface VertexBindings {
 export class DeformationPass {
   private readonly bindings = new Map<Vertex,VertexBindings>();
   private readonly motionReaders = new Map<string,ReturnType<typeof motionReader>>();
-  private readonly inputs = new DeformationInputs();
+  private readonly inputs: DeformationInputs;
   private displacementMaps = new WeakMap<T.Material,ReturnType<typeof displacement>>();
   private entries = new Map<T.BufferGeometry, Map<object, Deformed>>();
   private readonly shadowKeys = new WeakMap<object,object>();
@@ -485,6 +491,8 @@ export class DeformationPass {
   private draws = new Map<T.Object3D, Deformed | Map<T.Material,Deformed>>();
   private live: Deformed[] = [];
   private readonly pipelines = new ComputePrograms();
+  private readonly limits = new Map<string,number>();
+  private readonly vertexInputLimit?: (shader: string)=>number;
   private readonly layouts = new WeakMap<T.BufferGeometry,WeakMap<Vertex,VertexLayout>>();
   private frame = 0;
   private readonly device: GPUDevice;
@@ -493,7 +501,10 @@ export class DeformationPass {
   bytes = 0;
   dispatched = 0;
 
-  constructor(device: GPUDevice, renderer: T.WebGPURenderer, allocate: ReadStorage, texture: (t:T.Texture)=>GPUTexture) {
+  constructor(device: GPUDevice, renderer: T.WebGPURenderer, allocate: ReadStorage, texture: (t:T.Texture)=>GPUTexture,
+      vertexInputLimit?: (shader: string)=>number) {
+    this.vertexInputLimit = vertexInputLimit;
+    this.inputs = new DeformationInputs(!!vertexInputLimit);
     this.renderer = renderer;
     this.texture = texture;
     this.device = device;
@@ -515,12 +526,21 @@ export class DeformationPass {
     this.draws.clear();
   }
 
+  private shader(vertex: Vertex, layout: VertexLayout) {
+    const code = positionShader(vertex,layout);
+    // The native analysis covers the position expression and the fixed
+    // instance transform. Other inputs need their own bounds first.
+    if (this.vertexInputLimit && !layout.words && !layout.targets && !vertex.textures?.length && !vertex.helpers.trim())
+      this.limits.set(layout.variant,this.vertexInputLimit(code));
+    return code;
+  }
+
   // Preview only needs layouts and shader source. Avoid allocating
   // per-object buffers or advancing a skeleton, clock or user uniform.
   preview(programs: Map<string,()=>string>, o: T.Mesh, vertex: Vertex, hits: (Hit|undefined)[], pose=false, track=false) {
     const layout=vertexLayout(o,vertex,pose,track);
     const {variant}=layout;
-    programs.set(variant,()=>positionShader(vertex,layout));
+    programs.set(variant,()=>this.shader(vertex,layout));
     if (hits.some(hit=>hit?.normal)) {
       const textured = hits.some(hit=>hit?.attr?.textured);
       const wire = hits.some(hit=>hit?.attr?.wire);
@@ -648,7 +668,7 @@ export class DeformationPass {
         (d.instances?.width ?? 0) !== (copies ? width : 0) || (d.pose?.words ?? 0) !== words || d.resultWidth !== resultWidth) {
       const reserve = copies > capacity ? Math.min(maxCopies, Math.max(copies, Math.ceil(capacity*1.5))) : copies;
       d?.dispose();
-      group.set(key,d = new Deformed(this.device,count,this.allocate,stride,reserve,layout));
+      group.set(key,d = new Deformed(this.device,count,this.allocate,stride,reserve,layout,!!this.vertexInputLimit));
     }
     if (d.frame !== this.frame) {
       const bindings = this.bind(o,m,vertex,layout.slots);
@@ -665,10 +685,11 @@ export class DeformationPass {
         this.bytes += bytes;
         if (bytes) d.changed = true;
       }
-      const pipeline = this.pipelines.use(this.device,variant,() => positionShader(vertex,layout));
+      const pipeline = this.pipelines.use(this.device,variant,() => this.shader(vertex,layout));
       const before = this.inputs.bytes;
       const rest = this.inputs.rest(this.device,g,extras);
-      this.bytes += this.inputs.bytes-before + d.update(this.device,g,pipeline,params,clock,images,rest,vertex);
+      this.bytes += this.inputs.bytes-before +
+        d.update(this.device,g,pipeline,params,clock,images,rest,vertex,this.limits.get(variant) ?? 0);
       d.frame = this.frame;
       d.normal = undefined;
       d.corners.length = 0;
@@ -854,5 +875,6 @@ export class DeformationPass {
     this.draws.clear();
     this.live.length = 0;
     this.pipelines.clear();
+    this.limits.clear();
   }
 }

@@ -115,7 +115,7 @@ npm run check:hybrid -- --app out/my-game --window
 | --- | --- | --- |
 | 依赖与设备 | 九个 Cargo 工作区统一到 wgpu 31.0.1，共用 wgpu、wgpu-core、wgpu-hal 补丁。新增版本与依赖隔离测试 | [threert-gpu](../gpu/crates/core/src/lib.rs) 统一适配器偏好、显式功能申请、失败降级、时间戳和可选管线缓存 |
 | 场景 | 共用三角形 BLAS、压缩接口、可增长的 TLAS、稳定槽位及掩码 | [threert-rt-scene](../gpu/crates/rt-scene/src/lib.rs) 可接受路径追踪器几何堆中的偏移，或 WebGPU 绘制缓冲 |
-| 增量更新 | 仅将变更的实例记录提交给原生层。固定拓扑的标准蒙皮和 Morph 可更新对应 BLAS，索引或几何布局改变则重建。刚体移动只更新 TLAS，静止场景复用两层结构 | [10 万实例单测](../packages/three/test/ray-updates.test.ts)中，稳定后未变记录为 0 B，修改一条为 84 B。这里统计 JS 传入原生的实例记录。CPU 仍遍历场景。[普通实例快照](../packages/three/src/hybrid-instances.ts)只为变化项重算世界矩阵。GPU 构建时间另测 |
+| 增量更新 | 仅将变更的实例记录提交给原生层。固定拓扑的标准蒙皮、Morph 及[通过范围检查的顶点程序](HYBRID-REFIT.zh-CN.md)可更新对应 BLAS，索引或几何布局改变则重建。刚体移动只更新 TLAS，静止场景复用两层结构 | [10 万实例单测](../packages/three/test/ray-updates.test.ts)中，稳定后未变记录为 0 B，修改一条为 84 B。这里统计 JS 传入原生的实例记录。CPU 仍遍历场景。[普通实例快照](../packages/three/src/hybrid-instances.ts)只为变化项重算世界矩阵。GPU 构建时间另测 |
 | 命中着色 | [共享 WGSL](../gpu/shaders/) 提供材质约定、GGX、Fresnel 和采样函数。混合路径读取重心插值法线、UV、切线、纹理、实例色和部分 TSL | 路径追踪器保留积分器和场景堆。混合路径单独实现次级命中、一次漫反射、最多两段镜面反射和有限的玻璃穿越 |
 | 几何 | 支持普通网格、实例、交错属性、变形与骨骼。标准姿态上传骨骼矩阵与形变权重，GPU 计算位置和法线，未变姿态复用 | 主画面的原始几何保持不变。非标准布局可能需要 CPU 准备，真实变形仍有加速结构重建成本 |
 | 光照与降噪 | 以光栅深度、法线和对象信息建立射线起点。查询阴影、环境遮蔽、反射、间接光，再经过空间滤波、运动重投影和历史拒绝 | [混合通道](../packages/three/src/hybrid.ts)通过 TSL 上下文参与光照。摄像机切换、尺寸变化和重新启用时清除历史 |

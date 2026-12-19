@@ -129,6 +129,10 @@ export interface HybridStats {
   blasRebuilds: number;
   /** In-place updates of existing hierarchies. */
   blasRefits: number;
+  /** Subset of full builds scheduled after a large change of shape. */
+  blasQualityRebuilds: number;
+  /** Meshes sampled asynchronously for deformation this frame. */
+  blasSampled: number;
   /** Live geometries with no BLAS command, when reported by the runtime. */
   blasReused: number;
   /** Stable TLAS slots sent to the native backend this frame, including removals. */
@@ -233,6 +237,8 @@ export const emptyStats = (): HybridStats => ({
   blasBuilds: 0,
   blasRebuilds: 0,
   blasRefits: 0,
+  blasQualityRebuilds: 0,
+  blasSampled: 0,
   blasReused: 0,
   instanceUpdates: 0,
   reusedInstances: 0,

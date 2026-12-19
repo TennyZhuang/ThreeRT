@@ -335,10 +335,11 @@ test("deformed meshes share only matching rest streams and reupload every edited
   const usage=Object.getOwnPropertyDescriptor(globalThis,"GPUBufferUsage");
   if(!usage) Object.defineProperty(globalThis,"GPUBufferUsage",{value:{STORAGE:1,COPY_DST:2},configurable:true});
   try {
-    const inputs=new DeformationInputs(), g=new T.PlaneGeometry();
+    const inputs=new DeformationInputs(true), g=new T.PlaneGeometry();
     const a=g.attributes.position,b=g.attributes.normal;
     inputs.begin(1);
     const first=inputs.rest(device,g,[a,b]), faces=inputs.faces(device,g.index,g.index!.count);
+    assert.equal(first.magnitude,1);
     for(let i=0;i<50;i++) {
       assert.equal(inputs.rest(device,g,[a,b]),first);
       assert.equal(inputs.faces(device,g.index,g.index!.count),faces);
@@ -349,7 +350,9 @@ test("deformed meshes share only matching rest streams and reupload every edited
     assert.notEqual(first.buffer,other.buffer);
     assert.notEqual(inputs.faces(device,null,6),faces);
     inputs.begin(2);
+    a.setX(0,-42);
     assert.equal(inputs.rest(device,g,[a,b]).changed,1);
+    assert.equal(first.magnitude,1); // No upload before needsUpdate.
     assert.equal(inputs.faces(device,g.index,6).changed,1);
     assert.equal(inputs.bytes,0);
     a.needsUpdate=true;
@@ -357,6 +360,7 @@ test("deformed meshes share only matching rest streams and reupload every edited
     inputs.begin(3);
     assert.ok(freed.has(other.buffer));
     assert.equal(inputs.rest(device,g,[a,b]).changed,3);
+    assert.equal(first.magnitude,42);
     assert.equal(inputs.faces(device,g.index,6).changed,3);
     assert.equal(inputs.bytes,first.buffer.size+faces.buffer.size);
     const replacement=a.clone();
@@ -365,8 +369,10 @@ test("deformed meshes share only matching rest streams and reupload every edited
     const changed=inputs.rest(device,g,[a,b]);
     assert.notEqual(changed.buffer,first.buffer);
     (replacement as T.BufferAttribute).setUsage(T.DynamicDrawUsage);
+    replacement.setX(0,NaN);
     inputs.begin(5);
     assert.equal(inputs.rest(device,g,[a,b]).changed,5);
+    assert.ok(Number.isNaN(changed.magnitude));
     assert.equal(inputs.rest(device,g,[a,b]).buffer,changed.buffer);
     assert.equal(inputs.bytes,first.buffer.size);
     inputs.dispose();

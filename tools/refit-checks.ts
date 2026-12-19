@@ -1,17 +1,35 @@
 import { strict as assert } from "node:assert";
 
-export type Frame = {i:number;full:number;refits:number;reused:number;top:string;changed:number;triangles:number;vertices:number;poseBytes:number};
+export type Frame = {
+  i: number;
+  full: number;
+  refits: number;
+  reused: number;
+  quality: number;
+  sampled: number;
+  top: string;
+  changed: number;
+  triangles: number;
+  vertices: number;
+  poseBytes: number;
+};
 
 export function verifyRefit(scenario:string,samples:Frame[],mode:string,n:number) {
   const frame=(i:number)=>samples.find(s=>s.i===i)!;
   const update=mode!=="build",top=mode==="all"?"update":"build";
   assert.equal(samples[0].refits,0);
   assert.equal(samples[0].top,"build");
+  for(const f of samples) {
+    assert.ok(f.quality===0 || f.quality===1);
+    assert.ok(f.quality<=f.full && Number.isInteger(f.sampled) && f.sampled>=0 && f.sampled<=8);
+    if(!update || f.i<65 || scenario==="events")assert.equal(f.quality,0);
+    if(!update)assert.equal(f.sampled,0);
+  }
   if(scenario!=="events") {
     for(const f of samples.slice(1)) {
       assert.equal(f.full+f.refits,n);
       assert.equal(f.changed,n);
-      assert.equal(f.refits,update?n:0);
+      assert.equal(f.refits,update?n-f.quality:0);
       assert.equal(f.top,top);
       assert.ok(f.poseBytes && f.vertices);
     }

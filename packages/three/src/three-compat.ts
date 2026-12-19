@@ -50,9 +50,12 @@ export interface RayScene extends ReconstructionAPI {
   readonly changes: number;
   readonly blasCount?: number;
   readonly blasRefits?: number;
+  readonly blasQualityRebuilds?: number;
+  readonly blasSampled?: number;
   readonly tlasRefit?: boolean;
   readonly supportsSections?: boolean;
   profileHybrid?(pass: object): void;
+  vertexInputLimit?(shader: string): number;
   retain?(slot: number): void;
   add(
     key: number,

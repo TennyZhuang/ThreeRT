@@ -695,14 +695,15 @@ export class SceneDraws {
         }
       const p = geometry.getAttribute("position") as THREE.BufferAttribute;
       const placed = deformed?.instances;
-      // Only a standard pose has a known, fixed triangle list. Custom vertex
-      // programs may disable primitives. The native side also checks indices.
+      // A standard pose or a bounded position program preserves active
+      // triangles. The native side separately checks topology and indices.
       const deforming =
         !!deformed &&
         !shadowOnly &&
         !particle &&
-        (!!deformed.pose || !!(o instanceof THREE.InstancedMesh && o.morphTexture)) &&
-        !parts.some(({ material }) => (material as Surface).positionNode || (material as Surface).displacementMap);
+        (deformed.refittable ||
+          ((!!deformed.pose || !!(o instanceof THREE.InstancedMesh && o.morphTexture)) &&
+            !parts.some(({ material }) => (material as Surface).positionNode || (material as Surface).displacementMap)));
       const idx = particle ? null : (placed?.index ?? geometry.index);
       const positions = mask ? (particle?.buffer ?? deformed?.buffer ?? attributeBuffer(renderer, p, 1)) : null;
       const indices = mask && idx ? attributeBuffer(renderer, idx, 2) : null;

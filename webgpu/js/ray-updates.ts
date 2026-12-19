@@ -5,7 +5,10 @@ export const RAY_REBOUND = 1 << 30;
 const REMOVE = 0x8000_0000;
 const DEFORMING = 1 << 29;
 // Older runtimes return only commands. Newer ones include per-scene counters.
-type BuildResult = number | readonly [commands: number, refits: number, live: number, topRefit: boolean];
+type BuildResult = number | readonly [
+  commands: number, refits: number, live: number, topRefit: boolean,
+  qualityRebuilds?: number, sampled?: number,
+];
 const MAX = 1 << 20;
 
 export class RayUpdates {
@@ -26,6 +29,8 @@ export class RayUpdates {
   version = 0;
   changes = 0;
   refits = 0;
+  qualityRebuilds = 0;
+  sampled = 0;
   live = 0;
   topRefit = false;
 
@@ -133,6 +138,8 @@ export class RayUpdates {
     const report = this.count ? send(this.words, this.count, this.sections()) : 0;
     const result = typeof report === "number" ? report : report[0];
     this.refits = typeof report === "number" ? 0 : report[1];
+    this.qualityRebuilds = typeof report === "number" ? 0 : report[4] ?? 0;
+    this.sampled = typeof report === "number" ? 0 : report[5] ?? 0;
     this.topRefit = typeof report !== "number" && report[3];
     if (typeof report !== "number") this.live = report[2];
     for (let i = 0; i < this.count; i += RAY_STRIDE) {
