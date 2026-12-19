@@ -758,8 +758,12 @@ export class GPUQueue {
     } catch (x) { rethrow(x); }
   }
   onSubmittedWorkDone(): Promise<undefined> {
-    const token = N.workDone();
-    return new Promise((resolve) => wait(token, () => resolve(undefined)));
+    return new Promise((resolve, reject) => {
+      wait(N.workDone(), (status) => {
+        if (status === 0) resolve(undefined);
+        else reject(domError("Unable to confirm completion of submitted work", "OperationError"));
+      });
+    });
   }
 }
 

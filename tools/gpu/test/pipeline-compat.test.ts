@@ -101,3 +101,22 @@ test("a GPU wake replaces the timer without losing pending work or polling twice
   assert.equal(timers.size, 0);
   assert.equal(polls, 2);
 });
+
+test("a dropped work-done registration rejects only its own promise", async () => {
+  const events: number[] = [];
+  let token = 0;
+  const native = {
+    workDone: () => ++token,
+    poll: () => events.splice(0),
+    takeErrors: () => null,
+  };
+  const api = runInNewContext(script + "\nbridge", { __native: { gpu: native }, setTimeout });
+  api.installWebGPU();
+  const queue = new api.GPUDevice(new Set(), {}, {}).queue;
+
+  const dropped = queue.onSubmittedWorkDone();
+  const next = queue.onSubmittedWorkDone();
+  events.push(1, 1, 2, 0);
+  await assert.rejects(dropped, { name: "OperationError" });
+  assert.equal(await next, undefined);
+});
