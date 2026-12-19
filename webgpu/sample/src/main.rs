@@ -322,14 +322,16 @@ fn main() {
     #[cfg(feature = "hybrid")]
     let mut costs = Vec::new();
     #[cfg(feature = "hybrid")]
-    // Metal timestamps are full 64-bit device ticks; Vulkan reports its queue's valid bits.
-    let timestamp_bits = match webgpu::timing::vulkan_timestamp_bits() {
-        0 if cfg!(target_vendor = "apple") => 64,
-        bits => bits,
-    };
-    if o.demo.profile && !webgpu::timing::enable_with_passes(timestamp_bits, true) {
-        eprintln!("[hybrid] GPU profiling requires a Vulkan or Metal queue with timestamp support");
-        std::process::exit(2);
+    if o.demo.profile {
+        // Metal timestamps are full 64-bit device ticks; Vulkan reports its queue's valid bits.
+        let timestamp_bits = match webgpu::timing::vulkan_timestamp_bits() {
+            0 if cfg!(target_vendor = "apple") => 64,
+            bits => bits,
+        };
+        if !webgpu::timing::enable_with_passes(timestamp_bits, true) {
+            eprintln!("[hybrid] GPU profiling requires a Vulkan or Metal queue with timestamp support");
+            std::process::exit(2);
+        }
     }
 
     let code = loop {
