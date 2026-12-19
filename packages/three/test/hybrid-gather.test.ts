@@ -61,6 +61,8 @@ function fixture() {
     motion,
     deformations,
     shadows: true,
+    traceReflections: true,
+    maxShadowLights: 3,
     worldEffects: true,
     bounce: true,
     occlusion: true,

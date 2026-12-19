@@ -12,6 +12,9 @@ export interface HybridBuildDefaults {
   prewarm?: boolean;
   effects?: string;
   radianceCache?: boolean;
+  diffuseBounces?: number;
+  maxShadowLights?: number;
+  coverageRepair?: boolean;
   raySampling?: string;
   reflectionSamples?: number;
   reflectionBounces?: number;

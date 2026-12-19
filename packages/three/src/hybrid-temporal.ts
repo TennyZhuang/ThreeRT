@@ -4,6 +4,9 @@
 import * as THREE from "three/webgpu";
 import { instanceIndex, uniform, vec4 } from "three/tsl";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
+import { LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
+import type { IrradianceProbes } from "./hybrid-probe-cache.ts";
+import { LightHistory } from "./hybrid-light-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
 import { packNormal, receiverRoughness, zeroReflection } from "./hybrid-receiver.ts";
 import { Rows } from "./hybrid-surface.ts";
@@ -132,6 +135,7 @@ function colorMorphs(mesh: THREE.InstancedMesh, material: THREE.Material) {
 export class MotionTable {
   classifyReflections = false;
   readonly rows = new Rows(16);
+  readonly bounds = new MotionRegions();
   private objects = new WeakMap<THREE.Object3D, MotionBatch>();
   private groups = new WeakMap<THREE.Object3D, WeakMap<THREE.Material, MotionBatch>>();
   private readonly validateColor: boolean;
@@ -162,6 +166,7 @@ export class MotionTable {
       this.next = 0;
     }
     this.count = this.records = this.moving = 0;
+    this.bounds.begin();
     this.rows.begin();
     this.frame++;
   }
@@ -281,6 +286,8 @@ export class MotionTable {
     old.moved = !!valid && !old.matrix.equals(world);
     if (old.moved) {
       this.moving += batch.copies;
+      if (batch.copies === 1) this.bounds.moved(g,old.matrix,world);
+      else this.bounds.incomplete = true;
       this.transform.copy(world).invert().premultiply(old.matrix);
     } else this.transform.identity();
     // Invalidate the identity across a missing frame or vertex edit. A
@@ -365,11 +372,12 @@ fn receiver(p: vec2i) -> vec4f {
 // The integer guide preserves the previous device depth and identity exactly.
 // motion.xy is current-to-previous displacement in render pixels (no jitter).
 export const motionBinding = 72;
-export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false, cache = false, guide = false) => /* wgsl */ `
+export const temporalWGSL = (bounce: boolean, reuse = false, adaptive = false, deformed = false, cache = false, guide = false, filterIrradiance = false) => /* wgsl */ `
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
 }
+${regionWGSL}
 @group(0) @binding(29) var oldGuide: texture_2d<u32>;
 @group(0) @binding(30) var newGuide: texture_storage_2d<rgba32uint, write>;
 @group(0) @binding(31) var velocityOut: texture_storage_2d<rgba16float, write>;
@@ -404,15 +412,14 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
       let prev = textureLoad(oldGuide, q, 0);
       let normal = decodeOct(unpack2x16snorm(prev.y));
       let uv = (vec2f(q) + 0.5) / vec2f(size);
-      let clip = vec4f(uv * vec2f(2,-2) + vec2f(-1,1), bitcast<f32>(prev.x), 1.0);
-      let prevVisible = params.prevWorldFromClip * clip;
+      let prevVisible = worldFromDepth(params.prevWorldFromClip, uv, bitcast<f32>(prev.x));
       let delta = prevVisible.xyz / prevVisible.w - prevWorld.xyz;
       // Reject disocclusions in world units, measured along the old plane.
       let tolerance = max(0.0005, 1.75 * prevClip.w / f32(size.y));
       if (prev.z == id && dot(normal, decodeOct(attr.xy)) > 0.87 &&
           abs(dot(delta,normal)) < tolerance && length(delta) < tolerance * 10.0) {
         let previousAge = prev.w & 255u;
-        age = min(previousAge + 1u, u32(abs(params.history.z)));
+        age = localAge(w.xyz, min(previousAge + 1u, u32(abs(params.history.z))));
         ${adaptive ? `if (all(px == sourcePixel(px/stride,size))) {
           let dir = normalize(params.eye.xyz-w.xyz*params.eye.w);
           ${guide ? `let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));
@@ -438,28 +445,66 @@ ${bounce ? `
 
 ${adaptive ? classifyHistory(bounce) : ""}
 ${bounce ? reflectionHistory(guide) : ""}
-fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32, cachedDiffuse: bool) -> vec4f {
+fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32, incident: bool, masks: bool) -> vec4f {
   let value = textureLoad(image, p, 0);
-  if (weight <= 0.0) { return value; }
+  if (weight <= 0.0 && !incident) { return value; }${filterIrradiance ? `
+  // Filter only this frame's incident diffuse estimate. Never diffuse
+  // history, material colour, direct shadows or a view-dependent lobe.
+  let size = textureDimensions(image);
+  var center = vec3f(0);
+  var face = vec3f(0);
+  var tolerance = 0.0;
+  var surfaceId = 0u;
+  var irradiance = value.rgb;
+  var support = 1.0;
+  if (incident) {
+    let z = textureLoad(depth,p,0);
+    if (z>=1.0) { return value; }
+    let attr = textureLoad(normals,p,0);
+    surfaceId = rowId(attr);
+    face = decodeOct(attr.xy);
+    let world = unproject(p,size,z);
+    center = world.xyz;
+    // A third of a pixel in world units at the receiver.
+    tolerance = max(1e-5,abs(world.w)*length(params.worldFromClip[1].xyz)*(2.0/3.0)/f32(size.y));
+  }` : ""}
   let q = vec2i(floor(coord+0.5));
   let past = textureLoad(previous,q,0);
   ${bounce ? "var filtered = past; if (sharp>0.0) { filtered = previousReflection(coord,q,past); }" : "let filtered = past;"}
   let difference = value.rgb-filtered.rgb;
   let contrast = dot(difference,difference);
-  let reactive = sharp > 0.0 && contrast > 1e-5;
-  var change = vec3f(0.0);
+  let reactiveWeight = max(sharp, select(0.0, 1.0, params.relight.y > 0.0 || params.relight.x > 0.0));
+  let reactive = reactiveWeight > 0.0 && (contrast > 1e-5 || (masks && value.a != filtered.a));
+  var change = vec4f(0.0);
   var lo = value;
   var hi = value;
   let limit = vec2i(textureDimensions(image)) - 1;
   // Adjacent resolved pixels share nearly all the same rays. For broad
   // lobes use the radius of the spatial kernel to estimate the range of
-  // current light. These taps bound history only, never blur the image.
-  let jump = 1 + i32(round(spread * f32(2 * stride - 1)));
+  // current light. Reuse these taps for diffuse light just outside the
+  // radius-two resolve, rejecting other surfaces and strong light edges.
+  let jump = select(1 + i32(round(spread * f32(2 * stride - 1))),3*stride,incident);
   for (var i = 0; i < 4; i++) {
     let d = array<vec2i,4>(vec2i(0,1),vec2i(0,-1),vec2i(1,0),vec2i(-1,0))[i];
-    let c = textureLoad(image,clamp(p+d*jump,vec2i(0),limit),0);
+    let tap = clamp(p+d*jump,vec2i(0),limit);
+    let c = textureLoad(image,tap,0);${filterIrradiance ? `
+    if (incident) {
+      let z = textureLoad(depth,tap,0);
+      let attr = textureLoad(normals,tap,0);
+      if (z<1.0 && surfaceId==rowId(attr)) {
+        let n = decodeOct(attr.xy);
+        let delta = unproject(tap,size,z).xyz-center;
+        let error = max(abs(dot(delta,n)),abs(dot(delta,face)));
+        if (dot(n,face)>0.955 && error<tolerance) {
+          let contrastRatio = length(c.rgb-value.rgb)/(0.08+length(c.rgb+value.rgb));
+          let w = 0.65*(1.0-smoothstep(0.5,0.96,contrastRatio));
+          support += w;
+          irradiance += c.rgb*w;
+        }
+      }
+    }` : ""}
     if (reactive) {
-      change += c.rgb-textureLoad(previous,clamp(q+d*jump,vec2i(0),limit),0).rgb;
+      change += c-textureLoad(previous,clamp(q+d*jump,vec2i(0),limit),0);
     }
     lo = min(lo,c);
     hi = max(hi,c);
@@ -481,25 +526,37 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: v
   let signal = max(abs(lo),abs(hi));
   let pad = (hi - lo) * mix(0.25,0.5,spread) + min(vec4f(bias),signal) + signal * (0.12 * spread);
   let old = clamp(filtered,lo-pad,hi+pad);
+  // These four channels are three unrelated lights and AO. Culling an
+  // unlit source must not change a neighbouring source's history weight.
+  // The one-dimensional counterpart of the RGB projection below is a
+  // signed shift, with an independent footprint and scale per channel.
+  if (masks) {
+    if (!reactive) { return mix(value,old,weight); }
+    let shift = max(vec4f(0),sign(value-filtered)*change*0.25);
+    let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,stride==2)*(hi-lo);
+    let threshold = vec4f(select(0.18,0.35,stride==2));
+    let trust = vec4f(1)-reactiveWeight*smoothstep(threshold,threshold+vec4f(0.24),shift/magnitude);
+    return mix(value,old,weight*trust);
+  }
   var confidence = 1.0;
   if (reactive) {
     // A changing reflection can move independently of the reflector.
     // Opposing errors cancel under sampling noise. A coherent shift
     // across the same taps indicates stale radiance, even for equal
     // luminance color changes or transparent layers at a fixed depth.
-    let shift = max(0.0,dot(difference,change*0.25))*inverseSqrt(contrast);
+    let shift = max(0.0,dot(difference,change.rgb*0.25))*inverseSqrt(contrast);
     // Changes inside a high-contrast footprint are also caused by
     // stochastic coverage, especially with a rotating 2x2 ray grid.
     let footprint = length(hi.rgb-lo.rgb);
     let magnitude = 0.05+max(length(value.rgb),length(filtered.rgb))+select(0.20,0.48,stride==2)*footprint;
     let threshold = select(0.18,0.35,stride==2);
-    confidence -= sharp*smoothstep(threshold,threshold+0.24,shift/magnitude);
+    confidence -= reactiveWeight*smoothstep(threshold,threshold+0.24,shift/magnitude);
   }
   // A stable, unlit receiver can have two histories. If even the dimmest
   // neighbour has brightened substantially, let the new light in without
   // another frame of attenuation. An isolated bright ray cannot trigger it.
-  if (cachedDiffuse && any(lo.rgb > 1.5 * past.rgb + 2.0 * bias)) { confidence = 0.0; }
-  return mix(value, old, weight*confidence);
+  if (${cache} && incident && any(lo.rgb > 1.5 * past.rgb + 2.0 * bias)) { confidence = 0.0; }
+  return mix(${filterIrradiance ? "vec4f(irradiance/support,value.a)" : "value"}, old, weight*confidence);
 }
 
 @compute @workgroup_size(8,8)
@@ -511,11 +568,11 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let q = clamp(p + vec2i(floor(v.xy + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);
   let speed = length(v.xy);
   let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
-  textureStore(visibility,p,bounded(raw,previousMask,p,vec2f(q),weight,0.025,0.0,0.0,false));
+  textureStore(visibility,p,bounded(raw,previousMask,p,vec2f(q),weight,0.025,0.0,0.0,false,true));
   ${bounce ? `
   // Keep the original tight bounds on fast motion and smooth mirrors.
   let stable = 1.0 - smoothstep(0.2,5.0,speed);
-  let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0,${cache});
+  let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0,${filterIrradiance || cache},false);
   let rough = textureLoad(diffuseIn,p,0).a;
   let broad = smoothstep(0.06,0.34,rough) * stable;
   let sharp = 1.0-smoothstep(MIRROR_WIDTH,0.17,rough);
@@ -527,7 +584,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let specQ = vec2i(floor(mirror.xy+0.5));
   ${adaptive ? `let residual = encodeResidual(p,q,specQ,v.z);
   textureStore(diffuseOut,p,vec4f(diffuse.rgb,residual));` : "textureStore(diffuseOut,p,diffuse);"}
-  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp,false);
+  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp,false,false);
   // Reprojection needs the current hit distance, never a trail of old depths.
   textureStore(specularOut,p,vec4f(radiance.rgb,textureLoad(specularIn,p,0).w));` : ""}
 }
@@ -558,7 +615,10 @@ export class TemporalFilter {
   private camera?: THREE.Camera;
   private scene?: THREE.Scene;
   private target?: THREE.RenderTarget | null;
-  private lightKey = "";
+  readonly lighting = new LightHistory();
+  readonly regions = new LightRegions();
+  probes?: IrradianceProbes;
+  private stamp = 0;
   private projectionScale = 1;
   private parity = 0;
   private frame = 0;
@@ -573,6 +633,7 @@ export class TemporalFilter {
 
   reset() {
     this.frame = 0;
+    this.probes?.invalidate();
     this.invalidateLighting();
   }
 
@@ -580,16 +641,27 @@ export class TemporalFilter {
   // an animated light cannot pin a half-resolution pass to one subpixel.
   invalidateLighting() { this.historyFrames = 0; }
 
-  prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[]) {
-    const key = lights.map(l => l.id).join(",");
+  prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false) {
+    const scoped = params.length >= regionStart + regionFloats && this.accumulateLighting && !this.joint;
+    const regions = scoped ? this.regions : undefined;
+    const overflow = regions?.update(params,sceneLights ?? lights,this.lighting.writer,emission);
+    const cut = this.lighting.update(params, scene, lights, sceneLights, regions) || overflow || (!scoped && emission);
+    if (scoped) this.motion.bounds.append(params,params[regionStart]);
+    if (this.probes && scoped) {
+      if (++this.stamp >= 0x1000000) { this.stamp=1; this.probes.invalidate(); }
+      params[regionStart+2]=this.stamp;
+      if (this.motion.bounds.incomplete || (emission && params[regionStart] === params[regionStart+3])) this.probes.invalidate();
+    }
     camera.getWorldPosition(this.position);
     camera.getWorldQuaternion(this.current);
     const scale = camera.projectionMatrix.elements[5]!;
-    if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target ||
+    // A camera cut discards screen-space history. A recent, unchanged
+    // world surface can still be valid when the camera turns back.
+    if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target) this.reset();
+    else if (cut) { this.probes?.invalidate(); this.invalidateLighting(); }
+    else if (
       Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
-      Math.abs(1 - scale / this.projectionScale) > 0.18) this.reset();
-    else if (key !== this.lightKey) this.invalidateLighting();
-    this.lightKey = key;
+      Math.abs(1 - scale / this.projectionScale) > 0.18) { this.frame = 0; this.invalidateLighting(); }
     this.camera = camera;
     this.target = target;
     this.scene = scene;
@@ -674,6 +746,12 @@ export class TemporalFilter {
     compute.end();
   }
 
+  bindProbes(uniform: GPUBuffer, outputs: GPUTexture[]) {
+    if (this.accumulateLighting && !this.joint && this.history[1])
+      this.probes?.bind(uniform,this.guides,this.history[1],outputs[1]);
+    else this.probes?.invalidate();
+  }
+
   encode(encoder: GPUCommandEncoder, outputs: GPUTexture[], reprojected = false) {
     if (reprojected && (!this.accumulateLighting || this.joint)) {
       this.parity = 1 - this.parity;
@@ -694,10 +772,12 @@ export class TemporalFilter {
     for (const [i, texture] of outputs.entries()) {
       encoder.copyTextureToTexture({ texture }, { texture: this.history[i]! }, [width, height]);
     }
+    this.probes?.encode(encoder,this.parity);
   }
 
   resize() {
     this.reset();
+    this.probes?.resize();
     this.velocity?.destroy();
     this.velocity = undefined;
     for (const list of [this.filtered, this.history, this.guides]) {
@@ -711,6 +791,7 @@ export class TemporalFilter {
   dispose() {
     this.resize();
     this.motion.dispose();
+    this.probes?.dispose();
     this.camera = this.scene = this.target = undefined;
   }
 }

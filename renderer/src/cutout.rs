@@ -220,6 +220,10 @@ pub fn map(uv: [Vec2; 3], alpha: &Alpha, level: u32) -> (Kept, Vec<u32>) {
 /// alpha the texture's, and the map is of that. (`fn_text::writes_field`: the functions the alpha test's dispatch
 /// has, `Kernel::material_functions`; a number the scene has no function for is taken as one that writes.)
 pub fn map_key(m: &GpuMaterial, functions: &[(String, String, String)]) -> Option<[u32; 7]> {
+    // A binary coverage map cannot represent a different decision per path.
+    if m.tex1[2] & crate::scene::MAT_ALPHA_BLEND != 0 {
+        return None;
+    }
     let written = m.tex1[3] > 0 && functions.get(m.tex1[3] as usize - 1).is_none_or(|(_, code, _)| crate::fn_text::writes_field(code, "opacity"));
     (!written).then(|| [m.tex0[0] as u32, m.uv[0].to_bits(), m.uv[1].to_bits(), m.uv2[0].to_bits(), m.uv2[1].to_bits(), m.base_color[3].to_bits(), m.uv2[3].to_bits()])
 }
@@ -375,6 +379,29 @@ mod tests {
         // Without a texture the opacity alone says.
         let plain = Alpha { image: None, wrap: false, opacity: 0.4, cutoff: 0.5 };
         assert_eq!(map([Vec2::ZERO, Vec2::X, Vec2::Y], &plain, 0).0, Kept::Nothing);
+    }
+
+    #[test]
+    fn a_blended_mesh_tests_each_path_even_without_an_alpha_cutoff() {
+        let mut m: crate::desc::Material = serde_json::from_value(serde_json::json!({
+            "name": "pane", "color": [1, 1, 1], "opacity": 0.5, "metalness": 0, "roughness": 0.4,
+            "emissive": [1, 0, 0], "emissiveIntensity": 1, "doubleSided": true, "transparent": true,
+        })).unwrap();
+        let build = |m: &crate::desc::Material| crate::scene::build_material(1, m, &HashMap::new(), &HashMap::new(), &mut |_, _| Ok(0)).unwrap();
+        let pane = build(&m);
+        assert_eq!(crate::scene::mesh_class(&pane), 1);
+        assert_eq!(pane.uv2[3], 0.0);
+        assert!(map_key(&pane, &[]).is_none());
+        m.alpha_test = Some(0.3);
+        assert!(map_key(&build(&m), &[]).is_none());
+        m.transparent = false;
+        assert_eq!(crate::scene::mesh_class(&build(&m)), 1);
+        assert!(map_key(&build(&m), &[]).is_some());
+        m.alpha_test = None;
+        assert_eq!(crate::scene::mesh_class(&build(&m)), 0);
+        m.transparent = true;
+        m.transmission = Some(1.0);
+        assert_eq!(crate::scene::mesh_class(&build(&m)), 2);
     }
 
     #[test]

@@ -20,6 +20,8 @@ import {
 } from "./hybrid-options.ts";
 
 export { HybridViews, isRayTracingView } from "./hybrid-views.ts";
+export { createExposureMeter, type ExposureOptions, type LocalExposureOptions } from "./hybrid-exposure.ts";
+export { createMotionResolve, type ResolveOptions, type MotionResolve } from "./hybrid-resolve.ts";
 export type { HybridEffect } from "./hybrid-effects.ts";
 export type { HybridVolume } from "./hybrid-media.ts";
 export { MaterialWarmup } from "./hybrid-warmup.ts";
@@ -168,11 +170,16 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
   const views = new HybridViews();
   const warmup = settings.prewarm ? new MaterialWarmup() : undefined;
   let pass: ReturnType<typeof createHybridPass> | undefined;
+  let diffuseVisible = true, specularVisible = true;
   let enabled = true,
     drawing = false,
     disposed = false;
   function ensurePass() {
-    if (!disposed && !pass && renderer.initialized !== false) pass = createHybridPass(renderer, settings);
+    if (!disposed && !pass && renderer.initialized !== false) {
+      pass = createHybridPass(renderer, settings);
+      pass.setIndirectDiffuseVisible(diffuseVisible);
+      pass.setIndirectSpecularVisible(specularVisible);
+    }
     return pass;
   }
   function render(scene: THREE.Object3D, camera: THREE.Camera) {
@@ -242,6 +249,18 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
       if (value !== enabled) pass?.resetHistory();
       enabled = value;
       if (pass) pass.enabled = value;
+    },
+    // Preserve the requested composite through lazy initialization. Neither
+    // switch invalidates or disables tracing of the underlying lighting signal.
+    setIndirectDiffuseVisible(visible: boolean) {
+      if (disposed) throw new Error("Ray tracing has been disposed");
+      diffuseVisible = visible;
+      pass?.setIndirectDiffuseVisible(visible);
+    },
+    setIndirectSpecularVisible(visible: boolean) {
+      if (disposed) throw new Error("Ray tracing has been disposed");
+      specularVisible = visible;
+      pass?.setIndirectSpecularVisible(visible);
     },
     resetHistory() {
       pass?.resetHistory();
@@ -326,6 +345,14 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
   }
   return {
     available: pass !== null,
+    setIndirectDiffuseVisible(visible: boolean) {
+      if (disposed) throw new Error("Hybrid pass has been disposed");
+      if (pass) pass.diffuseVisibility.value = visible ? 1 : 0;
+    },
+    setIndirectSpecularVisible(visible: boolean) {
+      if (disposed) throw new Error("Hybrid pass has been disposed");
+      if (pass) pass.specularVisibility.value = visible ? 1 : 0;
+    },
     bounceAvailable: pass !== null,
     get diagnostics() {
       return inspector?.report ?? null;

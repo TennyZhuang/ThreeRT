@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as T from "three/webgpu";
+import { LightHistory,writeEnvironmentTint } from "../src/hybrid-light-history.ts";
+import { gradientStart,gradientFloats } from "../src/hybrid-environment.ts";
+import { packedMapLayout } from "../src/hybrid-textures.ts";
+
+test("a directional HDR multiplier is world-space, finite and exclusive to traced sky",()=>{
+  const scene=new T.Scene(), data=new Float32Array(gradientStart+gradientFloats+168);
+  scene.environment=new T.Texture();
+  data[96]=1;
+  const profile=scene.userData.threeRTEnvironmentGradient={
+    horizon:new T.Color(1,2,3),falloff:4,forward:new T.Color(6,5,4),direction:new T.Vector3(3,0,4),exponent:16
+  };
+  const history=new LightHistory();
+  const write=()=>{
+    writeEnvironmentTint(data,scene,true);
+    return history.update(data,scene,[]);
+  };
+  assert.equal(write(),true);
+  assert.equal(write(),false);
+  assert.deepEqual([...data.slice(gradientStart,gradientStart+8)],[1,2,3,4,6,5,4,16]);
+  assert.ok(Math.abs(data[gradientStart+8]-0.6)<1e-6);
+  profile.direction.set(-1,0,0);
+  assert.equal(write(),true);
+  assert.equal(write(),false);
+  profile.direction.set(0,0,0);
+  write();
+  assert.ok(data.slice(gradientStart+4).every(v=>v===0));
+  profile.horizon.r=Infinity;
+  write();
+  assert.ok(data.slice(gradientStart).every(v=>v===0));
+  data[gradientStart+gradientFloats]=17;
+  profile.horizon.r=1;
+  write();
+  writeEnvironmentTint(data,scene,false);
+  assert.equal(data[gradientStart+gradientFloats],17);
+  assert.ok(data.slice(gradientStart,gradientStart+gradientFloats).every(v=>v===0));
+});
+
+test("secondary texture growth respects hardware layer and memory limits",()=>{
+  assert.deepEqual(packedMapLayout(85,2048),{limit:1024,layers:128,side:256});
+  assert.deepEqual(packedMapLayout(256,256),{limit:256,layers:256,side:256});
+  assert.deepEqual(packedMapLayout(395,2048),{limit:1024,layers:512,side:176});
+  for(const limit of [8,128,256,300,512,2048]) for(const n of [1,8,15,128,255,257,395,513,999,1300]) {
+    const {layers,side}=packedMapLayout(n,limit);
+    assert.ok(layers<=limit && side<=256 && side>=128);
+    assert.ok(side*side*layers*8<=128*1024*1024);
+    assert.ok(layers>=Math.min(n,limit,1024));
+  }
+});

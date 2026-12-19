@@ -16,10 +16,15 @@ pub const MAT_DOUBLE_SIDED: i32 = 1;
 pub const MAT_EMITTER_CARD: i32 = 2;
 /// three.js MeshBasicMaterial (`desc::Material::unlit`; the kernel's F_UNLIT).
 pub const MAT_UNLIT: i32 = 4;
+/// A mesh covers a ray with the probability given by its opacity.
+pub const MAT_ALPHA_BLEND: i32 = 128;
 /// Thin-walled architectural glass (`desc::Material::thin_walled`).
 pub const MAT_THIN_WALLED: i32 = 8;
 /// Exposure-compensated display-referred emission / unlit (`!desc::Material::tone_mapped`).
 pub const MAT_NO_TONEMAP: i32 = 16;
+/// Texture pages hold the original bytes. Skip sRGB decoding independently for each linear colour map.
+const MAT_LINEAR_BASE: i32 = 32;
+const MAT_LINEAR_EMISSION: i32 = 64;
 pub const TRI_NO_SHADOW: u32 = 1;
 /// Alpha-tested triangle (cutout material): traversal runs an any-hit test.
 pub const TRI_MASKED: u32 = 2;
@@ -1492,9 +1497,12 @@ pub fn build_material(id: u32, m: &desc::Material, textures: &HashMap<u32, world
     let first_tex = [m.map, m.normal_map, m.roughness_map, m.emissive_map].into_iter().flatten().find_map(|t| textures.get(&t));
     let repeat = first_tex.map(|t| t.repeat).unwrap_or([1.0, 1.0]);
     let offset = first_tex.map(|t| t.offset).unwrap_or([0.0, 0.0]);
+    let linear = |map: Option<u32>| map.and_then(|tid| textures.get(&tid)).is_some_and(|t| !t.srgb);
     let flags = (if m.unlit { MAT_UNLIT } else if m.double_sided { MAT_DOUBLE_SIDED } else { 0 })
         | (if m.thin_walled { MAT_THIN_WALLED } else { 0 })
-        | (if !m.tone_mapped { MAT_NO_TONEMAP } else { 0 });
+        | (if !m.tone_mapped { MAT_NO_TONEMAP } else { 0 })
+        | (if linear(m.map) { MAT_LINEAR_BASE } else { 0 })
+        | (if linear(m.emissive_map) { MAT_LINEAR_EMISSION } else { 0 });
     let mut gm = GpuMaterial {
         base_color: [m.color[0], m.color[1], m.color[2], m.opacity],
         emissive: [m.emissive[0] * m.emissive_intensity, m.emissive[1] * m.emissive_intensity, m.emissive[2] * m.emissive_intensity, 0.0],
@@ -1508,6 +1516,11 @@ pub fn build_material(id: u32, m: &desc::Material, textures: &HashMap<u32, world
         mp: [[0.0; 4]; 8],
         mt: [-1; 8],
     };
+    // Refractive materials have their own traversal class. Blended particles
+    // are kept out of the path TLAS and retain their compositing pass.
+    if m.transparent && gm.layer[0] == 0.0 {
+        gm.tex1[2] |= MAT_ALPHA_BLEND;
+    }
     if let Some(sh) = &m.shader {
         apply_shader(&mut gm, sh, shaders, tex).with_context(|| format!("material {id}"))?;
     }
@@ -2808,7 +2821,7 @@ pub fn mesh_class(g: &GpuMaterial) -> u32 {
     if g.layer[0] > 0.0 {
         2
     } else {
-        u32::from(g.uv2[3] > 0.0)
+        u32::from(g.uv2[3] > 0.0 || g.tex1[2] & MAT_ALPHA_BLEND != 0)
     }
 }
 
@@ -3046,6 +3059,29 @@ mod instance_tests {
         assert_eq!((w[h1], w[h1 + 3], w[w[h1 + 7] as usize]), (1, 1, 1));
         assert_eq!(w.len(), l.head.len() + l.blob_words);
         assert_eq!((w[11], w[h1 + 11]), (3, 0), "data lengths");
+    }
+
+    #[test]
+    fn base_and_emission_maps_keep_their_own_colour_space() {
+        let texture = |srgb| world::Texture {
+            source: world::TextureSource::Pixels { width: 1, height: 1, rgba: Arc::new(vec![128, 64, 32, 255]) },
+            srgb, wrap: false, repeat: [1.0, 1.0], offset: [0.0, 0.0],
+        };
+        let textures = HashMap::from([(1, texture(true)), (2, texture(false))]);
+        let mut m: desc::Material = serde_json::from_value(serde_json::json!({
+            "name": "window", "color": [1, 1, 1], "opacity": 0.5, "metalness": 0, "roughness": 0.5,
+            "emissive": [1, 1, 1], "emissiveIntensity": 1, "doubleSided": true,
+        })).unwrap();
+        let flags = |m: &desc::Material| build_material(1, m, &textures, &HashMap::new(), &mut |id, _| Ok(id as i32)).unwrap().tex1[2];
+        m.roughness_map = Some(2);
+        assert_eq!(flags(&m), MAT_DOUBLE_SIDED);
+        for (base, emission, expected) in [
+            (1, 1, 0), (1, 2, MAT_LINEAR_EMISSION), (2, 1, MAT_LINEAR_BASE), (2, 2, MAT_LINEAR_BASE | MAT_LINEAR_EMISSION),
+        ] {
+            m.map = Some(base);
+            m.emissive_map = Some(emission);
+            assert_eq!(flags(&m), MAT_DOUBLE_SIDED | expected);
+        }
     }
 
     #[test]

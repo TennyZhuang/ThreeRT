@@ -3,7 +3,16 @@ import type * as THREE from "three/webgpu";
 // Reserve a single sampled binding for overflow, only when a view exceeds
 // the direct texture budget. Fullscreen draws convert sRGB and arbitrary
 // input sizes on the GPU. Never read back the source or change its sampler.
-const SIZE = 256;
+// Hold the overflow table at 128 MiB even on high-layer-count devices.
+// Spend the fixed texel budget on additional maps before dropping a page.
+// The original 256-square resolution is unchanged up to 256 layers.
+const texelBudget = 256 * 256 * 256;
+export function packedMapLayout(needed: number, hardwareLayers: number) {
+  const limit = Math.min(1024, hardwareLayers);
+  const layers = Math.min(limit, Math.max(4, 2 ** Math.ceil(Math.log2(Math.max(1,needed)))));
+  const side = Math.min(256, 8*Math.floor(Math.sqrt(texelBudget/Math.max(1,layers))/8));
+  return { limit, layers, side };
+}
 const blit = /* wgsl */ `
 struct Vertex { @builtin(position) p: vec4f, @location(0) uv: vec2f }
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> Vertex {
@@ -34,7 +43,7 @@ export class HitTextureArray {
   constructor(device: GPUDevice) {
     this.device = device;
     // Up to 128 MiB at the cap. Small views don't allocate an array.
-    this.limit = Math.min(256, device.limits.maxTextureArrayLayers);
+    this.limit = packedMapLayout(1, device.limits.maxTextureArrayLayers).limit;
   }
 
   begin(images: GPUTexture[], first: number) {
@@ -48,10 +57,10 @@ export class HitTextureArray {
     }
     const needed = this.active.size;
     if (!needed || (this.array && this.array.depthOrArrayLayers >= needed)) return;
-    const layers = Math.min(this.limit, Math.max(4, 2 ** Math.ceil(Math.log2(needed))));
+    const {layers,side} = packedMapLayout(needed, this.limit);
     this.array?.destroy();
     this.array = this.device.createTexture({
-      label: "ThreeRT secondary textures", size: [SIZE, SIZE, layers], format: "rgba16float",
+      label: "ThreeRT secondary textures", size: [side, side, layers], format: "rgba16float",
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.version++;

@@ -130,6 +130,10 @@ function runShot(bin: string, rt: string, script: string, shot: string, extraArg
   if (!existsSync(shot)) {
     throw new Error(`expected screenshot missing: ${shot}`);
   }
+  const reference = extraArgs.indexOf("--reference-spp");
+  if (reference !== -1 && !res.stderr.includes(`offline reference spp=${extraArgs[reference + 1]} denoiser=off`)) {
+    throw new Error(`expected an offline reference: ${res.stderr}`);
+  }
   return "ok";
 }
 
@@ -654,6 +658,21 @@ put(0, 2, sided([1, 0, 0], [0, 0, 1]), unlit(vertexColor()));
 put(1, 2, sided([0, 0, 0], [1, 1, 1]), unlit(vec4(0, 1, 0, 1), { vertexColors: true }));
 // (The same node on a geometry without colours: white.)
 put(2, 2, new THREE.PlaneGeometry(0.7, 0.7), unlit(vertexColor()));
+// Row 3: one warm colour, as a constant and as base and emission maps. Use
+// midtones because the endpoints survive an accidental second sRGB decode.
+const swatch = (rgb, space) => {
+  const t = new THREE.DataTexture(new Uint8Array([...rgb, 255]), 1, 1);
+  t.colorSpace = space;
+  t.needsUpdate = true;
+  return t;
+};
+const srgb = swatch([188, 137, 99], THREE.SRGBColorSpace);
+const linear = swatch([128, 64, 32], THREE.LinearSRGBColorSpace);
+put(0, 3, new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshBasicMaterial({ color: 0xbc8963 }));
+for (const [i, map] of [srgb, linear].entries()) {
+  put(1 + i, 3, new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshBasicMaterial({ map }));
+  put(3 + i, 3, new THREE.PlaneGeometry(0.7, 0.7), new THREE.MeshStandardMaterial({ color: 0, emissive: 0xffffff, emissiveMap: map }));
+}
 renderer.setAnimationLoop(() => renderer.render(scene, camera));
 `,
   inputsJs
@@ -674,8 +693,72 @@ expectColour("vertex colours read by a node, the right vertices' (blue)", at(0, 
 }
 expectColour("a colour node times the vertex colours of a material with vertexColors, the right (green)", at(1, 2, 0.27), [1]);
 expectColour("vertex colours read on a geometry that has none (white)", at(2, 2), [0, 1, 2]);
+const warm = meanAt(...at(0, 3));
+if (!(warm[0] > warm[1] && warm[1] > warm[2] && warm[2] > 10)) throw new Error(`${tslShot}: missing reference colour ${warm}`);
+for (const [column, label] of ["sRGB base", "linear base", "sRGB emission", "linear emission"].entries()) {
+  const rgb = meanAt(...at(column + 1, 3));
+  if (rgb.some((value, i) => Math.abs(value - warm[i]!) > 4)) throw new Error(`${tslShot}: ${label} expected ${warm}, got ${rgb}`);
+}
 tslShot = join(outDir, "tsl.png");
 console.log(`[check:path] 4/10 node materials (TSL) as material functions OK: ${tslShot} (constant, wgslFn, texture rows, live uniform, dropped slot, the direction of v, shown colours, the object's own space, positionNode, rayTraced; and in tsl-inputs.png the copy's index, per-instance attributes, vertex colours)`);
+
+// Camera rays through red meshes in front of an unlit blue wall. A blended
+// hit can occur at most once per path. Sample enough paths for a colour check.
+const panesJs = join(outDir, "verify-mesh-opacity.js");
+tslShot = join(outDir, "mesh-opacity.png");
+await bundleScript(
+  `
+import * as THREE from "three";
+import { PathTracedRenderer } from "@threert/three/path";
+const renderer = new PathTracedRenderer();
+renderer.setSize(window.innerWidth, window.innerHeight);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0);
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.z = 6;
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(10, 5), new THREE.MeshBasicMaterial({ color: 0x0000ff }));
+wall.position.z = -0.5;
+scene.add(wall);
+const plane = new THREE.PlaneGeometry(0.7, 0.7);
+const red = (opacity, opts) => new THREE.MeshBasicMaterial({ color: 0xff0000, transparent: true, opacity, ...opts });
+const put = (col, row, material) => {
+  const pane = new THREE.Mesh(plane, material);
+  pane.position.set((col-2)*1.1, 1.2-row*0.8, 0);
+  scene.add(pane);
+};
+for (let col = 0; col < 5; col++) {
+  const opacity = col / 4;
+  const map = new THREE.DataTexture(new Uint8Array([255, 255, 255, Math.round(opacity*255)]), 1, 1);
+  map.needsUpdate = true;
+  put(col, 0, red(opacity));
+  put(col, 1, new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff0000, opacity, transparent: true }));
+  put(col, 2, red(0.5, { map }));
+}
+put(0, 3, red(0.25, { alphaTest: 0.5 }));
+put(1, 3, red(0.75, { alphaTest: 0.5 }));
+put(2, 3, red(0.25, { transparent: false }));
+put(3, 3, red(0.75, { alphaTest: 0.5, transparent: false }));
+const layers = new THREE.InstancedMesh(plane, red(0.5), 2);
+for (let i = 0; i < 2; i++) layers.setMatrixAt(i, new THREE.Matrix4().makeTranslation(2.2, -1.2, -0.1*i));
+scene.add(layers);
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+`,
+  panesJs
+);
+runShot(bin, rt, panesJs, tslShot, ["--size", "640x360@1", "--spp", "8", "--frames", "16"], outDir);
+tslPng = PNG.sync.read(readFileSync(tslShot));
+for (let col = 0; col < 5; col++) {
+  // Linear RGB over blue. Two independently covered half panes leave 25% blue.
+  const red = [col/4, col/4, col/8, [0, 0.75, 1, 1, 0.75][col]!];
+  for (const [row, amount] of red.entries()) {
+    const actual = meanAt(...at(col, row));
+    const expected = [amount, 0, 1-amount].map(v => v === 0 ? 0 : 255 * (1.055*v**(1/2.4) - 0.055));
+    if (actual.some((v, i) => Math.abs(v - expected[i]!) > 10)) {
+      throw new Error(`${tslShot}: mesh opacity at (${col},${row}), expected ${expected}, got ${actual}`);
+    }
+  }
+}
+console.log(`[check:path] mesh opacity OK: ${tslShot} (transparent, map alpha, cutout, emission and overlapping instances)`);
 
 // 5. THREE.Sprite: the sprites of a material as one particle system of the engine. Nothing lights the scene: what is
 // seen of a sprite is its material's colour. The panels' grid is the one above (five columns, rows of 0.8).
@@ -1471,18 +1554,25 @@ renderer.setAnimationLoop(() => {
   const halfH = 6 * Math.tan((15 * Math.PI) / 180);
   const pixel = (x: number, y: number): [number, number] => [Math.round((x / (halfH * (640 / 360)) * 0.5 + 0.5) * 640), Math.round((-y / halfH * 0.5 + 0.5) * 360)];
   // (`grey`: what the grey panels show; `untoned`: the one that is not tone mapped. NaN: not looked at.)
-  const shots: [name: string, scale: number, running: string, grey: number, untoned: number, want: number[][]][] = [
+  const shots: [name: string, scale: number, running: string, grey: number, untoned: number, want: number[][], reference?: number][] = [
     ["look-default", 1, "", 0.5, 0.5, COLOURS.map((c) => c.map(encoded))],
     ["look-linear", 0.5, "renderer.toneMapping = THREE.LinearToneMapping; renderer.toneMappingExposure = 2;", 0.5, 0.25, COLOURS.map((c) => c.map(encoded))],
     ["look-agx", 0.5, "renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 2;", NaN, NaN, AGX.map((c) => c.map(encoded))],
+    // Render the first frame with the new exposure. A half-scale preview
+    // must not change the full-resolution reference or add temporal lag.
+    ["look-reference", 0.5, "renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = 2;", NaN, NaN, AGX.map((c) => c.map(encoded)), 16],
   ];
   const read: string[] = [];
-  for (const [name, scale, running, grey, untoned, want] of shots) {
+  for (const [name, scale, running, grey, untoned, want, reference] of shots) {
     const js = join(outDir, `verify-${name}.js`);
     const shot = join(outDir, `${name}.png`);
     await bundleScript(script(scale, running), js);
-    runShot(bin, rt, js, shot, ["--size", "640x360@1", "--spp", "4", "--frames", "30"], outDir);
+    const args = reference
+      ? ["--spp", "1", "--frames", "7", "--scale", "0.5", "--reference-spp", String(reference)]
+      : ["--spp", "4", "--frames", "30"];
+    runShot(bin, rt, js, shot, ["--size", "640x360@1", ...args], outDir);
     const png = PNG.sync.read(readFileSync(shot));
+    if (png.width !== 640 || png.height !== 360) throw new Error(`${shot}: unexpected output resolution`);
     // The mean of the nine by nine pixels about a place.
     const mean = (x: number, y: number): number[] => {
       const [cx, cy] = pixel(x, y);

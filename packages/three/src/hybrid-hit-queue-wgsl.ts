@@ -12,7 +12,7 @@ export const rayBytes = 32;
 export const frameBytes = 112;
 export const shadeWidth = 64;
 
-export function hitQueueWGSL(candidates: boolean) {
+export function hitQueueWGSL(candidates: boolean, diffuseBounces = 0) {
   return /* wgsl */ `
 struct RayEntry {
   bary: vec2f, t: f32, address: u32,
@@ -56,7 +56,11 @@ fn classifyHit(origin: vec3f, d: vec3f, address: u32, mirror: bool) {
   var q: ray_query;
   ${traceQuery("q", "4u", "params.up.w", "d", candidates)}
   let hit = rayQueryGetCommittedIntersection(&q);
-  if (hit.kind == 0u) { return; }
+  if (hit.kind == 0u) {${diffuseBounces ? `
+    // Complete paths include the environment even without a surface to queue.
+    if (params.env.x != 0.0) { rayValues[address] = vec4f(environment(d),0); }` : ""}
+    return;
+  }
   let slot = hit.instance_custom_data;
   let prim = hit.primitive_index;
   let geo = hit.geometry_index;
@@ -105,7 +109,13 @@ fn shadeHits(@builtin(global_invocation_id) id: vec3u) {
   firstIntersection = SurfaceIntersection(1u,r.t,r.slot,r.geometry,r.primitive,r.bary,(flags & 1u) != 0u,
     transpose(hitFrames[r.slot].model),transpose(hitFrames[r.slot].inverse));
   let mirror = (flags & 2u) != 0u;
-  rayValues[r.address] = incoming(origin,ray.xyz,select(1u,u32(params.bounce.z),mirror),mirror);
+  ${diffuseBounces > 1 ? `// Sorting must not change the sample sequence. Recover its global
+  // cell and sample index from the tile-local storage address.
+  let index = r.address / cellStride();
+  let cell = rayTile.xy + vec2u(index % rayTile.z, index / rayTile.z);
+  let sampleIndex = r.address % cellStride() - 1u;
+  diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (sampleIndex * 0x9e3779b9u));` : ""}
+  rayValues[r.address] = incoming(origin,ray.xyz,select(${diffuseBounces || 1}u,u32(params.bounce.z),mirror),mirror);
 }
 `;
 }

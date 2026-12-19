@@ -1,0 +1,335 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as T from "three/webgpu";
+import { LightWriter, type DirectLight } from "../src/hybrid-lights.ts";
+import { EmissionHistory, writeEnvironmentTint } from "../src/hybrid-light-history.ts";
+import { TemporalFilter } from "../src/hybrid-temporal.ts";
+
+function view(tracedSky = false) {
+  const filter = new TemporalFilter(12);
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const params = new Float32Array(152);
+  const writer = new LightWriter();
+  filter.lighting.writer = writer;
+  let sequence = 0;
+  function frame(selected: DirectLight[] = [], lights?: T.Light[]) {
+    selected.forEach((light, i) => {
+      params[28+i] = writer.write(light, params, 16 + 4*i, 40 + 4*i, 72 + 4*i, 84 + 4*i);
+    });
+    params[96] = scene.environment ? 1 : 0;
+    writeEnvironmentTint(params, scene, tracedSky);
+    const age = filter.prepare(params, scene, camera, null, selected, lights);
+    assert.equal(params[145], Number(age > 1));
+    // A lighting cut invalidates accumulated light without restarting
+    // the sample sequence. A moving light must still visit all four cells.
+    assert.equal(params[31], sequence);
+    assert.equal(params[147], [0, 3, 1, 2][sequence % 4]);
+    sequence++;
+    return age;
+  }
+  return { frame, scene, writer };
+}
+
+test("individual light sizes use path units and restore the pass default", () => {
+  const writer = new LightWriter();
+  writer.defaultRadius = 0.13;
+  const data = new Float32Array(16);
+  const disk = (light: DirectLight) => writer.write(light, data, 0, 4, 8, 12);
+  const sun = new T.DirectionalLight();
+  sun.userData.radius = 10;
+  assert.equal(disk(sun), 0.13);
+  sun.userData.angularDiameter = 0.5357;
+  assert.ok(Math.abs(disk(sun) - Math.tan(T.MathUtils.degToRad(0.5357/2))) < 1e-12);
+  for (const invalid of [-1, 180, NaN, Infinity, "0"]) {
+    sun.userData.angularDiameter = invalid;
+    assert.equal(disk(sun), 0.13);
+  }
+  for (const lamp of [new T.PointLight(), new T.SpotLight()]) {
+    lamp.userData.angularDiameter = 8;
+    for (const size of [0.02, 0, 2]) {
+      lamp.userData.radius = size;
+      assert.equal(disk(lamp), size);
+    }
+    lamp.userData.radius = -1;
+    assert.equal(disk(lamp), 0.13);
+    delete lamp.userData.radius;
+    assert.equal(disk(lamp), 0.13);
+  }
+});
+
+test("abrupt changes to the sun's disk reset history, smooth changes converge", () => {
+  const {frame} = view();
+  const sun = new T.DirectionalLight();
+  const lights = [sun];
+  sun.userData.angularDiameter = 0.5;
+  assert.equal(frame(lights), 1);
+  sun.userData.angularDiameter = 0.51;
+  assert.equal(frame(lights), 2);
+  sun.userData.angularDiameter = 12;
+  assert.equal(frame(lights), 1);
+  assert.equal(frame(lights), 2);
+});
+
+test("time-of-day cuts invalidate shadows, motion and reuse even with stable light IDs", () => {
+  const { frame } = view();
+  const sun = new T.DirectionalLight();
+  const lights = [sun];
+  assert.equal(frame(lights), 1);
+  assert.equal(frame(lights), 2);
+  sun.position.set(1, 0, 0);
+  assert.equal(frame(lights), 1);
+  assert.equal(frame(lights), 2);
+  sun.color.set(0x779aff);
+  assert.equal(frame(lights), 1);
+  sun.intensity = 0.15;
+  assert.equal(frame(lights), 1);
+  assert.equal(frame(lights), 2);
+  assert.equal(frame([sun.clone()]), 1);
+});
+
+test("smooth solar motion, fades and environment rotations preserve temporal convergence", () => {
+  const { frame, scene } = view();
+  scene.environment = new T.Texture();
+  const light = new T.DirectionalLight();
+  const lamp = new T.SpotLight();
+  for (let i = 0; i <= 200; i++) {
+    const t = i / 200;
+    light.intensity = 1 - t;
+    light.position.set(Math.sin(t), Math.cos(t), 0);
+    lamp.intensity = 380 * t * t;
+    scene.environmentIntensity = 1 - 0.97 * t;
+    scene.environmentRotation.y = t;
+    assert.equal(frame([light, lamp]), Math.min(12, i + 1));
+  }
+});
+
+test("a sky swap, an intensity cut, or a large sky rotation resets history once", () => {
+  const { scene, frame } = view();
+  scene.environment = new T.Texture();
+  assert.equal(frame(), 1);
+  assert.equal(frame(), 2);
+  scene.environment = new T.Texture();
+  assert.equal(frame(), 1);
+  assert.equal(frame(), 2);
+  scene.environmentIntensity = 0.06;
+  assert.equal(frame(), 1);
+  scene.environmentRotation.y = Math.PI;
+  assert.equal(frame(), 1);
+  scene.environmentRotation.y = -Math.PI;
+  assert.equal(frame(), 2);
+  scene.environment = null;
+  assert.equal(frame(), 1);
+  assert.equal(frame(), 2);
+});
+
+test("sky tint uses only the three spare words and stays neutral for invalid or additive inputs", () => {
+  const scene = new T.Scene();
+  const params = new Float32Array(152).fill(9);
+  const previous = params.slice();
+  const channels = () => [params[103],params[107],params[111]];
+  scene.userData.threeRTEnvironmentTint = new T.Color(0,0.5,2);
+  writeEnvironmentTint(params, scene, true);
+  assert.deepEqual(channels(), [0,0.5,2]);
+  writeEnvironmentTint(params, scene, false);
+  assert.deepEqual(channels(), [1,1,1]);
+  for (const bad of [undefined, null, 0xff4400, new T.Color(-1,0,0), new T.Color(1,NaN,0),
+    new T.Color(1,0,Infinity), new T.Color(0,1,1e39)]) {
+    scene.userData.threeRTEnvironmentTint = bad;
+    writeEnvironmentTint(params, scene, true);
+    assert.deepEqual(channels(), [1,1,1]);
+  }
+  for (const index of [103,107,111]) previous[index] = 1;
+  assert.deepEqual(params, previous);
+});
+
+test("a traced sky follows in-place tint edits and tests the combined radiance for cuts", () => {
+  const { scene, frame } = view(true);
+  scene.environment = new T.CubeTexture();
+  const sun = new T.Color(1,1,1);
+  scene.userData.threeRTEnvironmentTint = sun;
+  assert.equal(frame(), 1);
+  for (let i = 1; i <= 25; i++) {
+    sun.r = 1 - i / 25;
+    assert.equal(frame(), Math.min(i+1,12));
+  }
+  sun.setRGB(1,0.25,0);
+  assert.equal(frame(), 1);
+  scene.environmentIntensity = 0.5;
+  sun.multiplyScalar(2);
+  assert.equal(frame(), 2);
+  delete scene.userData.threeRTEnvironmentTint;
+  assert.equal(frame(), 1);
+  assert.equal(frame(), 2);
+  scene.environmentIntensity = 0;
+  assert.equal(frame(), 1);
+  scene.userData.threeRTEnvironmentTint = sun;
+  assert.equal(frame(), 2);
+});
+
+test("secondary scene lamps, hemisphere ground and spot targets participate in cut detection", () => {
+  const { frame } = view();
+  const lamp = new T.PointLight(0xff9933, 0);
+  const sky = new T.HemisphereLight(0xffffff, 0x666666);
+  const spot = new T.SpotLight();
+  const render = () => frame([spot], [sky, lamp, spot]);
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+  lamp.intensity = 20;
+  assert.equal(render(), 1);
+  sky.groundColor.set(0xffffff);
+  assert.equal(render(), 1);
+  spot.target.position.x = 10;
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+});
+
+test("off-camera emission follows shared materials, not draw order or mesh count", () => {
+  const history = new EmissionHistory();
+  const red = new T.MeshStandardMaterial({ emissive: 0xff0000 });
+  const blue = new T.MeshPhysicalMaterial({ emissive: 0x0000ff });
+  function frame(...materials: T.MeshStandardMaterial[]) {
+    history.begin();
+    for (const m of materials) history.record(m);
+    return history.finish();
+  }
+  assert.equal(frame(), false);
+  assert.equal(frame(red, blue, red), true);
+  assert.equal(frame(blue, red), false);
+  red.emissive.set(0x0000ff);
+  blue.emissive.set(0xff0000);
+  assert.equal(frame(red, blue), true); // the total RGB did not change
+  assert.equal(frame(blue, red), false);
+  blue.emissiveMap = new T.Texture();
+  assert.equal(frame(blue, red), true);
+  blue.emissiveMap.needsUpdate = true; // a streaming texture can upload every frame
+  assert.equal(frame(blue, red), false);
+  blue.emissiveMap = new T.Texture();
+  assert.equal(frame(blue, red), true);
+  assert.equal(frame(blue), true);
+  assert.equal(frame(blue), false);
+  blue.emissiveIntensity = 0;
+  assert.equal(frame(blue), true);
+  assert.equal(frame(), false);
+});
+
+test("windows can fade from zero and back without interrupting accumulation", () => {
+  const history = new EmissionHistory();
+  const m = new T.MeshStandardMaterial({ emissive: 0xffcc77 });
+  for (let i = 0; i <= 400; i++) {
+    m.emissiveIntensity = 1.15 * (1 - Math.abs(i / 200 - 1));
+    history.begin();
+    history.record(m);
+    assert.equal(history.finish(), false, "frame " + i);
+  }
+});
+
+test("a faint sun can hand over to a rising moon without a cut", () => {
+  const { frame } = view();
+  const key = new T.DirectionalLight(0xff9955,0.002);
+  key.position.set(1,0.01,0);
+  assert.equal(frame([key]),1);
+  key.position.set(-1,0.01,0);
+  key.color.set(0x6688ff);
+  key.intensity = 0.0001;
+  assert.equal(frame([key]),2);
+  key.intensity = 0.004;
+  assert.equal(frame([key]),3);
+  key.intensity = 0.8;
+  assert.equal(frame([key]),1);
+  key.position.set(1,0.01,0);
+  key.intensity = 0;
+  assert.equal(frame([key]),1);
+});
+
+test("lamps outside the shadow slots follow parent transforms, targets and source sizes", () => {
+  const { frame, writer } = view();
+  writer.defaultRadius = 0.8;
+  const group = new T.Group();
+  const bulb = new T.PointLight(0xffb16d, 30);
+  const spot = new T.SpotLight(0xffffff, 100);
+  const sun = new T.DirectionalLight();
+  group.add(bulb);
+  const selected = [new T.DirectionalLight(), new T.SpotLight(), new T.SpotLight()];
+  const all = [...selected, bulb, spot, sun];
+  const render = () => frame(selected, all);
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+  group.position.x = 10;
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+  spot.target.position.z = -3;
+  assert.equal(render(), 1);
+  sun.target.position.z = 3;
+  assert.equal(render(), 1);
+  bulb.userData.radius = 0.06;
+  assert.equal(render(), 1);
+  delete bulb.userData.radius;
+  assert.equal(render(), 1);
+  assert.equal(render(), 2);
+});
+
+test("point and spot range, falloff and cone cuts work with and without a shadow slot", () => {
+  for (const primary of [true, false]) {
+    const { frame } = view();
+    const lamp = new T.PointLight(0xffcc77, 18, 0);
+    const spot = new T.SpotLight(0xffffff, 32, 20, 0.6, 0.1);
+    const lights = [lamp, spot];
+    const render = () => frame(primary ? lights : [], lights);
+    assert.equal(render(), 1);
+    assert.equal(render(), 2);
+    lamp.distance = 0.01;
+    assert.equal(render(), 1);
+    lamp.distance = 0;
+    assert.equal(render(), 1);
+    lamp.decay = 1;
+    assert.equal(render(), 1);
+    spot.distance = 2;
+    assert.equal(render(), 1);
+    spot.angle = 0.12;
+    assert.equal(render(), 1);
+    spot.penumbra = 0.9;
+    assert.equal(render(), 1);
+    for (let i = 0; i < 16; i++) {
+      spot.target.position.x += 0.01;
+      spot.angle += 0.001;
+      spot.distance += 0.05;
+      lamp.position.x += 0.1;
+      assert.equal(render(), Math.min(12, i + 2));
+    }
+  }
+});
+
+test("adding or removing a light after the shadow slots starts a fresh accumulation", () => {
+  const { frame } = view();
+  const selected = [new T.DirectionalLight(), new T.PointLight(), new T.SpotLight()];
+  const scene: T.Light[] = selected.slice();
+  assert.equal(frame(selected, scene), 1);
+  assert.equal(frame(selected, scene), 2);
+  scene.push(new T.PointLight(0xff8333, 8));
+  assert.equal(frame(selected, scene), 1);
+  assert.equal(frame(selected, scene), 2);
+  scene.pop();
+  assert.equal(frame(selected, scene), 1);
+  assert.equal(frame(selected, scene), 2);
+});
+
+test("a basic material can be the sole indirect emitter, even with default bounce depth", () => {
+  const history = new EmissionHistory();
+  const panel = new T.MeshBasicMaterial({ color: 0xff7020 });
+  function frame(visible = true) {
+    history.begin();
+    if (visible) history.recordSource(panel.id, panel.color, 1, panel.map);
+    return history.finish();
+  }
+  assert.equal(frame(), true);
+  assert.equal(frame(), false);
+  panel.map = new T.Texture();
+  assert.equal(frame(), true);
+  assert.equal(frame(), false);
+  panel.color.set(0x2060ff);
+  assert.equal(frame(), true);
+  assert.equal(frame(false), true);
+  assert.equal(frame(false), false);
+  assert.equal(frame(), true);
+});

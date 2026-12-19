@@ -82,9 +82,17 @@ async function main() {
     await sample("recolored", false);
     light.material.color.set(0xffffff);
     tint(0xff5500);
+    // Include a grazing ray at the centre and both off-axis exits.
+    // The fallback must reproduce the hardware result at all three.
     move(0,3.55);
     await sample("edge", false);
     await sample("outside", false, true);
+    move(0.25,3.55);
+    await sample("edge-right", false);
+    await sample("right", false, true);
+    move(-0.4,3.85);
+    await sample("edge-far", false);
+    await sample("far", false, true);
     light.visible = false;
     await sample("hidden", false, true);
     light.visible = true;

@@ -274,6 +274,50 @@ pub fn read_rgba() -> Result<(u32, u32, Vec<u8>), String> {
     Ok((w, h, rgba))
 }
 
+/// Re-trace the last submitted Three.js scene with the offline integrator.
+/// This is a still image at output resolution. No live history, dynamic
+/// resolution or denoiser contributes to its samples.
+pub fn render_reference(spp: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    use threert_render::{desc::Exposure, ltree, post, prepare, scene};
+    if spp == 0 {
+        return Err("a reference image requires at least one sample per pixel".into());
+    }
+    STATE.with(|s| {
+        let st = s.borrow();
+        let core = st.core.as_ref().ok_or_else(|| "no path-traced frame has been rendered yet".to_string())?;
+        let mut scene = scene::build(&st.world, &st.config.assets_dir, &st.config.presets_dir, None)
+            .map_err(|e| format!("reference scene: {e:#}"))?;
+        (scene.width, scene.height) = (core.w, core.h);
+        let mut timings = Vec::new();
+        let mut prep = prepare(&core.g, &mut scene, &mut timings);
+        // Apply the same bounce ceiling as LiveCore.
+        prep.params.counts[2] = prep.params.counts[2].min(st.config.bounces);
+        let frame = core.g.render(
+            &scene, bytemuck::cast_slice(&prep.nodes), &prep.emitters, &prep.gpu_emitter_tris,
+            &prep.emitter_runs, ltree::nodes_of(prep.light_tree.as_ref()), &prep.env, &prep.env_cdf,
+            &prep.energy, prep.params, spp, &mut timings,
+        ).map_err(|e| format!("reference render: {e:#}"))?;
+        let mut image = post::Image {
+            w: frame.width as usize,
+            h: frame.height as usize,
+            px: frame.color.into_iter().map(Into::into).collect(),
+        };
+        let post = &scene.preset.post;
+        let (exposure, _) = post::exposure_scale(&image, &scene.camera.exposure, post);
+        // As in the offline CLI, meter the scene before compositing particles.
+        for (pixel, overlay) in image.px.iter_mut().zip(frame.overlay) {
+            for c in 0..3 {
+                pixel[c] = pixel[c] * overlay[3] + overlay[c];
+            }
+        }
+        let compensation = match scene.camera.exposure {
+            Exposure::Auto { compensation, .. } => 2f32.powf(compensation),
+            Exposure::Manual { .. } => 1.0,
+        };
+        Ok((core.w, core.h, post::finish(&image, exposure, compensation, post)))
+    })
+}
+
 pub fn frames_rendered() -> u32 {
     STATE.with(|s| s.borrow().frames_rendered)
 }

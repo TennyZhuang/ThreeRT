@@ -62,7 +62,7 @@ fn glass_pane_surface(o: vec3<f32>, d: vec3<f32>, h: Hit, m: Material, width: f3
         let uv = mesh_uv(a, m, h.u, h.v);
         let fp = max(width, 1e-7);
         let lod = mesh_lod(mesh_density(e1, e2, a, m), fp * fp, max(abs(dot(ng, d)), 1e-3)) - LOD_BIAS;
-        if (m.tex0.x >= 0) { base *= srgb_to_linear(tex(m.tex0.x, uv, lod).rgb); }
+        if (m.tex0.x >= 0) { base *= base_sample(m, uv, lod).rgb; }
         if (fast_bounce_on() && m.tex0.z >= 0 && m.tex0.z == m.tex0.w) {
             let rm = tex(m.tex0.z, uv, lod);
             rough *= rm.g;
@@ -136,7 +136,7 @@ fn glass_refl_shade(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> vec3<f32>
         let lod = mesh_lod(mesh_density(e1, e2, a, m), max(width * width, 1e-14), max(abs(dot(rng, d)), 1e-3)) - LOD_BIAS;
         base = m.base_color.rgb;
         if (has(F_TINT)) { base *= obj_tint(object_of(a)); }
-        if (has(F_TEX) && m.tex0.x >= 0) { base *= srgb_to_linear(tex(m.tex0.x, uv, lod).rgb); }
+        if (has(F_TEX) && m.tex0.x >= 0) { base *= base_sample(m, uv, lod).rgb; }
         em = emission(m, uv, lod) * no_tonemap_scale(m) * obj_power(a);
     }
     var rad = vec3<f32>(0.0);

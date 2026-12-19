@@ -56,6 +56,7 @@ export class ShadowLayers {
 // Scene lighting uses three SoA slots in Params. Material-local lighting
 // uses the same four vectors per light in a compact, variable-length list.
 export class LightWriter {
+  defaultRadius = 0.06;
   private readonly position = new T.Vector3();
   private readonly target = new T.Vector3();
   private readonly color = new T.Color();
@@ -79,6 +80,13 @@ export class LightWriter {
         pos.sub(light.target.getWorldPosition(this.target)).normalize().toArray(data,spot);
       }
     }
+    // Use the path renderer's light metadata. Directional sampling offsets
+    // a disk one unit away, so turn the full angle in degrees into a slope.
+    const size: unknown = distant ? light.userData?.angularDiameter : light.userData?.radius;
+    if (typeof size !== "number" || !Number.isFinite(size) || size < 0 || (distant && size >= 180)) {
+      return this.defaultRadius;
+    }
+    return Math.min(1000, distant ? Math.tan(size * Math.PI / 360) : size);
   }
 }
 
@@ -91,12 +99,13 @@ export type LightResult = LightTerm[] | { missing: string } | undefined;
 export class MaterialLights {
   private readonly custom?: (light: T.Light) => LightResult;
   private readonly layers?: ShadowLayers;
-  constructor(custom?: (light: T.Light) => LightResult, layers?: ShadowLayers) {
+  constructor(custom?: (light: T.Light) => LightResult, layers?: ShadowLayers, writer = new LightWriter()) {
     this.custom = custom;
     this.layers = layers;
+    this.writer = writer;
   }
   readonly rows = new Rows(16,true);
-  private readonly writer = new LightWriter();
+  private readonly writer: LightWriter;
   private readonly lists = new Map<T.LightsNode,List>();
   private readonly position = new T.Vector3();
   private readonly color = new T.Color();
@@ -119,6 +128,8 @@ export class MaterialLights {
   // Otherwise the same list format handles all analytic scene lights, even
   // ones which contribute illumination without casting a primary shadow.
   finishScene(selected: readonly T.Light[], params: Float32Array) {
+    // Keep the secondary reduction and its history invariant to traversal.
+    if (this.scene.length > 1) this.scene.sort((a,b) => a.id-b.id);
     let sky: T.HemisphereLight | undefined;
     let r = 0, g = 0, b = 0;
     for (const light of this.scene) {
@@ -192,8 +203,10 @@ export class MaterialLights {
       } else if (isDirectLight(light)) {
         if (light.shadow.shadowNode) missing.push("light.shadow.shadowNode");
         if (light instanceof T.SpotLight && light.map) missing.push("SpotLight.map");
-        this.writer.write(light,row,0,4,8,12);
-        if (row[7]! > 0) row[15] = this.layers?.light(light) ?? 1;
+        row[15] = this.writer.write(light,row,0,4,8,12);
+        // Keep a four-vector row. The nonnegative kind occupies two
+        // bits, leaving room for the 8-bit caster mask in the same word.
+        if (row[7]! > 0) row[3] += 4 * (this.layers?.light(light) ?? 1);
       } else {
         const terms = light instanceof T.Light ? this.custom?.(light) : undefined;
         if (terms && "missing" in terms) {
@@ -218,6 +231,14 @@ export class MaterialLights {
 export const lightListsWGSL = /* wgsl */ `
 struct ListedLight { source: vec4f, energy: vec4f, falloff: vec4f, spot: vec4f }
 @group(0) @binding(52) var<storage,read> materialLights: array<ListedLight>;
+
+fn listedMask(light: ListedLight) -> u32 {
+  return u32(max(0.0, light.source.w)) >> 2u;
+}
+fn listedSource(light: ListedLight) -> vec4f {
+  // Negative kinds identify hemisphere and custom light functions.
+  return vec4f(light.source.xyz, light.source.w - f32(listedMask(light) << 2u));
+}
 
 // Vector irradiance of a one-sided spherical polygon. Its length accounts
 // for the aperture and its axis is a representative direction for the BRDF.

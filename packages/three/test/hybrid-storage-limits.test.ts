@@ -366,6 +366,7 @@ test("hit sorting is optional at the exact trace binding limit and shares one sc
     [{ reflectionCounters: true }, 16, "counters"],
     [{ samplingCounters: true }, 16, "counters"],
     [{ diffuseSamples: 1, radianceCache: true }, 16, "radiance-cache"],
+    [{ coverageRepair: true, rayScale: 0.5 }, 16, "coverage-repair"],
     [{ reflectionSamples: 0 }, 16, "inline"],
   ] as const) {
     const view = fixture(limit, { ...options, materialBinning: true }, true, true);
