@@ -1,10 +1,12 @@
-// The library: the featured project (EdinburghRT), Meshy Land's titles, projects from GitHub.
+// The library: the featured project (EdinburghRT), projects from GitHub, and Meshy Land's titles when Settings turns
+// them on (Preferences.meshyLand).
 import AppKit
 import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @EnvironmentObject var settings: Preferences
     @ObservedObject private var device = InputDevice.shared
 
     var body: some View {
@@ -16,16 +18,6 @@ struct LibraryView: View {
                     if let featured = library.projects.first(where: \.featured) {
                         Hero(project: featured, wide: width >= 900).padding(.bottom, 40)
                     }
-                    SectionHead(title: "Meshy Land", note: "three.js games from meshy.land, checked for ThreeRT · keyboard and mouse, or a controller", count: library.titles.count)
-                        .padding(.bottom, 14)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), spacing: 20) {
-                        ForEach(library.titles) { t in
-                            let admission = device.admit(library.input(t.id))
-                            Card(id: t.id, name: t.name, line: [t.author, t.genre.capitalized].filter { !$0.isEmpty }.joined(separator: " · "),
-                                 badge: !admission.badge.isEmpty ? admission.badge : t.multiplayer ? "Online" : nil, cover: library.covers[t.id], dim: !admission.ok)
-                        }
-                    }
-                    .padding(.bottom, 40)
                     SectionHead(title: "From GitHub", note: "Any repository with a threert.json and a published package opens here")
                         .padding(.bottom, 14)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), spacing: 20) {
@@ -35,6 +27,18 @@ struct LibraryView: View {
                                  cover: library.covers[p.id], lit: admission.badge.isEmpty && p.renderer == "hybrid", dim: !admission.ok)
                         }
                         AddCard()
+                    }
+                    // Off by default (Settings → Library → Meshy Land games).
+                    if settings.meshyLand {
+                        SectionHead(title: "Meshy Land", note: "three.js games from meshy.land, checked for ThreeRT · keyboard and mouse, or a controller", count: library.titles.count)
+                            .padding(.top, 40).padding(.bottom, 14)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: columns), spacing: 20) {
+                            ForEach(library.titles) { t in
+                                let admission = device.admit(library.input(t.id))
+                                Card(id: t.id, name: t.name, line: [t.author, t.genre.capitalized].filter { !$0.isEmpty }.joined(separator: " · "),
+                                     badge: !admission.badge.isEmpty ? admission.badge : t.multiplayer ? "Online" : nil, cover: library.covers[t.id], dim: !admission.ok)
+                            }
+                        }
                     }
                 }
                 .frame(width: width)
@@ -103,6 +107,9 @@ struct Hero: View {
                     }
                 }
                 .padding(.top, 4)
+                if !library.installed(project), library.installs[project.id] == nil, let size = project.size {
+                    Text(size.line).font(.mono(11)).foregroundStyle(Ink.bone2)
+                }
             }
             .padding(28)
         }
@@ -130,7 +137,7 @@ struct PlayButton: View {
         } else if let install = library.installs[project.id], install.failure == nil {
             HStack(spacing: 10) {
                 ProgressView(value: install.fraction).progressViewStyle(.linear).tint(Ink.tungsten).frame(width: wide ? 220 : 160)
-                Text(install.total > 0 ? "\(bytes(install.done)) of \(bytes(install.total))" : "Reading the package…").font(.mono(11)).foregroundStyle(Ink.bone2)
+                Text(install.line).font(.mono(11)).foregroundStyle(Ink.bone2)
             }
             .frame(height: 36)
         } else if library.installed(project) {
@@ -268,7 +275,8 @@ struct DetailView: View {
                                 LinkLine(symbol: "chevron.left.forwardslash.chevron.right", text: p.repo, url: p.page)
                                 if let web = p.web, let url = URL(string: web) { LinkLine(symbol: "safari", text: "Web preview (no ray tracing)", url: url) }
                                 Facts(rows: [("Renderer", p.renderer == "hybrid" ? "Hybrid ray tracing" : "three.js WebGPU"), ("Controls", InputModel.ways(library.input(id))),
-                                             ("Version", p.version ?? "–"), ("Download", p.bytes.map(bytes) ?? "–")])
+                                             ("Version", p.version ?? "–"), ("Download", p.size?.download ?? "–"),
+                                             ("On disk", (library.installed(p) ? p.bytes : p.size?.disk).map(bytes) ?? "–")])
                                 if library.installed(p) {
                                     Button("Remove download") { library.uninstall(p.id) }.buttonStyle(InkButtonStyle(kind: .ghost, inset: true))
                                 }
@@ -285,6 +293,7 @@ struct DetailView: View {
                 .frame(maxWidth: .infinity)
             }
         }
+        .task { await library.measure(id) }
     }
 
     private func subtitle(_ t: Title?, _ p: Project?) -> String {

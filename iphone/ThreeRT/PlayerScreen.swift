@@ -1,5 +1,6 @@
 // The player, held sideways: the page's view (16:9, full height), a back button and the ray tracing switch in the
-// bars beside it, the loading card until the first frame, and a card when it stops.
+// bars beside it, the loading card until the first frame (behind the page's view, which stays clear until then, so a
+// HUD the page lays out early shows over it), and a card when it stops.
 import SwiftUI
 import UIKit
 
@@ -15,8 +16,8 @@ struct PlayerScreen: View {
             let bar = (size.width - boxWidth) / 2
             ZStack {
                 Color.black
+                if !state.drawn && state.failure == nil { LoadingCard(name: name, cover: library.covers[id], state: state).transition(.opacity) }
                 if let view = app.playerView { PageHost(view: view) }
-                if !state.presented && state.failure == nil { loading.transition(.opacity) }
                 if let failure = state.failure { stopped(failure) }
                 controls(bar: bar, size: size)
                 if Preferences.shared.diagnostics, !state.diagnostics.isEmpty { diagnostics(bar: bar) }
@@ -26,7 +27,7 @@ struct PlayerScreen: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
-        .animation(.easeOut(duration: 0.25), value: state.presented)
+        .animation(.easeOut(duration: 0.25), value: state.drawn)
     }
 
     /// Settings → Diagnostics: what the page reports, at the picture's bottom left, for a screenshot.
@@ -64,21 +65,6 @@ struct PlayerScreen: View {
                 .frame(width: 40, height: 40)
                 .accessibilityLabel("Raster: this device has no hardware ray tracing")
                 .position(x: size.width - x, y: y)
-        }
-    }
-
-    private var loading: some View {
-        ZStack {
-            Cover(image: library.covers[id]).blur(radius: 24).opacity(0.35)
-            VStack(spacing: 14) {
-                Mark(size: 44, mono: false)
-                Text(name).font(.geist(22, bold: true)).foregroundStyle(Ink.bone)
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small).tint(Ink.bone2)
-                    Text(state.stage).font(.caption).foregroundStyle(Ink.bone2)
-                    if state.received > 0 { Text(bytes(state.received)).font(.mono(11)).foregroundStyle(Ink.mute) }
-                }
-            }
         }
     }
 
@@ -124,7 +110,8 @@ struct PageHost: UIViewRepresentable {
     let view: PlayerView
     func makeUIView(context: Context) -> UIView {
         let box = UIView()
-        box.backgroundColor = .black
+        // Clear: before the first frame the loading card behind shows through the page's view.
+        box.backgroundColor = .clear
         view.frame = box.bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         box.addSubview(view)

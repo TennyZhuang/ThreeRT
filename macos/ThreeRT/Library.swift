@@ -1,8 +1,9 @@
 import Foundation
 import SwiftUI
 
-// The library: the Meshy Land titles this build checked (page/catalog.json, the
-// Android catalog with its module plans), and projects from GitHub. A GitHub
+// The library: projects from GitHub, and the Meshy Land titles this build checked
+// (page/catalog.json, the Android catalog with its module plans), which the
+// library shows only when Settings turns them on (Preferences.meshyLand). A GitHub
 // project is any repository with a threert.json at its root that names a
 // published package (docs/PROJECTS.md): the package's files.json lists
 // every file with its digest, the app downloads them once and opens the
@@ -64,6 +65,28 @@ struct PackageFiles: Decodable {
     var total: Int64 { files.values.reduce(0) { $0 + $1.bytes } }
 }
 
+/// What a package costs: the bytes a download moves and the bytes it keeps. Servers often compress a package's files
+/// on the way (EdinburghRT's are stored brotli-compressed: 643 MB of files, 206 MB over the network), so the files.json
+/// sizes overstate the download. Library.probe asks the server: a HEAD request per file with the encodings URLSession
+/// accepts, whose Content-Length is what a download of it moves. A file whose server names no length (compressed on the
+/// fly) counts at its full size, so `transfer` is then an upper bound.
+struct PackageSize: Codable, Hashable {
+    /// The files.json (SHA-256 of its bytes) these are for.
+    var digest: String
+    /// Bytes to download.
+    var transfer: Int64
+    /// Bytes stored: the files decoded.
+    var disk: Int64
+    /// Every file's server named its length.
+    var exact: Bool
+    /// Path in files.json → bytes it moves, for progress.
+    var files: [String: Int64]
+
+    /// "206 MB download · 643 MB on disk" ("≈" when a server named no length).
+    var line: String { "\(exact ? "" : "≈")\(bytes(transfer)) download · \(bytes(disk)) on disk" }
+    var download: String { (exact ? "" : "≈") + bytes(transfer) }
+}
+
 struct Failure: LocalizedError {
     let text: String
     init(_ text: String) { self.text = text }
@@ -84,6 +107,8 @@ struct Project: Codable, Hashable, Identifiable {
     /// The digest of the files.json installed, and its size on disk.
     var installed: String?
     var bytes: Int64?
+    /// The published package's download and disk sizes (Library.measure).
+    var size: PackageSize?
     var featured = false
     /// What each way of playing it needs (threert.json `input`; android/INPUT.md). nil: it declares none, and plays in
     /// the device's mode.
@@ -119,12 +144,25 @@ struct Title: Identifiable, Hashable {
     let multiplayer: Bool
 }
 
-/// An install under way.
+/// An install under way, in bytes over the network (PackageSize.transfer: what a progress bar should count).
 struct Install: Equatable {
     var done: Int64 = 0
     var total: Int64 = 0
+    /// The total is an upper bound (PackageSize.exact).
+    var exact = true
     var failure: String?
     var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
+    /// "48 MB of 206 MB", or what it is doing before it knows.
+    var line: String { total > 0 ? "\(bytes(done)) of \(exact ? "" : "≈")\(bytes(total))" : "Reading the package…" }
+}
+
+/// Bytes arriving for the files an install is downloading, from URLSession's delegate queue.
+private final class Meter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: [String: Int64] = [:]
+    func set(_ path: String, _ n: Int64) { lock.lock(); bytes[path] = n; lock.unlock() }
+    func clear(_ path: String) { lock.lock(); bytes[path] = nil; lock.unlock() }
+    var sum: Int64 { lock.lock(); defer { lock.unlock() }; return bytes.values.reduce(0, +) }
 }
 
 @MainActor
@@ -141,7 +179,10 @@ final class Library: ObservableObject {
     private init() {
         loadCatalog()
         loadProjects()
-        Task { await refresh() }
+        Task {
+            await refresh()
+            for p in projects where !installed(p) { await measure(p.id) }
+        }
     }
 
     // ---- Meshy Land ------------------------------------------------------------------------
@@ -318,21 +359,46 @@ final class Library: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure("No package at \(filesURL.absoluteString)") }
             let files = try PackageFiles.parse(data)
-            installs[id]?.total = files.total
+            let digest = sha256Hex(data)
+            // Progress counts bytes over the network: each file's compressed length where its server compresses it.
+            var size = project(id)?.size
+            if size?.digest != digest {
+                size = await Library.probe(files, at: filesURL, digest: digest)
+                if let i = projects.firstIndex(where: { $0.id == id }) { projects[i].size = size }
+            }
+            let transfer = { (path: String, file: PackageFiles.File) -> Int64 in size?.files[path] ?? file.bytes }
+            installs[id]?.total = files.files.reduce(0) { $0 + transfer($1.key, $1.value) }
+            installs[id]?.exact = size?.exact ?? false
             let missing = files.files.filter { !Blobs.has($0.value.sha256) }
-            var done = files.total - missing.values.reduce(0) { $0 + $1.bytes }
+            var done = files.files.filter { Blobs.has($0.value.sha256) }.reduce(0) { $0 + transfer($1.key, $1.value) }
             installs[id]?.done = done
+            let meter = Meter()
+            // URLSession reports decoded bytes as they arrive; each file's share of its transfer size stands for them.
+            let ticker = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if self?.installs[id] != nil { self?.installs[id]?.done = done + meter.sum }
+                }
+            }
+            defer { ticker.cancel() }
             try await withThrowingTaskGroup(of: Int64.self) { group in
                 var queue = Array(missing)
                 func next() {
                     guard let (path, file) = queue.popLast() else { return }
                     guard let url = URL(string: path, relativeTo: filesURL)?.absoluteURL, url.host == filesURL.host else { return }
-                    group.addTask { try await Library.fetch(url, sha: file.sha256); return file.bytes }
+                    let moves = transfer(path, file)
+                    group.addTask {
+                        try await Library.fetch(url, sha: file.sha256) { decoded in
+                            meter.set(path, file.bytes > 0 ? min(moves, decoded * moves / file.bytes) : 0)
+                        }
+                        meter.clear(path)
+                        return moves
+                    }
                 }
                 for _ in 0..<4 { next() }
-                while let bytes = try await group.next() {
-                    done += bytes
-                    installs[id]?.done = done
+                while let moved = try await group.next() {
+                    done += moved
+                    installs[id]?.done = done + meter.sum
                     next()
                 }
             }
@@ -341,7 +407,7 @@ final class Library: ObservableObject {
             try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: copy, options: .atomic)
             if let i = projects.firstIndex(where: { $0.id == id }) {
-                projects[i].installed = sha256Hex(data)
+                projects[i].installed = digest
                 projects[i].bytes = files.total
                 if let v = files.version { projects[i].version = v }
             }
@@ -353,9 +419,56 @@ final class Library: ObservableObject {
         }
     }
 
-    nonisolated private static func fetch(_ url: URL, sha: String) async throws {
+    /// Measures the published package of a project that is not installed (PackageSize), once per files.json: one request
+    /// when it has not changed, a HEAD per file when it has. Quietly: without a network the library shows no size.
+    func measure(_ id: String) async {
+        guard let p = project(id), let filesURL = p.filesURL, !measuring.contains(id) else { return }
+        measuring.insert(id)
+        defer { measuring.remove(id) }
+        let request = URLRequest(url: filesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+              let files = try? PackageFiles.parse(data) else { return }
+        let digest = sha256Hex(data)
+        guard project(id)?.size?.digest != digest else { return }
+        let size = await Library.probe(files, at: filesURL, digest: digest)
+        guard let i = projects.firstIndex(where: { $0.id == id }) else { return }
+        projects[i].size = size
+        saveProjects()
+    }
+    private var measuring: Set<String> = []
+
+    /// A HEAD for each file of a package (8 at a time): the bytes a download of it moves (PackageSize).
+    nonisolated static func probe(_ files: PackageFiles, at filesURL: URL, digest: String) async -> PackageSize {
+        var sizes: [String: Int64] = [:]
+        var exact = true
+        await withTaskGroup(of: (String, Int64?).self) { group in
+            var queue = Array(files.files)
+            func next() {
+                guard let (path, file) = queue.popLast() else { return }
+                group.addTask {
+                    guard let url = URL(string: path, relativeTo: filesURL)?.absoluteURL, url.host == filesURL.host else { return (path, nil) }
+                    var head = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    head.httpMethod = "HEAD"
+                    guard let (_, response) = try? await URLSession.shared.data(for: head), let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          let length = http.value(forHTTPHeaderField: "Content-Length").flatMap({ Int64($0) }) else { return (path, nil) }
+                    // Uncompressed, the body is the file: a length that is not its size is not the file's.
+                    let encoding = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() ?? "identity"
+                    if encoding == "identity", length != file.bytes { return (path, nil) }
+                    return (path, length)
+                }
+            }
+            for _ in 0..<8 { next() }
+            while let (path, length) = await group.next() {
+                if let length { sizes[path] = length } else { exact = false; sizes[path] = files.files[path]?.bytes ?? 0 }
+                next()
+            }
+        }
+        return PackageSize(digest: digest, transfer: sizes.values.reduce(0, +), disk: files.total, exact: exact, files: sizes)
+    }
+
+    nonisolated private static func fetch(_ url: URL, sha: String, progress: (@Sendable (Int64) -> Void)? = nil) async throws {
         try await withCheckedThrowingContinuation { (go: CheckedContinuation<Void, Error>) in
-            _ = HTTP.shared.download(url) { file, _, error in
+            _ = HTTP.shared.download(url, progress: progress) { file, _, error in
                 guard let file else { return go.resume(throwing: error ?? Failure("Download failed: \(url.lastPathComponent)")) }
                 if Blobs.adopt(file, sha: sha) { go.resume() }
                 else {
@@ -410,7 +523,8 @@ final class Library: ObservableObject {
         origin.host = filesURL.host
         origin.path = "/"
         return Launch(kind: .package, id: p.id, title: p.name, game: game, url: index, renderer: files.renderer ?? p.renderer,
-                      scope: .package(origin: origin.url!, root: filesURL.deletingLastPathComponent()), pins: pins, resolution: files.resolution ?? p.resolution ?? 0)
+                      scope: .package(origin: origin.url!, root: filesURL.deletingLastPathComponent()), pins: pins, resolution: files.resolution ?? p.resolution ?? 0,
+                      bytes: files.total)
     }
 
     /// Bytes the downloaded packages and pinned files take.

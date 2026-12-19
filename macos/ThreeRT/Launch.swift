@@ -24,12 +24,23 @@ struct Launch {
     let pins: [URL: String]
     /// The most pixels (height) the title asks for.
     let resolution: Int
+    /// A package's files as stored (its files.json total), for the loading card's progress; 0 for a hosted title.
+    var bytes: Int64 = 0
 }
 
 /// What the SwiftUI player shows around the game.
 final class PlayerState: ObservableObject {
     @Published var stage = "Opening"
+    /// Something to show: the first frame, or the HUD's first layout (a page may show its CSS menu before it draws).
     @Published var presented = false
+    /// The first WebGPU frame reached the screen. Until then the player shows the title's poster and the loading
+    /// line behind the page's view (and behind its HUD, once that has laid out), never a black screen.
+    @Published var drawn = false
+    /// What the page has read of its package (each file once), of `expected` (Launch.bytes).
+    @Published var served: Int64 = 0
+    @Published var expected: Int64 = 0
+    /// The page is waiting on files.
+    @Published var reading = false
     @Published var failure: String?
     @Published var locked = false
     /// A hybrid project's ray tracing: nil until the page reports, then whether it is on.

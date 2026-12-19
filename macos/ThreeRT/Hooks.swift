@@ -8,6 +8,9 @@
 //   THREERT_STATE=<path>       writes where the app is as JSON every second
 //                              (screen, stage, presented, failure, rayTracing)
 //   THREERT_QUIT=<seconds>     quits that long after the first frame
+//   THREERT_DATA=<folder>      keeps the library, downloads and caches there instead of Application Support / Caches
+//                              (a fresh download without touching the person's own; preferences stay in UserDefaults:
+//                              override them for a run with launch arguments, e.g. `--args -rayTracing NO`)
 //
 // Shared with ThreeRT for iPhone (iphone/): there the variables come from `simctl launch` (SIMCTL_CHILD_THREERT_…) or
 // `devicectl device process launch --environment-variables`.
@@ -87,7 +90,11 @@ enum Hooks {
             "screen": screen, "stage": s.stage, "presented": s.presented, "failure": s.failure ?? NSNull(),
             "rayTracing": s.rayTracing.map { $0 as Any } ?? NSNull(), "rayTracingAvailable": s.rayTracingAvailable,
             "locked": s.locked, "received": s.received, "notice": AppState.shared.notice ?? NSNull(),
-            "installs": Library.shared.installs.mapValues { ["done": $0.done, "total": $0.total, "failure": $0.failure ?? ""] },
+            "drawn": s.drawn, "served": s.served, "expected": s.expected, "wire": HTTP.shared.wire,
+            "installs": Library.shared.installs.mapValues { ["done": $0.done, "total": $0.total, "exact": $0.exact, "failure": $0.failure ?? ""] },
+            "sizes": Dictionary(uniqueKeysWithValues: Library.shared.projects.compactMap { p in
+                p.size.map { (p.id, ["transfer": $0.transfer, "disk": $0.disk, "exact": $0.exact] as [String: Any]) }
+            }),
         ]
         #if os(macOS)
         now["window"] = NSApp.windows.first(where: \.isVisible).map { "\(Int($0.windowNumber))" } ?? ""

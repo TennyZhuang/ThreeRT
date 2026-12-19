@@ -28,15 +28,15 @@ const bundleId = process.env.THREERT_BUNDLE_ID || "dev.threert.ios";
 let version = opt("--version") ?? "0.6.0";
 const key = ascKey();
 const given = opt("--notes");
-const notes = () => given ?? `ThreeRT ${version}: the Meshy Land games and GitHub projects such as EdinburghRT, ray traced on iPhone 15 Pro and later.`;
+const notes = () => given ?? `ThreeRT ${version}: GitHub projects such as EdinburghRT, ray traced on iPhone 15 Pro and later.`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What a tester sees about the app (the external group's test information). */
 const TEST_INFO = {
-  description: "ThreeRT plays ray-traced three.js games and scenes on iPhone and iPad: the Meshy Land games (Neon Coast, Lockdown, Brick Siege, Snowball Showdown and more) and projects from GitHub that follow ThreeRT's threert.json convention, such as EdinburghRT, a walkable Edinburgh Old Town. iPhone 15 Pro, iPhone 16 and later, and iPads with M3 or later trace with hardware ray queries; other devices draw raster.",
+  description: "ThreeRT plays ray-traced three.js games and scenes on iPhone and iPad: projects from GitHub that follow ThreeRT's threert.json convention, such as EdinburghRT, a walkable Edinburgh Old Town. Settings can add a section of three.js games from meshy.land. iPhone 15 Pro, iPhone 16 and later, and iPads with M3 or later trace with hardware ray queries; other devices draw raster.",
   marketingUrl: "https://threert.dev",
   privacyPolicyUrl: "https://threert.dev/privacy/",
-  reviewNotes: "No account is needed. Open the app and tap any game under Meshy Land, or EdinburghRT under From GitHub, then Play: the game downloads on first play (EdinburghRT is about 600 MB, so Wi-Fi helps). Lockdown shows on-screen sticks and buttons; the other games use touch. The back button at the top left returns to the library.",
+  reviewNotes: "No account is needed. Open the app and tap EdinburghRT, then Download and play: it downloads once (about 210 MB, 650 MB on the device, so Wi-Fi helps) and opens. The left thumb walks, the right thumb looks. The back button at the top left returns to the library. Settings (the gear) → Meshy Land games adds a section of three.js games from meshy.land; Lockdown there shows on-screen sticks and buttons, the others use touch.",
 };
 
 const apps: Resource[] = await asc(key, "GET", `/v1/apps?filter[bundleId]=${bundleId}&fields[apps]=name,bundleId`);

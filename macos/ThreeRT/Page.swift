@@ -28,8 +28,9 @@ final class GameView: NSView {
 
     override func makeBackingLayer() -> CALayer {
         let layer = CAMetalLayer()
-        layer.isOpaque = true
-        layer.backgroundColor = NSColor.black.cgColor
+        // Clear until the first frame (PlayerView.drawn): the loading card behind shows through.
+        layer.isOpaque = false
+        layer.backgroundColor = NSColor.clear.cgColor
         layer.contentsGravity = .resize
         layer.needsDisplayOnBoundsChange = false
         return layer
@@ -63,11 +64,19 @@ final class PlayerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.backgroundColor = NSColor.clear.cgColor
         addSubview(game)
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+
+    /// The first frame is on the screen: from now on the view is the game in black bars. Until then it is clear, and the
+    /// player's loading card (the poster and what the page is doing) shows through it and under the HUD.
+    func drawn() {
+        layer?.backgroundColor = NSColor.black.cgColor
+        game.metal.backgroundColor = NSColor.black.cgColor
+        game.metal.isOpaque = true
+    }
 
     /// The largest 16:9 box that fits, centred.
     var box: CGRect {
@@ -111,7 +120,14 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var progress: Timer?
     private var startedAt = Date()
     private var frames = 0, shown = 0
+    /// Package files the page has read (each counted once), and the page's fetches still open.
+    private var servedURLs: Set<String> = []
+    private var pending = 0
     private let diagnostic = ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1"
+    /// THREERT_DIAGNOSTIC: where an opening's time goes, in seconds since open.
+    private func trace(_ text: @autoclosure () -> String) {
+        if diagnostic { NSLog("ThreeRT +%.2fs %@", Date().timeIntervalSince(startedAt), text()) }
+    }
 
     /// The view to show for `launch`; the page starts once it has a size.
     func open(_ launch: Launch) -> PlayerView {
@@ -123,6 +139,12 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         drawable = .zero
         state.stage = "Opening"
         state.presented = false
+        state.drawn = false
+        state.served = 0
+        state.expected = launch.bytes
+        state.reading = false
+        servedURLs = []
+        pending = 0
         state.failure = nil
         state.locked = false
         state.rayTracing = nil
@@ -231,11 +253,14 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         threert_set_sink(sink, Unmanaged.passUnretained(self).toOpaque())
         started = true
         let layer = Unmanaged.passUnretained(view.game.metal).toOpaque()
+        trace("start \(Int(drawable.width))x\(Int(drawable.height))")
         guard check(threert_start(layer, Int32(drawable.width), Int32(drawable.height), Float(drawable.height / StageHeight), json(boot), runtime)) else { return }
+        trace("runtime started")
         if let three, hybrid || launch.renderer == "webgl" {
             guard check(threert_eval(three, hybrid ? "three-hybrid.js" : "three.js")) else { return }
         }
         guard check(threert_eval(pad, "pad.js")), check(threert_eval(player, "player.js")) else { return }
+        trace("three.js and player evaluated")
         let link = view.game.displayLink(target: self, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
         link.add(to: .main, forMode: .common)
@@ -245,13 +270,21 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     @objc private func tick() {
         guard started, !failed else { return }
+        // A new loading line reaches the screen before a frame that may hold the main thread for seconds.
+        if building() { return }
         var presented = false
         let begin = CACurrentMediaTime()
         guard check(threert_frame(&presented)) else { return }
         frames += 1
         if presented { shown += 1 }
+        if presented, !state.drawn {
+            state.drawn = true
+            state.stage = "Playing"
+            view?.drawn()
+        }
         if diagnostic {
             let now = CACurrentMediaTime()
+            if !state.presented || now - begin > 0.1 { if now - begin > 0.05 || (presented && shown == 1) { trace(String(format: "frame %d took %.0f ms%@", frames, (now - begin) * 1000, presented ? " (presented)" : "")) } }
             busy += now - begin
             if frames % 120 == 0 {
                 NSLog("ThreeRT frames %d presented %d · %.1f fps · %.1f ms in frame", frames, shown, 120 / (now - stamp), busy / 120 * 1000)
@@ -266,6 +299,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// (as on Android: a page may show its CSS menu before its first WebGPU frame).
     private func reveal() {
         guard !state.presented else { return }
+        trace("revealed (\(shown > 0 ? "first frame" : "HUD layout"))")
         state.presented = true
         progress?.invalidate()
         progress = nil
@@ -334,8 +368,14 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         switch type {
         case "fetch":
             guard let id = m["id"] as? Int, let url = m["url"] as? String else { return }
+            let asked = CACurrentMediaTime()
+            reading(+1)
             resources?.fetch(id: id, method: (m["method"] as? String) ?? "GET", url: url) { [weak self] event, data in
-                self?.reply(event, data)
+                guard let self else { return }
+                self.trace(String(format: "fetched %@ %@ in %.0f ms", URL(string: url)?.lastPathComponent ?? url, bytes(Int64(data?.count ?? 0)), (CACurrentMediaTime() - asked) * 1000))
+                if let data, self.servedURLs.insert(url).inserted { self.state.served = min(self.state.expected, self.state.served + Int64(data.count)) }
+                self.reading(-1)
+                self.reply(event, data)
             }
         case "abort":
             if let id = m["id"] as? Int { resources?.abort(id) }
@@ -347,7 +387,10 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "status":
             if let s = m["message"] as? String, !s.isEmpty {
                 let short = s.components(separatedBy: "·").last?.trimmingCharacters(in: .whitespaces) ?? s
-                DispatchQueue.main.async { self.state.stage = short }
+                DispatchQueue.main.async {
+                    self.trace("status \(short)")
+                    if !self.state.reading, self.servedURLs.isEmpty { self.state.stage = short }
+                }
             }
         case "overlay":
             DispatchQueue.main.async { self.overlay(m, raw: text) }
@@ -367,6 +410,23 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
+    /// The loading card's line while the page waits on files (tick() says when it builds with what it has).
+    private func reading(_ change: Int) {
+        pending = max(0, pending + change)
+        guard !state.drawn, let launch, pending > 0, !state.reading else { return }
+        state.reading = true
+        state.stage = launch.kind == .package ? "Loading the scene" : "Downloading"
+    }
+
+    /// The page has the files it asked for and works on them: its first frame compiles the shaders and builds the ray
+    /// tracing structures, which holds the main thread for seconds (EdinburghRT: 5–6 s on an M3 Max). Says so first.
+    private func building() -> Bool {
+        guard !state.drawn, state.reading, pending == 0, let launch else { return false }
+        state.reading = false
+        state.stage = launch.renderer == "hybrid" ? "Building the scene: shaders and ray tracing structures" : "Building the scene: shaders"
+        return true
+    }
+
     func setRayTracing(_ on: Bool) {
         Preferences.shared.rayTracing = on
         send(["type": "rayTracing", "enabled": on])
@@ -377,6 +437,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func overlay(_ message: [String: Any], raw: String) {
         guard let view, let launch, !failed else { return }
         if view.hud == nil {
+            trace("first overlay")
             guard let hud = asset("hud.js") else { return }
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
@@ -433,7 +494,11 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         removeInput()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
                                                               .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .scrollWheel]) { [weak self] event in
-            self?.handle(event) ?? event
+            // Not `self?.handle(event) ?? event`: optional chaining flattens handle's nil ("the page took it") into the
+            // same nil as "no page", and `?? event` then hands every key back to AppKit too, which beeps at the end of
+            // the responder chain (NSWindow keyDown → NSBeep) on each key the game reads.
+            guard let self else { return event }
+            return self.handle(event)
         }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] _ in self?.controllers() })
