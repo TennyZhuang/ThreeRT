@@ -23,9 +23,9 @@
 {"@type":"Question","name":"Do I have to rewrite my three.js code to use ThreeRT?","acceptedAnswer":{"@type":"Answer","text":"No. The ThreeRT app runs the same entry your browser build runs. three, three/webgpu, three/tsl and the addons come from the app (three.js r187), and ray tracing needs no calls in your code: the app swaps in a WebGPURenderer with ThreeRT's hybrid pass."}},
 {"@type":"Question","name":"What do I add for the native build?","acceptedAnswer":{"@type":"Answer","text":"One file at the root of your repository, threert.json. Its first lines name the app, its entry and its input. Two lines make it native and ray traced: \"renderer\": \"hybrid\" turns on hardware ray tracing, and \"package\" says where your built package lives on https."}},
 {"@type":"Question","name":"Does ThreeRT work with WebGLRenderer?","acceptedAnswer":{"@type":"Answer","text":"Not in the app: it draws three.js WebGPURenderer only, and GLSL ShaderMaterial has no native path. Move to WebGPURenderer and TSL first. The web build loses nothing: WebGPURenderer falls back to WebGL 2 in browsers without WebGPU."}},
-{"@type":"Question","name":"What should my download button link to?","acceptedAnswer":{"@type":"Answer","text":"https://threert.dev/download/, which puts the visitor's own platform first: the Mac and Windows downloads, and TestFlight for iPhone. Put an Open in ThreeRT link beside it: threert://github.com/<owner>/<repo>."}},
+{"@type":"Question","name":"What should my download button link to?","acceptedAnswer":{"@type":"Answer","text":"https://threert.dev/download/, which puts the visitor's own platform first: the Mac, Windows and Android downloads, and TestFlight for iPhone. Put an Open in ThreeRT link beside it: threert://github.com/<owner>/<repo>."}},
 {"@type":"Question","name":"Why does Open in ThreeRT fail on iPhone?","acceptedAnswer":{"@type":"Answer","text":"Safari can only open a threert:// link once ThreeRT is installed, and ThreeRT for iPhone installs through TestFlight, which is an app of its own. Show Get ThreeRT before Open in ThreeRT, and tell players when the link didn't open."}},
-{"@type":"Question","name":"Which devices trace rays?","acceptedAnswer":{"@type":"Answer","text":"Macs with Apple M3 or later, Windows PCs with DirectX 12 ray queries (NVIDIA RTX, AMD RX 6000 or later, Intel Arc) and iPhone 15 Pro or later. Elsewhere the same project draws raster, and every other device plays your browser build."}},
+{"@type":"Question","name":"Which devices trace rays?","acceptedAnswer":{"@type":"Answer","text":"Macs with Apple M3 or later, Windows PCs with DirectX 12 ray queries (NVIDIA RTX, AMD RX 6000 or later, Intel Arc), iPhone 15 Pro or later, and Android devices with Vulkan ray queries (Snapdragon 8 Gen 2 / Adreno 740 or later), where ThreeRT traces shadows only. Elsewhere the same project draws raster, and every other device plays your browser build."}},
 {"@type":"Question","name":"Can I ship my own app instead of ThreeRT?","acceptedAnswer":{"@type":"Answer","text":"Yes, from the same entry: threert build desktop --renderer hybrid builds a standalone native executable for macOS, Windows or Linux, and threert build android or ios builds a phone app with your own name, icon and id."}},
 {"@type":"Question","name":"What does ThreeRT cost?","acceptedAnswer":{"@type":"Answer","text":"Nothing. ThreeRT is open source under the MIT licence, the clients included, and the apps are free. Your project keeps its own licence."}}
 ]}</script>
@@ -264,7 +264,7 @@
             <ol class="hops">
               <li><b><code>threert package</code></b><span>one module + files.json</span></li>
               <li><b>Any https host</b><span>R2, Pages, S3, …</span></li>
-              <li><b>ThreeRT app</b><span>Mac, Windows, iPhone</span></li>
+              <li><b>ThreeRT app</b><span>Mac, Windows, iPhone, Android</span></li>
             </ol>
             <figure class="out"><img src="../../media/edinburgh/rt.webp" width="1600" height="900" alt="The same EdinburghRT pose in ThreeRT: wet cobbles reflect the street" loading="lazy" decoding="async"><figcaption><i></i><span>Ray traced<span class="x">: shadows, reflections, indirect light</span></span></figcaption></figure>
           </div>
@@ -273,7 +273,7 @@
       <p class="fig-cap">EdinburghRT at the same pose: in Chrome (WebGPU, raster) and in ThreeRT for macOS on an Apple M3 Max with hardware ray queries.</p>
 
       <h3 id="where">What runs in the browser, and what in the app?</h3>
-      <p>The browser runs your build as it does today. Nothing of ThreeRT loads there. The app downloads your package once, checks every file against its SHA-256 and plays it in a native page: JavaScriptCore with a browser-shaped DOM, three.js <code>WebGPURenderer</code> on Metal or Direct3D&nbsp;12, and your HTML in a web view over the scene.</p>
+      <p>The browser runs your build as it does today. Nothing of ThreeRT loads there. The app downloads your package once, checks every file against its SHA-256 and plays it in a native page: JavaScriptCore with a browser-shaped DOM, three.js <code>WebGPURenderer</code> on Metal, Direct3D&nbsp;12 or Vulkan, and your HTML in a web view over the scene.</p>
 
       <h3 id="path">The front page swaps in PathTracedRenderer. Do I need it?</h3>
       <p>No. <code>PathTracedRenderer</code> (<code>@threert/three/path</code>) is a different tool: a full path tracer you call from your own code, on macOS and Linux. The app’s hybrid mode needs no code: three.js still draws the picture, runs your TSL and post-processing, and ThreeRT adds the ray-traced light.</p>
@@ -319,12 +319,12 @@
       <p>Lead with the browser build: it costs players nothing. Then offer the app as the upgrade.</p>
       <ol class="trip" aria-label="A player's trip from your page to the ray-traced app">
         <li><span class="n">1</span><b>Try</b><span class="mock fill">Play in browser</span><p>Your page, as today. Nothing to install.</p><span class="url">your-game.example/play/</span></li>
-        <li><span class="n">2</span><b>Download</b><span class="mock">Get ThreeRT</span><p>The app for Mac, Windows or iPhone.</p><span class="url">threert.dev/download/</span></li>
+        <li><span class="n">2</span><b>Download</b><span class="mock">Get ThreeRT</span><p>The app for Mac, Windows, iPhone or Android.</p><span class="url">threert.dev/download/</span></li>
         <li class="lit"><span class="n">3</span><b>Open</b><span class="mock lit">Open in ThreeRT ↗</span><p>The same project, ray traced.</p><span class="url">threert://github.com/you/your-game</span></li>
       </ol>
 
       <h3 id="link">What should my download button link to?</h3>
-      <p><a href="../../download/">threert.dev/download/</a>. It puts the visitor’s own platform first: the Mac and Windows downloads, and TestFlight for iPhone. Put <b>Open in ThreeRT</b> beside it, linking <code>threert://github.com/&lt;owner&gt;/&lt;repo&gt;</code>. On a Mac or PC, players can also paste your repository’s address into <b>Add from GitHub</b> in the app.</p>
+      <p><a href="../../download/">threert.dev/download/</a>. It puts the visitor’s own platform first: the Mac, Windows and Android downloads, and TestFlight for iPhone. Put <b>Open in ThreeRT</b> beside it, linking <code>threert://github.com/&lt;owner&gt;/&lt;repo&gt;</code>. On a Mac or a Windows PC, players can also paste your repository’s address into <b>Add from GitHub</b> in the app.</p>
 
       <h3 id="iphone">Why does Open in ThreeRT fail on iPhone?</h3>
       <p>Safari opens a <code>threert://</code> link only once ThreeRT is installed; before that it says the address is invalid. And ThreeRT for iPhone installs through TestFlight, an app of its own. So on iPhone the order matters:</p>
@@ -359,17 +359,19 @@
             <tr><td>Mac</td><td>ThreeRT for macOS<small>macOS 14 or later</small></td><td data-h="Ray traced on"><i class="dot rt"></i>Apple M3 or later</td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch"><kbd>⌘T</kbd></td></tr>
             <tr><td>Windows PC</td><td>ThreeRT for Windows<small>preview, unsigned · Windows 10 (2004) or 11, x64</small></td><td data-h="Ray traced on"><i class="dot rt"></i>DirectX&nbsp;12 ray queries<small>NVIDIA RTX, AMD RX 6000 or later, Intel Arc</small></td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch"><kbd>Ctrl+Shift+T</kbd></td></tr>
             <tr><td>iPhone</td><td>ThreeRT for iPhone<small>TestFlight · iOS 17 or later</small></td><td data-h="Ray traced on"><i class="dot rt"></i>iPhone 15 Pro or later</td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch">on screen</td></tr>
-            <tr class="web"><td>Everything else</td><td>Your browser build</td><td data-h="Ray traced on">–</td><td data-h="Otherwise"><i class="dot"></i>WebGPU or WebGL&nbsp;2</td><td data-h="Switch">–</td></tr>
+            <tr><td>Android</td><td>ThreeRT for Android<small>APK · Android 10 or later, arm64</small></td><td data-h="Ray traced on"><i class="dot rt"></i>Vulkan ray queries<small>Snapdragon 8 Gen 2 (Adreno 740) or later · shadows only, at 540p</small></td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch">game menu › Stats</td></tr>
+            <tr class="web"><td>Everything else</td><td>Your browser build<small>Steam Deck, Linux, older devices</small></td><td data-h="Ray traced on">–</td><td data-h="Otherwise"><i class="dot"></i>WebGPU or WebGL&nbsp;2</td><td data-h="Switch">–</td></tr>
           </tbody>
         </table>
       </div>
+      <p class="fig-cap">Android traces shadows only, whatever the project’s <code>hybrid</code> block asks for: on an AYN Thor (Adreno 740) EdinburghRT runs at about 15 fps that way.</p>
 
       <h3 id="raster">What happens without ray-tracing hardware?</h3>
       <p>The same project draws raster: three.js <code>WebGPURenderer</code> on the native renderer, with your own lights and shadow maps. Nothing in your code changes. In hybrid projects players can flip the ray tracing switch to compare.</p>
 
       <h3 id="size">How big is the download?</h3>
-      <p>The app is small, and your project downloads once, the first time a player opens it, every file checked against its digest. After that an update fetches only the files that changed.</p>
-      <p class="sizes" data-sizes hidden>macOS <b data-size="macos"></b> · Windows <b data-size="windows"></b> · iPhone from TestFlight</p>
+      <p>The app is small. Your project downloads once, the first time a player opens it, every file checked against its digest, and the app shows both sizes before it starts: EdinburghRT is about 206&nbsp;MB to download and 643&nbsp;MB on disk. After that an update fetches only the files that changed.</p>
+      <p class="sizes" data-sizes hidden>macOS <b data-size="macos"></b> · Windows <b data-size="windows"></b> · Android <b data-size="android"></b> · iPhone from TestFlight</p>
     </section>
 
     <section id="publish">
@@ -434,7 +436,7 @@ threert package              <span class="c"># → .threert/package</span></pre>
     <div class="note">
       <p>The engine, runtime and clients are open source: <a href="https://github.com/meshy-dev/ThreeRT" rel="noopener">meshy-dev/ThreeRT</a>, MIT. EdinburghRT: <a href="https://github.com/threert/EdinburghRT" rel="noopener">threert/EdinburghRT</a>.</p>
       <p>The pictures are EdinburghRT at its first viewpoint on an Apple M3 Max: the browser version in Chrome (WebGPU, raster) and ThreeRT for macOS with hardware ray queries, cropped alike.</p>
-      <p>iPhone, Mac, macOS and TestFlight are trademarks of Apple Inc. three.js is an independent open-source project; ThreeRT is not affiliated with it.</p>
+      <p>iPhone, Mac, macOS and TestFlight are trademarks of Apple Inc. Android is a trademark of Google LLC. three.js is an independent open-source project; ThreeRT is not affiliated with it.</p>
     </div>
   </div>
 </footer>
