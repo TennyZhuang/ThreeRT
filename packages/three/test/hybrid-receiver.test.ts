@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import * as T from "three/webgpu";
 import { context, Fn, time, uniform, vec3, vec4, viewportTexture } from "three/tsl";
-import { normalMRT, normalTarget, NormalMaterials } from "../src/hybrid-prepass.ts";
+import { normalMRT, normalTarget, NormalMaterials, paneMRT } from "../src/hybrid-prepass.ts";
 import { HitTextures } from "../src/hybrid-surface.ts";
 import { reflectionInput, receiverRoughness, untracedEnvironment, usesShadowMask, zeroReflection } from "../src/hybrid-receiver.ts";
 import { rayTracingOptions } from "../src/hybrid-options.ts";
@@ -40,6 +40,8 @@ test("the per-view guide switch preserves reflection samples and rejects non-boo
 });
 
 test("the reflection attachment follows the named MRT outputs without changing normal and motion addresses", () => {
+  assert.ok(paneMRT.has("output"));
+  const layouts = new Set<ReturnType<typeof normalMRT>>([paneMRT]);
   for (const origins of [false, true])
     for (const motion of [false, true])
       for (const guide of [false, true]) {
@@ -55,8 +57,10 @@ test("the reflection attachment follows the named MRT outputs without changing n
           target.textures.map(t => t.name),
           names
         );
-        assert.equal(outputs === null, names.length === 1);
-        for (const name of names) if (outputs) assert.ok(outputs.has(name));
+        assert.ok(outputs);
+        assert.ok(!layouts.has(outputs));
+        layouts.add(outputs);
+        for (const name of names) assert.ok(outputs.has(name));
         assert.equal(normalMRT(origins, motion, guide), outputs);
         target.dispose();
       }
@@ -169,7 +173,7 @@ test("coated cutouts preserve their source graph, motion and custom shadow origi
   const normals = new NormalMaterials();
   const g = new T.PlaneGeometry();
   normals.begin(true, true, new Set([m]));
-  const p = normals.get(m, g, true, undefined, false, vec3(0.2));
+  const p = normals.get(m, g, true, undefined, false, { delta: vec3(0.2) });
   assert.equal(p.alphaTest, 0.4);
   assert.ok(p.mrtNode && p.mrtNode.has("reflectionSurface"));
   assert.ok(p.mrtNode.has("shadowDelta") && p.mrtNode.has("vertexDelta"));

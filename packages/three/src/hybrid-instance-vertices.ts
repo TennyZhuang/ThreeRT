@@ -41,7 +41,7 @@ export class InstanceVertices {
   get count() { return this.active; }
   get indexCount() { return (this.sourceIndex?.count ?? 0) * this.active; }
   readonly width: number;
-  readonly buffer: GPUBuffer;
+  buffer?: GPUBuffer;
   readonly stride: number;
   index?: T.BufferAttribute;
   private readonly stamp: unknown[] = [];
@@ -54,13 +54,12 @@ export class InstanceVertices {
   private pattern?: Uint32Array;
   private range = 0;
 
-  constructor(device: GPUDevice, capacity: number, width: number, trackBounds = false) {
+  constructor(capacity: number, width: number, trackBounds = false) {
     this.trackBounds = trackBounds;
     this.active = this.capacity = capacity;
     this.width = width;
     this.stride = 16+4*width;
     this.columns = new Float32Array(width ? capacity*this.stride : 0);
-    this.buffer = device.createBuffer({size: capacity*this.stride*4, usage: GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   }
 
   update(device: GPUDevice, o: T.Mesh, g: T.BufferGeometry, extra: Attribute[], count = this.active) {
@@ -69,13 +68,22 @@ export class InstanceVertices {
       this.active = count;
       this.packetCache = undefined;
     }
+    this.updateIndex(g);
     // A Mesh with InstancedBufferGeometry has per-instance attributes and
     // instanceIndex, but positionLocal has no implicit instance transform.
     const m=o instanceof T.InstancedMesh ? o.instanceMatrix : undefined;
     const morph=o instanceof T.InstancedMesh ? o.morphTexture : undefined;
-    // An implicit identity transform is valid for the entire allocation.
-    // For supplied columns, populate only copies with live source records.
-    const records = m || extra.length ? count : this.capacity;
+    // Instance-index-only programs need the rebased topology, but no
+    // transform or attribute buffer. Their local inputs are already final.
+    if (!m && !this.width) {
+      if (this.trackBounds) this.magnitude = 1;
+      return 0;
+    }
+    this.buffer ??= device.createBuffer({
+      size: this.capacity * this.stride * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const records = count;
     const stamp: unknown[]=[m,m?.version,morph,morph?.source,morph?.image.data,records];
     let changed=m?.usage===T.DynamicDrawUsage;
     for (const a of extra) {
@@ -89,7 +97,7 @@ export class InstanceVertices {
         device.queue.writeBuffer(this.buffer,0,m.array as Float32Array<ArrayBuffer>,0,this.count*16);
         if (this.trackBounds) this.magnitude=magnitude(m.array as Float32Array,this.count*16);
       } else {
-        const columns = this.width ? this.columns : new Float32Array(records*this.stride);
+        const columns = this.columns;
         for (let i=0;i<records;i++) {
           const base=i*this.stride;
           columns.set(m ? m.array.subarray(i*16,i*16+16) : identity,base);
@@ -129,6 +137,10 @@ export class InstanceVertices {
     }
     this.weightVersion=morph?.version;
     this.textureVersion=morph?.source.version;
+    return bytes;
+  }
+
+  private updateIndex(g: T.BufferGeometry) {
     // Topology is immutable across animation frames. Rebase indices once
     // per topology edit so each section can use the same vertex buffer.
     const index=g.index;
@@ -148,7 +160,6 @@ export class InstanceVertices {
       this.sourceIndex=index;
       this.sourceVersion=index.version;
     }
-    return bytes;
   }
 
   packet(length: number, sections?: Uint32Array) {
@@ -177,7 +188,7 @@ export class InstanceVertices {
   }
 
   dispose() {
-    this.buffer.destroy();
+    this.buffer?.destroy();
     this.index?.dispose();
   }
 }

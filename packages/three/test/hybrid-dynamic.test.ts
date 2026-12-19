@@ -118,6 +118,63 @@ test("absolute instance targets follow base edits without disposing the shared g
   mesh.dispose();
 });
 
+test("a shared material refreshes all histories while UV and normal edits stay on their own mesh", () => {
+  const motion = new MotionTable(true);
+  const map = new T.Texture();
+  const material = new T.MeshStandardMaterial({ map, roughnessMap: map });
+  const a = new T.Mesh(new T.PlaneGeometry(), material);
+  const b = new T.Mesh(new T.PlaneGeometry(), material);
+  const draw = (order = [a, b]) => {
+    motion.begin();
+    const ids = new Map<typeof a, number>();
+    for (const mesh of order) {
+      const batch = motion.register(mesh, 1);
+      if (batch.instances[0]) motion.retain(batch, 0);
+      else motion.add(mesh, batch, 0, mesh.matrixWorld);
+      ids.set(mesh, batch.instances[0]!.id);
+    }
+    return [ids.get(a), ids.get(b)];
+  };
+  const first = draw();
+  assert.deepEqual(draw([b, a]), first);
+  map.offset.x = 0.25;
+  const moved = draw();
+  assert.notEqual(moved[0], first[0]);
+  assert.notEqual(moved[1], first[1]);
+  assert.deepEqual(draw(), moved);
+  a.geometry.getAttribute("uv").needsUpdate = true;
+  const edited = draw([b, a]);
+  assert.notEqual(edited[0], moved[0]);
+  assert.equal(edited[1], moved[1]);
+  b.geometry.setAttribute("normal", b.geometry.getAttribute("normal").clone());
+  const normal = draw();
+  assert.equal(normal[0], edited[0]);
+  assert.notEqual(normal[1], edited[1]);
+  material.color.g = 0.375;
+  const recolored = draw([b, a]);
+  assert.notEqual(recolored[0], normal[0]);
+  assert.notEqual(recolored[1], normal[1]);
+  map.channel = 1;
+  const switched = draw();
+  a.geometry.getAttribute("uv").needsUpdate = true;
+  assert.deepEqual(draw(), switched);
+  b.geometry.setAttribute("uv1", b.geometry.getAttribute("uv").clone());
+  const added = draw();
+  assert.equal(added[0], switched[0]);
+  assert.notEqual(added[1], switched[1]);
+
+  // A render target can acquire new pixels with no JS-side version bump.
+  const target = new T.RenderTarget(1, 1);
+  material.map = target.texture;
+  const rendered = draw();
+  const refreshed = draw([b, a]);
+  assert.notEqual(refreshed[0], rendered[0]);
+  assert.notEqual(refreshed[1], rendered[1]);
+  assert.equal(material.version, 0);
+  target.dispose();
+  motion.dispose();
+});
+
 test("morph color updates invalidate just the edited instance and keep position-only changes reusable",()=>{
   const g=new T.PlaneGeometry();
   g.morphTargetsRelative=true;

@@ -6,6 +6,15 @@ import { modelLighting, modelSurface } from "./hybrid-models.ts";
 import type { HitTextures } from "./hybrid-surface.ts";
 
 export const propertyFloats = 104; // last vec4 addresses optional parameter blocks
+
+// Write each WGSL vector into the upload row without allocating a JS array.
+export function storeVec4(row: Float32Array, offset: number, x: number, y: number, z: number, w: number) {
+  row[offset] = x;
+  row[offset + 1] = y;
+  row[offset + 2] = z;
+  row[offset + 3] = w;
+}
+
 export const physicalMaps = [
   "specularIntensityMap", "specularColorMap", "diffuseRoughnessMap", "sheenColorMap", "sheenRoughnessMap",
   "iridescenceMap", "iridescenceThicknessMap", "anisotropyMap", "clearcoatNormalMap", "bumpMap",
@@ -25,24 +34,51 @@ export function physicalProperties(m: Surface, p: Float32Array, textures: Pick<H
   const glass = m.transmission || used?.includes("transmissionNode");
   const bump = !m.normalMap && !used?.includes("normalNode") ? m.bumpMap : null;
   const image = bump?.image as { width?: number; height?: number } | undefined;
-  p.set([m.specularColor?.r ?? 1, m.specularColor?.g ?? 1, m.specularColor?.b ?? 1, m.diffuseRoughness ?? 0,
-    map(m.specularIntensityMap,"specularIntensityNode"), map(m.specularColorMap,"specularColorNode"),
-    map(m.diffuseRoughnessMap,"diffuseRoughnessNode"), m.retroreflectivity ?? 0,
-    (m.sheenColor?.r ?? 0)*sheen, (m.sheenColor?.g ?? 0)*sheen, (m.sheenColor?.b ?? 0)*sheen, m.sheenRoughness ?? 1,
-    Math.cos(rotation)*strength, Math.sin(rotation)*strength,
-    sheen ? map(m.sheenColorMap,"sheenNode") : 0,
-    sheen || used?.includes("sheenNode") ? map(m.sheenRoughnessMap,"sheenRoughnessNode") : 0,
-    film, m.iridescenceIOR ?? 1.3, m.iridescenceThicknessMinimum ?? 100, m.iridescenceThicknessMaximum ?? 400,
-    film ? map(m.iridescenceMap,"iridescenceNode") : 0,
-    film || used?.includes("iridescenceNode") ? map(m.iridescenceThicknessMap,"iridescenceThicknessNode") : 0,
-    strength ? map(m.anisotropyMap,"anisotropyNode") : 0, Number(m.normalMapType === THREE.ObjectSpaceNormalMap),
-    m.clearcoatNormalScale?.x ?? 1, m.clearcoatNormalScale?.y ?? 1,
-    m.clearcoat || used?.includes("clearcoatNode") ? map(m.clearcoatNormalMap,"clearcoatNormalNode") : 0,
-    map(bump,"normalNode"),
-    map(m.aoMap,"aoNode"), m.aoMapIntensity ?? 1, textures.add(m.lightMap), m.lightMapIntensity ?? 1,
-    glass ? map(m.transmissionMap,"transmissionNode") : 0, glass ? map(m.thicknessMap,"thicknessNode") : 0,
-    m.thickness ?? 0, m.dispersion ?? 0,
-    1 / (image?.width || 1), 1 / (image?.height || 1), m.bumpScale ?? 1, Number(m.fog === false)], 56);
+  storeVec4(p, 56, m.specularColor?.r ?? 1, m.specularColor?.g ?? 1, m.specularColor?.b ?? 1, m.diffuseRoughness ?? 0);
+  storeVec4(p, 60,
+    map(m.specularIntensityMap, "specularIntensityNode"),
+    map(m.specularColorMap, "specularColorNode"),
+    map(m.diffuseRoughnessMap, "diffuseRoughnessNode"),
+    m.retroreflectivity ?? 0
+  );
+  storeVec4(p, 64,
+    (m.sheenColor?.r ?? 0) * sheen,
+    (m.sheenColor?.g ?? 0) * sheen,
+    (m.sheenColor?.b ?? 0) * sheen,
+    m.sheenRoughness ?? 1
+  );
+  storeVec4(p, 68,
+    Math.cos(rotation) * strength,
+    Math.sin(rotation) * strength,
+    sheen ? map(m.sheenColorMap, "sheenNode") : 0,
+    sheen || used?.includes("sheenNode") ? map(m.sheenRoughnessMap, "sheenRoughnessNode") : 0
+  );
+  storeVec4(p, 72,
+    film,
+    m.iridescenceIOR ?? 1.3,
+    m.iridescenceThicknessMinimum ?? 100,
+    m.iridescenceThicknessMaximum ?? 400
+  );
+  storeVec4(p, 76,
+    film ? map(m.iridescenceMap, "iridescenceNode") : 0,
+    film || used?.includes("iridescenceNode") ? map(m.iridescenceThicknessMap, "iridescenceThicknessNode") : 0,
+    strength ? map(m.anisotropyMap, "anisotropyNode") : 0,
+    Number(m.normalMapType === THREE.ObjectSpaceNormalMap)
+  );
+  storeVec4(p, 80,
+    m.clearcoatNormalScale?.x ?? 1,
+    m.clearcoatNormalScale?.y ?? 1,
+    m.clearcoat || used?.includes("clearcoatNode") ? map(m.clearcoatNormalMap, "clearcoatNormalNode") : 0,
+    map(bump, "normalNode")
+  );
+  storeVec4(p, 84, map(m.aoMap, "aoNode"), m.aoMapIntensity ?? 1, textures.add(m.lightMap), m.lightMapIntensity ?? 1);
+  storeVec4(p, 88,
+    glass ? map(m.transmissionMap, "transmissionNode") : 0,
+    glass ? map(m.thicknessMap, "thicknessNode") : 0,
+    m.thickness ?? 0,
+    m.dispersion ?? 0
+  );
+  storeVec4(p, 92, 1 / (image?.width || 1), 1 / (image?.height || 1), m.bumpScale ?? 1, Number(m.fog === false));
   const flags = (p[60] || p[61] || p[62] || p[70] || p[71] || p[76] || p[77] || p[78] ? finishMaps : 0) |
     (p[82] || p[83] || p[84] || p[86] ? detailMaps : 0) | (p[88] || p[89] ? volumeMaps : 0) |
     (glass && (p[91] || used?.includes("dispersionNode")) ? spectral : 0);

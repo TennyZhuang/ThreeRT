@@ -40,6 +40,7 @@ type EffectObject = THREE.Sprite | THREE.Points | THREE.Mesh | THREE.Line;
 type Part = DrawSection & {
   side: THREE.Side;
   diagnostic?: HybridDraw;
+  program?: ReturnType<BounceMaterials["compileMaterial"]>;
   hit?: ReturnType<BounceMaterials["reserve"]>;
   vertex?: NonNullable<ReturnType<DeformationPass["displacement"]>>;
   history?: ReturnType<TemporalFilter["motion"]["register"]>;
@@ -455,6 +456,7 @@ export class SceneDraws {
         start,
         count,
         diagnostic,
+        program: surface,
         decal,
         layer,
         side,
@@ -636,9 +638,8 @@ export class SceneDraws {
             part.material,
             caster.geometry,
             o,
-            part.decal,
+            part,
             undefined,
-            part.layer,
             caster.instances?.count,
             colorMorph
           );
@@ -670,9 +671,8 @@ export class SceneDraws {
           part.material,
           geometry,
           o,
-          part.decal,
+          part,
           batch,
-          part.layer,
           deformed?.instances?.count,
           colorMorph,
           source
