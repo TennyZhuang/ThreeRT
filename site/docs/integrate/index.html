@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThreeRT Docs — Integration FAQ: keep your three.js web build, add a ray-traced app</title>
+<meta name="description" content="How to add ThreeRT to a three.js project: keep the web build as it is, add a download button, and open the same project in the ThreeRT app with hardware ray tracing. What to add, what players install, which devices trace rays.">
+<link rel="canonical" href="https://threert.dev/docs/integrate/">
+<meta property="og:site_name" content="ThreeRT">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Keep your three.js web build. Add a download button.">
+<meta property="og:description" content="Players try your three.js project in the browser, then open the same project in ThreeRT with hardware ray tracing. Your code doesn’t change; the native build adds one small file.">
+<meta property="og:url" content="https://threert.dev/docs/integrate/">
+<meta property="og:image" content="https://threert.dev/media/edinburgh/rt.webp">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="EdinburghRT’s Royal Mile, ray traced in ThreeRT">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@ThreeRT3D">
+<link rel="icon" href="../../brand/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../css/threert.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"Do I have to rewrite my three.js code to use ThreeRT?","acceptedAnswer":{"@type":"Answer","text":"No. The ThreeRT app runs the same entry your browser build runs. three, three/webgpu, three/tsl and the addons come from the app (three.js r187), and ray tracing needs no calls in your code: the app swaps in a WebGPURenderer with ThreeRT's hybrid pass."}},
+{"@type":"Question","name":"What do I add for the native build?","acceptedAnswer":{"@type":"Answer","text":"One file at the root of your repository, threert.json. Its first lines name the app, its entry and its input. Two lines make it native and ray traced: \"renderer\": \"hybrid\" turns on hardware ray tracing, and \"package\" says where your built package lives on https."}},
+{"@type":"Question","name":"Does ThreeRT work with WebGLRenderer?","acceptedAnswer":{"@type":"Answer","text":"Not in the app: it draws three.js WebGPURenderer only, and GLSL ShaderMaterial has no native path. Move to WebGPURenderer and TSL first. The web build loses nothing: WebGPURenderer falls back to WebGL 2 in browsers without WebGPU."}},
+{"@type":"Question","name":"What should my download button link to?","acceptedAnswer":{"@type":"Answer","text":"https://threert.dev/download/, which puts the visitor's own platform first: the Mac and Windows downloads, and TestFlight for iPhone. Put an Open in ThreeRT link beside it: threert://github.com/<owner>/<repo>."}},
+{"@type":"Question","name":"Why does Open in ThreeRT fail on iPhone?","acceptedAnswer":{"@type":"Answer","text":"Safari can only open a threert:// link once ThreeRT is installed, and ThreeRT for iPhone installs through TestFlight, which is an app of its own. Show Get ThreeRT before Open in ThreeRT, and tell players when the link didn't open."}},
+{"@type":"Question","name":"Which devices trace rays?","acceptedAnswer":{"@type":"Answer","text":"Macs with Apple M3 or later, Windows PCs with DirectX 12 ray queries (NVIDIA RTX, AMD RX 6000 or later, Intel Arc) and iPhone 15 Pro or later. Elsewhere the same project draws raster, and every other device plays your browser build."}},
+{"@type":"Question","name":"Can I ship my own app instead of ThreeRT?","acceptedAnswer":{"@type":"Answer","text":"Yes, from the same entry: threert build desktop --renderer hybrid builds a standalone native executable for macOS, Windows or Linux, and threert build android or ios builds a phone app with your own name, icon and id."}},
+{"@type":"Question","name":"What does ThreeRT cost?","acceptedAnswer":{"@type":"Answer","text":"Nothing. ThreeRT is open source under the MIT licence, the clients included, and the apps are free. Your project keeps its own licence."}}
+]}</script>
+<style>
+  .doc { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 64px; align-items: start; padding-bottom: 112px; }
+  .toc { position: sticky; top: 96px; display: grid; gap: 2px; font-size: 14px; }
+  .toc a { text-decoration: none; color: var(--mute); padding: 6px 0 6px 14px; border-left: 1.5px solid var(--line); }
+  .toc a:hover { color: var(--bone); border-left-color: var(--bone-2); }
+  .toc .ext { margin-top: 14px; padding-left: 0; border-left: 0; color: var(--bone-2); }
+  .prose { max-width: 860px; min-width: 0; }
+  .prose section { padding: 0 0 64px; scroll-margin-top: 88px; }
+  .prose section + section { padding-top: 56px; border-top: 1px solid var(--line); }
+  .prose .num { display: block; font: 500 12.5px/1 var(--font-mono); color: var(--tungsten); margin-bottom: 14px; }
+  .prose h2 { font: 620 clamp(28px, 3vw, 38px)/1.08 var(--font-sans); letter-spacing: -0.04em; }
+  .prose h3 { font: 600 19px/1.3 var(--font-sans); letter-spacing: -0.015em; margin-top: 40px; scroll-margin-top: 88px; }
+  .prose p { margin-top: 14px; color: var(--bone-2); font-size: 16px; line-height: 1.62; max-width: 70ch; }
+  .prose p a, .prose li a, .prose td a { color: var(--bone); }
+  .prose ul, .prose ol:not([class]) { margin: 14px 0 0; padding-left: 20px; color: var(--bone-2); display: grid; gap: 8px; max-width: 70ch; line-height: 1.6; }
+  .prose li b { color: var(--bone); font-weight: 600; }
+  .prose p code, .prose li code { white-space: normal; overflow-wrap: anywhere; }
+  .prose .code { margin-top: 18px; font-size: 12.5px; line-height: 1.7; }
+  .prose .code.sh { color: var(--bone); }
+  .prose .code.sh .c { font-style: normal; }
+  .callout { margin-top: 20px; padding: 14px 16px; border: 1px solid var(--line-2); border-left: 2px solid var(--tungsten); border-radius: 12px; background: var(--ink-1); font-size: 14.5px; line-height: 1.55; color: var(--bone-2); max-width: 70ch; }
+  .callout b { color: var(--bone); }
+
+  /* 1. One codebase, two builds: the browser lane is unlit, the app lane carries the light. */
+  .fork { margin: 30px 0 0; --g: 14px; }
+  .fk-src { width: min(100%, 470px); margin: 0 auto; padding: 14px 18px 15px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--ink-1); text-align: center; }
+  .fk-src small { display: block; margin-bottom: 9px; font: 500 11px/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--mute); }
+  .fk-src code { border: 0; background: none; padding: 0; font-size: 13px; color: var(--bone-2); white-space: normal; }
+  .fk-src .k { color: var(--code-k); } .fk-src .s { color: #b5d77b; }
+  .fk-wire { position: relative; height: 42px; }
+  .fk-wire i { position: absolute; display: block; }
+  .fk-wire .stem { left: 50%; top: 0; height: 20px; border-left: 1.5px solid var(--line-2); }
+  .fk-wire .a { left: calc(25% - var(--g) / 4); right: 50%; top: 19px; bottom: 0; border: 1.5px solid var(--line-2); border-width: 1.5px 0 0 1.5px; border-top-left-radius: 14px; }
+  .fk-wire .b { left: 50%; right: calc(25% - var(--g) / 4); top: 19px; bottom: 0; border: 1.5px solid color-mix(in srgb, var(--tungsten) 70%, transparent); border-width: 1.5px 1.5px 0 0; border-top-right-radius: 14px; box-shadow: 4px -2px 12px -6px var(--tungsten); }
+  .fk-lanes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--g); }
+  .lane { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: 18px; background: var(--ink-1); }
+  .lane.rt { border-color: color-mix(in srgb, var(--tungsten) 42%, transparent); background: radial-gradient(90% 55% at 50% 0%, var(--halo), transparent 72%), var(--ink-1); }
+  .lane h4 { margin: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; font: 600 18px/1.2 var(--font-sans); letter-spacing: -.02em; color: var(--bone); }
+  .lane h4 small { font: 500 11.5px/1 var(--font-mono); letter-spacing: 0; color: var(--mute); }
+  .lane.rt h4 small { color: var(--tungsten); }
+  .hops { list-style: none; margin: 18px 0 0; padding: 0 0 0 20px; position: relative; display: grid; gap: 13px; }
+  .hops::before { content: ""; position: absolute; left: 4px; top: 7px; bottom: 7px; width: 1.5px; background: var(--line-2); }
+  .lane.rt .hops::before { background: color-mix(in srgb, var(--tungsten) 38%, transparent); }
+  .lane.rt .hops::after { content: ""; position: absolute; left: 3px; top: 7px; bottom: 7px; width: 3.5px; border-radius: 2px; background: linear-gradient(to bottom, transparent, var(--filament) 50%, transparent) no-repeat; background-size: 100% 34%; animation: flow 2.6s linear infinite; }
+  @keyframes flow { from { background-position: 0 -70%; } to { background-position: 0 170%; } }
+  .hops li { position: relative; min-width: 0; }
+  .hops li::before { content: ""; position: absolute; left: -19.5px; top: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-1); border: 1.5px solid var(--c-three); }
+  .lane.rt .hops li::before { border-color: var(--tungsten); background: var(--ink-1); box-shadow: 0 0 8px color-mix(in srgb, var(--tungsten) 60%, transparent); }
+  .hops b { display: block; font: 500 14.5px/1.3 var(--font-sans); color: var(--bone); }
+  .hops b code { font-size: 13px; }
+  .hops span { display: block; margin-top: 2px; font: 400 12px/1.4 var(--font-mono); color: var(--mute); }
+  .out { margin: auto 0 0; padding-top: 18px; }
+  .out img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; object-position: 50% 70%; border-radius: 10px; border: 1px solid var(--line); background: #000; }
+  .lane.rt .out img { box-shadow: 0 24px 60px -30px rgba(255, 140, 50, .55); }
+  .out figcaption { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; font: 500 12px/1.45 var(--font-mono); color: var(--bone-2); }
+  .out figcaption i { flex: none; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--c-three); }
+  .lane.rt .out figcaption i { background: var(--tungsten); box-shadow: 0 0 8px var(--tungsten); }
+  .fig-cap { margin-top: 12px; font-size: 13.5px; line-height: 1.5; color: var(--mute); max-width: 80ch; }
+  @media (prefers-reduced-motion: reduce) { .lane.rt .hops::after { animation: none; background-position: 0 50%; } }
+
+  /* 2. The two files side by side: the code as it is, the manifest with its two lit lines. */
+  .pair { margin-top: 22px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: 14px; align-items: stretch; }
+  .pane { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 16px; background: #0a0b0e; overflow: hidden; }
+  .pane.lit { border-color: color-mix(in srgb, var(--tungsten) 40%, transparent); }
+  .pane-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); font: 500 12px var(--font-mono); color: var(--mute); }
+  .chip { flex: none; padding: 5px 9px; border-radius: 999px; border: 1px solid var(--line-2); font: 500 11px/1 var(--font-mono); color: var(--bone-2); white-space: nowrap; }
+  .chip.lit { border-color: color-mix(in srgb, var(--tungsten) 55%, transparent); color: var(--tungsten); }
+  .pane pre { flex: 1; margin: 0; padding: 12px 0; overflow-x: auto; font: 400 12.5px/1.75 var(--font-mono); color: #c9c4bb; }
+  .pane .ln { display: block; width: max-content; min-width: 100%; padding: 0 14px; white-space: pre; }
+  .pane .ln.dim { color: #5f646d; }
+  .pane .ln.on { background: color-mix(in srgb, var(--tungsten) 12%, transparent); box-shadow: inset 2px 0 0 var(--tungsten); color: var(--bone); }
+  .pane .k { color: var(--code-k); } .pane .s { color: #b5d77b; } .pane .f { color: #8fc1ff; } .pane .c { color: #5f646d; font-style: italic; } .pane .n { color: var(--code-n); }
+  .mk { display: inline-grid; place-items: center; width: 17px; height: 17px; margin-left: 10px; border-radius: 50%; background: var(--tungsten); color: var(--ink-0); font: 600 10.5px/1 var(--font-mono); vertical-align: 1px; }
+  .pane-f { padding: 10px 14px; border-top: 1px solid var(--line); font: 500 11.5px/1.45 var(--font-mono); color: var(--mute); }
+  .keys { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; max-width: 74ch; }
+  .keys li { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: start; color: var(--bone-2); font-size: 15px; line-height: 1.55; }
+  .keys .mk { margin: 2px 0 0; }
+  .keys code { white-space: normal; }
+
+  /* 3. The player's trip: try, download, open. The line turns to light on the last step. */
+  .trip { list-style: none; margin: 26px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .trip li { position: relative; min-width: 0; padding-right: 22px; }
+  .trip li::before { content: ""; position: absolute; top: 15px; left: 38px; right: 8px; height: 1.5px; background: var(--line-2); }
+  .trip li:nth-child(2)::before { background: linear-gradient(90deg, var(--line-2), var(--tungsten)); box-shadow: 0 0 10px -2px color-mix(in srgb, var(--tungsten) 60%, transparent); }
+  .trip li:last-child::before { content: none; }
+  .trip .n { position: relative; display: grid; place-items: center; width: 31px; height: 31px; border-radius: 50%; border: 1.5px solid var(--line-2); background: var(--ink-0); font: 500 12.5px/1 var(--font-mono); color: var(--bone-2); }
+  .trip li.lit .n { border-color: var(--tungsten); background: var(--tungsten); color: var(--ink-0); box-shadow: 0 0 18px color-mix(in srgb, var(--tungsten) 55%, transparent); }
+  .trip b { display: block; margin-top: 16px; font: 600 18px/1.2 var(--font-sans); letter-spacing: -.02em; color: var(--bone); }
+  .mock { display: inline-flex; align-items: center; height: 34px; margin-top: 12px; padding: 0 15px; border-radius: 999px; border: 1px solid var(--line-2); font: 500 13.5px/1 var(--font-sans); color: var(--bone); white-space: nowrap; }
+  .mock.fill { background: var(--bone); border-color: var(--bone); color: var(--ink-0); }
+  .mock.lit { border-color: color-mix(in srgb, var(--tungsten) 70%, transparent); color: var(--filament); box-shadow: 0 0 18px -6px var(--tungsten); }
+  .trip p { margin-top: 10px; font-size: 14.5px; line-height: 1.5; }
+  .trip .url { display: block; margin-top: 8px; font: 400 11.5px/1.45 var(--font-mono); color: var(--mute); overflow-wrap: anywhere; }
+
+  /* The iPhone's order. */
+  .chain { list-style: none; margin: 18px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+  .chain li { display: flex; align-items: center; gap: 8px; }
+  .chain li + li::before { content: "→"; color: var(--mute); font: 400 14px var(--font-mono); }
+  .chain .st { padding: 9px 13px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--ink-1); }
+  .chain .st small { display: block; font: 500 11px/1.2 var(--font-mono); color: var(--mute); }
+  .chain .st b { display: block; margin-top: 3px; font: 600 14.5px/1.2 var(--font-sans); color: var(--bone); }
+  .chain li.lit .st { border-color: color-mix(in srgb, var(--tungsten) 55%, transparent); }
+  .chain li.lit .st b { color: var(--filament); }
+
+  /* 4. Devices. */
+  .tbl { width: 100%; margin-top: 20px; border-collapse: collapse; font-size: 14.5px; }
+  .tbl th { text-align: left; font: 500 12px/1.2 var(--font-mono); color: var(--mute); padding: 0 14px 10px 0; border-bottom: 1px solid var(--line-2); vertical-align: bottom; }
+  .tbl td { padding: 12px 14px 12px 0; border-bottom: 1px solid var(--line); color: var(--bone-2); vertical-align: top; line-height: 1.5; }
+  .tbl td:first-child { white-space: nowrap; color: var(--bone); font-weight: 600; }
+  .tbl td small { display: block; font: 400 12px/1.45 var(--font-mono); color: var(--mute); }
+  .tbl kbd { font-size: 12px; }
+  .dot { display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--c-three); vertical-align: 1px; }
+  .dot.rt { background: var(--tungsten); box-shadow: 0 0 8px var(--tungsten); }
+  .tbl tr.web td { color: var(--mute); }
+  .tbl tr.web td:first-child { color: var(--bone-2); }
+  .sizes { font: 500 13px/1.6 var(--font-mono) !important; color: var(--mute) !important; }
+  .sizes b { color: var(--bone); font-weight: 500; }
+
+  /* 5. Publish. */
+  .pipe { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+  .pipe li { position: relative; min-width: 0; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--ink-1); }
+  .pipe li + li::before { content: "→"; position: absolute; left: -19px; top: 50%; transform: translateY(-50%); font: 400 14px var(--font-mono); color: var(--mute); }
+  .pipe li.v { border-color: color-mix(in srgb, var(--tungsten) 55%, transparent); }
+  .pipe b { display: block; font: 500 13.5px/1.3 var(--font-mono); color: var(--bone); }
+  .pipe li.v b { color: var(--tungsten); }
+  .pipe small { display: block; margin-top: 5px; font: 400 11.5px/1.45 var(--font-mono); color: var(--mute); overflow-wrap: anywhere; }
+
+  /* 6. Start. */
+  .refs { margin-top: 22px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .refs a { display: flex; flex-direction: column; min-width: 0; padding: 15px 17px; border: 1px solid var(--line); border-radius: 14px; background: var(--ink-1); text-decoration: none; transition: border-color .2s; }
+  .refs a:hover { border-color: var(--line-2); }
+  .refs b { font: 600 15.5px/1.3 var(--font-sans); color: var(--bone); }
+  .refs span { margin-top: 5px; font-size: 14px; line-height: 1.45; color: var(--bone-2); }
+  .refs em { margin-top: 8px; font: 400 11.5px/1.3 var(--font-mono); font-style: normal; color: var(--mute); overflow-wrap: anywhere; }
+  .refs a.lit { border-color: color-mix(in srgb, var(--tungsten) 40%, transparent); }
+  .check { list-style: none; margin: 22px 0 0; padding: 0; display: grid; gap: 10px; counter-reset: c; max-width: 72ch; }
+  .check li { counter-increment: c; display: grid; grid-template-columns: 30px minmax(0, 1fr); color: var(--bone-2); font-size: 15px; line-height: 1.55; }
+  .check li::before { content: "0" counter(c); font: 500 12.5px/1.9 var(--font-mono); color: var(--tungsten); }
+  .check code { white-space: normal; }
+
+  @media (max-width: 960px) { .doc { grid-template-columns: 1fr; gap: 28px; } .toc { position: static; display: flex; flex-wrap: wrap; gap: 6px 18px; } .toc a { padding: 2px 0; border-left: 0; } .toc .ext { margin-top: 0; } }
+  @media (max-width: 760px) {
+    .pair { grid-template-columns: minmax(0, 1fr); }
+    .trip { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .trip li { padding: 0 0 24px 48px; }
+    .trip li:last-child { padding-bottom: 0; }
+    .trip .n { position: absolute; left: 0; top: 0; }
+    .trip b { margin-top: 4px; }
+    .trip li::before { top: 38px; bottom: 6px; left: 15px; right: auto; width: 1.5px; height: auto; }
+    .trip li:nth-child(2)::before { background: linear-gradient(180deg, var(--line-2), var(--tungsten)); }
+    .refs { grid-template-columns: minmax(0, 1fr); }
+    .pipe { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+    .pipe li + li::before { content: "↓"; left: 16px; top: -19px; transform: none; }
+    .tbl, .tbl tbody, .tbl tr, .tbl td { display: block; }
+    .tbl thead { display: none; }
+    .tbl tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .tbl td { padding: 0; border: 0; }
+    .tbl td + td { margin-top: 6px; }
+    .tbl td[data-h]::before { content: attr(data-h) " "; font: 500 11.5px var(--font-mono); color: var(--mute); }
+    .chain { flex-direction: column; align-items: stretch; }
+    .chain li { flex-direction: column; align-items: stretch; gap: 6px; }
+    .chain li + li::before { content: "↓"; padding-left: 14px; }
+  }
+  @media (max-width: 560px) {
+    .fork { --g: 10px; }
+    .lane { padding: 14px 12px 12px; border-radius: 14px; }
+    .lane h4 { font-size: 15.5px; flex-direction: column; }
+    .hops { padding-left: 16px; gap: 11px; }
+    .hops::before { left: 3px; } .lane.rt .hops::after { left: 2px; }
+    .hops li::before { left: -16.5px; width: 7px; height: 7px; }
+    .hops b { font-size: 13px; }
+    .hops b code { font-size: 11.5px; padding: 0 4px; }
+    .hops span { font-size: 11px; }
+    .out figcaption { font-size: 11px; }
+    .fk-src code { font-size: 12px; }
+    .out img { aspect-ratio: 4 / 3; }
+    .out .x { display: none; }
+    .pane pre { font-size: 10.5px; }
+    .pane .ln { padding: 0 12px; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="nav" aria-label="Site">
+  <div class="wrap">
+    <a class="logo" href="../../" aria-label="ThreeRT home"><img src="../../brand/mark.svg" alt=""><span>Three<span class="rt">RT</span></span></a>
+    <div class="links"><a href="../../blog/">Blog</a><a href="../../download/">Download</a><a href="../../docs/" aria-current="page">Docs</a><a class="star" href="https://github.com/meshy-dev/ThreeRT" rel="noopener" aria-label="Star ThreeRT on GitHub" title="Star ThreeRT on GitHub"><svg class="si" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.5-1.07-1.77-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 .2Z"/></svg><span>Star</span><b data-stars hidden></b></a><a class="ic" href="https://discord.gg/n7vsVmAKCK" rel="noopener" aria-label="ThreeRT on Discord" title="Discord"><svg class="si" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></a><a class="ic" href="https://x.com/ThreeRT3D" rel="noopener" aria-label="ThreeRT on X" title="X"><svg class="si" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg></a></div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <span class="eyebrow">Docs · Integration FAQ</span>
+    <h1 class="h-1">Keep your three.js.<br><span class="mute">Add a download button.</span></h1>
+    <p class="lede">We recommend keeping your three.js code unchanged on the web and adding a download button. Players try your project in the browser first, then get the ThreeRT app to play the same project with hardware ray tracing. Only the native build needs anything extra: one small file, and two lines in it do the work.</p>
+  </div>
+</header>
+
+<div class="wrap doc">
+  <nav class="toc" aria-label="On this page">
+    <a href="#short">1 · The short answer</a>
+    <a href="#code">2 · Your code</a>
+    <a href="#button">3 · The download button</a>
+    <a href="#devices">4 · Devices</a>
+    <a href="#publish">5 · Publish and update</a>
+    <a href="#start">6 · Start here</a>
+    <a href="../">← Getting started</a>
+    <a class="ext" href="https://github.com/meshy-dev/ThreeRT/blob/main/docs/PROJECTS.md" rel="noopener">docs/PROJECTS.md ↗</a>
+  </nav>
+
+  <main class="prose">
+    <section id="short">
+      <span class="num">01</span>
+      <h2>The short answer</h2>
+      <p>One three.js codebase, two builds. The browser build is the one you have: your bundler, your site, any browser with WebGPU. The native build is the same entry, packaged with <code>threert package</code> and opened by the ThreeRT app, which adds hardware ray-traced shadows, reflections and indirect light.</p>
+
+      <figure class="fork" aria-label="One three.js codebase becomes two builds: the browser build you already have, drawn raster, and the native build opened by ThreeRT, ray traced">
+        <div class="fk-src"><small>Your repository</small><code><span class="k">import</span> * <span class="k">as</span> THREE <span class="k">from</span> <span class="s">"three/webgpu"</span></code></div>
+        <div class="fk-wire" aria-hidden="true"><i class="stem"></i><i class="a"></i><i class="b"></i></div>
+        <div class="fk-lanes">
+          <div class="lane">
+            <h4>In the browser <small>as today</small></h4>
+            <ol class="hops">
+              <li><b>Your bundler</b><span>Vite, esbuild, …</span></li>
+              <li><b>Your site</b><span>any host</span></li>
+              <li><b>Any browser</b><span>WebGPU, or WebGL&nbsp;2</span></li>
+            </ol>
+            <figure class="out"><img src="../../media/edinburgh/web.webp" width="1600" height="900" alt="EdinburghRT in Chrome: flat light on the cobbles" loading="lazy" decoding="async"><figcaption><i></i><span>Raster<span class="x">: shadow maps, environment light</span></span></figcaption></figure>
+          </div>
+          <div class="lane rt">
+            <h4>In ThreeRT <small>+ threert.json</small></h4>
+            <ol class="hops">
+              <li><b><code>threert package</code></b><span>one module + files.json</span></li>
+              <li><b>Any https host</b><span>R2, Pages, S3, …</span></li>
+              <li><b>ThreeRT app</b><span>Mac, Windows, iPhone</span></li>
+            </ol>
+            <figure class="out"><img src="../../media/edinburgh/rt.webp" width="1600" height="900" alt="The same EdinburghRT pose in ThreeRT: wet cobbles reflect the street" loading="lazy" decoding="async"><figcaption><i></i><span>Ray traced<span class="x">: shadows, reflections, indirect light</span></span></figcaption></figure>
+          </div>
+        </div>
+      </figure>
+      <p class="fig-cap">EdinburghRT at the same pose: in Chrome (WebGPU, raster) and in ThreeRT for macOS on an Apple M3 Max with hardware ray queries.</p>
+
+      <h3 id="where">What runs in the browser, and what in the app?</h3>
+      <p>The browser runs your build as it does today. Nothing of ThreeRT loads there. The app downloads your package once, checks every file against its SHA-256 and plays it in a native page: JavaScriptCore with a browser-shaped DOM, three.js <code>WebGPURenderer</code> on Metal or Direct3D&nbsp;12, and your HTML in a web view over the scene.</p>
+
+      <h3 id="path">The front page swaps in PathTracedRenderer. Do I need it?</h3>
+      <p>No. <code>PathTracedRenderer</code> (<code>@threert/three/path</code>) is a different tool: a full path tracer you call from your own code, on macOS and Linux. The app’s hybrid mode needs no code: three.js still draws the picture, runs your TSL and post-processing, and ThreeRT adds the ray-traced light.</p>
+    </section>
+
+    <section id="code">
+      <span class="num">02</span>
+      <h2>Your code</h2>
+
+      <h3 id="rewrite">Do I have to rewrite my three.js code?</h3>
+      <p>No. The app runs the same entry the browser does. <code>three</code>, <code>three/webgpu</code>, <code>three/tsl</code> and the addons come from the app (three.js r187), so imports stay as they are. Ray tracing needs no calls: the app swaps in a <code>WebGPURenderer</code> with ThreeRT’s hybrid pass.</p>
+
+      <h3 id="add">What exactly do I add for the native build?</h3>
+      <p>One file at the root of your repository, <code>threert.json</code>. Its first lines say what the app is; two lines make it native and ray traced.</p>
+      <div class="pair">
+        <div class="pane">
+          <div class="pane-h"><span>src/main.ts</span><span class="chip">unchanged</span></div>
+<pre><span class="ln"><span class="k">import</span> * <span class="k">as</span> THREE <span class="k">from</span> <span class="s">"three/webgpu"</span>;</span><span class="ln"> </span><span class="ln"><span class="k">const</span> renderer = <span class="k">new</span> THREE.<span class="f">WebGPURenderer</span>();</span><span class="ln">renderer.<span class="f">setSize</span>(innerWidth, innerHeight);</span><span class="ln">document.body.<span class="f">append</span>(renderer.domElement);</span><span class="ln"> </span><span class="ln dim">// your scene, loaders, TSL, controls …</span><span class="ln"> </span><span class="ln">renderer.<span class="f">setAnimationLoop</span>(() =&gt;</span><span class="ln">  renderer.<span class="f">render</span>(scene, camera));</span></pre>
+          <div class="pane-f">The same file in both builds</div>
+        </div>
+        <div class="pane lit">
+          <div class="pane-h"><span>threert.json</span><span class="chip lit">new · app only</span></div>
+<pre><span class="ln">{</span><span class="ln">  <span class="s">"name"</span>: <span class="s">"My Game"</span>,</span><span class="ln">  <span class="s">"id"</span>: <span class="s">"com.example.mygame"</span>,</span><span class="ln">  <span class="s">"version"</span>: <span class="s">"1.0.0"</span>, <span class="s">"build"</span>: <span class="n">1</span>,</span><span class="ln">  <span class="s">"entry"</span>: <span class="s">"src/main.ts"</span>,</span><span class="ln">  <span class="s">"input"</span>: { <span class="s">"keyboard"</span>: {</span><span class="ln">    <span class="s">"needs"</span>: [<span class="s">"input.text"</span>, <span class="s">"input.pointer"</span>] } },</span><span class="ln on">  <span class="s">"renderer"</span>: <span class="s">"hybrid"</span>,<i class="mk">1</i></span><span class="ln on">  <span class="s">"package"</span>: <span class="s">"https://example.com/my-game/"</span><i class="mk">2</i></span><span class="ln">}</span></pre>
+          <div class="pane-f">Read by <code>threert package</code> and the app; the browser never sees it</div>
+        </div>
+      </div>
+      <ol class="keys">
+        <li><i class="mk">1</i><span><code>"renderer": "hybrid"</code> turns on hardware ray tracing where the GPU has ray queries, and raster elsewhere. Without it the app draws plain <code>WebGPURenderer</code>.</span></li>
+        <li><i class="mk">2</i><span><code>"package"</code> is where your built package lives, on any <code>https</code> host. The app downloads it from there.</span></li>
+      </ol>
+      <p><code>input</code> says how the project is played: <code>keyboard</code> for keys and mouse on a Mac or PC, <code>touch</code> for iPhone, where your page draws its own touch controls. A project without <code>touch</code> doesn’t open on iPhone. Optional: <code>web</code> (the app links back to your browser build), <code>poster</code>, <code>description</code> and the <code>hybrid</code> quality settings. Every field is in <a href="https://github.com/meshy-dev/ThreeRT/blob/main/docs/PROJECTS.md" rel="noopener">docs/PROJECTS.md</a>.</p>
+
+      <h3 id="webgl">My project uses WebGLRenderer. Does it work?</h3>
+      <p>Not in the app: it draws three.js <code>WebGPURenderer</code> only, and GLSL <code>ShaderMaterial</code> has no native path. Move to <code>WebGPURenderer</code> and TSL first. Your web build loses nothing: <code>WebGPURenderer</code> falls back to WebGL&nbsp;2 in browsers without WebGPU.</p>
+
+      <h3 id="split">The browser build needs a loading screen the app doesn’t. Now what?</h3>
+      <p>Give each build a thin entry over the same scene code. EdinburghRT’s browser entry (<code>walk/browser.ts</code>) checks for WebGPU and streams the street with a progress bar; its app entry (<code>walk/walk.ts</code>) is two lines. Both start the same <code>walk/start.ts</code>.</p>
+    </section>
+
+    <section id="button">
+      <span class="num">03</span>
+      <h2>The download button</h2>
+      <p>Lead with the browser build: it costs players nothing. Then offer the app as the upgrade.</p>
+      <ol class="trip" aria-label="A player's trip from your page to the ray-traced app">
+        <li><span class="n">1</span><b>Try</b><span class="mock fill">Play in browser</span><p>Your page, as today. Nothing to install.</p><span class="url">your-game.example/play/</span></li>
+        <li><span class="n">2</span><b>Download</b><span class="mock">Get ThreeRT</span><p>The app for Mac, Windows or iPhone.</p><span class="url">threert.dev/download/</span></li>
+        <li class="lit"><span class="n">3</span><b>Open</b><span class="mock lit">Open in ThreeRT ↗</span><p>The same project, ray traced.</p><span class="url">threert://github.com/you/your-game</span></li>
+      </ol>
+
+      <h3 id="link">What should my download button link to?</h3>
+      <p><a href="../../download/">threert.dev/download/</a>. It puts the visitor’s own platform first: the Mac and Windows downloads, and TestFlight for iPhone. Put <b>Open in ThreeRT</b> beside it, linking <code>threert://github.com/&lt;owner&gt;/&lt;repo&gt;</code>. On a Mac or PC, players can also paste your repository’s address into <b>Add from GitHub</b> in the app.</p>
+
+      <h3 id="iphone">Why does Open in ThreeRT fail on iPhone?</h3>
+      <p>Safari opens a <code>threert://</code> link only once ThreeRT is installed; before that it says the address is invalid. And ThreeRT for iPhone installs through TestFlight, an app of its own. So on iPhone the order matters:</p>
+      <ol class="chain" aria-label="On iPhone">
+        <li><span class="st"><small>App Store</small><b>Install TestFlight</b></span></li>
+        <li><span class="st"><small>testflight.apple.com/join/…</small><b>Install ThreeRT</b></span></li>
+        <li class="lit"><span class="st"><small>back on your page</small><b>Open in ThreeRT</b></span></li>
+      </ol>
+      <p>Show <b>Get ThreeRT</b> before <b>Open in ThreeRT</b>, and tell players when the link didn’t open. EdinburghRT does it in a few lines: if the page still has focus 1.6&nbsp;s after the tap, the app didn’t take the link.</p>
+<pre class="code js">for (const link of document.querySelectorAll('a[href^="threert:"]')) {
+  link.addEventListener("click", () =&gt; {
+    let left = false;
+    const away = () =&gt; { left = true; };
+    addEventListener("blur", away, { once: true });
+    document.addEventListener("visibilitychange", away, { once: true });
+    setTimeout(() =&gt; {
+      // Still here: show "Didn’t open? Get ThreeRT"
+      if (!left &amp;&amp; document.hasFocus()) document.body.classList.add("missed");
+    }, 1600);
+  });
+}</pre>
+    </section>
+
+    <section id="devices">
+      <span class="num">04</span>
+      <h2>Devices</h2>
+      <p>Where the native build opens, and where it is ray traced:</p>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>Device</th><th>Opens your project</th><th>Ray traced on</th><th>Otherwise</th><th>Switch</th></tr></thead>
+          <tbody>
+            <tr><td>Mac</td><td>ThreeRT for macOS<small>macOS 14 or later</small></td><td data-h="Ray traced on"><i class="dot rt"></i>Apple M3 or later</td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch"><kbd>⌘T</kbd></td></tr>
+            <tr><td>Windows PC</td><td>ThreeRT for Windows<small>preview, unsigned · Windows 10 (2004) or 11, x64</small></td><td data-h="Ray traced on"><i class="dot rt"></i>DirectX&nbsp;12 ray queries<small>NVIDIA RTX, AMD RX 6000 or later, Intel Arc</small></td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch"><kbd>Ctrl+Shift+T</kbd></td></tr>
+            <tr><td>iPhone</td><td>ThreeRT for iPhone<small>TestFlight · iOS 17 or later</small></td><td data-h="Ray traced on"><i class="dot rt"></i>iPhone 15 Pro or later</td><td data-h="Otherwise"><i class="dot"></i>raster</td><td data-h="Switch">on screen</td></tr>
+            <tr class="web"><td>Everything else</td><td>Your browser build</td><td data-h="Ray traced on">–</td><td data-h="Otherwise"><i class="dot"></i>WebGPU or WebGL&nbsp;2</td><td data-h="Switch">–</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="raster">What happens without ray-tracing hardware?</h3>
+      <p>The same project draws raster: three.js <code>WebGPURenderer</code> on the native renderer, with your own lights and shadow maps. Nothing in your code changes. In hybrid projects players can flip the ray tracing switch to compare.</p>
+
+      <h3 id="size">How big is the download?</h3>
+      <p>The app is small, and your project downloads once, the first time a player opens it, every file checked against its digest. After that an update fetches only the files that changed.</p>
+      <p class="sizes" data-sizes hidden>macOS <b data-size="macos"></b> · Windows <b data-size="windows"></b> · iPhone from TestFlight</p>
+    </section>
+
+    <section id="publish">
+      <span class="num">05</span>
+      <h2>Publish and update</h2>
+
+      <h3 id="host">Where does the native build live?</h3>
+      <p>Anywhere on <code>https</code>, all on one origin: GitHub Pages, Cloudflare R2 or Workers, S3. The app reads <code>threert.json</code> from your default branch, so the project is live once both are up.</p>
+      <ol class="pipe" aria-label="Publishing the native build">
+        <li class="v"><b>threert package</b><small>writes .threert/package/</small></li>
+        <li><b>Upload the folder</b><small>index.html · game.js · assets · files.json</small></li>
+        <li><b>Push threert.json</b><small>with "package" set to the folder</small></li>
+      </ol>
+<pre class="code sh"><span class="c"># once: the CLI from a ThreeRT checkout</span>
+git clone https://github.com/meshy-dev/ThreeRT &amp;&amp; cd ThreeRT
+npm ci &amp;&amp; npm install --global ./cli
+
+<span class="c"># in your project</span>
+threert package              <span class="c"># → .threert/package</span></pre>
+
+      <h3 id="update">How do updates reach players?</h3>
+      <p>Publish the new folder with its <code>files.json</code>. When a player presses Play, the app compares it with the installed copy and downloads only what changed. The web build updates as it always has.</p>
+
+      <h3 id="public">Does my repository have to be public?</h3>
+      <p>Yes: the app reads <code>threert.json</code> from GitHub without signing in. It downloads only your published package, not the rest of the repository.</p>
+
+      <h3 id="own">Can I ship my own app instead of ThreeRT?</h3>
+      <p>Yes, from the same entry. <code>threert build desktop --renderer hybrid</code> builds a standalone native executable for macOS, Windows or Linux with the hybrid renderer inside (<a href="https://github.com/meshy-dev/ThreeRT/blob/main/webgpu/HYBRID.md" rel="noopener">webgpu/HYBRID.md</a>); <code>threert build android</code> and <code>threert build ios</code> build phone apps with your own name, icon and id (<a href="https://github.com/meshy-dev/ThreeRT/blob/main/cli/README.md" rel="noopener">cli/README.md</a>). Your download button then links to your app.</p>
+
+      <h3 id="licence">What does it cost?</h3>
+      <p>Nothing. ThreeRT is open source under the MIT licence, the clients included, and the apps are free. Your project keeps its own licence.</p>
+    </section>
+
+    <section id="start">
+      <span class="num">06</span>
+      <h2>Start here</h2>
+      <p>EdinburghRT is the reference: an open-source three.js walk down Edinburgh’s Royal Mile, with a browser build and a native build from one repository.</p>
+      <div class="refs">
+        <a href="https://github.com/threert/EdinburghRT" rel="noopener"><b>The repository</b><span>threert.json, the two entries, the publish script.</span><em>github.com/threert/EdinburghRT</em></a>
+        <a href="https://edinburgh.threert.app/play/"><b>The browser build</b><span>Walk it now, in any browser with WebGPU.</span><em>edinburgh.threert.app/play/</em></a>
+        <a class="lit" href="threert://github.com/threert/EdinburghRT"><b>Open in ThreeRT ↗</b><span>The same walk, ray traced. Needs the app.</span><em>threert://github.com/threert/EdinburghRT</em></a>
+        <a href="https://edinburgh.threert.app/#light"><b>Compare the light</b><span>A slider between a WebView and ThreeRT, and the film.</span><em>edinburgh.threert.app/#light</em></a>
+      </div>
+      <ol class="check">
+        <li><span>Keep your entry on <code>three/webgpu</code>.</span></li>
+        <li><span>Add <code>threert.json</code> with <code>"renderer": "hybrid"</code> and <code>"package"</code>.</span></li>
+        <li><span>Run <code>threert package</code>, upload the folder, push <code>threert.json</code>.</span></li>
+        <li><span>On your page: <b>Play in browser</b>, <b>Get ThreeRT</b>, <b>Open in ThreeRT</b>.</span></li>
+        <li><span>Open the link on every device you list, iPhone included.</span></li>
+      </ol>
+    </section>
+  </main>
+</div>
+
+<footer class="foot">
+  <div class="wrap cols">
+    <div>
+      <a class="logo" href="../../" aria-label="ThreeRT home"><img src="../../brand/mark.svg" alt=""><span>Three<span class="rt">RT</span></span></a>
+      <p style="margin-top:14px">Three.js at full power, native everywhere.</p>
+      <p class="legal">A research project from <a href="https://meshy.ai/" rel="noopener">MeshyAI</a> · © 2026 MeshyAI · <a href="../../privacy/">Privacy</a></p>
+    </div>
+    <div class="note">
+      <p>The engine, runtime and clients are open source: <a href="https://github.com/meshy-dev/ThreeRT" rel="noopener">meshy-dev/ThreeRT</a>, MIT. EdinburghRT: <a href="https://github.com/threert/EdinburghRT" rel="noopener">threert/EdinburghRT</a>.</p>
+      <p>The pictures are EdinburghRT at its first viewpoint on an Apple M3 Max: the browser version in Chrome (WebGPU, raster) and ThreeRT for macOS with hardware ray queries, cropped alike.</p>
+      <p>iPhone, Mac, macOS and TestFlight are trademarks of Apple Inc. three.js is an independent open-source project; ThreeRT is not affiliated with it.</p>
+    </div>
+  </div>
+</footer>
+
+<script type="module">
+  import { $$, highlight } from "../../js/threert.js";
+  import { guard, release, megabytes } from "../../js/site.js";
+  guard("code", () => { for (const el of $$("pre.code.js")) el.innerHTML = highlight(el.textContent); });
+  guard("sizes", async () => {
+    const r = await release();
+    if (!r) return;
+    let shown = 0;
+    for (const el of $$("[data-size]")) {
+      const e = r[el.dataset.size];
+      if (e?.size) { el.textContent = megabytes(e.size); shown++; }
+    }
+    if (shown === $$("[data-size]").length) document.querySelector("[data-sizes]").hidden = false;
+  });
+</script>
+</body>
+</html>
