@@ -338,6 +338,15 @@ test('a recreated HUD receives styles again, preserves badges through patches an
   layout(380,true);
   assert.deepEqual(sizes,[360,380]);
 
+  assert.equal(dom.doc.activeElement,dom.doc.body);
+  assert.equal(dom.doc.body.matches(':focus'),false);
+  const item=dom.doc.createElement('button');
+  dom.doc.body.appendChild(item);
+  item.focus();
+  assert.equal(dom.doc.activeElement,item);
+  item.remove();
+  assert.equal(dom.doc.activeElement,dom.doc.body);
+
   const host=dom.doc.createElement('div');
   host.id='front';
   dom.doc.body.appendChild(host);
@@ -351,6 +360,7 @@ test('a recreated HUD receives styles again, preserves badges through patches an
   assert.equal(shadow.querySelector(':focus'),confirm);
   assert.equal(host.matches(':focus-within'),true);
   confirm.blur();
+  assert.equal(dom.doc.activeElement,dom.doc.body);
   assert.equal(confirm.matches(':focus'),false);
   let releases=0;
   confirm.onpointerdown=(event:any)=>confirm.setPointerCapture(event.pointerId);

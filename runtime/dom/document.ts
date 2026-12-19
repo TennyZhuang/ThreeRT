@@ -437,7 +437,18 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop,poi
   let keyboardFocus=true;
   doc.addEventListener('keydown',()=>{keyboardFocus=true;},true);
   doc.addEventListener('pointerdown',()=>{keyboardFocus=false;},true);
-  const focused=(el:any)=>el.getRootNode()?.activeElement===el;
+  // A page can poll the active element before its first interaction or
+  // after an entire menu has been removed. The document falls back to
+  // its body in both cases. That fallback is not an explicit :focus.
+  let focusHost:any=null;
+  set(doc,'activeElement',{get(){
+    if(focusHost?.getRootNode()!==doc)focusHost=null;
+    return focusHost??doc.body??doc.documentElement;
+  }});
+  const focused=(el:any)=>{
+    const root=el.getRootNode();
+    return root===doc ? focusHost===el : root?.activeElement===el;
+  };
   Object.assign(pseudos,{
     focus:focused,
     'focus-visible':(el:any)=>focused(el)&&(keyboardFocus||el.matches('input,textarea,[contenteditable]')),
@@ -450,7 +461,7 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop,poi
     if(prior&&prior!==doc.body&&prior!==this)prior.blur?.();
     let current=this,root;
     while((root=current.getRootNode?.())?.host){root.activeElement=current;current=root.host;}
-    doc.activeElement=current;
+    focusHost=current;
     this.dispatchEvent(new Event('focus'));
     this.dispatchEvent(new Event('focusin',{bubbles:true}));
   };
@@ -458,7 +469,7 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop,poi
     if(!focused(this))return;
     let current=this,root;
     while((root=current.getRootNode?.())?.host){root.activeElement=null;current=root.host;}
-    doc.activeElement=doc.body;
+    focusHost=null;
     this.dispatchEvent(new Event('blur'));
     this.dispatchEvent(new Event('focusout',{bubbles:true}));
   };
