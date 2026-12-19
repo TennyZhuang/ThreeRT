@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         AppDelegate.orientations
     }
-    func applicationWillTerminate(_ application: UIApplication) { Page.shared.close() }
+    func applicationWillTerminate(_ application: UIApplication) { Page.shared.close(wait: true) }
 }
 
 enum Orientation {

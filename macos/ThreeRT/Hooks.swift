@@ -73,7 +73,7 @@ enum Hooks {
             #if os(macOS)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { NSApp.terminate(nil) }
             #else
-            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { Page.shared.close(); exit(0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { Page.shared.close(wait: true); exit(0) }
             #endif
         }
     }
