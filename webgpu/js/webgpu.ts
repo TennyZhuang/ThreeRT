@@ -5,7 +5,7 @@
 //   (FinalizationRegistry → `N.release` at the next submit), never while a stream may use them.
 // * GPUCommandEncoder and its pass encoders write 32-bit words into a pooled growable stream
 //   (opcodes below mirror webgpu/src/cmd.rs); `finish()` is the only native call of an
-//   encoder. Render bundles are streams spliced into the pass by `executeBundles`.
+//   encoder. A finished render bundle owns native commands and replays by id.
 // * Creation dictionaries are passed as JSON with GPU objects replaced by their ids.
 import { RayUpdates } from "./ray-updates.ts";
 import { Event, EventTarget } from "../../runtime/js/core/events.ts";
@@ -27,7 +27,7 @@ const OP = {
   BEGIN_RENDER_PASS: 1, BEGIN_COMPUTE_PASS: 2, END_PASS: 3, COPY_B2B: 4, COPY_B2T: 5, COPY_T2B: 6, COPY_T2T: 7, CLEAR_BUFFER: 8, RESOLVE_QUERY_SET: 9,
   SET_PIPELINE: 16, SET_BIND_GROUP: 17, SET_VERTEX_BUFFER: 18, SET_INDEX_BUFFER: 19, DRAW: 20, DRAW_INDEXED: 21, DRAW_INDIRECT: 22, DRAW_INDEXED_INDIRECT: 23,
   SET_VIEWPORT: 24, SET_SCISSOR: 25, SET_BLEND_CONSTANT: 26, SET_STENCIL_REF: 27, BEGIN_OCCLUSION: 28, END_OCCLUSION: 29, DISPATCH: 30, DISPATCH_INDIRECT: 31,
-  RASTER: 32,
+  RASTER: 32, EXECUTE_BUNDLES: 33,
 } as const;
 const NONE = 0xffffffff;
 
@@ -357,7 +357,20 @@ export class GPURenderPassEncoder extends RenderCommands {
   beginOcclusionQuery(index: number) { const s = this._s; if (s.n + 2 > s.u.length) s.grow(2); s.u[s.n] = OP.BEGIN_OCCLUSION; s.u[s.n + 1] = index >>> 0; s.n += 2; }
   endOcclusionQuery() { const s = this._s; if (s.n + 1 > s.u.length) s.grow(1); s.u[s.n++] = OP.END_OCCLUSION; }
   executeBundles(bundles: Iterable<GPURenderBundle>) {
-    for (const b of bundles) { this._s.append(b._words); this._enc._refs.push(b); }
+    if (!bundles?.[Symbol.iterator]) throw new TypeError("Expected a sequence of render bundles");
+    const list = Array.isArray(bundles) ? bundles : Array.from(bundles);
+    for (const b of list) if (!(b instanceof GPURenderBundle)) throw new TypeError("Expected a GPURenderBundle");
+    if (this._ended) { validationError("GPURenderPassEncoder.executeBundles: the pass already ended"); return; }
+    // JS-only updates may still run in a host with the original stream format.
+    if (!N.finishBundle) {
+      for (const b of list) this._s.append(b._words!);
+      return;
+    }
+    const s = this._s;
+    if (s.n + 2 + list.length > s.u.length) s.grow(2 + list.length);
+    s.u[s.n++] = OP.EXECUTE_BUNDLES;
+    s.u[s.n++] = list.length;
+    for (const b of list) s.u[s.n++] = b._id;
   }
   end() {
     if (this._ended) { validationError("GPURenderPassEncoder.end: the pass already ended"); return; }
@@ -426,23 +439,63 @@ export class GPUComputePassEncoder {
   }
 }
 
-export class GPURenderBundle { /** @internal */ _words: Uint32Array; /** @internal */ _refs: any[]; label = ""; /** @internal */ constructor(w: Uint32Array, refs: any[]) { this._words = w; this._refs = refs; } }
+export class GPURenderBundle extends GPUObjectBase {
+  /** @internal Only for hosts predating native bundles. */
+  declare _words?: Uint32Array;
+  /** @internal */ declare _refs?: unknown[];
+}
 
 export class GPURenderBundleEncoder extends RenderCommands {
-  /** @internal */ _refs: any[] = [];
-  /** @internal */ constructor(desc: any) { super(); this._s = new Stream(256); this.label = desc?.label ?? ""; }
-  setPipeline(p: GPURenderPipeline) { this._refs.push(p); super.setPipeline(p); }
-  setBindGroup(index: number, bg: GPUBindGroup | null, offsets?: any, start?: number, length?: number) { this._refs.push(bg); super.setBindGroup(index, bg, offsets, start, length); }
-  setVertexBuffer(slot: number, b: GPUBuffer | null, offset = 0, size?: number) { this._refs.push(b); super.setVertexBuffer(slot, b, offset, size); }
-  setIndexBuffer(b: GPUBuffer, format: string, offset = 0, size?: number) { this._refs.push(b); super.setIndexBuffer(b, format, offset, size); }
-  drawIndirect(b: GPUBuffer, offset: number) { this._refs.push(b); super.drawIndirect(b, offset); }
-  drawIndexedIndirect(b: GPUBuffer, offset: number) { this._refs.push(b); super.drawIndexedIndirect(b, offset); }
+  private id: number;
+  private refs: unknown[] = [];
+  /** @internal */ constructor(id: number, label?: string) {
+    super();
+    this._s = new Stream(256);
+    this.label = label ?? "";
+    this.id = id;
+    if (id) registry?.register(this, id, this);
+  }
+  private open() {
+    if (!this._ended) return true;
+    validationError("GPURenderBundleEncoder: the encoder is already finished");
+    return false;
+  }
+  // The page can submit other command buffers before this encoder is finished.
+  setPipeline(p: GPURenderPipeline) { if (this.open()) { this.refs.push(p); super.setPipeline(p); } }
+  setBindGroup(index: number, bg: GPUBindGroup | null, offsets?: any, start?: number, length?: number) {
+    if (this.open()) { this.refs.push(bg); super.setBindGroup(index, bg, offsets, start, length); }
+  }
+  setVertexBuffer(slot: number, b: GPUBuffer | null, offset = 0, size?: number) {
+    if (this.open()) { this.refs.push(b); super.setVertexBuffer(slot, b, offset, size); }
+  }
+  setIndexBuffer(b: GPUBuffer, format: string, offset = 0, size?: number) {
+    if (this.open()) { this.refs.push(b); super.setIndexBuffer(b, format, offset, size); }
+  }
+  draw(count: number, instances = 1, first = 0, firstInstance = 0) {
+    if (this.open()) super.draw(count, instances, first, firstInstance);
+  }
+  drawIndexed(count: number, instances = 1, first = 0, base = 0, firstInstance = 0) {
+    if (this.open()) super.drawIndexed(count, instances, first, base, firstInstance);
+  }
+  drawIndirect(b: GPUBuffer, offset: number) { if (this.open()) { this.refs.push(b); super.drawIndirect(b, offset); } }
+  drawIndexedIndirect(b: GPUBuffer, offset: number) { if (this.open()) { this.refs.push(b); super.drawIndexedIndirect(b, offset); } }
   finish(desc?: any) {
-    const b = new GPURenderBundle(this._s.u.slice(0, this._s.n), this._refs);
-    b.label = desc?.label ?? "";
-    this._refs = [];
-    this._s.n = 0;
-    return b;
+    const label = desc?.label ?? "";
+    if (!this.open()) return new GPURenderBundle(0, label);
+    this._ended = true;
+    let bundle: GPURenderBundle;
+    if (N.finishBundle) {
+      const id = N.finishBundle(this.id, this._s.u, this._s.n, label);
+      registry?.unregister(this);
+      bundle = new GPURenderBundle(id, label);
+    } else {
+      bundle = new GPURenderBundle(0, label);
+      bundle._words = this._s.u.slice(0, this._s.n);
+      bundle._refs = this.refs;
+    }
+    this.refs = [];
+    this._s = new Stream(0);
+    return bundle;
   }
 }
 
@@ -462,7 +515,6 @@ export class GPUCommandEncoder {
   /** @internal */ _s: Stream;
   /** @internal */ _token?: object;
   /** @internal */ _state: "open" | "locked" | "ended" = "open";
-  /** @internal */ _refs: any[] = [];
   label: string;
   /** @internal */ constructor(desc: any) { this._s = takeStream(); this._token = trackStream(this._s); this.label = desc?.label ?? ""; }
 
@@ -572,7 +624,6 @@ export class GPUCommandEncoder {
     }
     this._token = undefined;
     this._state = "ended";
-    this._refs = [];
     return cb;
   }
 }
@@ -828,7 +879,14 @@ export class GPUDevice extends EventTarget {
   createRenderPipelineAsync(desc: any) { return this._async("createRenderPipelineAsync", desc, GPURenderPipeline); }
   createComputePipelineAsync(desc: any) { return this._async("createComputePipelineAsync", desc, GPUComputePipeline); }
   createCommandEncoder(desc?: any) { return new GPUCommandEncoder(desc); }
-  createRenderBundleEncoder(desc: any) { return new GPURenderBundleEncoder(desc); }
+  createRenderBundleEncoder(desc: any) {
+    if (!desc?.colorFormats?.[Symbol.iterator]) throw new TypeError("colorFormats is required");
+    const id = N.finishBundle ? this._create("createRenderBundleEncoder", {
+      label: desc.label, colorFormats: Array.from(desc.colorFormats), depthStencilFormat: desc.depthStencilFormat,
+      sampleCount: desc.sampleCount, depthReadOnly: desc.depthReadOnly, stencilReadOnly: desc.stencilReadOnly,
+    }) : 0;
+    return new GPURenderBundleEncoder(id, desc.label);
+  }
   createQuerySet(desc: any) {
     let id: number;
     try { id = N.createQuerySet(desc.type, desc.count >>> 0); } catch (e) { rethrow(e); }
