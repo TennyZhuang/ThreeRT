@@ -13,6 +13,28 @@ const options:RayTracingOptions={quality:'balanced',effects:'world',raySampling:
   ...(host.__boot?.game?.hybrid??{})};
 // Read now: player.js deletes __boot before the game makes its renderer.
 const diagnostic=!!host.__boot?.diagnostic;
+// Three bounds every mesh before culling its first frame: two passes over the positions through accessor calls,
+// seconds for a city where JavaScriptCore has no JIT (an iPhone app). The host's sphere (android/native
+// src/mesh/geometry.rs) gives Three's exact result for tightly packed float positions; anything else is Three's.
+const sphere=host.__native?.mesh?.sphere;
+if(typeof sphere==='function'){
+  const proto=THREE.BufferGeometry.prototype, compute=proto.computeBoundingSphere, reads=THREE.BufferAttribute.prototype;
+  proto.computeBoundingSphere=function(this:THREE.BufferGeometry){
+    const p=this.attributes.position as THREE.BufferAttribute|THREE.InterleavedBufferAttribute|undefined;
+    if(p instanceof THREE.BufferAttribute&&p.array instanceof Float32Array&&p.itemSize===3&&!p.normalized&&
+       p.count>0&&p.count*3===p.array.length&&!this.morphAttributes.position?.length&&
+       p.getX===reads.getX&&p.getY===reads.getY&&p.getZ===reads.getZ){
+      const s=sphere(p.array);
+      if(s){
+        const bounds=this.boundingSphere??=new THREE.Sphere();
+        bounds.center.set(s[0],s[1],s[2]);
+        bounds.radius=s[3];
+        return;
+      }
+    }
+    compute.call(this);
+  };
+}
 class WebGPURenderer extends THREE.WebGPURenderer {
   rayTracing:ReturnType<typeof enableHybridRayTracing>|undefined;
   readonly createExposureMeter=createExposureMeter;

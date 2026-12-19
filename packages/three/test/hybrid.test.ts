@@ -336,6 +336,51 @@ test("failed pass initialization releases the native scene and preserves the ori
   assert.equal(destroyed, 1);
 });
 
+test("hit tables use a host's native records and encode in JS when it declines", () => {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute([1,0,0, 0,1,0, 0,0,2], 3));
+  geometry.setAttribute("uv", new THREE.Float32BufferAttribute([0,0, 1,0, 0,1], 2));
+  const encode = (accept: boolean) => {
+    const calls: string[] = [];
+    const host = (name: string) => (...args: unknown[]) => {
+      calls.push(name);
+      // A native packer fills the records it accepts (here: a marker in the first word it owns).
+      if (accept) (args.find(a => a instanceof Uint32Array) as Uint32Array).fill(7);
+      return accept ? 1 : 0;
+    };
+    const tables = [new HitNormals(), new HitCorners()] as const;
+    const words: Uint32Array[] = [];
+    for (const table of tables) {
+      table.buffer = { size: 4096, destroy() {} } as GPUBuffer;
+      const data = new Uint32Array(1024);
+      const device = {
+        hitRecords: { normals: host("normals"), colors: host("colors"), uv: host("uv") },
+        queue: { writeBuffer(_: GPUBuffer, offset: number, src: Uint32Array, start: number, count: number) {
+          data.set(src.subarray(start, start + count), offset / 4);
+        } },
+      } as unknown as GPUDevice;
+      table.begin();
+      if (table instanceof HitNormals) table.add(geometry);
+      else table.add(geometry, true, true);
+      table.layout(4096);
+      table.upload(device);
+      words.push(data.slice(0, table.bytes / 4));
+    }
+    return { calls, words };
+  };
+  const native = encode(true), js = encode(false);
+  assert.deepEqual(native.calls, ["normals", "colors", "uv"]);
+  assert.deepEqual(js.calls, ["normals", "colors", "uv"]);
+  assert.ok(native.words.every(w => w.length && w.every(x => x === 7)));
+  // Declined: the JS encoders wrote the records (face normal +Z; colours scaled by the brightest channel, 2).
+  assert.equal(js.words[0][3] >>> 20, 1022);
+  assert.equal(js.words[1][0] & 0xff, 128);
+  assert.equal(js.words[1][2] >>> 16 & 0xff, 255);
+  assert.equal(new Float32Array(js.words[1].buffer)[3], 2);
+  assert.ok(js.words.every(w => w.some(x => x !== 7)));
+});
+
 test("hit normals share geometry, retain pending updates and upload only the edited range", () => {
   const table = new HitNormals();
   // Preallocate a fake buffer to test the table without a native device.
