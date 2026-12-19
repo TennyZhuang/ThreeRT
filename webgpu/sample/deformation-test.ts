@@ -49,9 +49,14 @@ async function main() {
   function baked(g: THREE.BufferGeometry) {
     const copy = g.clone();
     const p = copy.getAttribute("position"), st = copy.getAttribute("uv");
+    // The live positionNode uses binary32 throughout. Rounding only the
+    // final position changes triangle edges and interpolated UVs just
+    // enough to affect the byte-for-byte diffuse comparison.
+    const f = Math.fround;
     for (let k = 0; k < p.count; k++) {
-      p.setXYZ(k, p.getX(k)+Math.sin(p.getY(k)*4+phase.value)*0.42,
-        p.getY(k)+st.getX(k)*0.4, p.getZ(k)+st.getY(k)*0.3);
+      const s = f(Math.sin(f(p.getY(k)*4+phase.value)));
+      p.setXYZ(k, p.getX(k)+f(s*f(0.42)),
+        p.getY(k)+f(st.getX(k)*f(0.4)), p.getZ(k)+f(st.getY(k)*f(0.3)));
     }
     return copy;
   }

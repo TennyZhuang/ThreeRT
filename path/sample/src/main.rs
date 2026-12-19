@@ -8,7 +8,7 @@
 //! Usage:
 //!   threert-path-sample --runtime <out/path/runtime.js> --script <out/path/sample.js>
 //!                       [--assets assets] [--presets presets] [--size 960x540@1]
-//!                       [--spp 4] [--bounces 4] [--scale 1] [--frames 12]
+//!                       [--spp 4] [--bounces 4] [--scale 1] [--frames 12] [--reference-spp 256]
 //!                       [--shot out/path/sample.png] [--window]
 
 use std::cell::{Cell, RefCell};
@@ -47,6 +47,7 @@ struct Opts {
     dpr: f64,
     explicit_dpr: bool,
     spp: u32,
+    reference_spp: Option<u32>,
     bounces: u32,
     scale: Option<f32>,
     timeout: f64,
@@ -69,6 +70,16 @@ fn parse_opts() -> Opts {
     let shot = get("--shot");
     let record = get("--record");
     let windowed = has("--window") || (shot.is_none() && !has("--headless"));
+    let reference_spp = if has("--reference-spp") {
+        let n = get("--reference-spp").and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        if n == 0 || shot.is_none() || windowed || record.is_some() {
+            eprintln!("--reference-spp requires a positive integer and a headless --shot without --record");
+            std::process::exit(2);
+        }
+        Some(n)
+    } else {
+        None
+    };
     let scale = match get("--scale").as_deref() {
         Some("auto") | Some("0") => None,
         Some(v) => v.parse::<f32>().ok().map(|s| s.clamp(0.125, 1.0)),
@@ -84,11 +95,12 @@ fn parse_opts() -> Opts {
         dpr: dpr.parse().unwrap_or(1.0),
         explicit_dpr,
         spp: get("--spp").and_then(|s| s.parse().ok()).unwrap_or(if windowed || record.is_some() { 1 } else { 4 }),
+        reference_spp,
         bounces: get("--bounces").and_then(|s| s.parse().ok()).unwrap_or(4),
         scale,
         timeout: get("--timeout").and_then(|s| s.parse().ok()).unwrap_or(60.0),
         fps: get("--fps").and_then(|s| s.parse().ok()).unwrap_or(60.0),
-        max_frames: get("--frames").and_then(|s| s.parse().ok()),
+        max_frames: get("--frames").and_then(|s| s.parse().ok()).or(reference_spp.map(|_| 1)),
         duration: get("--duration").and_then(|s| s.parse().ok()),
         shot,
         record,
@@ -316,7 +328,11 @@ fn dispatch_input(c: Ctx, kind: &str, payload: &serde_json::Value) {
 }
 
 fn write_shot(path: &str) -> bool {
-    match path_host::read_rgba() {
+    write_pixels(path, path_host::read_rgba())
+}
+
+fn write_pixels(path: &str, pixels: Result<(u32, u32, Vec<u8>), String>) -> bool {
+    match pixels {
         Ok((w, h, rgba)) => {
             let png = canvas2d::encode_png(w, h, &rgba);
             if let Some(dir) = std::path::Path::new(path).parent() {
@@ -466,7 +482,15 @@ fn run_headless(o: Opts) -> i32 {
     }
 
     if let Some(out) = &o.shot {
-        if !shot_written && path_host::frames_rendered() > 0 {
+        if let Some(spp) = o.reference_spp {
+            if code == 0 {
+                if !write_pixels(out, path_host::render_reference(spp)) {
+                    end_realm(Some(cx));
+                    return 1;
+                }
+                eprintln!("[threert-path-sample] offline reference spp={spp} denoiser=off");
+            }
+        } else if !shot_written && path_host::frames_rendered() > 0 {
             if !write_shot(out) {
                 end_realm(Some(cx));
                 return 1;

@@ -6,11 +6,14 @@ import { type HybridCompileOptions, compileHybridView, createHybridPass, Materia
 import { lightingOptions, prewarm } from "./lighting.ts";
 import { bindWindow, unbindWindow, sys } from "./platform.ts";
 import { CoverageTimeline } from "./timeline.ts";
+import { createExposureMeter, createMotionResolve } from "@threert/three/hybrid";
 export * from "three/webgpu";
 
 let timeline: CoverageTimeline | undefined;
 
 export class WebGPURenderer extends Base {
+  readonly createExposureMeter = createExposureMeter;
+  readonly createMotionResolve = createMotionResolve;
   private readonly views = new HybridViews();
   private pass?: ReturnType<typeof createHybridPass>;
   private quality?: number;
@@ -30,6 +33,22 @@ export class WebGPURenderer extends Base {
     sys.profileRenderer?.(this);
   }
 
+  private indirectDiffuseVisible = true;
+  setIndirectDiffuseVisible(visible: boolean) {
+    this.indirectDiffuseVisible = visible;
+    this.pass?.setIndirectDiffuseVisible(visible);
+  }
+
+  private indirectSpecularVisible = true;
+  setIndirectSpecularVisible(visible: boolean) {
+    this.indirectSpecularVisible = visible;
+    this.pass?.setIndirectSpecularVisible(visible);
+  }
+
+  getHybridStats() {
+    return this.pass && !this.released && !this.skipped ? { ...this.pass.stats } : null;
+  }
+
   private changed() {
     return this.quality !== sys.balanced || this.raySampling !== sys.raySampling || this.reflectionMode !== sys.reflectionMode;
   }
@@ -42,6 +61,8 @@ export class WebGPURenderer extends Base {
       this.raySampling = sys.raySampling;
       this.reflectionMode = sys.reflectionMode;
       this.pass = createHybridPass(this, { ...lightingOptions(), backgroundCompile: !!sys.backgroundCompile });
+      this.pass.setIndirectDiffuseVisible(this.indirectDiffuseVisible);
+      this.pass.setIndirectSpecularVisible(this.indirectSpecularVisible);
       this.analyzing = "off";
     }
     return this.pass;

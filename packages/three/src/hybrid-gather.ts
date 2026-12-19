@@ -30,8 +30,9 @@ import {
 import { compositeOnly, problem, type HybridInspector, type HybridDraw } from "./hybrid-diagnostics.ts";
 import { RayGeometry } from "./hybrid-geometry.ts";
 import { CHANGED, InstanceTracker } from "./hybrid-instances.ts";
+import { ShadowSet } from "./hybrid-shadow-set.ts";
 import { isDirectLight, type DirectLight as Light } from "./hybrid-lights.ts";
-import { reflectionInput, untracedEnvironment } from "./hybrid-receiver.ts";
+import { reflectionInput, untracedEnvironment, usesShadowMask } from "./hybrid-receiver.ts";
 import { type BounceMaterials, missingCoverage } from "./hybrid-bounce.ts";
 
 type EffectObject = THREE.Sprite | THREE.Points | THREE.Mesh | THREE.Line;
@@ -51,6 +52,7 @@ interface SceneInput {
   deformations: DeformationPass;
   motion?: TemporalFilter["motion"];
   shadows: boolean;
+  maxShadowLights: number;
   worldEffects: boolean;
   bounce: boolean;
   occlusion: boolean;
@@ -92,6 +94,11 @@ export class SceneDraws {
   private readonly local = new THREE.Matrix4();
   private readonly receivers = new Map<THREE.Object3D, THREE.Material | Set<THREE.Material>>();
   readonly reflectionSurfaces = new Set<THREE.Material>();
+  private readonly panes = new Map<THREE.Object3D, Set<THREE.Material>>();
+  private readonly selection = new ShadowSet();
+  // Preserve the candidate list only for oversubscribed views. The material
+  // graph sees the candidates, while the ray passes keep the selected list.
+  readonly shadowCandidates: Light[] = [];
   private readonly positionGroups = new PositionGroups();
   private readonly visible: {
     o: THREE.Mesh;
@@ -121,6 +128,10 @@ export class SceneDraws {
     return selection instanceof Set ? selection.has(material) : selection === material;
   }
 
+  thinReceiver(object: THREE.Object3D, material: THREE.Material) {
+    return this.panes.get(object)?.has(material) === true;
+  }
+
   collect(scene: THREE.Scene, camera: THREE.Camera, view: View) {
     const { renderer, rays, motion } = this.input;
     const { hits, effects, particles, lights, params, inspector, stats, preview } = view;
@@ -128,6 +139,7 @@ export class SceneDraws {
       lights.length = 0;
       this.receivers.clear();
       this.reflectionSurfaces.clear();
+      this.panes.clear();
       this.visible.length = 0;
       motion?.begin();
       this.geometry.begin();
@@ -183,12 +195,10 @@ export class SceneDraws {
       if (this.input.bounce && o instanceof THREE.Light) hits.sceneLight(o);
       if (
         (this.input.shadows || this.input.bounce) &&
-        lights.length < 3 &&
         o.castShadow &&
         isDirectLight(o) &&
         !o.shadow.shadowNode
       ) {
-        params[95] |= hits.shadowLayers.light(o) << (lights.length * 8);
         lights.push(o);
       }
       if (o instanceof THREE.Mesh && o.material instanceof THREE.VolumeNodeMaterial) {
@@ -260,7 +270,26 @@ export class SceneDraws {
       } else inspector?.other(o);
     });
 
-    if (this.input.bounce) hits.finishLights(lights, params);
+    // Secondary hits can use the compact uniform for at most three
+    // lights. A fourth light already selects the full scene list.
+    if (!preview) {
+      const pool = this.shadowCandidates;
+      pool.length = 0;
+      if (this.input.shadows && lights.length > this.input.maxShadowLights) {
+        for (const light of lights) pool.push(light);
+        pool.sort((a, b) => a.id - b.id);
+      }
+    }
+    this.selection.select(lights, camera, this.input.maxShadowLights, !!preview);
+    for (const [i,light] of lights.entries()) {
+      if (light.constructor !== THREE.DirectionalLight && light.constructor !== THREE.PointLight &&
+          light.constructor !== THREE.SpotLight) params[59] = 1;
+      // Defer registration until the selected set is stable. Geometry masks
+      // are assigned later at submission, including off-camera proxies.
+      const mask = hits.shadowLayers.light(light);
+      if (i < 3) params[95] |= mask << (i * 8);
+    }
+    if (this.input.bounce) hits.finishLights(lights.length > 3 ? lights.slice(0, 3) : lights, params);
     if (proxies) for (const proxy of proxies) if (hits.shadowLayers.caster(proxy)) addMesh(proxy, true);
     // A light can follow its caster in traversal order. Only count
     // projected shadows that survive the same layer test as submission.
@@ -340,6 +369,10 @@ export class SceneDraws {
           hits.alphaIssue(material, o.geometry, layer, copies, batch, discards, colorMorph, surface));
       const diagnostic = inspector?.record(effect ?? o, material, group, start, count, reason);
       if (!shadowOnly && !reason && o.receiveShadow && this.input.shadows && !layer && !decal && !transmits(m)) {
+        // A shadow catcher or a custom node can read a shadow mask even
+        // where the standard BRDF multiplies it by zero. The unused
+        // ground.w lane disables light culling for those views.
+        if (usesShadowMask(material, o)) params[59] = 1;
         if (typeof m.receivedShadowNode === "function") diagnostic?.compiled.push("receivedShadowNode");
         if (m.receivedShadowPositionNode) {
           if (view.origins || !this.input.reflections?.reuse || hits.textures.reserveOrigin()) {
@@ -481,6 +514,23 @@ export class SceneDraws {
       decals,
       triangles,
     } = selection;
+    // The camera still composites the original transparent draw. Only
+    // collect rigid, alpha-blended standard materials with an unmodified
+    // lighting graph. Physical transmission has its own optical path.
+    if (layers && this.input.traceReflections && !shadowOnly && !animated && !effect && !batch) {
+      for (const {layer, material} of parts) {
+        const m = material as Surface;
+        if (layer !== "normal" || material.userData.threeRTThinReflection !== true ||
+            !(material as THREE.MeshStandardMaterial).isMeshStandardMaterial || m.positionNode || m.displacementMap || m.lightsNode ||
+            m.envMap || m.envNode || m.opacity <= 0) continue;
+        stats.thinReflections = true;
+        if (!preview) {
+          let selected = this.panes.get(o);
+          if (!selected) this.panes.set(o, selected = new Set());
+          selected.add(material);
+        }
+      }
+    }
     if (!preview && opaque && !shadowOnly) {
       if (!split && parts.length === 1) meshes.set(o, parts[0].material);
       else {
@@ -898,6 +948,7 @@ export class SceneDraws {
     this.geometry.dispose();
     this.receivers.clear();
     this.reflectionSurfaces.clear();
+    this.shadowCandidates.length = 0;
     this.visible.length = 0;
   }
 }

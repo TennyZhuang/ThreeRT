@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { enableHybridRayTracing, type RayTracingOptions } from '../../packages/three/src/hybrid.ts';
+import { createExposureMeter, createMotionResolve, enableHybridRayTracing, type RayTracingOptions } from '../../packages/three/src/hybrid.ts';
 
 // The three.js a desktop client gives a project that asks for hybrid ray
 // tracing (threert.json "renderer": "hybrid"). It is three.js r187's own
@@ -15,6 +15,11 @@ const options:RayTracingOptions={quality:'balanced',effects:'world',raySampling:
 const diagnostic=!!host.__boot?.diagnostic;
 class WebGPURenderer extends THREE.WebGPURenderer {
   rayTracing:ReturnType<typeof enableHybridRayTracing>|undefined;
+  readonly createExposureMeter=createExposureMeter;
+  readonly createMotionResolve=createMotionResolve;
+  getHybridStats(){return this.rayTracing?.stats??null;}
+  setIndirectDiffuseVisible(visible:boolean){this.rayTracing?.setIndirectDiffuseVisible(visible);}
+  setIndirectSpecularVisible(visible:boolean){this.rayTracing?.setIndirectSpecularVisible(visible);}
   constructor(parameters:any={}){
     const {forceWebGL:_,...settings}=parameters;
     super({...settings,canvas:settings.canvas??host.__threertGpuCanvas});

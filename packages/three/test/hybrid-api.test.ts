@@ -332,19 +332,37 @@ test("MRT requires an actual output attachment with a corresponding graph output
   t.texture.name="gbuffer";assert.ok(!hasBeautyOutput(renderer));
 });
 
-test("the extra shadow origin binding respects the texture budget only for views that request it",()=>{
+test("custom shadow origins and reflection normals share the optional guide budget",()=>{
   const device={limits:{maxSampledTexturesPerShaderStage:16,maxTextureArrayLayers:256}} as GPUDevice;
   const textures=new HitTextures({} as T.WebGPURenderer,device,()=>{throw Error("no upload")});
   textures.begin();textures.count=12;
   assert.equal(textures.direct,12);
-  assert.ok(textures.reserveOrigin());
+  assert.ok(textures.reserveGuides(1));
   assert.equal(textures.direct,10);
   assert.equal(textures.packed,2);
+  assert.ok(textures.reserveGuides(2));
+  assert.equal(textures.direct,9);
+  assert.equal(textures.packed,3);
   textures.begin();textures.count=12;
   assert.equal(textures.direct,12);
   textures.count=267;
-  assert.ok(!textures.reserveOrigin());
+  assert.ok(!textures.reserveGuides(1));
   assert.equal(textures.direct,11);
+});
+
+test("a pane reserves its two sampled bindings as a unit",()=>{
+  const device={limits:{maxSampledTexturesPerShaderStage:16,maxTextureArrayLayers:256}} as GPUDevice;
+  const maps=new HitTextures({} as T.WebGPURenderer,device,()=>{throw Error("no upload")});
+  maps.begin();maps.count=266;
+  assert.equal(maps.direct,11);
+  assert.equal(maps.reserveGuides(2),false);
+  assert.equal(maps.direct,11);
+  assert.equal(maps.reserveGuides(1),true);
+  assert.equal(maps.direct,10);
+  maps.begin();maps.count=12;
+  assert.equal(maps.reserveGuides(2),true);
+  assert.equal(maps.direct,9);
+  assert.equal(maps.packed,3);
 });
 
 test("instance installation forwards compile arguments, rejections, termination and application overrides",async()=>{
@@ -375,12 +393,17 @@ test("instance installation forwards compile arguments, rejections, termination 
   const original=r.compileAsync;
   const progress=()=>{};
   const first=enableHybridRayTracing(r);
+  first.setIndirectDiffuseVisible(false);
+  first.setIndirectSpecularVisible(false);
+  assert.equal(first.enabled, true);
   assert.notEqual(r.compileAsync,original);
   await r.compileAsync(scene,camera,target,progress);
   assert.deepEqual(events[0],[scene,camera,target,progress]);
   await assert.rejects(r.compileAsync(target,camera),/application compile error/);
   const second=enableHybridRayTracing(r);
   await assert.rejects(first.compileAsync(scene,camera),/disposed/);
+  assert.throws(() => first.setIndirectDiffuseVisible(true), /disposed/);
+  assert.throws(() => first.setIndirectSpecularVisible(true), /disposed/);
   await second.compileAsync(scene,camera);
   assert.equal(events.length,3);
   assert.deepEqual(events[2],[scene,camera]);

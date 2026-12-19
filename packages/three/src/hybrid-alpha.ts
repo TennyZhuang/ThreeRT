@@ -2,9 +2,9 @@ import { customBlendWGSL } from "./hybrid-blend.ts";
 
 // A fully opaque frame still uses one Proceed with ForceOpaque. Mixed
 // frames visit only the BLAS geometries marked non-opaque at build time.
-export function traceQuery(query: string, mask: string, distance: string, direction: string, candidates: boolean, any = false, skipLayers = false, coverageMask = mask) {
+export function traceQuery(query: string, mask: string, distance: string, direction: string, candidates: boolean, any = false, skipLayers = false, coverageMask = mask, minimum = "0.0") {
   const flags = (any ? 4 : 0) | Number(!candidates);
-  const init = `rayQueryInitialize(&${query}, scene, RayDesc(${flags}u, ${mask}, 0.0, ${distance}, origin, ${direction}));`;
+  const init = `rayQueryInitialize(&${query}, scene, RayDesc(${flags}u, ${mask}, ${minimum}, ${distance}, origin, ${direction}));`;
   if (!candidates) return init + `\n    rayQueryProceed(&${query});`;
   return /* wgsl */ `${init}
     while (rayQueryProceed(&${query})) {

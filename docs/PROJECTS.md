@@ -26,7 +26,7 @@ The same file configures [`threert` app builds](../cli/README.md). The fields th
 | `html` | The page's markup and styles: a canvas host, a HUD, key hints. Optional; the default is an empty black page. |
 | `assets` | The folder the game loads at run time. It must be inside `root`. |
 | `renderer` | `"webgpu"` (default): three.js `WebGPURenderer` on the native renderer. `"hybrid"`: the same renderer with ThreeRT's hardware ray-traced shadows, reflections and indirect light where the GPU has ray queries, and raster elsewhere. |
-| `hybrid` | Settings for `"hybrid"`: `quality`, `effects`, `raySampling`, `denoiser`, `upscaler`, `renderScale`, `reflectionMode`, `reflectionSamples`, `reflectionBounces`, `maxTransparentLayers`, `maxTransmissionCrossings`, `ambientOcclusion`, `reflections`, `globalIllumination` ([webgpu/HYBRID.md](../webgpu/HYBRID.md)). |
+| `hybrid` | Settings for `"hybrid"`: `quality`, `effects`, `raySampling`, `denoiser`, `upscaler`, `renderScale`, `reflectionMode`, `reflectionSamples`, `reflectionBounces`, `diffuseBounces` (1–4), `maxShadowLights` (1–11), `coverageRepair` and `irradianceProbes` (boolean), `maxTransparentLayers`, `maxTransmissionCrossings`, `ambientOcclusion`, `reflections`, `globalIllumination` ([webgpu/HYBRID.md](../webgpu/HYBRID.md)). |
 | `resolution` | The tallest drawable the project wants: 720 (default), 1080 or 1440. Players can cap it lower. |
 | `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. |
 | `web` | The browser version, if any (`https`). The app links to it. |

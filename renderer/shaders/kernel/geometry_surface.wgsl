@@ -332,7 +332,7 @@ fn glass_at(h: Hit, d: vec3<f32>, t: f32) -> GlassAt {
         let uv = mesh_uv(a, m, h.u, h.v);
         let fp = max(t * 2.0 * P.cam_pos.w / lod_height(), 1e-7);
         let lod = mesh_lod(mesh_density(e1, e2, a, m), fp * fp, 1.0) - LOD_BIAS;
-        if (m.tex0.x >= 0) { g.tint *= srgb_to_linear(tex(m.tex0.x, uv, lod).rgb); }
+        if (m.tex0.x >= 0) { g.tint *= base_sample(m, uv, lod).rgb; }
         if (m.uv.z > 0.5) { tr *= tex(i32(m.uv.z) - 1, uv, lod).r; }
     }
     let c = abs(dot(g.ng, d));
@@ -507,6 +507,14 @@ fn tex_level(id: i32, uv: vec2<f32>, level: f32) -> vec4<f32> {
 fn tex(id: i32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     let b = tex_info_at(u32(id) * 2u + 1u);
     return tex_level(id, uv, lod + 0.5 * log2(b.z * b.w));
+}
+
+// The atlas stores colour and data textures together. Decode only the
+// colour channels of sRGB inputs. Opacity always stays linear.
+fn base_sample(m: Material, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    let c = tex(m.tex0.x, uv, lod);
+    if ((m.tex1.z & MAT_LINEAR_BASE) != 0) { return c; }
+    return vec4<f32>(srgb_to_linear(c.rgb), c.a);
 }
 
 fn mesh_uv(a: TriAttr, m: Material, u: f32, v: f32) -> vec2<f32> {
@@ -800,9 +808,9 @@ var<private> dl_part: u32 = 0u;
 // there is the radiance cache's.
 var<private> lights_only: bool = false;
 
-// Alpha-cutout test for candidate hits on masked triangles (mesh UVs, footprint of a camera ray at distance t). `inst`:
-// the instance the triangle belongs to (it places the triangle's edges: its texel density); `part`: as a hit's.
-fn alpha_pass(ti: u32, inst: u32, part: u32, u: f32, v: f32, t: f32) -> bool {
+// Share the coverage of a transparent triangle between ray hits and emitter
+// sampling. A regular cutout remains binary even when its opacity is fractional.
+fn mesh_coverage(ti: u32, inst: u32, part: u32, u: f32, v: f32, fp: f32, view: vec3<f32>) -> f32 {
     let td = tri_data(ti, inst, part);
     let a = td.a;
     let m = material_at(material_of(a, inst));
@@ -815,24 +823,39 @@ fn alpha_pass(ti: u32, inst: u32, part: u32, u: f32, v: f32, t: f32) -> bool {
             e1 = inst_vec(r, e1);
             e2 = inst_vec(r, e2);
         }
-        let fp = max(t * 2.0 * P.cam_pos.w / lod_height(), 1e-7);
         let lod = mesh_lod(mesh_density(e1, e2, a, m), fp * fp, 1.0) - LOD_BIAS;
         alpha *= tex(m.tex0.x, mesh_uv(a, m, u, v), lod).a;
     }
     if (has(F_FUNC) && m.tex1.w > 0) {
-        let i = mat_in_at(ti, inst, part, u, v, vec3<f32>(0.0, 1.0, 0.0), log2(max(t * 2.0 * P.cam_pos.w / lod_height(), 1e-7)));
+        let i = mat_in_at(ti, inst, part, u, v, view, log2(fp));
         var b = mat_base(m);
         b.opacity = alpha;
         alpha = alpha_material_function(m.tex1.w - 1, i, m, b).opacity;
     }
-    return alpha >= m.uv2.w;
+    if (alpha < m.uv2.w) { return 0.0; }
+    return select(1.0, saturate(alpha), (m.tex1.z & MAT_ALPHA_BLEND) != 0);
+}
+
+// A surviving path shades the surface at full energy. A rejected one travels
+// through it without spending a bounce. Decorrelate layers of the same mesh
+// and different instances of a shared triangle without consuming BSDF samples.
+fn alpha_pass(ti: u32, inst: u32, part: u32, u: f32, v: f32, t: f32) -> bool {
+    let fp = max(t * 2.0 * P.cam_pos.w / lod_height(), 1e-7);
+    let coverage = mesh_coverage(ti, inst, part, u, v, fp, vec3<f32>(0.0, 1.0, 0.0));
+    if (coverage <= 0.0 || coverage >= 1.0) { return coverage >= 1.0; }
+    let layer = hash_hp(inst ^ hash_hp(part ^ hash_hp(ti)));
+    return rng_hash(rng_dim(D_COVERAGE), layer) < coverage;
 }
 
 // Emitted radiance at `uv`: factor x emissive map.
 fn emission(m: Material, uv: vec2<f32>, lod: f32) -> vec3<f32> {
     var em = m.emissive.rgb;
     if (all(em <= vec3<f32>(0.0))) { return em; }
-    if (has(F_TEX) && m.tex1.x >= 0) { em *= srgb_to_linear(tex(m.tex1.x, uv, lod).rgb); }
+    if (has(F_TEX) && m.tex1.x >= 0) {
+        let c = tex(m.tex1.x, uv, lod).rgb;
+        if ((m.tex1.z & MAT_LINEAR_EMISSION) != 0) { return em * c; }
+        em *= srgb_to_linear(c);
+    }
     return em;
 }
 
@@ -893,7 +916,7 @@ fn surface(o: vec3<f32>, d: vec3<f32>, h: Hit, width: f32) -> Surface {
     var metal = m.params.x;
     var spec = m.params.z;
     if (has(F_TEX)) {
-        if (m.tex0.x >= 0) { base *= srgb_to_linear(tex(m.tex0.x, uv, lod).rgb); }
+        if (m.tex0.x >= 0) { base *= base_sample(m, uv, lod).rgb; }
         if (fast_b && m.tex0.z >= 0 && m.tex0.z == m.tex0.w) {
             let rm = tex(m.tex0.z, uv, lod);
             rough *= rm.g;

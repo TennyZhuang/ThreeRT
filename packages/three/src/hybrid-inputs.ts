@@ -4,7 +4,8 @@ import { physicalSurface, physicalTypes } from "./hybrid-physical.ts";
 import { footprintWGSL } from "./hybrid-footprint.ts";
 
 // 53..68 belong to 3D fields, 69..72 to guides, 73..84 to 2D samplers.
-export const storageBinding = 85;
+// 86–90 hold optional scattering and thin reflection images.
+export const storageBinding = 91;
 
 // Read the actual WebGPU storage bindings, including changes made by
 // renderer.compute(). Three pads vec3 storage attributes to a vec4 stride.

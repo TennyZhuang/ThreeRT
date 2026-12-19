@@ -28,9 +28,14 @@ export interface HybridOptions {
   diagnostics?: boolean;
   /** Replace main-view surface colors with the coverage legend. Implies diagnostics. */
   debugView?: "coverage";
-  /** Up to three castShadow directional, point or spot lights. */
+  /** Trace shadows for directional, point and spot lights with castShadow enabled. */
   shadows?: boolean;
-  /** Disk radius in world units for local lights, tangent of the angular radius for distant lights. */
+  /** Primary shadow budget from 1 to 11, prioritized by view and influence. The default
+   * three use the temporal visibility mask. Extra lights use spatially
+   * filtered RGB layers, allocated only when those lights are present. */
+  maxShadowLights?: number;
+  /** Default disk size. Local lights can override the world-space radius with userData.radius.
+   * Distant lights use the tangent of the angular radius unless userData.angularDiameter gives the full angle in degrees. */
   lightRadius?: number;
   shadowSamples?: number;
   /** Fixed preserves existing output. Sobol uses both sequence dimensions.
@@ -58,8 +63,19 @@ export interface HybridOptions {
   /** Trace at full or half width and height. The primary view stays full size.
    * Half resolution always uses the depth/normal-aware resolve. */
   rayScale?: 1 | 0.5;
-  /** Optional one-bounce samples. Defaults to zero. */
+  /** Re-trace missing half-resolution receivers using a GPU work list. */
+  coverageRepair?: boolean;
+  /** Diffuse samples per receiver. Defaults to zero in the low-level pass. */
   diffuseSamples?: number;
+  /** Start diffuse paths with cosine sampling and trace sky visibility.
+   * Later segments can sample diffuse or GGX at a standard surface.
+   * With reflection samples, sky misses also supply the specular
+   * lobe and the quality preset omits redundant AO unless explicitly enabled.
+   * Omit for the default additive single-hit estimate over PMREM. */
+  diffuseBounces?: 1 | 2 | 3 | 4;
+  /** Reuse recent diffuse irradiance at compatible world-space surfaces.
+   * Defaults to on for temporal, multi-bounce diffuse paths. */
+  irradianceProbes?: boolean;
   reflectionSamples?: number;
   /** Use per-pixel material inputs for reflection rays when available.
    * Set false to use geometric normals and scalar roughness without the extra attachment. */
@@ -68,13 +84,16 @@ export interface HybridOptions {
   reflectionMode?: ReflectionMode;
   /** Enable diagnostic GPU atomics. Call readReflectionCounters() explicitly. */
   reflectionCounters?: boolean;
-  /** Specular segments on smooth surfaces. Independent of clear sheets and glass. */
+  /** Segment limit for reflection rays. When both bounce limits exceed one,
+   * a reflected surface can sample indirect light within both budgets.
+   * Clear sheets and refraction crossings have independent limits. */
   reflectionBounces?: 1 | 2 | 3 | 4;
   /** Ordered transparent surfaces per path, 1 to 16. Defaults to four in a standalone pass. */
   maxTransparentLayers?: number;
   /** Refraction or internal reflection events per path, 1 to 16. */
   maxTransmissionCrossings?: number;
-  /** Surface offset in world units. */
+  /** Minimum surface offset in world units. Primary receivers also
+   * account for raster depth precision. Set to zero to disable both. */
   normalBias?: number;
   /** Directional light visibility range. Also sets the legacy bounce limit unless overridden. */
   shadowDistance?: number;
@@ -109,7 +128,7 @@ export interface HybridStats {
   /** Separate direct and indirect phases, excluding subpasses within each. */
   visibilityPasses: 0 | 1 | 2;
   materialBinning: boolean;
-  materialBinningReason: "inline" | "reflection-mode" | "counters" | "radiance-cache" | "media" | "dispersion" | "limits" | "budget" | null;
+  materialBinningReason: "inline" | "reflection-mode" | "counters" | "radiance-cache" | "media" | "coverage-repair" | "thin-reflections" | "dispersion" | "limits" | "budget" | null;
   materialBinTiles: number;
   materialBinBytes: number;
   active: boolean;
@@ -117,6 +136,10 @@ export interface HybridStats {
    * coverage and reconstruction provider fallback have separate counters. */
   rasterReason: RasterReason | null;
   bounce: boolean;
+  /** Diffuse ray segment limit. Zero when no diffuse rays are scheduled. */
+  diffuseBounces: number;
+  /** Scene environment visibility is part of the diffuse path estimate. */
+  tracedSky: boolean;
   raySampling: RaySampling | null;
   /** True when the draw uses the world-space cache, including training on cold frames. */
   radianceCache: boolean;
@@ -190,6 +213,10 @@ export interface HybridStats {
   /** Deformation stages prepared this frame and time spent building them. */
   prewarmedStages: number;
   materialWarmupMs: number;
+  /** Single scattering from bounded sources, up to the first visible surface. */
+  fogScattering: boolean;
+  /** The nearest opt-in alpha-blended surface has a separate glossy guide. */
+  thinReflections: boolean;
   volumes: number;
   skippedVolumes: number;
   denoiser: Exclude<NonNullable<HybridOptions["denoiser"]>, "auto">;
@@ -198,6 +225,13 @@ export interface HybridStats {
   renderWidth: number;
   renderHeight: number;
   historyFrames: number;
+  /** Spatially bounded lighting changes in the latest reprojection. */
+  localLightRegions: number;
+  localMotionRegions: number;
+  /** Total reserved surface-probe and arbitration storage for this view. */
+  irradianceProbeBytes: number;
+  /** GPU bytes reserved for sparse ray coverage. Zero when disabled or unavailable. */
+  coverageRepairBytes: number;
   movingInstances: number;
   motionUploadBytes: number;
   rayWidth: number;
@@ -218,6 +252,8 @@ export const emptyStats = (): HybridStats => ({
   materialBinBytes: 0,
   active: false,
   bounce: false,
+  diffuseBounces: 0,
+  tracedSky: false,
   raySampling: null,
   radianceCache: false,
   radianceCacheReason: null,
@@ -238,6 +274,10 @@ export const emptyStats = (): HybridStats => ({
   renderHeight: 0,
   denoiser: "off",
   historyFrames: 0,
+  localLightRegions: 0,
+  localMotionRegions: 0,
+  irradianceProbeBytes: 0,
+  coverageRepairBytes: 0,
   movingInstances: 0,
   motionUploadBytes: 0,
   materialUploadBytes: 0,
@@ -254,6 +294,8 @@ export const emptyStats = (): HybridStats => ({
   prewarmedDraws: 0,
   prewarmedStages: 0,
   materialWarmupMs: 0,
+  fogScattering: false,
+  thinReflections: false,
   volumes: 0,
   skippedVolumes: 0,
   blasBuilds: 0,
@@ -301,6 +343,10 @@ export function checkHybridOptions(options: HybridOptions) {
     if (budget !== undefined && (!Number.isFinite(budget) || budget < 0))
       throw new RangeError(name + " must be a finite nonnegative number");
   }
+  if (options.coverageRepair !== undefined && typeof options.coverageRepair !== "boolean")
+    throw new TypeError("coverageRepair must be a boolean");
+  if (options.irradianceProbes !== undefined && typeof options.irradianceProbes !== "boolean")
+    throw new TypeError("irradianceProbes must be a boolean");
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
   for (const name of ["radianceCache", "reflectionGuide", "materialBinning"] as const) {
@@ -308,6 +354,8 @@ export function checkHybridOptions(options: HybridOptions) {
       throw new TypeError(name + " must be a boolean");
   }
   for (const [name, max] of [
+    ["diffuseBounces", 4],
+    ["maxShadowLights", 11],
     ["reflectionBounces", 4],
     ["maxTransparentLayers", 16],
     ["maxTransmissionCrossings", 16],
@@ -333,6 +381,12 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
   if (!Object.hasOwn(profiles, quality)) throw new RangeError("Unknown ray tracing quality " + quality);
   const [shadowSamples, aoSamples, diffuseSamples, reflectionSamples, reflectionBounces, rayScale, renderScale] =
     profiles[quality];
+  // When both indirect lobes trace their own visibility, a separate AO
+  // pass counts local blockers twice. An explicit AO request still wins.
+  const diffuse = globalIllumination === false ? 0 : (options.diffuseSamples ?? diffuseSamples);
+  const specular = reflections === false ? 0 : (options.reflectionSamples ?? reflectionSamples);
+  const complete = options.diffuseBounces && diffuse >= 1 && specular >= 1;
+  const defaultAO = complete && ambientOcclusion !== true ? 0 : aoSamples;
   return {
     shadows: true,
     shadowSamples,
@@ -343,8 +397,8 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
     maxTransmissionCrossings: quality === "quality" || quality === "ultra" ? 8 : 4,
     denoiser: options.denoise === false ? "off" : "auto",
     ...settings,
-    aoSamples: ambientOcclusion === false ? 0 : (options.aoSamples ?? aoSamples),
-    diffuseSamples: globalIllumination === false ? 0 : (options.diffuseSamples ?? diffuseSamples),
-    reflectionSamples: reflections === false ? 0 : (options.reflectionSamples ?? reflectionSamples),
+    aoSamples: ambientOcclusion === false ? 0 : (options.aoSamples ?? defaultAO),
+    diffuseSamples: diffuse,
+    reflectionSamples: specular,
   };
 }
