@@ -246,6 +246,7 @@ test("focus reaches native controls once and delayed input cannot activate repla
   const first = sys.hudFlush(0, false);
   const id = Number(input.getAttribute("data-trt-id"));
   assert.equal(first.focus, id);
+  assert.equal(input.matches(':focus'), true);
   assert.equal(sys.hudFlush(5, true).focus, id);
   const edits: string[] = [];
   input.addEventListener("compositionend", e => edits.push(e.data));

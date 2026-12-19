@@ -227,6 +227,7 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     public void catalog(JSONObject json) {
         Catalog next = new Catalog(json, hiddenSources(json));
+        next.retainCovers(catalog);
         next.caps = catalog.caps;
         next.mode = catalog.mode;
         catalog = next;

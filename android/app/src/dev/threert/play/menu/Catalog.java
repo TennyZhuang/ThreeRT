@@ -173,6 +173,21 @@ final class Catalog {
         return -1;
     }
 
+    // A project manifest refresh can replace the catalog just after the
+    // library has painted the covers. It will not send those prints twice.
+    void retainCovers(Catalog prior) {
+        JSONObject before = prior.json.optJSONObject("coverImages");
+        JSONObject after = json.optJSONObject("coverImages");
+        for (int i = 0; i < all.length(); i++) {
+            String slug = all.optJSONObject(i).optString("slug");
+            Bitmap print = prior.cover(slug);
+            if (print == null) continue;
+            String oldImage = before == null ? "" : before.optString(slug);
+            String newImage = after == null ? "" : after.optString(slug);
+            if (oldImage.equals(newImage)) covers.put(slug, print);
+        }
+    }
+
     Bitmap cover(String slug) { return covers.get(slug); }
 
     void cover(String slug, Bitmap art) {

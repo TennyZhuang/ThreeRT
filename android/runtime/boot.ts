@@ -1,4 +1,5 @@
 import {sessionBoot} from './launch.ts';
+import { pageRecords } from './records.ts';
 import "./polyfills.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { seedRandom } from "../bench/seed.ts";
@@ -11,13 +12,22 @@ installConvolverFallback();
 const g=globalThis as any;
 const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
 const profileBridge=installProfileBridge(g,post);
+if (g.__native.sys.readDatabase) g.indexedDB=pageRecords(g.__native.sys);
 const net=g.__native.net;
 if(net){
   net.fetch=(id:number,method:string,url:string)=>post({type:'fetch',id,method,url});
   net.fetchAbort=(id:number)=>post({type:'abort',id});
   net.wsOpen=(id:number)=>queueMicrotask(()=>net.dispatch(13,id,1006,'Use the official room service',false));
 }
+let suspended=false;
 g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
+  if(event.type==='resume'){
+    if(suspended){
+      suspended=false;
+      dispatchEvent(new Event('focus'));
+    }
+    return;
+  }
   if(event.type==='companion'){g.__companion?.(event);return;}
   if(event.type==='budget') {
     resizeViewport(sessionBoot,event.height);
@@ -38,7 +48,10 @@ g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
     if(event.type==='measured')return;
     g.__pad?.({type:'cancel'});
     g.__companionRelease?.();
-    dispatchEvent(new Event('blur'));
+    if(!suspended){
+      suspended=true;
+      dispatchEvent(new Event('blur'));
+    }
   }
   if(g.__shellEvent)return g.__shellEvent(event);
   if(g.__inputEvent)return g.__inputEvent(event);

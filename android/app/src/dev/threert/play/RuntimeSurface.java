@@ -149,6 +149,8 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                 NativeHost.waker.set(wakeSignal);
                 JSONObject config=parse(boot.toString());
                 put(config,"cacheDir",activity.getCodeCacheDir().getAbsolutePath());
+                if(!library && !boot.optBoolean("benchmark"))
+                    put(config,"databaseDir",activity.getNoBackupFilesDir().getAbsolutePath());
                 put(config,"gpuTiming",boot.optBoolean("benchmark")||budget!=null);
                 put(config,"gpuPasses",boot.optBoolean("profile"));
                 check(NativeHost.start(surface,w,h,scale,config.toString(),asset(activity,"runtime.js"),
@@ -216,7 +218,13 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                 if(value)hints.pause();else hints.resume();
             }
             paused=value;
-            if(!value){pending=2;request();return;}
+            if(!value){
+                // A page may ignore gamepads between window blur and focus.
+                if(started&&!library)check(NativeHost.event("{\"type\":\"resume\"}",null));
+                pending=2;
+                request();
+                return;
+            }
             if(queued){
                 Choreographer.getInstance().removeFrameCallback(this);
                 queued=false;

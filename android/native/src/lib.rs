@@ -20,6 +20,7 @@ mod win;
 #[cfg(any(target_os = "android", test))]
 mod cache;
 mod decode_pool;
+mod page_data;
 #[cfg(target_os = "android")]
 mod jsc_android;
 mod mesh;
@@ -214,11 +215,12 @@ fn install(c: Ctx, boot: &serde_json::Value, runtime: &str) -> Result<(), String
     let native = c.object();
     let sys = c.object();
     global.set(c, "__native", native);
-    // Both native caches need the private app directory. Exclude it only
+    // Cache and storage directories belong to the host. Exclude them
     // from the JSON visible to the guest.
     let mut public_boot = boot.clone();
     if let Some(values) = public_boot.as_object_mut() {
         values.remove("cacheDir");
+        values.remove("databaseDir");
     }
     global.set(c, "__boot", c.json(&public_boot.to_string()));
     native.set(c, "sys", sys);
@@ -298,6 +300,7 @@ fn install(c: Ctx, boot: &serde_json::Value, runtime: &str) -> Result<(), String
     for name in ["navigate", "shell", "exit", "shot", "closeWindow"] {
         def(name, c.function(|c, _, _| Ok(c.undefined())));
     }
+    page_data::install(c, sys, boot);
     canvas2d::install(c, native);
     net::install(c, native);
     mesh::install(c, native);
@@ -571,13 +574,14 @@ mod tests {
         let c = cx.ctx();
         let boot = Viewport::new(1280, 720, 1.0)
             .unwrap()
-            .boot(serde_json::json!({"cacheDir":"/private/code_cache"}))
+            .boot(serde_json::json!({"cacheDir":"/private/code_cache","databaseDir":"/private/data"}))
             .unwrap();
         install(
             c,
             &boot,
             r#"
-          if ('cacheDir' in __boot) throw Error('Private cache path exposed');
+          if ('cacheDir' in __boot || 'databaseDir' in __boot) throw Error('Private path exposed');
+          if ('readDatabase' in __native.sys) throw Error('Database exposed without a page');
           globalThis.__rt = {
             boot() { __native.sys.wakeAt(0); },
             timers() { __androidPost('timer'); __native.sys.requestFrame(); },
