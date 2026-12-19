@@ -14,6 +14,11 @@ let timeline: CoverageTimeline | undefined;
 export class WebGPURenderer extends Base {
   readonly createExposureMeter = createExposureMeter;
   readonly createMotionResolve = createMotionResolve;
+  // Expose the user's mode before the first draw, including after a live
+  // switch. getHybridStats() reports what the last draw actually used.
+  get rayTracingEnabled() {
+    return !this.released && sys.mode !== "raster" && sys.mode !== "maps";
+  }
   private readonly views = new HybridViews();
   private pass?: ReturnType<typeof createHybridPass>;
   private quality?: number;

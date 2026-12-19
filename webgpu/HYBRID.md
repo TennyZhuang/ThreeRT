@@ -159,6 +159,8 @@ A local medium uses an ordinary object in the scene. Its transform places a unit
 
 ### Dynamic lighting across views
 
+The native entry renderer and the ThreeRT project client expose `renderer.rayTracingEnabled` for the current switch setting before drawing. A project can use it to budget a conventional shadow map while tracing is off. It does not guarantee hardware support. Read `renderer.getHybridStats()?.active` and `rasterReason` after rendering to inspect actual coverage. Both wrappers also expose `createExposureMeter`, `createMotionResolve`, `setIndirectDiffuseVisible` and `setIndirectSpecularVisible`. Feature-test these optional methods for older clients and standard Three.js.
+
 Use the same profile to exercise the native renderer on any Three scene.
 
 ```sh

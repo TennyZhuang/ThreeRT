@@ -62,7 +62,7 @@ export class MotionResolve extends T.Node<"vec4"> {
     this.material.name="Motion resolve";
   }
 
-  getTextureNode(){return this.result;}
+  getTextureNode():T.TextureNode{return this.result;}
 
   reset(){
     this.index=0;
@@ -92,7 +92,7 @@ export class MotionResolve extends T.Node<"vec4"> {
     this.started=false;
   }
 
-  override setup(builder:T.NodeBuilder){
+  override setup(builder:T.NodeBuilder):T.TextureNode{
     this.image.build(builder);
     this.depth.build(builder);
     this.vectors.build(builder);

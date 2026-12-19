@@ -17,6 +17,7 @@ class WebGPURenderer extends THREE.WebGPURenderer {
   rayTracing:ReturnType<typeof enableHybridRayTracing>|undefined;
   readonly createExposureMeter=createExposureMeter;
   readonly createMotionResolve=createMotionResolve;
+  get rayTracingEnabled(){return this.rayTracing?.enabled??false;}
   getHybridStats(){return this.rayTracing?.stats??null;}
   setIndirectDiffuseVisible(visible:boolean){this.rayTracing?.setIndirectDiffuseVisible(visible);}
   setIndirectSpecularVisible(visible:boolean){this.rayTracing?.setIndirectSpecularVisible(visible);}
