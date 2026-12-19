@@ -775,6 +775,8 @@ class GPUAdapterInfo {
 export class GPUDevice extends EventTarget {
   /** Present only when the host enabled hardware ray queries. */
   declare readonly createRayScene?: () => GPURayScene;
+  /** With ray queries: the hybrid's per-triangle hit records packed natively (webgpu/src/ray/pack.rs). */
+  declare readonly hitRecords?: { normals: Function; colors: Function; uv: Function };
   readonly features: GPUSupportedFeatures;
   readonly limits: GPUSupportedLimits;
   readonly adapterInfo: GPUAdapterInfo;
@@ -787,6 +789,7 @@ export class GPUDevice extends EventTarget {
     super();
     this.features = features; this.limits = limits; this.adapterInfo = info;
     if (N.createRayScene) this.createRayScene = () => new GPURayScene();
+    if (N.hitNormals) this.hitRecords = { normals: N.hitNormals, colors: N.hitColors, uv: N.hitUV };
     this.lost = new Promise((r) => (this._lost = r));
     devices.add(this);
   }

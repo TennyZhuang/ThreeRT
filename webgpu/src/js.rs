@@ -100,6 +100,74 @@ fn install_reconstruction(c: Ctx, o: Value) {
     }));
 }
 
+// The hybrid's hit records packed natively (ray/pack.rs). Each returns 1, or 0
+// for input the page's own encoder must handle.
+#[cfg(feature = "ray-query")]
+fn install_hit_records(c: Ctx, o: Value) {
+    use crate::ray::pack::{self, Floats, Index};
+    fn floats<'a>(c: Ctx, a: &[Value], i: usize) -> Option<Floats<'a>> {
+        let v = arg(a, i);
+        if v.typed_kind(c) != TypedArrayType::Float32 {
+            return None;
+        }
+        let bytes = args::view(c, v)?;
+        // SAFETY: a Float32Array's bytes are aligned f32s.
+        let data = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<f32>(), bytes.len() / 4) };
+        Some(Floats { data, stride: u(c, a, i + 1) as usize, offset: u(c, a, i + 2) as usize })
+    }
+    fn index<'a>(c: Ctx, a: &[Value], i: usize) -> Option<Index<'a>> {
+        if is_missing(c, a, i) {
+            return Some(Index::None);
+        }
+        let v = arg(a, i);
+        let kind = v.typed_kind(c);
+        let bytes = args::view(c, v)?;
+        // SAFETY: typed arrays are aligned to their element size.
+        Some(match kind {
+            TypedArrayType::Uint16 => Index::U16(unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 2) }),
+            TypedArrayType::Uint32 => Index::U32(unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 4) }),
+            _ => return None,
+        })
+    }
+    fn out<'a>(c: Ctx, v: Value) -> Option<&'a mut [u32]> {
+        if v.typed_kind(c) != TypedArrayType::Uint32 {
+            return None;
+        }
+        let bytes = args::view(c, v)?;
+        // SAFETY: a Uint32Array's bytes are aligned u32s, and no other slice of them is live.
+        Some(unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast(), bytes.len() / 4) })
+    }
+    let done = |c: Ctx, r: Option<()>| Ok(c.num(if r.is_some() { 1. } else { 0. }));
+    // (position, stride, offset, normal | null, stride, offset, index | null, count, table, at)
+    o.set(c, "hitNormals", c.function(move |c, _, a| {
+        let r = (|| {
+            let p = floats(c, a, 0)?;
+            let n = if is_missing(c, a, 3) { None } else { Some(floats(c, a, 3)?) };
+            pack::normals(p, n, index(c, a, 6)?, u(c, a, 7) as usize, out(c, arg(a, 8))?, u(c, a, 9) as usize)
+        })();
+        done(c, r)
+    }));
+    // (color, stride, offset, itemSize, index | null, count, table, at, step)
+    o.set(c, "hitColors", c.function(move |c, _, a| {
+        let r = (|| {
+            let color = floats(c, a, 0)?;
+            let item = u(c, a, 3) as usize;
+            pack::colors(color, item, index(c, a, 4)?, u(c, a, 5) as usize, out(c, arg(a, 6))?, u(c, a, 7) as usize, u(c, a, 8) as usize)
+        })();
+        done(c, r)
+    }));
+    // (position, stride, offset, uv, stride, offset, base | null, stride, offset, index | null, count, table, at, step)
+    o.set(c, "hitUV", c.function(move |c, _, a| {
+        let r = (|| {
+            let p = floats(c, a, 0)?;
+            let uv = floats(c, a, 3)?;
+            let base = if is_missing(c, a, 6) { None } else { Some(floats(c, a, 6)?) };
+            pack::uv(p, uv, base, index(c, a, 9)?, u(c, a, 10) as usize, out(c, arg(a, 11))?, u(c, a, 12) as usize, u(c, a, 13) as usize)
+        })();
+        done(c, r)
+    }));
+}
+
 pub fn install(c: Ctx, native: Value) {
     let o = c.object();
     native.set(c, "gpu", o);
@@ -119,6 +187,7 @@ pub fn install(c: Ctx, native: Value) {
             }));
         }
         install_reconstruction(c, o);
+        install_hit_records(c, o);
         o.set(c, "createRayScene", c.function(|c, _, _| {
             let scene = crate::ray::Scene::new(&gpu()?.device);
             Ok(id_val(c, with(|st| st.slab.insert(Res::RayScene(Box::new(scene))))))

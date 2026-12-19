@@ -10,6 +10,7 @@ use crate::{Gpu, State, encode_writes, frame_encoder};
 
 pub use threert_gpu::RAY_QUERY as FEATURES;
 
+pub(crate) mod pack;
 mod quality;
 pub(crate) mod vertex;
 

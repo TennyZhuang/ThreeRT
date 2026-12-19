@@ -1,5 +1,6 @@
 import { TriangleTable, type TriangleBlock } from "./hybrid-triangles.ts";
 import * as THREE from "three/webgpu";
+import { floats, indices, type HitRecords } from "./hybrid-records.ts";
 
 // Store the three corner normals and face normal in 16 bytes per triangle.
 // The hardware query supplies the primitive ID, barycentrics and transform.
@@ -9,11 +10,16 @@ function pack(v: THREE.Vector3) {
   return Math.round(511 * (n.x + 1)) | Math.round(511 * (n.y + 1)) << 10 | Math.round(511 * (n.z + 1)) << 20;
 }
 
-function write(geometry: THREE.BufferGeometry, table: Uint32Array, offset: number) {
+function write(geometry: THREE.BufferGeometry, table: Uint32Array, offset: number, records?: HitRecords) {
   const p = geometry.getAttribute("position");
   const n = geometry.getAttribute("normal");
   const index = geometry.index?.array;
   const count = geometry.index?.count ?? p.count;
+  if (records) {
+    const position = floats(p), normal = n ? floats(n) : null, ids = indices(geometry);
+    if (position && normal !== undefined && ids !== undefined &&
+        records.normals(...position, normal?.[0] ?? null, normal?.[1] ?? 0, normal?.[2] ?? 0, ids, count, table, offset)) return;
+  }
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   for (let i = 0; i < count; i += 3) {
     const x = index ? index[i] : i;
@@ -73,7 +79,7 @@ export class HitNormals extends TriangleTable<Slot> {
     return b;
   }
 
-  protected encode(b: Slot, data: Uint32Array) {
-    write(b.geometry, data, b.offset * 4);
+  protected encode(b: Slot, data: Uint32Array, records?: HitRecords) {
+    write(b.geometry, data, b.offset * 4, records);
   }
 }
