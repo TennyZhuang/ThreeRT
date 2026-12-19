@@ -2,7 +2,7 @@
 // writes an exact integer to velocity.w. The diffuse RGB signal has a spare
 // alpha channel for two 5-bit RMS residuals (at most 1023 in binary16).
 export const classifyHistory = (bounce: boolean) => /* wgsl */ `
-fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32) -> u32 {
+fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, measured: bool) -> u32 {
   // The mask includes light intensity / AO strength. Recover occlusion
   // before testing the two flat ends of each visibility distribution.
   let mask = textureLoad(previousMask,q,0);
@@ -22,13 +22,20 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32) -> u32 {
   // can show a fast-moving light even when their own motion is zero.
   let rough = saturate(info.y);
   let grazing = 1.0 - saturate(facing);
-  let contribution = (1.0-rough) * mix(max(0.1,info.w),1.0,grazing*grazing);
-  if (rough > 0.025) {
+  let estimate = (1.0-rough) * mix(max(0.1,info.w),1.0,grazing*grazing);
+  let contribution = select(estimate,response,response >= 0.0);
+  // A cold frame stores a maximum residual before it has a comparison.
+  // Give sharp mirrors a single warm tap until a real measurement exists.
+  let sharp = rough <= MIRROR_WIDTH;
+  if (!sharp || measured) {
     let risk = specular * (0.65 + contribution) + min(speed * 0.015,0.19);
     // Low-contrast broad lobes need extra samples chiefly when moving or
     // changing. Preserve the full budget on high residuals and cold pixels.
     let broad = rough >= 0.55 && info.w < 0.25 && facing > 0.22;
-    let second = select(risk > 0.08 || contribution > 0.16, risk > 0.2 || speed > 3.0, broad);
+    // A bright but stable mirror can use one tap. A moving reflection
+    // or a high-frequency pattern can still promote it via its residual.
+    let second = select(risk > 0.08 || (!sharp && contribution > 0.16),
+                        risk > 0.2 || speed > 3.0, broad);
     if (second) { flags |= 32u; }
     if (risk > 0.34) { flags |= 64u; }
   }` : ""}
@@ -36,7 +43,7 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32) -> u32 {
 }
 `;
 
-export const reflectionHistory = /* wgsl */ `
+export const reflectionHistory = (guide:boolean) => /* wgsl */ `
 // Error relative to the last estimate before neighbourhood clamping. Keep
 // negative environment corrections. A small dark-region floor avoids
 // allocating extra samples to imperceptible changes near black.
@@ -65,14 +72,18 @@ fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> ve
   if (weight <= 0.0 || params.bounce.y == 0.0) { return fallback; }
   let attr = textureLoad(normals,p,0);
   let row = movementAt(attr);
-  let rough = row.info.y;
+  ${guide ? `let surface = textureLoad(reflectionSurface,p,0);
+  let tag = reflectionTag(surface);
+  if (!sameReflection(tag,textureLoad(oldGuide,q,0).w)) { return vec3f(vec2f(q),0.0); }
+  let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));` : ""}
+  let rough = ${guide ? "lobe.w" : "row.info.y"};
   if (rough < 0.0 || rough > 0.20) { return fallback; }
   let dist = textureLoad(specularIn,p,0).a;
   // A clear miss on a mirror must not leave a former hit on screen. On a
   // broad lobe individual misses are common even for a static reflector.
-  if (dist <= 0.0 && rough < 0.04) { return vec3f(vec2f(q),0.0); }
+  if (dist <= 0.0 && rough <= MIRROR_WIDTH) { return vec3f(vec2f(q),0.0); }
   if (!(dist > 0.0 && dist < 65504.0)) { return fallback; }
-  let n = decodeOct(attr.xy);
+  let n = ${guide ? "lobe.xyz" : "decodeOct(attr.xy)"};
   let visible = unproject(p,size,textureLoad(depth,p,0));
   let dir = normalize(visible.xyz * params.eye.w - params.eye.xyz);
   let pose = previousPose(p,visible.xyz);
@@ -81,7 +92,11 @@ fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> ve
   let right = textureLoad(normals,min(p+vec2i(1,0),vec2i(size)-1),0);
   let down = textureLoad(normals,min(p+vec2i(0,1),vec2i(size)-1),0);
   if (rowId(right) != rowId(attr) || rowId(down) != rowId(attr)) { return fallback; }
-  let curvature = max(length(decodeOct(right.xy)-n),length(decodeOct(down.xy)-n)) / max(pixel,1e-6);
+  ${guide ? `let nr = reflectionLobe(min(p+vec2i(1,0),vec2i(size)-1),vec4f(decodeOct(right.xy),0)).xyz;
+  let nd = reflectionLobe(min(p+vec2i(0,1),vec2i(size)-1),vec4f(decodeOct(down.xy),0)).xyz;` :
+  `let nr = decodeOct(right.xy);
+  let nd = decodeOct(down.xy);`}
+  let curvature = max(length(nr-n),length(nd-n)) / max(pixel,1e-6);
   let virtualDist = virtual_distance(dist,curvature,dot(n,-dir));
   let image = virtual_image(visible.xyz,dir,virtualDist,n,prev-visible.xyz);
   let clip = params.prevClipFromWorld * vec4f(image,1.0);
@@ -92,10 +107,11 @@ fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> ve
   let candidate = vec2i(floor(coord));
   if (any(candidate < vec2i(0)) || any(candidate >= vec2i(size))) { return fallback; }
   let guide = textureLoad(oldGuide,candidate,0);
-  if (guide.z != u32(row.info.x) || dot(n,decodeOct(unpack2x16snorm(guide.y))) < 0.96) { return fallback; }
+  ${guide ? "if (!sameReflection(tag,guide.w)) { return fallback; }" : ""}
+  if (guide.z != u32(row.info.x) || dot(decodeOct(attr.xy),decodeOct(unpack2x16snorm(guide.y))) < 0.96) { return fallback; }
   let uv = (vec2f(candidate)+0.5) / vec2f(size);
   let old = params.prevWorldFromClip * vec4f(uv*vec2f(2,-2)+vec2f(-1,1),bitcast<f32>(guide.x),1.0);
-  if (abs(dot(old.xyz/old.w-prev,n)) > max(0.0005, pixel * 2.0)) { return fallback; }
+  if (abs(dot(old.xyz/old.w-prev,decodeOct(attr.xy))) > max(0.0005, pixel * 2.0)) { return fallback; }
   let prevDist = textureLoad(previousSpecular,candidate,0).a;
   if (abs(prevDist-dist) > max(0.2*dist,pixel*4.0)) { return fallback; }
   // The mirror itself can move several pixels while the reflected object
@@ -124,6 +140,7 @@ fn previousReflection(coord: vec2f, q: vec2i, centre: vec4f) -> vec4f {
     if (w.x*w.y <= 0.0 || any(k<vec2i(0)) || any(k>end)) { continue; }
     let sample = textureLoad(previousSpecular,k,0);
     let guide = textureLoad(oldGuide,k,0);
+    ${guide ? "if (!sameReflection(guide.w,origin.w)) { continue; }" : ""}
     if (guide.z!=origin.z || dot(normal,decodeOct(unpack2x16snorm(guide.y)))<0.96 ||
         abs(sample.a-centre.a)>0.2*centre.a) { continue; }
     sum += sample*w.x*w.y;

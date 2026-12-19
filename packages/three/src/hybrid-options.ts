@@ -52,6 +52,9 @@ export interface HybridOptions {
   /** Optional one-bounce samples. Defaults to zero. */
   diffuseSamples?: number;
   reflectionSamples?: number;
+  /** Use per-pixel material inputs for reflection rays when available.
+   * Set false to use geometric normals and scalar roughness without the extra attachment. */
+  reflectionGuide?: boolean;
   /** First specular segment. Both reuse paths fall back to hardware. */
   reflectionMode?: ReflectionMode;
   /** Enable diagnostic GPU atomics. Call readReflectionCounters() explicitly. */
@@ -106,6 +109,9 @@ export interface HybridStats {
   radianceCache: boolean;
   radianceCacheReason: "no-diffuse" | "temporal-required" | "native-library" | "storage-limit" | null;
   reflectionMode: ReflectionMode | null;
+  /** Per-pixel camera material inputs in the existing normal prepass. */
+  reflectionGuide: boolean;
+  reflectionGuideReason: "attachment-limit" | "texture-limit" | null;
   /** A validated previous color view is available. Per-hit validation still applies. */
   reflectionHistory: boolean;
   /** Only populated for a requested color shortcut. The hardware path remains available. */
@@ -192,6 +198,8 @@ export const emptyStats = (): HybridStats => ({
   radianceCache: false,
   radianceCacheReason: null,
   reflectionMode: null,
+  reflectionGuide: false,
+  reflectionGuideReason: null,
   reflectionHistory: false,
   reflectionHistoryReason: null,
   lights: 0,
@@ -262,8 +270,10 @@ export function checkHybridOptions(options: HybridOptions) {
     throw new RangeError("Unknown effect selection " + options.effects);
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
-  if (options.radianceCache !== undefined && typeof options.radianceCache !== "boolean")
-    throw new TypeError("radianceCache must be a boolean");
+  for (const name of ["radianceCache", "reflectionGuide"] as const) {
+    if (options[name] !== undefined && typeof options[name] !== "boolean")
+      throw new TypeError(name + " must be a boolean");
+  }
   for (const [name, max] of [
     ["reflectionBounces", 4],
     ["maxTransparentLayers", 16],
