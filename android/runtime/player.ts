@@ -1,6 +1,6 @@
 // Code runs in ThreeRT's per-page JavaScriptCore realm. Publisher HTML supplies
 // markup and JSON. Only digest-checked scripts are executable.
-import { applyPageQuality, installPageScripts } from './page-scripts.ts';
+import { applyGamepadKeycaps, applyPageQuality, installPageScripts } from './page-scripts.ts';
 import { installDocument } from './dom.ts';
 import { installRenderer } from './renderer.ts';
 import { moduleLoader, type Modules } from './modules.ts';
@@ -31,6 +31,7 @@ async function start(modules:Modules, coarsePointer:boolean){
   const [html,main]=await Promise.all([read(url),read(entry)]);
   const dom=installDocument(html,coarsePointer);
   applyPageQuality(dom.doc,host.__boot);
+  applyGamepadKeycaps(dom.doc,host.__boot);
   installPageScripts(dom.doc,url,game.revision?.files,game.pageFiles,read,fail);
   installRenderer(send);
   const load=moduleLoader(url,modules,(u:string)=>u===entry?Promise.resolve(main):read(u));

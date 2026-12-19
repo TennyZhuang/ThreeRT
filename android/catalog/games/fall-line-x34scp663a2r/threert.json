@@ -43,6 +43,7 @@
     "bindings": { "r3": "KeyH" }
   },
   "guide": {
+    "gamepadKeycaps": { "id": "rideKeys", "rows": [["L Stick", "RT"], ["RB"], ["LT", "LB"], ["X"]] },
     "hint": "A confirms · Left stick steers · RT pedals · LT rear brake · LB front brake",
     "start": "Press A on the title, choose Time Trial, then use up or down to pick a trail. Press A to ride. RT pedals, LT brakes at the rear and LB brakes at the front.",
     "rows": [

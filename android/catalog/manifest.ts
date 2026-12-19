@@ -105,6 +105,8 @@ export interface ControlsSpec {
 }
 
 export interface GuideSpec {
+  /** Labels for rows of existing kbd elements, only in controller mode. */
+  gamepadKeycaps?: { id: string; rows: string[][] };
   hint: string;
   start?: string;
   rows?: [string, string][];
@@ -682,6 +684,16 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
         problems.push("guide.rows must be [input, action] string pairs");
       }
     }
+  }
+
+  if (isRecord(m.guide) && m.guide.gamepadKeycaps !== undefined) {
+    const caps = m.guide.gamepadKeycaps;
+    if (!isRecord(m.input) || !m.input.gamepad || !isRecord(caps) ||
+        typeof caps.id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(caps.id) ||
+        !Array.isArray(caps.rows) || !caps.rows.length || caps.rows.length > 16 ||
+        !caps.rows.every(row => Array.isArray(row) && row.length && row.length <= 8 &&
+          row.every(label => typeof label === "string" && label.length <= 24 && label.trim())))
+      problems.push("guide.gamepadKeycaps requires a controller, an element id and rows of short labels");
   }
 
   if (m.companion !== undefined) {

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DOMParser} from 'linkedom';
 import {pinPageFiles} from '../tools/page-files.ts';
-import {applyPageQuality,installPageScripts} from '../runtime/page-scripts.ts';
+import {applyGamepadKeycaps,applyPageQuality,installPageScripts} from '../runtime/page-scripts.ts';
 
 const base=new URL('https://author.test/v1/');
 const files=[
@@ -100,4 +100,23 @@ test('adaptive page quality sets a validated initial option before the page load
   assert.throws(()=>applyPageQuality(doc,boot),/Unsupported page quality/);
   pageSelect.id='missing';
   assert.throws(()=>applyPageQuality(doc,boot),/Missing page quality/);
+});
+
+test('controller labels preserve page handlers, localized actions and keyboard hints in the other modes',()=>{
+  const doc=new DOMParser().parseFromString('<html><body><div id="hints"><div><kbd data-codes="KeyW">W</kbd><i>/</i><kbd>Up</kbd><b>前进</b></div></div></body></html>','text/html') as unknown as Document;
+  const caps={id:'hints',rows:[['RT']]},game={guide:{hint:'Controller',gamepadKeycaps:caps}};
+  const panel=doc.getElementById('hints')!;
+  for(const scheme of ['keyboard','touch'])applyGamepadKeycaps(doc,{input:{scheme},game});
+  assert.equal(panel.textContent,'W/Up前进');
+  const input={scheme:'gamepad'};
+  caps.rows.push(['A']);
+  applyGamepadKeycaps(doc,{input,game});
+  assert.equal(panel.textContent,'W/Up前进');
+  caps.rows.pop();
+  applyGamepadKeycaps(doc,{input,game});
+  assert.equal(panel.querySelector('kbd')!.textContent,'RT');
+  assert.equal(panel.querySelector('kbd')!.dataset.codes,'KeyW');
+  assert.equal(panel.querySelector('i')!.style.display,'none');
+  assert.equal(panel.querySelectorAll('kbd')[1].style.display,'none');
+  assert.equal(panel.querySelector('b')!.textContent,'前进');
 });

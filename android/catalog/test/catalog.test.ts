@@ -206,6 +206,10 @@ test("a standard gamepad needs controller input and has one stick owner", () => 
   assert.match(errors({ input: { touch: { needs: ["input.touch"], controls: "page" } } }), /requires input.gamepad/);
   assert.match(errors({ controls: { ...base.controls, stick: "wasd" } }), /cannot also synthesize/);
   assert.match(errors({ controls: { gamepad: "custom" } }), /must be "standard"/);
+  const guide = (gamepadKeycaps: unknown) => errors({ guide: { hint: "Pad", gamepadKeycaps } });
+  assert.doesNotMatch(guide({ id: "help", rows: [["LT", "LB"]] }), /gamepadKeycaps/);
+  for (const bad of [{ id: "#help", rows: [["X"]] }, { id: "help", rows: [] }, { id: "help", rows: [[123]] }])
+    assert.match(guide(bad), /gamepadKeycaps/);
   for (const defaultTab of ["missing", ["controls"], 0])
     assert.match(errors({ companion: { defaultTab } }), /companion.defaultTab/);
 });

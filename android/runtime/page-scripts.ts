@@ -1,4 +1,26 @@
-import type { QualityLadderSpec, PageFile } from '../catalog/manifest.ts';
+import type { GuideSpec, QualityLadderSpec, PageFile } from '../catalog/manifest.ts';
+
+// Keep the page's localized actions and key handlers. A changed layout is
+// left intact to avoid showing labels for the wrong row.
+export function applyGamepadKeycaps(doc: Document, boot: {
+  input?: { scheme?: string }; game: { guide?: GuideSpec };
+}) {
+  const spec = boot.game.guide?.gamepadKeycaps;
+  if (!spec || boot.input?.scheme !== 'gamepad') return;
+  const panel = doc.getElementById(spec.id);
+  if (!panel || panel.children.length !== spec.rows.length) return;
+  const groups = Array.from(panel.children, row => Array.from(row.querySelectorAll('kbd')));
+  if (groups.some((caps, i) => caps.length < spec.rows[i].length || caps.some(cap => cap.childElementCount))) return;
+  groups.forEach((caps, i) => caps.forEach((cap, j) => {
+    const label = spec.rows[i][j];
+    if (label !== undefined) cap.textContent = label;
+    else {
+      cap.style.display = 'none';
+      const slash = cap.previousElementSibling;
+      if (slash?.localName === 'i' && slash.textContent?.trim() === '/') (slash as HTMLElement).style.display = 'none';
+    }
+  }));
+}
 
 export function applyPageQuality(doc: Document, boot: {
   adaptive?: boolean; generic?: boolean; quality?: string; game: { quality?: QualityLadderSpec };
