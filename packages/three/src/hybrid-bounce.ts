@@ -864,6 +864,14 @@ export class BounceMaterials {
     return this.coverageSlots.size > 0 && this.coverageSlots.size < this.functions.size;
   }
 
+  // A resident switch can retain cases for surfaces that have left the
+  // view. The active pipeline must cover every case still in use, including
+  // global lighting and volume programs that cannot be skipped per mesh.
+  canReuseForSubset(ready: SurfaceDispatch) {
+    return this.functions.count < this.functions.size && this.dispatch?.layout === ready.layout &&
+      !ready.missing(this.functions, this.coverageSlots);
+  }
+
   // Global programs have no individual TLAS instance that we can omit.
   pendingSurfaces(ready: SurfaceDispatch) {
     const missing = ready.missing(this.functions, this.coverageSlots);
