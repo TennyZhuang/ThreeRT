@@ -1,5 +1,6 @@
-// The library: the Meshy Land titles this build checked (Resources\page\catalog.json, the Android catalog with its
-// module plans), and projects from GitHub. A GitHub project is any repository with a threert.json at its root that
+// The library: projects from GitHub, and the Meshy Land titles this build checked (Resources\page\catalog.json, the
+// Android catalog with its module plans), which the library shows only when Settings turns them on
+// (Preferences.MeshyLand). A GitHub project is any repository with a threert.json at its root that
 // names a published package (docs/desktop-client.md): the package's files.json lists every file with its digest, the
 // app downloads them once and opens the project from that copy. macos/ThreeRT/Library.swift is the same on macOS.
 using System.Text.Json;
@@ -52,6 +53,29 @@ public sealed class PackageFiles
     }
 }
 
+/// What a package costs: the bytes a download moves and the bytes it keeps. Servers often compress a package's files on
+/// the way (EdinburghRT's are stored brotli-compressed: 643 MB of files, 206 MB over the network), so the files.json
+/// sizes overstate the download. Library.Probe asks the server: a HEAD request per file with the encodings the app
+/// accepts, whose Content-Length is what a download of it moves. A file whose server names no length (compressed on the
+/// fly) counts at its full size, so Transfer is then an upper bound. macos/ThreeRT/Library.swift's PackageSize.
+public sealed class PackageSize
+{
+    /// The files.json (SHA-256 of its bytes) these are for.
+    public string Digest { get; set; } = "";
+    /// Bytes to download.
+    public long Transfer { get; set; }
+    /// Bytes stored: the files decoded.
+    public long Disk { get; set; }
+    /// Every file's server named its length.
+    public bool Exact { get; set; }
+    /// Path in files.json → bytes it moves, for progress.
+    public Dictionary<string, long> Files { get; set; } = new();
+
+    public string Download => (Exact ? "" : "≈") + Format.Bytes(Transfer);
+    /// "206 MB download · 643 MB on disk".
+    public string Line => $"{Download} download · {Format.Bytes(Disk)} on disk";
+}
+
 /// A project from GitHub.
 public sealed class Project
 {
@@ -67,6 +91,8 @@ public sealed class Project
     /// The digest of the files.json installed, and its size on disk.
     public string? Installed { get; set; }
     public long? Bytes { get; set; }
+    /// The published package's download and disk sizes (Library.Measure).
+    public PackageSize? Size { get; set; }
     public bool Featured { get; set; }
     /// What each way of playing it needs (threert.json `input`; android/INPUT.md). null: it declares none, and plays
     /// in the device's mode.
@@ -106,12 +132,16 @@ public sealed class Project
 /// A Meshy Land title from the catalog.
 public sealed record Title(string Id, string Name, string Author, string Genre, string Summary, string Renderer, string? Page, bool Multiplayer);
 
-/// An install under way.
+/// An install under way, in bytes over the network (PackageSize.Transfer: what a progress bar should count).
 public sealed class Install
 {
     public long Done, Total;
+    /// The total is an upper bound (PackageSize.Exact).
+    public bool Exact = true;
     public string? Failure;
     public double Fraction => Total > 0 ? Math.Min(1, (double)Done / Total) : 0;
+    /// "48 MB of 206 MB", or what it is doing before it knows.
+    public string Line => Total > 0 ? $"{Format.Bytes(Interlocked.Read(ref Done))} of {(Exact ? "" : "≈")}{Format.Bytes(Total)}" : "Reading the package…";
 }
 
 /// What the player opens: a checked Meshy Land title or a GitHub project's package.
@@ -126,7 +156,11 @@ public sealed record Launch(
     Resources.Scope Scope,
     Dictionary<Uri, string> Pins,
     /// The most pixels (height) the title asks for.
-    int Resolution);
+    int Resolution)
+{
+    /// A package's files as stored (its files.json total), for the loading card's progress; 0 for a hosted title.
+    public long Bytes { get; init; }
+}
 
 public sealed class Library
 {
@@ -152,7 +186,13 @@ public sealed class Library
         ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         LoadCatalog();
         LoadProjects();
-        _ = Refresh();
+        _ = RefreshAndMeasure();
+    }
+
+    async Task RefreshAndMeasure()
+    {
+        await Refresh();
+        foreach (var p in Projects.ToList()) if (!IsInstalled(p)) await Measure(p.Id);
     }
 
     void Notify()
@@ -364,11 +404,21 @@ public sealed class Library
             if ((int)response.StatusCode != 200) throw new Failure($"No package at {filesUrl.AbsoluteUri}");
             var data = await response.Content.ReadAsByteArrayAsync();
             var files = PackageFiles.Parse(data);
-            install.Total = files.Total;
+            var digest = Hash.Hex(data);
+            // Progress counts bytes over the network: each file's compressed length where its server compresses it.
+            var size = p.Size is { } known && known.Digest == digest ? known : await Probe(files, filesUrl, digest);
+            if (size != p.Size)
+            {
+                var k = Projects.FindIndex(q => q.Id == id);
+                if (k >= 0) { var q = Projects[k].Copy(); q.Size = size; Projects[k] = q; }
+            }
+            long Moves(string path, PackageFiles.File f) => size.Files.TryGetValue(path, out var n) ? n : f.Bytes;
+            install.Total = files.Files.Sum(f => Moves(f.Key, f.Value));
+            install.Exact = size.Exact;
             var missing = files.Files.Where(f => !Blobs.Has(f.Value.Sha256)).ToList();
             foreach (var (path, _) in missing)
                 if (!Uri.TryCreate(filesUrl, path, out var u) || u.Host != filesUrl.Host) throw new Failure("The package lists a file outside its own site");
-            Interlocked.Exchange(ref install.Done, files.Total - missing.Sum(f => f.Value.Bytes));
+            Interlocked.Exchange(ref install.Done, files.Files.Where(f => Blobs.Has(f.Value.Sha256)).Sum(f => Moves(f.Key, f.Value)));
             Notify();
             var queue = new System.Collections.Concurrent.ConcurrentQueue<KeyValuePair<string, PackageFiles.File>>(missing);
             using var cancel = new CancellationTokenSource();
@@ -378,11 +428,17 @@ public sealed class Library
                 while (queue.TryDequeue(out var item))
                 {
                     var url = new Uri(filesUrl, item.Key);
+                    // The stream gives decoded bytes; each file's share of its transfer size stands for them.
+                    long moves = Moves(item.Key, item.Value), decoded = 0, counted = 0;
                     var file = await Http.Download(url.AbsoluteUri, cancel.Token, n =>
                     {
-                        Interlocked.Add(ref install.Done, n);
+                        decoded += n;
+                        var now = item.Value.Bytes > 0 ? Math.Min(moves, decoded * moves / item.Value.Bytes) : 0;
+                        Interlocked.Add(ref install.Done, now - counted);
+                        counted = now;
                         if ((DateTime.UtcNow - last).TotalMilliseconds > 200) { last = DateTime.UtcNow; Notify(); }
                     });
+                    Interlocked.Add(ref install.Done, moves - counted);
                     if (!Blobs.Adopt(file, item.Value.Sha256))
                     {
                         try { File.Delete(file); } catch { }
@@ -398,7 +454,7 @@ public sealed class Library
             if (i >= 0)
             {
                 var q = Projects[i].Copy();
-                q.Installed = Hash.Hex(data);
+                q.Installed = digest;
                 q.Bytes = files.Total;
                 if (files.Version != null) q.Version = files.Version;
                 Projects[i] = q;
@@ -413,6 +469,56 @@ public sealed class Library
             Notify();
             throw;
         }
+    }
+
+    /// Measures the published package of a project (PackageSize), once per files.json: one request when it has not
+    /// changed, a HEAD per file when it has. Quietly: without a network the library shows no size.
+    public async Task Measure(string id)
+    {
+        if (Project(id)?.FilesUrl is not { } filesUrl || !measuring.Add(id)) return;
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await Http.Client.SendAsync(request, cancel.Token);
+            if ((int)response.StatusCode != 200) return;
+            var data = await response.Content.ReadAsByteArrayAsync(cancel.Token);
+            var files = PackageFiles.Parse(data);
+            var digest = Hash.Hex(data);
+            if (Project(id)?.Size?.Digest == digest) return;
+            var size = await Probe(files, filesUrl, digest);
+            var i = Projects.FindIndex(q => q.Id == id);
+            if (i < 0) return;
+            var p = Projects[i].Copy();
+            p.Size = size;
+            Projects[i] = p;
+            SaveProjects();
+            Notify();
+        }
+        catch { }
+        finally { measuring.Remove(id); }
+    }
+    readonly HashSet<string> measuring = new();
+
+    /// A HEAD for each file of a package (8 at a time): the bytes a download of it moves (PackageSize).
+    public static async Task<PackageSize> Probe(PackageFiles files, Uri filesUrl, string digest)
+    {
+        var sizes = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
+        var exact = true;
+        using var gate = new SemaphoreSlim(8);
+        await Task.WhenAll(files.Files.Select(async f =>
+        {
+            await gate.WaitAsync();
+            try
+            {
+                var length = Uri.TryCreate(filesUrl, f.Key, out var url) && url.Host == filesUrl.Host ? await Http.EncodedLength(url, f.Value.Bytes) : null;
+                if (length == null) exact = false;
+                sizes[f.Key] = length ?? f.Value.Bytes;
+            }
+            finally { gate.Release(); }
+        }));
+        return new PackageSize { Digest = digest, Transfer = sizes.Values.Sum(), Disk = files.Total, Exact = exact, Files = new(sizes) };
     }
 
     /// Removes a project's downloaded files (blobs no other package lists stay until the cache is cleared).
@@ -452,7 +558,10 @@ public sealed class Library
         if (p.Input != null) game["input"] = p.Input.DeepClone();
         if (files.Hybrid != null) game["hybrid"] = files.Hybrid.DeepClone();
         var origin = new Uri($"https://{filesUrl.Host}/");
-        return new Launch(p.Id, p.Name, game, index, renderer, new Resources.Scope.Package(origin, new Uri(filesUrl, ".")), pins, files.Resolution ?? p.Resolution ?? 0);
+        return new Launch(p.Id, p.Name, game, index, renderer, new Resources.Scope.Package(origin, new Uri(filesUrl, ".")), pins, files.Resolution ?? p.Resolution ?? 0)
+        {
+            Bytes = files.Total,
+        };
     }
 
     /// Bytes the downloaded packages and pinned files take.

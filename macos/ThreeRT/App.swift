@@ -1,8 +1,9 @@
 // ThreeRT for macOS: a library of three.js games and projects, played natively.
 //
-//   Library   Meshy Land's checked titles (the Android client's catalog) and
-//             projects from GitHub (a repository with a threert.json, such as
-//             EdinburghRT). A card opens its page; Play opens the player.
+//   Library   projects from GitHub (a repository with a threert.json, such as
+//             EdinburghRT) and, when Settings turns them on, Meshy Land's
+//             checked titles (the Android client's catalog). A card opens its
+//             page; Play opens the player.
 //   Player    the page: JavaScriptCore + WebGPU on Metal (android/native),
 //             three.js r187, and for hybrid projects hardware ray tracing.
 //

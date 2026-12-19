@@ -14,6 +14,10 @@ final class Preferences: ObservableObject {
     /// The iPhone app's input mode while a controller is connected (android/INPUT.md): "gamepad" (the default, as on
     /// Android) or "touch". Without a controller the phone is always in touch mode.
     @Published var controls: String { didSet { UserDefaults.standard.set(controls, forKey: "controls") } }
+    /// The Meshy Land section of the library (three.js games from meshy.land that the Android catalog checked). Off by
+    /// default: the library shows the featured project and the GitHub projects a person adds, and the Meshy Land games
+    /// appear only after they turn this on (the Android handheld client shows them by default; this app does not).
+    @Published var meshyLand: Bool { didSet { UserDefaults.standard.set(meshyLand, forKey: "meshyLand") } }
 
     private init() {
         let d = UserDefaults.standard
@@ -22,6 +26,7 @@ final class Preferences: ObservableObject {
         rayTracing = d.bool(forKey: "rayTracing")
         diagnostics = d.bool(forKey: "diagnostics")
         controls = d.string(forKey: "controls") ?? "gamepad"
+        meshyLand = d.bool(forKey: "meshyLand")
     }
 
     /// The drawable height for a title: its own resolution and the setting, whichever is less.

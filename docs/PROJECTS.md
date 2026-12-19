@@ -92,6 +92,10 @@ set `package` to its address and push `threert.json`. The app reads `threert.jso
 
 - Serve every file exactly as listed. A file whose digest differs is refused, and the project does not start.
 - Files may be compressed in transit (`Content-Encoding: br` or `gzip`); the digest is of the decoded bytes.
+  `bytes` in `files.json` stays the decoded size (what the player keeps). The app shows the download size by asking
+  the host: a `HEAD` for each file with `Accept-Encoding: gzip, deflate, br`, whose `Content-Length` is what the file
+  moves. Serve large files pre-compressed with a `Content-Length` (R2 objects stored with `Content-Encoding` do) so
+  the size is exact; a file compressed on the fly, with no length, counts at its full size and the size shows as "≈".
 - To update, publish the new folder and its `files.json`. When a player presses Play, the app compares `files.json`
   with its installed copy and downloads only the files that changed.
 - The page fetches only from the package's origin. It cannot load other sites, so keep every file in the package.

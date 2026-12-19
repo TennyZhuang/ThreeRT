@@ -1,4 +1,5 @@
-// The library (the featured project, Meshy Land's titles, projects from GitHub) and a title's page. Built in code
+// The library (the featured project, projects from GitHub, Meshy Land's titles when Settings turns them on) and a
+// title's page. Built in code
 // from UI.cs's parts, rebuilt when the library changes. macos/ThreeRT/LibraryView.swift is the same on macOS.
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -48,18 +49,6 @@ public sealed class LibraryView
             hero.Margin = new Thickness(0, 0, 0, 40);
             stack.Children.Add(hero);
         }
-        if (Library.Problem != null) stack.Children.Add(Notice(Library.Problem, Tone.Fault));
-        var meshy = SectionHead("Meshy Land", "three.js games from meshy.land, checked for ThreeRT · keyboard and mouse, or a controller", Library.Titles.Count);
-        meshy.Margin = new Thickness(0, 0, 0, 14);
-        stack.Children.Add(meshy);
-        var titles = new AdaptiveGrid { Min = 240, Spacing = 16, Margin = new Thickness(0, 0, 0, 40) };
-        foreach (var t in Library.Titles)
-        {
-            var said = Library.Admit(t.Id).Badge;
-            titles.Children.Add(Card(t.Id, t.Name, string.Join(" · ", new[] { t.Author, Format.Capitalized(t.Genre) }.Where(s => s.Length > 0)),
-                said.Length > 0 ? said : t.Multiplayer ? "Online" : null, false));
-        }
-        stack.Children.Add(titles);
         var github = SectionHead("From GitHub", "Any repository with a threert.json and a published package opens here", null);
         github.Margin = new Thickness(0, 0, 0, 14);
         stack.Children.Add(github);
@@ -71,6 +60,22 @@ public sealed class LibraryView
         }
         projects.Children.Add(AddCard());
         stack.Children.Add(projects);
+        // Off by default (Settings → Library → Meshy Land games).
+        if (Preferences.Shared.MeshyLand)
+        {
+            if (Library.Problem != null) stack.Children.Add(Notice(Library.Problem, Tone.Fault));
+            var meshy = SectionHead("Meshy Land", "three.js games from meshy.land, checked for ThreeRT · keyboard and mouse, or a controller", Library.Titles.Count);
+            meshy.Margin = new Thickness(0, 40, 0, 14);
+            stack.Children.Add(meshy);
+            var titles = new AdaptiveGrid { Min = 240, Spacing = 16 };
+            foreach (var t in Library.Titles)
+            {
+                var said = Library.Admit(t.Id).Badge;
+                titles.Children.Add(Card(t.Id, t.Name, string.Join(" · ", new[] { t.Author, Format.Capitalized(t.Genre) }.Where(s => s.Length > 0)),
+                    said.Length > 0 ? said : t.Multiplayer ? "Online" : null, false));
+            }
+            stack.Children.Add(titles);
+        }
         column.Children.Clear();
         column.Children.Add(stack);
         Width();
@@ -142,6 +147,8 @@ public sealed class LibraryView
         if (project.Web is { } web) actions.Children.Add(UI.Button("Web preview", Glyph.Link, Kind.Ghost, () => Open(web)));
         actions.Margin = new Thickness(0, 4, 0, 0);
         var text = UI.V(10, badges, name, summary, actions);
+        if (!Library.IsInstalled(project) && !Library.Installs.ContainsKey(project.Id) && project.Size is { } size)
+            text.Children.Add(UI.Text(size.Line, 11, false, Ink.Bone2, mono: true));
         text.VerticalAlignment = VerticalAlignment.Bottom;
         text.Margin = new Thickness(28);
         g.Children.Add(text);
@@ -160,7 +167,7 @@ public sealed class LibraryView
         if (Library.Installs.TryGetValue(project.Id, out var install) && install.Failure == null)
         {
             var bar = new ProgressBar { Value = install.Fraction * 100, Maximum = 100, Width = wide ? 220 : 160, Foreground = Ink.Tungsten, VerticalAlignment = VerticalAlignment.Center };
-            return UI.H(10, bar, UI.Text(install.Total > 0 ? $"{Format.Bytes(install.Done)} of {Format.Bytes(install.Total)}" : "Reading the package…", 11, false, Ink.Bone2, mono: true));
+            return UI.H(10, bar, UI.Text(install.Line, 11, false, Ink.Bone2, mono: true));
         }
         if (Library.Admit(project.Id) is { Ok: false } refused) return UI.Badge(refused.Badge, Tone.Warn);
         Button b;
@@ -279,8 +286,11 @@ public sealed class LibraryView
             right.Children.Add(PlayButton(project, true));
             right.Children.Add(LinkLine(Glyph.Branch, project.Repo, project.Page));
             if (project.Web != null) right.Children.Add(LinkLine(Glyph.Link, "Web preview (no ray tracing)", project.Web));
+            if (!Library.IsInstalled(project) && !Library.Installs.ContainsKey(project.Id) && project.Size is { } size)
+                right.Children.Add(UI.Text(size.Line, 11, false, Ink.Bone2, mono: true));
+            var disk = Library.IsInstalled(project) ? project.Bytes : project.Size?.Disk;
             right.Children.Add(Facts([("Renderer", project.Renderer == "hybrid" ? "Hybrid ray tracing" : "three.js WebGPU"), ("Version", project.Version ?? "–"),
-                ("Download", project.Bytes is { } b ? Format.Bytes(b) : "–")]));
+                ("Download", project.Size?.Download ?? "–"), ("On disk", disk is { } b ? Format.Bytes(b) : "–")]));
             if (Library.IsInstalled(project)) right.Children.Add(UI.Button("Remove download", null, Kind.Ghost, () => Library.Uninstall(project.Id), inset: true));
             if (!project.Featured) right.Children.Add(UI.Button("Remove from library", null, Kind.Ghost, () => { Library.Remove(project); window.Home(); }, inset: true));
         }

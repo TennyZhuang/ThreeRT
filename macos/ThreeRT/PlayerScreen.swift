@@ -1,4 +1,5 @@
-// The player: the page's view, its loading card until the first frame, and a card when it stops.
+// The player: the page's view, its loading card until the first frame (behind the page's view, which stays clear until
+// then, so a HUD the page lays out early shows over the card), and a card when it stops.
 import AppKit
 import SwiftUI
 
@@ -10,29 +11,17 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black
+            if !state.drawn && state.failure == nil { LoadingCard(name: name, cover: library.covers[id], state: state).transition(.opacity) }
             if let view = app.playerView { PageHost(view: view) }
-            if !state.presented && state.failure == nil { loading.transition(.opacity) }
             if let failure = state.failure { stopped(failure) }
         }
-        .animation(.easeOut(duration: 0.25), value: state.presented)
+        .animation(.easeOut(duration: 0.25), value: state.drawn)
     }
+
+    private var name: String { library.titles.first { $0.id == id }?.name ?? library.project(id)?.name ?? "" }
 
     private var id: String { if case .player(let id) = app.screen { return id } else { return "" } }
 
-    private var loading: some View {
-        ZStack {
-            Cover(image: library.covers[id]).blur(radius: 24).opacity(0.35)
-            VStack(spacing: 14) {
-                Mark(size: 44, mono: false)
-                Text(library.titles.first { $0.id == id }?.name ?? library.project(id)?.name ?? "").font(.geist(22, bold: true)).foregroundStyle(Ink.bone)
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(state.stage).font(.caption).foregroundStyle(Ink.bone2)
-                    if state.received > 0 { Text(bytes(state.received)).font(.mono(11)).foregroundStyle(Ink.mute) }
-                }
-            }
-        }
-    }
 
     private func stopped(_ failure: String) -> some View {
         VStack(spacing: 12) {
@@ -86,6 +75,11 @@ struct SettingsView: View {
                 Text("The most pixels a game draws at (its height); the window scales the picture to fit. Ray tracing needs a Mac with hardware ray queries (Apple M3 or later); elsewhere hybrid projects draw raster.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Meshy Land games", isOn: $settings.meshyLand)
+                Text("Shows a Meshy Land section in the library: three.js games published on meshy.land that ThreeRT has checked. They play from meshy.land. Off, the library has EdinburghRT and the GitHub projects you add.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: { Text("Library") }
             Section("Downloads") {
                 LabeledContent("Packages and game files", value: bytes(cache))
                 Button("Clear Downloads") { library.clearCache(); cache = library.cacheSize() }

@@ -1,6 +1,6 @@
 # ThreeRT for Windows
 
-The Windows client does what the macOS client (`macos/`) does: a library of Meshy Land's checked titles (the Android client's catalog and module plans) and GitHub projects (a repository with a `threert.json` that names a published package; EdinburghRT is featured), and a player that runs the Android client's page.
+The Windows client does what the macOS client (`macos/`) does: a library of GitHub projects (a repository with a `threert.json` that names a published package; EdinburghRT is featured) and, when **Settings › Meshy Land games** is on (off by default), Meshy Land's checked titles (the Android client's catalog and module plans), and a player that runs the Android client's page. Package sizes are what a download moves and what it keeps (a HEAD per file, `Http.EncodedLength`), and the player shows the title's poster and its loading stage until the first frame.
 
 | Part | What it is |
 | --- | --- |

@@ -1,8 +1,9 @@
 // ThreeRT for iPhone: a library of three.js games and projects, played natively. The same app as ThreeRT for macOS
 // (macos/), with a phone's screens:
 //
-//   Library   Meshy Land's checked titles (the Android client's catalog) and projects from GitHub (a repository with
-//             a threert.json, such as EdinburghRT). A card opens its page; Play opens the player.
+//   Library   projects from GitHub (a repository with a threert.json, such as EdinburghRT) and, when Settings turns
+//             them on, Meshy Land's checked titles (the Android client's catalog). A card opens its page; Play opens
+//             the player.
 //   Player    the page, held sideways: JavaScriptCore + WebGPU on Metal (android/native), three.js r187, and for
 //             hybrid projects hardware ray tracing (iPhone 15 Pro and later). Input follows android/INPUT.md: the
 //             phone has touch, and a connected controller adds buttons and sticks (macos/ThreeRT/Controls.swift). A
@@ -109,6 +110,11 @@ struct SettingsView: View {
                     Toggle("Ray tracing in hybrid projects", isOn: $settings.rayTracing)
                 } header: { Text("Graphics") } footer: {
                     Text("The most pixels a game draws (its height); the screen scales the picture to fit. Ray tracing needs hardware ray queries: iPhone 15 Pro, iPhone 16 and later, or an iPad with an M-series chip from M3 on. Elsewhere hybrid projects draw raster.")
+                }
+                Section {
+                    Toggle("Meshy Land games", isOn: $settings.meshyLand)
+                } header: { Text("Library") } footer: {
+                    Text("Shows a Meshy Land section in the library: three.js games published on meshy.land that ThreeRT has checked. They play from meshy.land. Off, the library has EdinburghRT and the GitHub projects you add.")
                 }
                 Section {
                     if device.offersChoice {

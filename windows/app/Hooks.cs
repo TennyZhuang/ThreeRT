@@ -97,13 +97,17 @@ public static class Hooks
             _ => "library",
         };
         var installs = new JsonObject();
-        foreach (var (id, i) in Library.Shared.Installs) installs[id] = new JsonObject { ["done"] = i.Done, ["total"] = i.Total, ["failure"] = i.Failure ?? "" };
+        foreach (var (id, i) in Library.Shared.Installs) installs[id] = new JsonObject { ["done"] = i.Done, ["total"] = i.Total, ["exact"] = i.Exact, ["failure"] = i.Failure ?? "" };
+        var sizes = new JsonObject();
+        foreach (var p in Library.Shared.Projects)
+            if (p.Size is { } z) sizes[p.Id] = new JsonObject { ["transfer"] = z.Transfer, ["disk"] = z.Disk, ["exact"] = z.Exact };
         var now = new JsonObject
         {
             ["screen"] = screen, ["stage"] = s.Stage, ["presented"] = s.Presented, ["failure"] = s.Failure,
             ["rayTracing"] = s.RayTracing, ["rayTracingAvailable"] = s.RayTracingAvailable,
             ["locked"] = s.Locked, ["received"] = s.Received, ["notice"] = w.NoticeText,
             ["installs"] = installs, ["window"] = w.Hwnd.ToInt64().ToString(),
+            ["drawn"] = s.Drawn, ["served"] = s.Served, ["expected"] = s.Expected, ["sizes"] = sizes, ["httpReceived"] = Http.Received,
         };
         try
         {
