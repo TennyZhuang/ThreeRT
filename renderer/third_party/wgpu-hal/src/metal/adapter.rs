@@ -46,7 +46,10 @@ fn render_icb_probe_allowed(
 ) -> bool {
     let tier1_mac =
         os_type == super::OsType::Macos && argument_buffers == Some(MTLArgumentBuffersTier::Tier1);
-    !is_virtual && !tier1_mac
+    // The iOS Simulator's device asserts ("not supported in the simulator") on
+    // the probe's newIndirectCommandBufferWithDescriptor instead of failing it.
+    let simulator = cfg!(target_abi = "sim");
+    !is_virtual && !tier1_mac && !simulator
 }
 
 /// Maximum number of command buffers for `MTLCommandQueue`s that we create.
