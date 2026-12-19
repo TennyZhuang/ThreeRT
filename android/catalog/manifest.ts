@@ -273,7 +273,8 @@ const KNOWN_FIELDS = new Set([
 ]);
 const HYBRID_FIELDS = new Set([
   "quality", "effects", "raySampling", "denoiser", "upscaler", "renderScale", "reflectionMode", "reflectionSamples",
-  "reflectionBounces", "maxTransparentLayers", "maxTransmissionCrossings", "ambientOcclusion", "reflections", "globalIllumination",
+  "reflectionBounces", "diffuseBounces", "maxShadowLights", "maxTransparentLayers", "maxTransmissionCrossings", "ambientOcclusion", "reflections", "globalIllumination",
+  "coverageRepair", "irradianceProbes",
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -450,6 +451,12 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
       if (m.renderer !== "hybrid") problems.push('hybrid needs renderer "hybrid"');
       for (const [key, value] of Object.entries(m.hybrid)) {
         if (!HYBRID_FIELDS.has(key)) problems.push(`unknown field hybrid.${key}`);
+        else if ((key === "coverageRepair" || key === "irradianceProbes") && typeof value !== "boolean")
+          problems.push(`hybrid.${key} must be a boolean`);
+        else if (key === "diffuseBounces" && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 4))
+          problems.push("hybrid.diffuseBounces must be an integer from 1 to 4");
+        else if (key === "maxShadowLights" && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 11))
+          problems.push("hybrid.maxShadowLights must be an integer from 1 to 11");
         else if (!["string", "number", "boolean"].includes(typeof value)) problems.push(`hybrid.${key} must be a string, number or boolean`);
       }
     }

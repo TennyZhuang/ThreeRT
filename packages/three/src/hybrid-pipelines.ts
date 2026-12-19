@@ -5,13 +5,14 @@ import type { RayScene } from "./three-compat.ts";
 export type PipelineSource = "render" | "compileAsync" | "cache";
 const hitEntries = ["traceHits", "hitOffsets", "groupHits", "shadeHits"] as const;
 type HitEntry = typeof hitEntries[number];
-type ViewEntry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance";
+type ViewEntry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance" | "thinHorizontal" | "thinVertical";
 type Entry = HitEntry | ViewEntry;
 type ViewSource = {
   code: string;
   traceLayout?: GPUPipelineLayout;
   hitLayout?: GPUPipelineLayout;
   radianceCache?: boolean;
+  thin?: boolean;
 };
 type Source = () => string | ViewSource;
 
@@ -39,6 +40,8 @@ const labels: Record<Entry, string> = {
   shadeHits: "shade hits",
   indirectLight: "indirect light",
   resolveIrradiance: "irradiance resolve",
+  thinHorizontal: "thin reflection horizontal",
+  thinVertical: "thin reflection vertical",
 };
 
 // A transient effect or alternate view can disappear and reappear. Keep a
@@ -74,6 +77,7 @@ export class VisibilityPipelines {
     });
     const descriptors = this.entries.map(name => entry(name, name === "main" ? traceLayout : undefined));
     if (radianceCache) descriptors.push(entry("resolveIrradiance"));
+    if (view.thin) descriptors.push(entry("thinHorizontal"), entry("thinVertical"));
     if (hitLayout) for (const name of hitEntries) descriptors.push(entry(name, hitLayout));
     if (traceLayout) descriptors.push(entry("indirectLight", hitLayout ?? traceLayout));
     return descriptors;

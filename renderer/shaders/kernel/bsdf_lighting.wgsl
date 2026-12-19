@@ -835,6 +835,10 @@ fn emitter_radiance(em: EmitterTri, b1: f32, b2: f32, l: vec3<f32>) -> vec3<f32>
         mb.emissive *= pw;
         le = emissive_material_function(m.tex1.w - 1, mat_in_at(em.tri, em.inst, em.part, b1, b2, -l, log2(0.05)), m, mb).emissive;
     }
+    // Unlike a ray hit, a light sample has not yet tested the pane's opacity.
+    if ((m.tex1.z & MAT_ALPHA_BLEND) != 0) {
+        le *= mesh_coverage(em.tri, em.inst, em.part, b1, b2, 0.05, -l);
+    }
     return le;
 }
 

@@ -332,7 +332,8 @@ pub struct Material {
     pub double_sided: bool,
     /// Alpha cutout threshold on base-colour alpha x opacity (None = opaque).
     pub alpha_test: Option<f32>,
-    /// Blended by opacity: particles with it go through the translucency pass (gpu.rs `Translucent`).
+    /// Blend by opacity. Non-refractive meshes use stochastic coverage at ray hits.
+    /// Particles use the translucency pass (gpu.rs `Translucent`).
     #[serde(default)]
     pub transparent: bool,
     pub shader: Option<ShaderRef>,

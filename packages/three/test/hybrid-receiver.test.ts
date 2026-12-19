@@ -1,12 +1,36 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import * as T from "three/webgpu";
-import { context, time, uniform, vec3, vec4, viewportTexture } from "three/tsl";
+import { context, Fn, time, uniform, vec3, vec4, viewportTexture } from "three/tsl";
 import { normalMRT, normalTarget, NormalMaterials } from "../src/hybrid-prepass.ts";
 import { HitTextures } from "../src/hybrid-surface.ts";
-import { reflectionInput, receiverRoughness, untracedEnvironment, zeroReflection } from "../src/hybrid-receiver.ts";
+import { reflectionInput, receiverRoughness, untracedEnvironment, usesShadowMask, zeroReflection } from "../src/hybrid-receiver.ts";
 import { rayTracingOptions } from "../src/hybrid-options.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
+
+test("standard surface nodes retain finite light bounds, independent shadow consumers retain the full mask", () => {
+  const object = new T.Mesh();
+  for (const standard of [new T.MeshStandardMaterial(), new T.MeshPhysicalMaterial()]) {
+    assert.equal(usesShadowMask(standard, object), false);
+  }
+  for (const m of [new T.MeshStandardNodeMaterial(), new T.MeshPhysicalNodeMaterial()]) {
+    m.normalNode = vec3(0, 0, 1);
+    m.roughnessNode = uniform(0.5);
+    assert.equal(usesShadowMask(m, object), false);
+    m.receivedShadowNode = Fn(() => vec3(1));
+    assert.equal(usesShadowMask(m, object), true);
+    m.receivedShadowNode = null;
+    m.receivedShadowPositionNode = vec3(1);
+    assert.equal(usesShadowMask(m, object), true);
+    m.receivedShadowPositionNode = null;
+    m.setupLightingModel = () => { throw new Error("custom lighting"); };
+    assert.equal(usesShadowMask(m, object), true);
+  }
+  class Special extends T.MeshStandardNodeMaterial {}
+  for (const custom of [new Special(), new T.ShadowMaterial(), new T.ShadowNodeMaterial()]) {
+    assert.equal(usesShadowMask(custom), true);
+  }
+});
 
 test("the per-view guide switch preserves reflection samples and rejects non-booleans", () => {
   const options = rayTracingOptions({ reflectionGuide: false, reflectionSamples: 3 });

@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as T from "three/webgpu";
+import { LightRegions, regionStart, regionFloats, regionCapacity } from "../src/hybrid-relight.ts";
+import { TemporalFilter } from "../src/hybrid-temporal.ts";
+
+test("bounded lighting records both old and new volumes and handles stable traversal", () => {
+  const regions = new LightRegions();
+  const p = new Float32Array(regionStart+regionFloats);
+  const group = new T.Group();
+  const red = new T.PointLight(0xff0000,10,5);
+  const green = new T.SpotLight(0x00ff00,10,7);
+  green.position.set(1,2,3);
+  group.add(red);
+  const run = (lights:T.Light[]) => { assert.equal(regions.update(p,lights),false); return p[regionStart]; };
+  assert.equal(run([red,green]),2);
+  assert.equal(run([green,red]),0);
+  red.intensity = 0;
+  assert.equal(run([green,red]),1);
+  assert.deepEqual([...p.slice(regionStart+4,regionStart+8)],[0,0,0,5]);
+  red.intensity = 50;
+  assert.equal(run([green,red]),1);
+  group.position.z = 18;
+  assert.equal(run([red,green]),2);
+  assert.deepEqual([...p.slice(regionStart+4,regionStart+12)],[0,0,0,5,0,0,18,5]);
+  group.position.z += 0.2;
+  assert.equal(run([red,green]),1);
+  assert.ok(p[regionStart+7]<-5);
+  green.target.position.y += 5;
+  assert.equal(run([red,green]),1);
+  assert.equal(run([]),2);
+  assert.equal(run([]),0);
+});
+
+test("a finite lamp does not discard distant history, unbounded changes and overflow still cut", () => {
+  const filter = new TemporalFilter(24);
+  const p = new Float32Array(regionStart+regionFloats);
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const lights = [new T.PointLight(0xffffff,0,6)];
+  const tick = (emission=false) => filter.prepare(p,scene,camera,null,[],lights,emission);
+  assert.equal(tick(),1);
+  assert.equal(tick(),2);
+  lights[0].intensity=30;
+  assert.equal(tick(true),3);
+  assert.equal(p[regionStart],1);
+  assert.equal(p[regionStart+1],1);
+  assert.equal(tick(),4);
+  assert.equal(p[regionStart],0);
+  lights[0].distance=0;
+  assert.equal(tick(),1);
+  assert.equal(tick(),2);
+  for (let j=0;j<=regionCapacity;j++) lights.push(new T.PointLight(0x442200,10,4));
+  assert.equal(tick(),1);
+  assert.equal(filter.regions.overflow,true);
+  assert.equal(tick(),2);
+});

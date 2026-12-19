@@ -61,6 +61,8 @@ pub struct Demo {
     denoiser: Option<String>,
     upscaler: Option<String>,
     ray_sampling: Option<String>,
+    diffuse_bounces: Option<u8>,
+    shadow_lights: Option<u8>,
     reflection_samples: Option<u8>,
     transparent_layers: Option<u8>,
     transmission_crossings: Option<u8>,
@@ -151,6 +153,8 @@ impl Demo {
             }
             parsed
         };
+        let shadow_lights = budget("--shadow-lights", 1, 11);
+        let diffuse_bounces = budget("--diffuse-bounces", 1, 4);
         let reflection_samples = budget("--reflection-samples", 0, 64);
         let transparent_layers = budget("--transparent-layers", 1, 16);
         let transmission_crossings = budget("--transmission-crossings", 1, 16);
@@ -211,6 +215,8 @@ impl Demo {
             denoiser,
             upscaler,
             ray_sampling,
+            diffuse_bounces,
+            shadow_lights,
             reflection_samples,
             transparent_layers,
             transmission_crossings,
@@ -269,6 +275,8 @@ impl Demo {
             sys.set(c, "samplingCounters", c.num(1.));
         }
         for (name, value) in [
+            ("diffuseBounces", self.diffuse_bounces),
+            ("maxShadowLights", self.shadow_lights),
             ("reflectionSamples", self.reflection_samples),
             ("maxTransparentLayers", self.transparent_layers),
             ("maxTransmissionCrossings", self.transmission_crossings),
@@ -937,9 +945,10 @@ impl ApplicationHandler for Preview<'_> {
                 ][self.scene];
                 let quality = if self.balanced { "half" } else { "full" };
                 if self.user_entry {
-                    window.set_title(&format!(
+                    let title = std::env::var("THREERT_WINDOW_TITLE").unwrap_or_else(|_| format!(
                         "ThreeRT  |  {mode}      F6 RT   F7 rays ({quality})   F8 {reflection}   F9 {sampling}   Esc release / exit"
                     ));
+                    window.set_title(&title);
                 } else {
                     window.set_title(&format!("ThreeRT  |  {}  |  {mode}  |  {state}      1-5 scenes   Space RT   Q rays ({quality})   F8 {reflection}   F9 {sampling}   M maps   P pause   {action}   Esc exit", SCENES[self.scene]));
                 }

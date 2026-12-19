@@ -36,7 +36,10 @@ Options
   --out <dir>        destination for the build
   --ray-sampling <name>     fixed, sobol, adaptive
   --radiance-cache          reuse diffuse irradiance with temporal filtering
+  --diffuse-bounces <n>     Diffuse path length (1 to 4) including traced sky
+  --coverage-repair         Trace unsupported half-rate receivers at full resolution
   --reflection-samples <n>  Maximum samples per ray cell (0 to 64)
+  --shadow-lights <n>       Primary shadow light budget (1 to 11, default 3)
   --bounces <n>             Specular segments (1 to 4)
   --transparent-layers <n>  Ordered surface layers (1 to 16)
   --transmission-crossings <n>  Refraction and internal reflection events (1 to 16)
@@ -71,7 +74,7 @@ export function parseArgs(argv: string[]): Args {
     const [key, inline] = arg.slice(2).split(/=(.*)/s, 2);
     if (inline !== undefined) flags.set(key, inline);
     else if (["project", "device", "port", "name", "id", "out", "identity", "profile", "renderer", "entry", "html", "assets", "bundler",
-      "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"].includes(key) && argv[i + 1] && !argv[i + 1].startsWith("--")) flags.set(key, argv[++i]);
+      "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"].includes(key) && argv[i + 1] && !argv[i + 1].startsWith("--")) flags.set(key, argv[++i]);
     else flags.set(key, true);
   }
   return { _, flags };

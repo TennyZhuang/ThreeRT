@@ -7,8 +7,8 @@ import { loadManifest } from "./manifest.ts";
 import { REPO } from "./bundle.ts";
 import type { Args } from "../threert.ts";
 
-const values = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
-const toggles = ["prewarm", "radiance-cache", "with-dlss", "with-oidn", "debug", "js-only", "analyze"];
+const values = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
+const toggles = ["coverage-repair", "prewarm", "radiance-cache", "with-dlss", "with-oidn", "debug", "js-only", "analyze"];
 
 export function desktopArgs({ flags, _ }: Args) {
   const source = _[1] && /\.[cm]?[jt]sx?$/i.test(_[1]) ? _[1] : undefined;

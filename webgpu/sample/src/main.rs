@@ -12,7 +12,7 @@
 //!                  [--ray-sampling fixed|sobol|adaptive] [--radiance-cache] [--reflection-samples 0..64] [--sampling-counters]
 //!                  [--reflection-mode hardware|screen-first|hit-reuse] [--reflection-counters]
 //!                  [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser off|spatial|temporal|dlss-rr|metalfx-denoised|oidn]
-//!                  [--live | --balanced] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--polished] [--bench | --window-bench] [--frames 180] [--gpu-profile | --cpu-profile]
+//!                  [--live | --balanced] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--polished] [--bench | --window-bench] [--frames 180] [--gpu-profile | --cpu-profile]
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 

@@ -1,6 +1,7 @@
 // A constant-density local medium attached to a regular Object3D. Local
 // half-extents or radius are one. The ray parameter stays in world units,
 // including under nonuniform scale, a moving parent and a negative determinant.
+import { writeScattering } from "./hybrid-fog-scattering.ts";
 import { marchActive, volumeWGSL } from "./hybrid-volumes.ts";
 import * as THREE from "three/webgpu";
 import { cameraPosition, cameraWorldMatrix, positionView, positionWorld, uniform, vec4, wgslFn } from "three/tsl";
@@ -125,6 +126,7 @@ export class HitMedia {
   get cameraCount() { return this.analytic; }
   skipped = 0;
   fog = false;
+  scattering = false;
 
   begin(scene: THREE.Scene, params: Float32Array) {
     this.count = this.analytic = this.skipped = 0;
@@ -138,6 +140,7 @@ export class HitMedia {
       f.color.toArray(params,offset+4);
     }
     this.fog = !!params[offset];
+    this.scattering = writeScattering(scene,params,offset);
   }
 
   add(o: THREE.Object3D, volume: HybridVolume, params: Float32Array) {

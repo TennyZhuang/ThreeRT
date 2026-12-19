@@ -62,6 +62,20 @@ function standardVariants(m: Surface, object?: T.Object3D) {
   return m.setup === proto.setup && m.setupVariants === proto.setupVariants;
 }
 
+// A BRDF multiplies the shadow factor by the light's attenuated colour.
+// A normal map or a procedural surface does not change that contract.
+// Catchers and custom light or shadow nodes may read the factor on its own.
+export function usesShadowMask(material: T.Material, object?: T.Object3D) {
+  const m = material as Surface;
+  if (m.receivedShadowNode || m.receivedShadowPositionNode) return true;
+  const kind = material.constructor;
+  if (kind === T.MeshStandardMaterial || kind === T.MeshPhysicalMaterial) return false;
+  if (kind !== T.MeshStandardNodeMaterial && kind !== T.MeshPhysicalNodeMaterial) return true;
+  if (!standardVariants(m, object) || m.lightsNode || m.outputNode) return true;
+  const proto = m.isMeshPhysicalMaterial ? T.MeshPhysicalNodeMaterial.prototype : T.MeshStandardNodeMaterial.prototype;
+  return m.setupLighting !== proto.setupLighting || m.setupLightingModel !== proto.setupLightingModel;
+}
+
 // The zero proof needs only the width and layer contract. Three's
 // setupSpecular hook can change F0, but every finite F0 is multiplied by
 // (1 - roughness). Replaying a nonzero response needs the full contract.

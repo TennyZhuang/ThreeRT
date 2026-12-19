@@ -3,6 +3,7 @@ import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, unif
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
 import {
+  packNormal,
   createReceiver,
   receiverRoughness,
   reflectionSurface,
@@ -71,6 +72,8 @@ export function normalTarget(origins = false, motion = false, guide = false) {
 // material's own motion index. For cutouts use Three's normal diffuse/alpha
 // setup, then replace only outputNode. fragmentNode would bypass discard.
 export class NormalMaterials {
+  readonly pane: boolean;
+  constructor(pane = false) { this.pane = pane; }
   private readonly entries = new Map<number | string, Entry>();
   private frame = 0;
   private origins = false;
@@ -124,7 +127,11 @@ export class NormalMaterials {
         return receiverRoughness(m);
       });
       const n = flat ? normalWorldGeometry : negateOnBackSide(normalWorldGeometry);
-      const data = motion ? motion.pack(n, group) : vec4(n, width);
+      const metal = this.pane && uniform(0).onObjectUpdate(({ object }) => {
+        const m = group ?? ((object as THREE.Mesh).material as THREE.MeshStandardMaterial);
+        return m.metalness ?? 0;
+      });
+      const data = motion ? motion.pack(n, group) : metal ? vec4(packNormal(n), metal, width) : vec4(n, width);
       if (cutout || this.attachments) normal.outputNode = data;
       else normal.fragmentNode = data;
       this.entries.set(key, (entry = { frame: this.frame, version: source.version, material: normal }));

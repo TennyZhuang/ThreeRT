@@ -7,7 +7,7 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
   // before testing the two flat ends of each visibility distribution.
   let mask = textureLoad(previousMask,q,0);
   var flags = 0u;
-  for (var i = 0u; i < u32(params.sampling.x); i++) {
+  for (var i = 0u; i < min(3u, u32(params.sampling.x)); i++) {
     let occlusion = (1.0 - mask[i]) / max(params.intensities[i].w, 1e-4);
     if (occlusion > 0.025 && occlusion < 0.975) { flags |= 1u << i; }
   }
@@ -110,7 +110,7 @@ fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> ve
   ${guide ? "if (!sameReflection(tag,guide.w)) { return fallback; }" : ""}
   if (guide.z != u32(row.info.x) || dot(decodeOct(attr.xy),decodeOct(unpack2x16snorm(guide.y))) < 0.96) { return fallback; }
   let uv = (vec2f(candidate)+0.5) / vec2f(size);
-  let old = params.prevWorldFromClip * vec4f(uv*vec2f(2,-2)+vec2f(-1,1),bitcast<f32>(guide.x),1.0);
+  let old = worldFromDepth(params.prevWorldFromClip,uv,bitcast<f32>(guide.x));
   if (abs(dot(old.xyz/old.w-prev,decodeOct(attr.xy))) > max(0.0005, pixel * 2.0)) { return fallback; }
   let prevDist = textureLoad(previousSpecular,candidate,0).a;
   if (abs(prevDist-dist) > max(0.2*dist,pixel*4.0)) { return fallback; }

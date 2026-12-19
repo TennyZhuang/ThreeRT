@@ -472,6 +472,15 @@ if (!log.includes("hardware ray queries: true")) {
   split("entry-auto","entry-raster",true,false);
   equivalent("entry-fallback","entry-raster");
   await runFixture("shadow-api",/shadow API checks passed/);
+  await runFixture("shadow-mask", /shadow mask checks passed/);
+  for (const frame of [10, 19]) equivalent("mask-culled-" + frame, "mask-full-" + frame);
+  await runFixture("shadow-slots", /shadow slot checks passed/);
+  for (const count of [1, 4]) {
+    const base = "slots-" + count + "-";
+    for (const step of [0, 1, 2]) equivalent(base + "explicit-" + step, base + "uniform-" + step);
+    compare(base + "uniform-0", base + "uniform-1");
+    equivalent(base + "uniform-0", base + "uniform-2");
+  }
   for (const name of ["cast","steady","cast-world","sample"]) equivalent("shadow-right","shadow-"+name);
   for (const name of ["cast-edited","sample-edited"]) equivalent("shadow-left","shadow-"+name);
   for (const name of ["cancel","reset"]) equivalent("shadow-base","shadow-"+name);
@@ -554,6 +563,16 @@ if (!log.includes("hardware ray queries: true")) {
     });
     const [far,middle,edge,contrast,hidden,short,large]=blue;
     assert.ok(short===0 && Math.abs(large-middle)<10,"world-scale soft particle "+blue);
+    // A fixed world-space offset can round back onto the same billboard
+    // and blend it twice. The centre ray alone can miss that pattern.
+    const nearSheet = PNG.sync.read(readFileSync(file("vfx-soft-middle")));
+    const farSheet = PNG.sync.read(readFileSync(file("vfx-soft-large")));
+    let peak = 0;
+    for (let y = 170; y < 230; y++) for (let x = 290; x < 350; x++) {
+      const i = 4*(nearSheet.width*y+x)+2;
+      peak = Math.max(peak, Math.abs(nearSheet.data[i]-farSheet.data[i]));
+    }
+    assert.ok(peak < 10, "soft particle interior changed with scene scale: " + peak);
     assert.ok(far>230 && middle>155 && middle<210 && edge<35 && contrast>70 && contrast<125 && hidden===0,"depth fade "+blue);
   }
   await runFixture("vfx-volume",/volume graph checks passed/);
@@ -645,6 +664,64 @@ if (!log.includes("hardware ray queries: true")) {
       assert.ok(area(x,300)[0]-narrow(x,300)[0]>85 && narrow(x,300)[0]>20,"rectangle size");
       assert.deepEqual(back(x,300),[0,0,0]);
     }
+  }
+  await runFixture("thin-shadow", /thin shadow checks passed/);
+  for (const lights of [2, 4]) {
+    for (const scale of [1, 0.5]) {
+      const shot = PNG.sync.read(readFileSync(file("thin-" + lights + "-" + scale)));
+      const lit = (x: number, channel: number) => {
+        const i = (200 * shot.width + x) * 4 + channel;
+        return shot.data[i]! > 80;
+      };
+      // One-pixel receivers with a different normal, a floating strip and
+      // a shadow in a second array layer. Do not borrow the wall's shadow.
+      for (const x of [241, 297, 399]) {
+        assert.equal(lit(x, 0), x !== 241);
+        assert.equal(lit(x, 1), x !== 399);
+        assert.equal(lit(x, 2), lights === 4 && x !== 241);
+      }
+    }
+  }
+  await runFixture("reflected-light", /reflected light checks passed/);
+  {
+    function mean(name: string, channel = 0) {
+      const image = PNG.sync.read(readFileSync(file("reflected-" + name)));
+      let sum = 0;
+      for (let i = channel; i < image.data.length; i += 4) sum += image.data[i]!;
+      return sum / (image.width * image.height);
+    }
+    // A mirror, a red card, and the sky. Neither single-segment budget
+    // can deliver the full path. Blocking the sky must still take effect.
+    const red = mean("budget-22");
+    assert.ok(red > 80 && red > 2 * mean("budget-22", 1));
+    assert.ok(mean("budget-12") < 5 && mean("budget-21") < 5);
+    assert.ok(mean("metal") > 2 * Math.max(mean("sheltered"), mean("dim")));
+    equivalent("reflected-metal", "reflected-restored");
+    // In the reverse scene a white wall receives colour from the metal.
+    assert.ok(mean("white-2") > mean("white-1") + 40);
+    assert.ok(mean("white-2") > mean("white-rough") + 10);
+    assert.ok(mean("white-rough") > mean("white-rough", 1) + 20);
+    assert.ok(Math.abs(mean("white-open") - mean("white-open", 1)) < 1);
+  }
+  await runFixture("extra-shadows", /extra shadow checks passed/);
+  for (const scale of ["full", "half"]) {
+    const read = (name: string) => PNG.sync.read(readFileSync(file("shadows-" + scale + "-" + name)));
+    const pixel = (shot: PNG, x: number, channel: number) => {
+      const i = Math.floor((x + 3.2) * shot.width / 6.4);
+      return shot.data[(Math.floor(shot.height / 2) * shot.width + i) * 4 + channel]!;
+    };
+    const all = read("all"), four = read("four"), three = read("three");
+    assert.deepEqual(read("back").data, all.data, scale + " shadow array after 11 → 4 → 3 → 11 lights");
+    // Unshadowed red fill. The fourth (green) and eleventh (blue) lights
+    // project the card onto different parts of the same receiver.
+    for (const image of [all, four, three])
+      for (const x of [-2.2, 0, 0.9]) assert.ok(pixel(image, x, 0) > 120, scale + " red fill");
+    assert.ok(pixel(three, 0, 1) < 5 && pixel(four, 0, 1) > 130, scale + " fourth light");
+    assert.ok(pixel(four, 0.9, 1) < 5 && pixel(all, 0.9, 1) < 5 && pixel(all, 0.9, 2) > 130);
+    assert.ok(pixel(four, 0, 2) < 5 && pixel(all, -2.2, 2) < 5 && pixel(all, -2.2, 1) > 130);
+    const half = pixel(read("strength"), -2.2, 2);
+    const clear = pixel(read("layers"), -2.2, 2);
+    assert.ok(half > 80 && half + 25 < clear && clear > 145, scale + " shadow intensity and layers");
   }
   await runFixture("path-budget",/path budget checks passed/);
   {
@@ -840,7 +917,10 @@ if (!log.includes("hardware ray queries: true")) {
   equivalent("stage-after", "stage-control");
   for (const step of ["start", "edit", "empty"]) {
     for (const path of ["auto", "bins", "limited"]) equivalent(path + "-" + step, "inline-" + step);
+    equivalent("multi-bins-" + step, "multi-inline-" + step);
   }
+  compare("multi-bins-start", "multi-bins-edit");
+  compare("multi-bins-edit", "multi-bins-empty");
   compare("bins-start", "bins-edit");
   compare("bins-edit", "bins-empty");
   await runFixture("physical",/physical checks passed/);
@@ -963,7 +1043,7 @@ if (!log.includes("hardware ray queries: true")) {
   assert.ok(label("over",270)[2] < 10 && label("under",270)[2] > 200);
 
   const reflectionTest = join(out, "test/reflections.js");
-  const cases = ["cold","warm","tinted","cyan","outside","hidden","vertex","scroll"];
+  const cases = ["cold","warm","tinted","cyan","outside","right","far","hidden","vertex","scroll"];
   const variants = ["hardware","screen-first","hit-reuse"];
   for (const mode of variants) for (const name of cases) {
     const path = file(mode + "-" + name);

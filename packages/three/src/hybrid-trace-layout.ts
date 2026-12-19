@@ -5,9 +5,12 @@ import type { BounceMaterials } from "./hybrid-bounce.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
 import { radianceBinding } from "./hybrid-radiance.ts";
 import { counterBinding } from "./hybrid-counters.ts";
+import { repairBinding } from "./hybrid-coverage.ts";
 import { fieldBinding } from "./hybrid-fields.ts";
 import { mapSamplerBinding } from "./hybrid-surface.ts";
-import type { VisibilityOptions } from "./hybrid-visibility.ts";
+import { scatterBinding } from "./hybrid-fog-scattering.ts";
+import { thinBinding } from "./hybrid-thin-reflections.ts";
+import { type VisibilityOptions } from "./hybrid-visibility.ts";
 
 // An automatic layout is exclusive to its entry point and drops resources
 // unreachable from that entry. Share the draw's complete trace group instead.
@@ -34,7 +37,14 @@ export function traceLayout(device: GPUDevice, hits: BounceMaterials, inputs: Vi
   if (reuse) load(36);
   if (inputs.reflection === "screen-first") read(37);
   if (inputs.counters) add(counterBinding, { buffer: { type: "storage" } });
+  if (inputs.coverageRepair) add(repairBinding, { buffer: { type: "storage" } });
   if (inputs.colored) add(48, { storageTexture: { format: "rgba8unorm", viewDimension: "2d-array" } });
+  if (inputs.scattering) add(scatterBinding, { storageTexture: { format: "rgba16float" } });
+  if (inputs.thinReflections) {
+    add(thinBinding.depth, { texture: { sampleType: "depth" } });
+    load(thinBinding.normal);
+    add(thinBinding.output, { storageTexture: { format: "rgba16float" } });
+  }
   if (inputs.origins) load(51);
   if (inputs.guide) load(reflectionBinding);
 

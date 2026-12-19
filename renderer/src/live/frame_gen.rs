@@ -236,7 +236,7 @@ impl FrameGenerator {
         }
         #[cfg(metalfx)]
         {
-            match self.metalfx.prepare(g, size.input, size.output, scaler) {
+            match self.metalfx.prepare(&g.context, size.input, size.output, scaler) {
                 Ok(recreated) => {
                     let pipes = self.pipes.get_or_insert_with(|| FgPipelines::new(g));
                     match &mut self.textures {
@@ -326,7 +326,7 @@ impl FrameGenerator {
         // `colorTexture` and `prevColorTexture` come from `targets.out`, which reconstruction has already resolved to
         // unjittered output-pixel centres.
         let native = match self.metalfx.encode(
-            g,
+            &g.context,
             &textures.color[cur_idx],
             &textures.color[prev_idx],
             &textures.depth,

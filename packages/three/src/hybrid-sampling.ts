@@ -11,6 +11,15 @@ export function checkRaySampling(value: RaySampling = "fixed") {
   return value;
 }
 
+// A 2×2 group of ray cells covers all four rows and columns of its 4×4
+// footprint on every frame. Each individual cell still visits all four
+// of its pixels over a cycle. No random texture or extra rays are needed.
+export const interleavedPhaseWGSL = /* wgsl */ `
+fn interleavedPhase(cell: vec2i, phase: i32) -> i32 {
+  return phase ^ ((cell.x & 1) * 2 + (cell.y & 1));
+}
+`;
+
 // Keep probe atomics out of all production shaders, including adaptive.
 export function samplingWGSL(mode: RaySampling, probe: boolean) {
   const adaptive = mode === "adaptive";
