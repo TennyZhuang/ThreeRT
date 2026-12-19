@@ -48,8 +48,8 @@ function device(s:DevicePoint) {
   assert.ok(trace,"Missing visibility pass at frame "+s.frame);
   assert.ok(s.ns!=null && s.ns>0,"Incomplete GPU interval at frame "+s.frame+" after "+s.batches+" batches");
   return {queue:s.ns/1e6,skin:sum("tslv_"),faces:sum("ThreeRT deformed faces"),blas:sum("blas"),
-    tlas:sum("tlas"),raster:sum("render"),trace:trace.ns/1e6,resolve:sum("ThreeRT visibility resolve"),
-    temporal:sum("ThreeRT reproject")};
+    blasSamples:sum("blas-samples"),tlas:sum("tlas"),raster:sum("render"),trace:trace.ns/1e6,
+    resolve:sum("ThreeRT visibility resolve"),temporal:sum("ThreeRT reproject")};
 }
 function summary(rows:Ms[]) {
   const result: Record<string, Record<string,number>>={};
@@ -87,6 +87,7 @@ for(const count of counts) {
         adapter ||= match[1];
         assert.equal(adapter,match[1]);
         const samples:Frame[]=JSON.parse(log.match(/\[log\] refit (\[.*\])/)![1]);
+        assert.equal(samples.length,frames);
         verifyRefit(scenario,samples,mode,count);
         const elapsed:number[]=JSON.parse(log.match(/\[frame-us\] (\[.*\])/)![1]);
         // The host may run several RAF callbacks while compileAsync resolves.
@@ -107,7 +108,10 @@ for(const count of counts) {
           const point=points.get(i);
           if(kind!=="bench")assert.ok(point,"Missing profile frame "+i);
           if(kind==="gpu-profile" && scenario!=="events")assert.ok(point!.blas && point!.tlas);
-          rows.push({i,ms:elapsed[start+i]/1000,...point});
+          const sample=samples[i];
+          assert.equal(sample.i,i);
+          rows.push({i,ms:elapsed[start+i]/1000,...point,blasRebuilds:sample.full,blasRefits:sample.refits,
+            blasQualityRebuilds:sample.quality,blasSampled:sample.sampled});
         }
         const first=elapsed[start]/1000;
         const sizes=log.match(/\[rt-sizes\] (\{.*\})/);

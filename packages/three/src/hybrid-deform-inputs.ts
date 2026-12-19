@@ -8,21 +8,37 @@ const array = (a: Attribute) => a instanceof T.InterleavedBufferAttribute ? a.da
 const input = (device: GPUDevice, size: number) =>
   device.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
 
+// Measure exactly what is uploaded, after f32 rounding. NaN deliberately
+// propagates so an ordered comparison with the shader's limit will fail.
+export function magnitude(data: Float32Array, length = data.length) {
+  let max = 0;
+  for (let i=0;i<length;i++) max = Math.max(max,Math.abs(data[i]));
+  return max;
+}
+
 interface Stream {
   buffer: GPUBuffer;
   frame: number;
   changed: number;
 }
 interface Rest extends Stream {
+  magnitude: number;
   attributes: (Attribute | undefined)[];
   versions: (number | undefined)[];
 }
 
 export class DeformationInputs {
+  private readonly trackBounds: boolean;
   private readonly vertices = new Map<T.BufferGeometry,Rest[]>();
   private readonly indices = new Map<T.BufferAttribute|number,Stream & {version?:number}>();
   private frame = 0;
   bytes = 0;
+
+  // Programs can share a stream. Keep the tracking decision stable across
+  // all consumers, including the first upload of a shared buffer.
+  constructor(trackBounds = false) {
+    this.trackBounds = trackBounds;
+  }
 
   // Face updates follow scene gathering. Retire both sets of buffers after
   // the previous frame's last consumer, even when a view skipped tracing.
@@ -42,7 +58,7 @@ export class DeformationInputs {
     this.bytes = 0;
   }
 
-  rest(device: GPUDevice, g: T.BufferGeometry, extras: Attribute[]): Stream {
+  rest(device: GPUDevice, g: T.BufferGeometry, extras: Attribute[]): Rest {
     const p = g.getAttribute("position"), n = g.getAttribute("normal"), uv = g.getAttribute("uv");
     const stride = 8+4*extras.length, size = p.count*stride*4;
     let layouts = this.vertices.get(g);
@@ -52,7 +68,7 @@ export class DeformationInputs {
     let s = layouts.find(({buffer,attributes:a}) => buffer.size===size &&
       p===a[0] && n===a[1] && uv===a[2] && extras.length===a.length-3 && extras.every((x,i)=>x===a[3+i]));
     if (!s) {
-      s={buffer:input(device,size),attributes:[p,n,uv,...extras],versions:[],frame:-1,changed:-1};
+      s={buffer:input(device,size),attributes:[p,n,uv,...extras],versions:[],frame:-1,changed:-1,magnitude:Infinity};
       layouts.push(s);
     }
     if (s.frame === this.frame) return s;
@@ -70,6 +86,7 @@ export class DeformationInputs {
         if (uv && uv.count>k) { data[j+3] = uv.getX(k); data[j+7] = uv.getY(k); }
       }
       device.queue.writeBuffer(s.buffer,0,data);
+      if (this.trackBounds) s.magnitude=magnitude(data);
       s.attributes.forEach((a,i)=>versions[i]=a && array(a).version);
       s.changed=this.frame;
       this.bytes+=data.byteLength;

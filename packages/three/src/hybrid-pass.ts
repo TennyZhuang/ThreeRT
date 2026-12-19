@@ -160,7 +160,8 @@ export class VisibilityPass {
       device,
       renderer,
       a => attributeBuffer(renderer, a, 3),
-      t => backend.get(t).texture
+      t => backend.get(t).texture,
+      rays.vertexInputLimit
     );
     rays.profileHybrid?.(this);
     this.backend = backend;
@@ -867,6 +868,8 @@ export class VisibilityPass {
     const builds = this.rays.build();
     stats.blasBuilds = Math.max(0, builds);
     stats.blasRefits = this.rays.blasRefits ?? 0;
+    stats.blasQualityRebuilds = this.rays.blasQualityRebuilds ?? 0;
+    stats.blasSampled = this.rays.blasSampled ?? 0;
     stats.blasRebuilds = stats.blasBuilds - stats.blasRefits;
     stats.blasReused = (this.rays.blasCount ?? stats.blasBuilds) - stats.blasBuilds;
     stats.tlasRefit = this.rays.tlasRefit ?? false;

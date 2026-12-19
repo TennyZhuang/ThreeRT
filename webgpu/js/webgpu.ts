@@ -133,6 +133,7 @@ class GPURayScene extends GPUObjectBase {
   get library(): string { return N.rayLibrary; }
   get radianceLibrary(): string | undefined { return N.rayRadianceLibrary; }
   readonly profileHybrid = N.profileHybrid;
+  readonly vertexInputLimit = N.rayVertexInputLimit;
   prepareReconstruction(mode: string, iw: number, ih: number, w: number, h: number) {
     return JSON.parse(N.prepareReconstruction(this._id, mode, iw, ih, w, h));
   }
@@ -145,6 +146,8 @@ class GPURayScene extends GPUObjectBase {
   get version() { return this.updates.version; }
   get changes() { return this.updates.changes; }
   get blasRefits() { return this.updates.refits; }
+  get blasQualityRebuilds() { return this.updates.qualityRebuilds; }
+  get blasSampled() { return this.updates.sampled; }
   get blasCount() { return N.rayRefit ? this.updates.live : undefined; }
   get tlasRefit() { return this.updates.topRefit; }
 
