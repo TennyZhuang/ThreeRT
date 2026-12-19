@@ -124,7 +124,17 @@ export class GPUObjectBase {
   }
 }
 const lower = (_k: string, v: any) => (v instanceof GPUObjectBase ? v._id : v);
-const toJSON = (d: any) => JSON.stringify(d ?? {}, lower);
+// These dependencies are not part of the public descriptor. Keep the exact
+// objects whose IDs were serialized, even if the caller then mutates it.
+const dependencies = new WeakMap<GPUObjectBase, GPUObjectBase | readonly unknown[]>();
+function toJSON(d: any, refs?: GPUObjectBase[]) {
+  if (!refs) return JSON.stringify(d ?? {}, lower);
+  return JSON.stringify(d ?? {}, (_key, value) => {
+    if (!(value instanceof GPUObjectBase)) return value;
+    refs.push(value);
+    return value._id;
+  });
+}
 
 /** Native extension. Each geometry borrows the page actual draw buffers. */
 class GPURayScene extends GPUObjectBase {
@@ -361,6 +371,12 @@ export class GPURenderPassEncoder extends RenderCommands {
     const list = Array.isArray(bundles) ? bundles : Array.from(bundles);
     for (const b of list) if (!(b instanceof GPURenderBundle)) throw new TypeError("Expected a GPURenderBundle");
     if (this._ended) { validationError("GPURenderPassEncoder.executeBundles: the pass already ended"); return; }
+    // Keep the capture graph alive across nested submits. Only the bundle ID
+    // (or the old stream's immediate operands) is visible to flushReleased.
+    if (list.length) {
+      const refs = this._enc._bundles ??= [];
+      for (const bundle of list) refs.push(bundle);
+    }
     // JS-only updates may still run in a host with the original stream format.
     if (!N.finishBundle) {
       for (const b of list) this._s.append(b._words!);
@@ -442,7 +458,6 @@ export class GPUComputePassEncoder {
 export class GPURenderBundle extends GPUObjectBase {
   /** @internal Only for hosts predating native bundles. */
   declare _words?: Uint32Array;
-  /** @internal */ declare _refs?: unknown[];
 }
 
 export class GPURenderBundleEncoder extends RenderCommands {
@@ -491,8 +506,9 @@ export class GPURenderBundleEncoder extends RenderCommands {
     } else {
       bundle = new GPURenderBundle(0, label);
       bundle._words = this._s.u.slice(0, this._s.n);
-      bundle._refs = this.refs;
     }
+    // Native handles alone cannot prevent host reclamation of a dropped texture.
+    if (bundle._id || bundle._words) dependencies.set(bundle, this.refs);
     this.refs = [];
     this._s = new Stream(0);
     return bundle;
@@ -502,16 +518,19 @@ export class GPURenderBundleEncoder extends RenderCommands {
 // -------------------------------------------------------------------------------------- command encoder
 
 export class GPUCommandBuffer extends GPUObjectBase {
+  /** @internal */ declare _bundles?: GPURenderBundle[];
   /** @internal */ _s?: Stream;
   /** @internal */ _token?: object;
   /** @internal */ _retire() {
     if (!this._s) return;
     retireStream(this._s, this._token);
+    this._bundles = undefined;
     this._s = this._token = undefined;
   }
 }
 
 export class GPUCommandEncoder {
+  /** @internal */ declare _bundles?: GPURenderBundle[];
   /** @internal */ _s: Stream;
   /** @internal */ _token?: object;
   /** @internal */ _state: "open" | "locked" | "ended" = "open";
@@ -619,10 +638,12 @@ export class GPUCommandEncoder {
       this._s.commandId = id;
       cb._s = this._s;
       cb._token = this._token;
+      cb._bundles = this._bundles;
     } else if (this._state !== "ended") {
       retireStream(this._s, this._token);
     }
     this._token = undefined;
+    this._bundles = undefined;
     this._state = "ended";
     return cb;
   }
@@ -728,6 +749,7 @@ export class GPUTexture extends GPUObjectBase {
     const plain = !desc || (desc.format === undefined && desc.dimension === undefined && (desc.aspect ?? "all") === "all" && !desc.baseMipLevel && desc.mipLevelCount === undefined && !desc.baseArrayLayer && desc.arrayLayerCount === undefined && !desc.usage);
     if (plain && this._view) return this._view;
     const v = new GPUTextureView(N.createView(this._id, plain ? null : toJSON(desc)), desc?.label);
+    dependencies.set(v, this);
     if (plain) this._view = v;
     return v;
   }
@@ -872,7 +894,12 @@ export class GPUDevice extends EventTarget {
   createSampler(desc?: any) { return new GPUSampler(this._create("createSampler", desc), desc?.label); }
   createBindGroupLayout(desc: any) { return new GPUBindGroupLayout(this._create("createBindGroupLayout", desc), desc.label); }
   createPipelineLayout(desc: any) { return new GPUPipelineLayout(this._create("createPipelineLayout", desc), desc.label); }
-  createBindGroup(desc: any) { return new GPUBindGroup(this._create("createBindGroup", desc), desc.label); }
+  createBindGroup(desc: any) {
+    const refs: GPUObjectBase[] = [];
+    const group = new GPUBindGroup(this._create("createBindGroup", desc, refs), desc.label);
+    if (group._id) dependencies.set(group, refs);
+    return group;
+  }
   createShaderModule(desc: any) { return new GPUShaderModule(N.createShaderModule(String(desc.code ?? ""), desc.label ?? null), desc.label); }
   createRenderPipeline(desc: any) { return new GPURenderPipeline(this._create("createRenderPipeline", desc), desc.label); }
   createComputePipeline(desc: any) { return new GPUComputePipeline(this._create("createComputePipeline", desc), desc.label); }
@@ -899,8 +926,8 @@ export class GPUDevice extends EventTarget {
     try { r = N.popErrorScope(); } catch (e) { return Promise.reject(domError(String((e as any).message).replace(/^OperationError: /, ""), "OperationError")); }
     return Promise.resolve(r ? new ERROR_KINDS[r[0]](r[1]) : null);
   }
-  /** @internal */ _create(fn: string, desc: any): number {
-    try { return N[fn](toJSON(desc)); } catch (e) { throw new TypeError(String((e as any)?.message ?? e)); }
+  /** @internal */ _create(fn: string, desc: any, refs?: GPUObjectBase[]): number {
+    try { return N[fn](toJSON(desc, refs)); } catch (e) { throw new TypeError(String((e as any)?.message ?? e)); }
   }
   /** @internal */ async _async(fn: string, desc: any, C: any) {
     const label = desc?.label;
