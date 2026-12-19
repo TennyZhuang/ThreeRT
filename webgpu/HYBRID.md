@@ -463,7 +463,7 @@ The scene graph is still visited and the comparisons are linear. Unchanged insta
 
 ## Measure CPU transfer and ray cost
 
-Run the CPU profiler on a continuously animated application. It records exactly the requested callbacks, so a static entry will time out. The host's `--cpu-profile` and `--gpu-profile` are separate to keep timestamp readback out of the CPU samples.
+Run the CPU profiler on a continuously animated application. It records exactly the requested callbacks, so a static entry will time out. The host's `--cpu-profile` and `--gpu-profile` are separate to keep timestamp readback out of the CPU samples. On Metal, `--gpu-profile` reads the device's 64-bit timestamps. Compute pass intervals are usable. Render pass intervals overlap on Apple GPUs and do not add up, so take whole-frame GPU time from an Instruments Metal System Trace (`xcrun xctrace record --template 'Metal System Trace'`).
 
 ```sh
 npm run profile:hybrid:cpu
