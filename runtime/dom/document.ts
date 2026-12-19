@@ -441,10 +441,15 @@ export function installDocument(html:string, {surfaces,post,optimize,desktop,poi
   // after an entire menu has been removed. The document falls back to
   // its body in both cases. That fallback is not an explicit :focus.
   let focusHost:any=null;
-  set(doc,'activeElement',{get(){
-    if(focusHost?.getRootNode()!==doc)focusHost=null;
-    return focusHost??doc.body??doc.documentElement;
-  }});
+  // The desktop adapter owns native IME focus and dispatches blur on
+  // the next HUD flush for a detached control. Keep its target until then.
+  set(doc,'activeElement',{
+    get(){
+      if(!desktop&&focusHost?.getRootNode()!==doc)focusHost=null;
+      return focusHost??doc.body??doc.documentElement;
+    },
+    set:desktop?(element:any)=>{focusHost=element===doc.body?null:element;}:undefined,
+  });
   const focused=(el:any)=>{
     const root=el.getRootNode();
     return root===doc ? focusHost===el : root?.activeElement===el;
