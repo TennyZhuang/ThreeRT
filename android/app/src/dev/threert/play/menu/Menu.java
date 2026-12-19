@@ -110,6 +110,9 @@ public final class Menu implements DisplayManager.DisplayListener {
      * Place it over the whole window, above the cursor; it passes touches through. */
     public View overlayLayer() { return sheet.layer; }
 
+    /** Width in physical pixels to leave clear at the HUD's upper right corner. */
+    public int handleInset() { return sheet.handleInset(); }
+
     /** Whether the menu sits on a second screen right now. */
     public boolean docked() { return screen != null; }
 

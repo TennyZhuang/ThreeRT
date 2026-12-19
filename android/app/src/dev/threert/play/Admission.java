@@ -21,7 +21,7 @@ public final class Admission {
     public final boolean preferred;
     /** False for a title without a declaration (a local project). */
     public final boolean declared;
-    /** Missing capabilities per declared scheme when the title cannot be played. */
+    /** Missing capabilities for an unavailable title or for its preferred scheme on fallback. */
     public final Map<String, List<String>> misses;
 
     private Admission(boolean ok, String scheme, String mode, boolean preferred, boolean declared, Map<String, List<String>> misses) {
@@ -60,7 +60,12 @@ public final class Admission {
         if (order.remove(mode)) order.add(0, mode);
         for (String scheme : order) {
             List<String> list = needs.get(scheme);
-            if (list != null && missing(list, caps).isEmpty()) return new Admission(true, scheme, mode, scheme.equals(mode), true, Collections.emptyMap());
+            if (list != null && missing(list, caps).isEmpty()) {
+                boolean preferred = scheme.equals(mode);
+                Map<String, List<String>> gap = !preferred && needs.containsKey(mode)
+                    ? Collections.singletonMap(mode, missing(needs.get(mode), caps)) : Collections.emptyMap();
+                return new Admission(true, scheme, mode, preferred, true, gap);
+            }
         }
         Map<String, List<String>> misses = new LinkedHashMap<>();
         for (String scheme : SCHEMES) if (needs.containsKey(scheme)) misses.put(scheme, missing(needs.get(scheme), caps));
@@ -111,14 +116,28 @@ public final class Admission {
         return w[which];
     }
 
+    private static String label(String scheme) {
+        return switch (scheme) {
+            case TOUCH -> "Touch";
+            case KEYBOARD -> "Keyboard";
+            default -> "Controller";
+        };
+    }
+
     /** The tile's badge, or "" when there is nothing to say. */
     public String badge() {
+        if (ok && misses.containsKey(mode)) return label(scheme);
         if (ok) return preferred ? "" : words(scheme, 0);
         return misses.size() == 1 ? words(misses.keySet().iterator().next(), 3) : "Unavailable";
     }
 
     /** The sentence for a hint line, or "" when there is nothing to say. */
     public String detail() {
+        if (ok && misses.containsKey(mode)) {
+            List<String> parts = new ArrayList<>();
+            for (String id : misses.get(mode)) parts.add(name(id));
+            return words(scheme, 1) + " · " + label(mode) + " mode needs " + String.join(" and ", parts);
+        }
         if (ok) return preferred ? "" : words(scheme, 1) + " · " + words(mode, 2);
         return "Not available on this device · " + reason();
     }

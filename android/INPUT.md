@@ -96,7 +96,8 @@ The page sees its pointer through `matchMedia('(pointer: …)')`, `(hover: …)`
 | Result | Tile badge | Hint line |
 |---|---|---|
 | The mode's scheme | none | none |
-| Another scheme | **Touch only**, **Controller only** or **Keyboard only** | Plays by touch · This title has no controller support |
+| Preferred scheme needs hardware this device lacks | **Touch**, **Controller** or **Keyboard** | Plays by touch · Controller mode needs a right stick |
+| Preferred scheme is absent | **Touch only**, **Controller only** or **Keyboard only** | Plays by touch · This title has no controller support |
 | The title declares one scheme, and it misses | **Needs touch**, **Needs controller** or **Needs keyboard** | Not available on this device · Needs a controller with a right stick |
 | Every declared scheme misses | **Unavailable** | Not available on this device · Needs a controller with a left stick or a touchscreen |
 
@@ -114,6 +115,24 @@ node android/catalog/admit.ts --json
 ```
 
 The reference set has the clients too: `iphone`, `iphone-controller` and `desktop`. On a device with only a D-pad and buttons, games that require a stick need another input scheme. Fall Line requires the left stick in Controller mode and supports a touchscreen on its own. Add a device to `devices.json` to ask about it.
+
+## Downloadable projects
+
+For a project that already reads a standard controller, declare `input.gamepad` with just the hardware
+its controls need. A twin-stick walk needs `input.buttons`, `input.analog.left` and `input.analog.right`.
+A second display and touch are optional. The independent touch scheme should offer visible controls
+when `ThreeRT.device.inputScheme` is `touch`. A phone with no controller can then play the full walk.
+Polling a controller remains possible in Touch mode. See [the project example](../docs/PROJECTS.md).
+
+The shipped snapshot in `catalog/sources.json` uses the same `input`, `controls`, `guide` and
+`companion` declarations as the repository. Keep its `build` in sync. Android retains the profile
+when adding or refreshing GitHub projects. Once Play has checked the package, its copy of the
+profile wins for that session. Older packages fall back to the catalog entry.
+
+The Android HUD exposes the CSS length variable `--threert-menu-inset` for its upper right
+corner. Add it to a button's usual right margin to leave the native menu handle clear. It
+includes the handle's own margin, uses the logical viewport and stays reserved when docked
+so controls stay put if the second screen goes away.
 
 ## The touchpad and the page
 

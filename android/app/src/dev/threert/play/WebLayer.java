@@ -18,7 +18,7 @@ class WebLayer extends WebView {
     final JSONObject boot,game;
     final Resources resources;
     boolean closed;
-    private boolean ready;
+    private boolean ready, hud;
     WebLayer(MainActivity a,JSONObject boot){
         this(a,boot,null);
     }
@@ -48,6 +48,7 @@ class WebLayer extends WebView {
             @Override public void onPageFinished(WebView v,String url){
                 if(!closed && parent.hasRuntime()){
                     ready=true;
+                    updateMenuInset();
                     parent.input(json("type","hud-ready"));
                 }
             }
@@ -80,11 +81,23 @@ class WebLayer extends WebView {
             }
         });
     }
+    // The CSS stage is 960 units wide. Give opt-in HUDs the menu's actual
+    // touch extent in those units, including the margin, independent of DPR.
+    private void updateMenuInset(){
+        if(!hud||!ready||closed||getWidth()<=0)return;
+        int inset=(int)Math.ceil(parent.menu.handleInset()*960.0/getWidth());
+        evaluateJavascript("document.getElementById('trt-menu-space').textContent=':root{--threert-menu-inset:"+inset+"px}'",null);
+    }
+    @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+        super.onSizeChanged(w,h,oldw,oldh);
+        if(w!=oldw)updateMenuInset();
+    }
     void startHud(){
+        hud=true;
         String nonce=UUID.randomUUID().toString().replace("-","");
         String html="<html><head><meta name='viewport' content='width=960,user-scalable=no'>"
             +"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https: data: blob:; style-src 'unsafe-inline' https:; font-src https: data:; script-src 'nonce-"+nonce+"'; base-uri 'none'\">"
-            +"</head><body><script nonce='"+nonce+"'>"+text(parent,"hud.js")+"</script></body></html>";
+            +"<style id='trt-menu-space'></style></head><body><script nonce='"+nonce+"'>"+text(parent,"hud.js")+"</script></body></html>";
         loadDataWithBaseURL(boot.optString("url"),html,"text/html","utf-8",null);
     }
     WebResourceResponse intercept(String url){return null;}

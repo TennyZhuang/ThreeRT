@@ -29,3 +29,6 @@ gamepad:input.buttons	input.pointer,input.text,input.buttons	keyboard	ok gamepad
 gamepad:input.buttons keyboard:input.text	input.touch,input.text	touch	ok keyboard fallback
 keyboard:input.text,input.pointer	input.buttons,input.touch	touch	no keyboard:input.text,input.pointer
 -	input.pointer,input.text	keyboard	ok keyboard
+gamepad:input.buttons,input.analog.left,input.analog.right touch:input.touch keyboard:input.text,input.pointer	input.buttons,input.analog.left,input.touch	gamepad	ok touch fallback
+gamepad:input.buttons,input.analog.left,input.analog.right touch:input.touch keyboard:input.text,input.pointer	input.buttons,input.analog.left,input.analog.right,input.touch	gamepad	ok gamepad
+gamepad:input.buttons,input.analog.left,input.analog.right touch:input.touch keyboard:input.text,input.pointer	input.buttons,input.analog.left,input.analog.right,input.touch	touch	ok touch

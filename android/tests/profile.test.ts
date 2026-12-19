@@ -4,6 +4,14 @@ import assert from 'node:assert/strict';
 import { installProfileBridge, initialGpuPrior, initialCpuPrior, type ProfileState } from '../runtime/profile.ts';
 import { findUniform } from '../../raster/js/tone.ts';
 
+test('device reports the admitted scheme even when it differs from the preferred mode', () => {
+  for (const scheme of ['keyboard', 'touch', 'gamepad']) {
+    const host: any = { __boot: { input: { mode: 'gamepad', scheme } } };
+    installProfileBridge(host, () => {});
+    assert.equal(host.ThreeRT.device.inputScheme, scheme);
+  }
+});
+
 test('initial priors map device tier and quality mode without device hardcoding', () => {
   assert.equal(initialGpuPrior('high', 'auto', 3), 1);
   assert.equal(initialGpuPrior('high', 'auto', 2), 0);

@@ -45,6 +45,9 @@ public final class AdmissionTest {
         Admission none = Admission.admit(either, Set.of("input.buttons"), "gamepad");
         assert none.badge().equals("Unavailable") : none.badge();
         assert none.detail().equals("Not available on this device · Needs a controller with a right stick or a touchscreen") : none.detail();
+        Admission missingStick = Admission.admit(either, Set.of("input.buttons", "input.touch"), "gamepad");
+        assert missingStick.badge().equals("Touch") : missingStick.badge();
+        assert missingStick.detail().equals("Plays by touch · Controller mode needs a right stick") : missingStick.detail();
         Admission fallback = Admission.admit(Map.of("touch", List.of("input.touch")), Set.of("input.buttons", "input.touch"), "gamepad");
         assert fallback.badge().equals("Touch only") && fallback.detail().equals("Plays by touch · This title has no controller support");
         assert Admission.mode(Set.of("input.buttons", "input.touch"), "touch").equals("touch");

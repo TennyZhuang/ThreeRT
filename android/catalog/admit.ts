@@ -27,7 +27,7 @@ export function devices(root = import.meta.dirname): DeviceProfile[] {
 export function cell(admission: Admission): string {
   if (!admission.ok) return "✗ " + notice(admission)!.detail.replace(/^Not available on this device · /, "");
   if (!admission.declared) return "? " + admission.scheme + " (declared by the project)";
-  return "✓ " + admission.scheme + (admission.preferred ? "" : " only");
+  return "✓ " + admission.scheme + (admission.preferred ? "" : admission.missingPreferred ? " fallback" : " only");
 }
 
 function main(args: string[]) {

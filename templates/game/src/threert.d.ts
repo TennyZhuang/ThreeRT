@@ -65,7 +65,7 @@ declare const ThreeRT: {
     readonly tier: "low" | "mid" | "high";
     readonly tileBandwidthConstrained: boolean;
     readonly capabilities: readonly string[];
-    readonly inputScheme: "touch" | "gamepad";
+    readonly inputScheme: "touch" | "gamepad" | "keyboard";
   };
   createRenderer(
     options: { prefer: ("raster")[]; fallback: "throw" },
