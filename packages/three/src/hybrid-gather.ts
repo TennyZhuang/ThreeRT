@@ -64,14 +64,19 @@ interface ScenePrograms {
   particles: ParticlePass;
 }
 
-export interface Preview extends ScenePrograms {
+export interface TraceEstimate {
   groups: boolean;
+  slots: number;
+}
+
+export interface Preview extends ScenePrograms, TraceEstimate {
   vertices: Map<string, () => string>;
 }
 
 interface View extends ScenePrograms {
   stats: HybridStats;
   preview?: Preview;
+  projections?: { mesh: THREE.Mesh; grouped: boolean }[];
   lights: Light[];
   params: Float32Array;
   inspector?: HybridInspector;
@@ -257,6 +262,15 @@ export class SceneDraws {
 
     if (this.input.bounce) hits.finishLights(lights, params);
     if (proxies) for (const proxy of proxies) if (hits.shadowLayers.caster(proxy)) addMesh(proxy, true);
+    // A light can follow its caster in traversal order. Only count
+    // projected shadows that survive the same layer test as submission.
+    if (preview && view.projections) {
+      for (const { mesh, grouped } of view.projections) {
+        if (!hits.shadowLayers.caster(mesh)) continue;
+        preview.slots++;
+        preview.groups ||= grouped;
+      }
+    }
     stats.lights = this.input.shadows ? lights.length : 0;
 
     return view;
@@ -538,15 +552,23 @@ export class SceneDraws {
     const participates = mask !== 0;
     // A shadow projection replaces positionNode in local space. It must
     // neither move the camera mesh nor be intersected by AO and mirrors.
-    if (!preview && mask & 1 && parts.some(part => (part.material as Surface).castShadowPositionNode)) {
+    let shadowVertex: Part["vertex"];
+    if (mask & 1 && parts.some(part => (part.material as Surface).castShadowPositionNode)) {
       const same = first.castShadowPositionNode && first.castShadowPositionNode === first.positionNode;
       const compiled = hits.compileMaterial(first, o.geometry, copies).result;
       const projection = compiled?.shadowVertex;
       const issue = deformationIssue(o, first, projection);
-      const caster =
-        !same && !issue && projection && (!placedVertex(o, projection) || rays.supportsSections)
-          ? this.input.deformations.add(o, source, first, projection, true, sections, owner, pose)
-          : undefined;
+      const placed = !!projection && placedVertex(o, projection);
+      if (!same && !issue && projection && (!placed || rays.supportsSections)) {
+        shadowVertex = projection;
+        if (preview) {
+          (view.projections ??= []).push({ mesh: o, grouped: placed || parts.length > 1 });
+          mask &= ~1;
+        }
+      }
+      const caster = !preview && shadowVertex
+        ? this.input.deformations.add(o, source, first, shadowVertex, true, sections, owner, pose)
+        : undefined;
       for (const part of parts) {
         const row = part.diagnostic;
         const slot = "castShadowPositionNode";
@@ -629,12 +651,11 @@ export class SceneDraws {
       }
     }
     if (preview) {
-      if (participates) stats.instances++;
-      const projected =
-        first.castShadowPositionNode && mask & 1
-          ? hits.compileMaterial(first, o.geometry, copies).result?.shadowVertex
-          : undefined;
-      for (const vertex of [parts[0].vertex, projected]) {
+      // Placed geometry shares a slot across all copies. Rigid instances
+      // each need a transform in the secondary hit queue.
+      const placed = !!parts[0].vertex && placedVertex(o, parts[0].vertex);
+      if (mask) preview.slots += !placed && o instanceof THREE.InstancedMesh ? copies : 1;
+      for (const vertex of [parts[0].vertex, shadowVertex]) {
         if (vertex)
           this.input.deformations.preview(
             preview.vertices,
@@ -645,8 +666,7 @@ export class SceneDraws {
             track && vertex === parts[0].vertex
           );
       }
-      preview.groups ||=
-        (parts.length > 1 || (!!parts[0].vertex && placedVertex(o, parts[0].vertex))) && !!parts[0].hit;
+      if (mask) preview.groups ||= (parts.length > 1 || placed) && !!parts[0].hit;
       return;
     }
     if (effect) stats.effectInstances += batch?.count ?? (o as THREE.InstancedMesh).count;
@@ -654,10 +674,16 @@ export class SceneDraws {
     visible.push({ o, owner, geometry, mask, parts, sections, triangles, deformed, batch, shadowOnly });
   }
 
-  // Estimate the group binding for a background request. Submit still checks
-  // transforms, shadow layers and actual ray slots before the final layout.
-  get grouped() {
-    return this.visible.some(v => v.parts[0].hit && (v.parts.length > 1 || v.deformed?.instances));
+  // Estimate the full scene before excluding pending materials. Submission
+  // still checks transforms, shadow layers and the actual (possibly sparse) slots.
+  pendingLayout(hits: BounceMaterials): TraceEstimate {
+    let groups = false, slots = 0;
+    for (const { o, parts, deformed, mask } of this.visible) {
+      if (!mask || (mask === 1 && !hits.shadowLayers.caster(o))) continue;
+      groups ||= !!parts[0].hit && (parts.length > 1 || !!deformed?.instances);
+      slots += !deformed?.instances && o instanceof THREE.InstancedMesh ? drawInstances(o) : 1;
+    }
+    return { groups, slots };
   }
 
   submit(camera: THREE.Camera, view: View) {

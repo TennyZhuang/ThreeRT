@@ -4,6 +4,7 @@
 import * as THREE from "three/webgpu";
 import {
   attributeBuffer,
+  prepareNodeState,
   type NativeBackend,
   type RayScene,
   flow,
@@ -15,6 +16,7 @@ import { context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 
 import { reflectionBinding } from "./hybrid-guide.ts";
 import { cameraReflection, reflectionResponse, untracedEnvironment } from "./hybrid-receiver.ts";
 import { visibilityWGSL } from "./hybrid-visibility.ts";
+import { HitQueue } from "./hybrid-hit-queue.ts";
 import { traceLayout } from "./hybrid-trace-layout.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
@@ -24,6 +26,7 @@ import { RayEffects } from "./hybrid-effects.ts";
 import { DeformationPass } from "./hybrid-deform.ts";
 import { mediaFloats } from "./hybrid-media.ts";
 import { MaterialWarmup } from "./hybrid-warmup.ts";
+import { DeformationWarmup } from "./hybrid-deformation-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
 import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT } from "./hybrid-prepass.ts";
@@ -35,7 +38,7 @@ import { LightWriter, type DirectLight as Light } from "./hybrid-lights.ts";
 import { BounceMaterials } from "./hybrid-bounce.ts";
 import type { SurfaceDispatch } from "./hybrid-programs.ts";
 import { clamp, emptyStats, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
-import { SceneDraws, type Preview } from "./hybrid-gather.ts";
+import { SceneDraws, type Preview, type TraceEstimate } from "./hybrid-gather.ts";
 
 export type Draw = NonNullable<ReturnType<THREE.WebGPURenderer["getRenderObjectFunction"]>>;
 
@@ -45,6 +48,10 @@ function acceptsLighting(material: THREE.Material) {
     !(material as THREE.MeshBasicMaterial).isMeshBasicMaterial &&
     !(material as THREE.MeshBasicNodeMaterial).isMeshBasicNodeMaterial
   );
+}
+
+function separateShadows(object: THREE.Object3D, material: THREE.Material, receives: boolean) {
+  return object.receiveShadow && (!receives || !acceptsLighting(material) || !!(material as Surface).lightsNode);
 }
 
 // Three calls getShadow while building shaders. Cached draws skip it.
@@ -101,8 +108,12 @@ export class VisibilityPass {
   private readonly position = new THREE.Vector3();
   private readonly lightWriter = new LightWriter();
   readonly warmup?: MaterialWarmup;
+  private readonly staged?: DeformationWarmup;
   private readonly backgroundCompile: boolean;
   private readonly splitVisibility?: boolean;
+  private readonly materialBinning?: boolean;
+  private readonly queue?: HitQueue;
+  private readonly queueSize = new THREE.Vector2();
   private readonly draws: SceneDraws;
   private readonly lights: Light[] = [];
   private readonly pipelines: VisibilityPipelines;
@@ -150,8 +161,11 @@ export class VisibilityPass {
   ) {
     this.inspector = inspector;
     this.warmup = options.prewarm ? new MaterialWarmup() : undefined;
+    const budget = options.materialWarmupMs ?? (options.prewarm ? 2 : 0);
+    if (budget > 0) this.staged = new DeformationWarmup(budget);
     this.backgroundCompile = !!options.backgroundCompile;
     this.splitVisibility = options.splitVisibility;
+    this.materialBinning = options.materialBinning;
     this.renderer = renderer;
     this.device = device;
     this.rays = rays;
@@ -203,7 +217,7 @@ export class VisibilityPass {
       this.temporal.motion.classifyReflections =
         this.raySampling === "adaptive" && accumulate && (options.reflectionSamples ?? 0) >= 1;
     }
-    this.pipelines = new VisibilityPipelines(device, this.denoise, this.temporal);
+    this.pipelines = new VisibilityPipelines(device, this.denoise, this.temporal, rays.prepareShader?.bind(rays));
     if ((options.diffuseSamples ?? 0) >= 1 || (options.reflectionSamples ?? 0) >= 1) {
       this.bounce = new BounceMaterials(
         renderer,
@@ -215,6 +229,8 @@ export class VisibilityPass {
       this.bounceSamples[0] = Math.floor(clamp(options.diffuseSamples ?? 0, 0, 64));
       this.bounceSamples[1] = Math.floor(clamp(options.reflectionSamples ?? 0, 0, 64));
       this.bounceSamples[2] = options.reflectionBounces ?? 1;
+      if (options.materialBinning !== false && options.splitVisibility !== false)
+        this.queue = new HitQueue(device, this.bounceSamples[0] + this.bounceSamples[1], options.materialBinBudgetMiB);
       // Unused w channels in the direction vectors. LightWriter only
       // writes xyz. These runtime limits never change a pipeline layout.
       this.params[87] = options.maxTransparentLayers ?? 4;
@@ -311,7 +327,8 @@ export class VisibilityPass {
     groups?: boolean
   ) {
     const { code: bounceCode, coverage } = bounce;
-    const split = !!bounceCode && (this.splitVisibility ?? bounce.separateCoverage);
+    const materialBinning = (stats.materialBinning = bounce.materialBinning);
+    const split = materialBinning || (!!bounceCode && (this.splitVisibility ?? bounce.separateCoverage));
     const colored = (stats.coloredShadows = bounce.tintedShadows && stats.lights > 0);
     const sampling = (stats.raySampling =
       this.raySampling === "adaptive" && (!this.temporal?.accumulateLighting || this.temporal.joint)
@@ -335,7 +352,8 @@ export class VisibilityPass {
       Number(stats.reflectionGuide) +
       Number(origins) +
       Number(vertexMotion) +
-      Number(split);
+      Number(split) +
+      Number(materialBinning);
     const key = features + bounceCode + coverage;
     const code = () => {
       const options = {
@@ -353,11 +371,12 @@ export class VisibilityPass {
         guide: stats.reflectionGuide,
         deformed: vertexMotion,
         split,
+        materialBinning,
       };
       const wgsl = visibilityWGSL(this.rays.library, options);
       return {
         code: wgsl,
-        traceLayout: split ? traceLayout(this.device, bounce, options, groups) : undefined,
+        ...(split && traceLayout(this.device, bounce, options, groups)),
         radianceCache,
       };
     };
@@ -375,12 +394,35 @@ export class VisibilityPass {
     );
   }
 
-  private prepareVisibility(hits: BounceMaterials, groups?: boolean) {
+  // Unsupported combinations retain the whole inline path. In particular
+  // media can contribute on a miss, and probes must count every traversal.
+  private queueIssue(hits: BounceMaterials, buffers: number, slots: number): HybridStats["materialBinningReason"] {
+    if (!this.queue) return "inline";
+    if (this.reflections) return "reflection-mode";
+    if (this.probe) return "counters";
+    if (this.radiance) return "radiance-cache";
+    if (hits.media.count) return "media";
+    if (hits.dispersive) return "dispersion";
+    const target = this.renderer.getRenderTarget();
+    const { width, height } = target ?? this.renderer.getDrawingBufferSize(this.queueSize);
+    const stride = this.half ? 2 : 1;
+    return this.queue.blocker(
+      buffers, slots, Math.ceil(width / stride), Math.ceil(height / stride), this.materialBinning === undefined
+    );
+  }
+
+  private prepareVisibility(hits: BounceMaterials, stats: HybridStats, estimate?: TraceEstimate) {
+    const groups = estimate?.groups;
     const limits = this.device.limits;
     const buffers = this.traceBuffers(hits, groups);
     if (buffers > limits.maxStorageBuffersPerShaderStage || hits.maxBytes > limits.maxStorageBufferBindingSize)
       return false;
-    hits.assemble(groups);
+    stats.materialBinningReason = this.materialBinning && !this.queue ? "inline" : null;
+    hits.assemble(groups, recommended => {
+      if (!this.queue || !(this.materialBinning ?? recommended)) return false;
+      stats.materialBinningReason = this.queueIssue(hits, buffers, estimate?.slots ?? hits.slots);
+      return !stats.materialBinningReason;
+    });
     return true;
   }
 
@@ -401,14 +443,15 @@ export class VisibilityPass {
       effects: new RayEffects(),
       particles: new ParticlePass(),
       groups: false,
+      slots: 0,
       vertices: new Map<string, () => string>(),
     };
     const stats = emptyStats();
     try {
       const attachments = this.gather(scene, camera, stats, preview);
-      if (hits.shadowLayers.overflow || !stats.instances || (!stats.lights && !this.sampling[2] && !this.bounce))
+      if (hits.shadowLayers.overflow || !preview.slots || (!stats.lights && !this.sampling[2] && !this.bounce))
         return;
-      if (!this.prepareVisibility(hits, preview.groups)) return;
+      if (!this.prepareVisibility(hits, stats, preview)) return;
       const variant = this.variant(hits, attachments.origins, stats, attachments.vertexMotion, preview.groups);
       await Promise.all([
         this.pipelines.compileAsync(variant.key, variant.code),
@@ -482,9 +525,9 @@ export class VisibilityPass {
     if (!current || hits.shadowLayers.overflow) return;
     const slots = hits.pendingSurfaces(current.dispatch);
     if (!slots) return;
-    const groups = this.draws.grouped;
-    if (!this.prepareVisibility(hits, groups) || hits.dispatch?.layout !== current.dispatch.layout) return;
-    const next = this.variant(hits, this.origins, stats, this.vertexMotion, groups);
+    const estimate = this.draws.pendingLayout(hits);
+    if (!this.prepareVisibility(hits, stats, estimate) || hits.dispatch?.layout !== current.dispatch.layout) return;
+    const next = this.variant(hits, this.origins, stats, this.vertexMotion, estimate.groups);
     if (next.features !== current.features) return;
     if (this.pipelines.defer(next.key, next.code, this.draws.frame) === "pipeline-compiling") {
       return { key: next.key, slots };
@@ -497,17 +540,22 @@ export class VisibilityPass {
     return this.draws.receives(object, material);
   }
 
-  private drawNormals: Draw = (object, scene, camera, geometry, material, group, lights, clipping, id) => {
-    if (!this.receives(object, material)) return;
-    const normal = this.normals.get(
+  private normalFor(object: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material) {
+    return this.normals.get(
       material,
       geometry,
       Array.isArray((object as THREE.Mesh).material),
       this.temporal?.motion,
       this.hits.discards.has(material),
-      this.vertexMotion ? this.deformations.delta(object, material) : undefined,
+      this.vertexMotion ? this.deformations.delta(object, material, !!this.staged) : undefined,
       object
     );
+  }
+
+  private drawNormals: Draw = (object, scene, camera, geometry, material, group, lights, clipping, id) => {
+    if (!this.receives(object, material)) return;
+    const normal = this.normalFor(object, geometry, material);
+    this.staged?.drawn(object, normal);
     const restore = mutePrepassCallbacks(object);
     try {
       if (this.deformations.has(object)) {
@@ -523,7 +571,24 @@ export class VisibilityPass {
     }
   };
 
-  private prepass(scene: THREE.Scene, camera: THREE.Camera) {
+  private stage(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, draw: Draw, lit: boolean) {
+    const { renderer, deformations, staged } = this;
+    if (!staged || this.inspector?.visual) return draw;
+    return staged.wrap(scene, camera, draw, lit, stats, (mesh, source, lights) => {
+      const output = lit ? source : this.normalFor(mesh, mesh.geometry, source);
+      const material = deformations.material(mesh, source, output);
+      const previous = renderer.contextNode;
+      try {
+        if (lit && separateShadows(mesh, source, true)) renderer.contextNode = this.lighting!.raster.node;
+        if (prepareNodeState(renderer, mesh, material, scene, camera, lights, lit ? "threeRT:lit" : "threeRT:normal"))
+          return output;
+      } finally {
+        renderer.contextNode = previous;
+      }
+    });
+  }
+
+  private prepass(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats) {
     const { renderer, gbuffer, size } = this;
     const previous = renderer.getRenderTarget();
     const mrt = renderer.getMRT();
@@ -557,12 +622,12 @@ export class VisibilityPass {
       renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.guide));
       renderer.setRenderTarget(gbuffer);
       this.normals.begin(this.origins, this.vertexMotion, this.guide ? this.draws.reflectionSurfaces : undefined);
-      renderer.setRenderObjectFunction(this.drawNormals);
+      renderer.setRenderObjectFunction(this.stage(scene, camera, stats, this.drawNormals, false));
       renderer.render(scene, camera);
     } finally {
       restore?.();
       renderer.setRenderObjectFunction(null);
-      this.normals.end();
+      this.normals.end(this.staged?.retained);
       renderer.setRenderTarget(previous);
       renderer.setMRT(mrt);
       renderer.autoClear = autoClear;
@@ -576,7 +641,8 @@ export class VisibilityPass {
 
   private trace(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, color?: GPUTexture) {
     const { rays, device, renderer, backend, uniform, lights, params, position, gbuffer, size } = this;
-    const { main: pipeline, indirectLight, resolveIrradiance } = this.prepare(stats);
+    const batch = this.prepare(stats);
+    const { main: pipeline, indirectLight, resolveIrradiance } = batch;
     const adaptive = stats.raySampling === "adaptive";
     const earlyMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
     stats.renderWidth = size.x;
@@ -708,7 +774,11 @@ export class VisibilityPass {
     if (resolveIrradiance) this.radiance!.begin(encoder, stats.historyFrames);
     if (earlyMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
     dispatch(pipeline, this.group, stats.rayWidth, stats.rayHeight);
-    if (indirectLight) dispatch(indirectLight, this.group, stats.rayWidth, stats.rayHeight);
+    if (batch.traceHits) this.queue!.encode(encoder, batch, this.group, this.hits.slots, stats);
+    else {
+      this.queue?.dispose();
+      if (indirectLight) dispatch(indirectLight, this.group, stats.rayWidth, stats.rayHeight);
+    }
     if (resolveIrradiance) this.radiance!.resolve(encoder, resolveIrradiance);
     if (resolve && this.filterGroup) dispatch(resolve, this.filterGroup, size.x, size.y);
     this.temporal?.encode(encoder, this.outputTextures, earlyMotion);
@@ -829,6 +899,10 @@ export class VisibilityPass {
     const { background, pending } = this.gather(scene, camera, stats);
     if (this.hits.shadowLayers.overflow) return "shadow-layers";
     if (!stats.instances) {
+      if (!pending) {
+        this.queue?.dispose();
+        this.staged?.clear();
+      }
       this.rays.build(); // release slots when the last eligible object disappears
       stats.instanceUpdates = this.rays.changes;
       return pending ? "pipeline-compiling" : "no-geometry";
@@ -839,7 +913,7 @@ export class VisibilityPass {
       (!this.temporal.motion.fits || this.temporal.motion.rows.bytes > this.device.limits.maxStorageBufferBindingSize)
     )
       return "storage-limit";
-    if (!this.prepareVisibility(this.hits)) return "storage-limit";
+    if (!this.prepareVisibility(this.hits, stats)) return "storage-limit";
     // A loader can add materials between compileAsync and the first draw.
     // Only defer when a subsequent frame can actually consume the result.
     if (background) {
@@ -902,8 +976,7 @@ export class VisibilityPass {
     const receives = this.receives(object, material);
     const { renderer } = this;
     const previous = renderer.contextNode;
-    const separate =
-      object.receiveShadow && (!receives || !acceptsLighting(material) || !!(material as Surface).lightsNode);
+    const separate = separateShadows(object, material, receives);
     const visual = this.inspector?.visual;
     const output = visual ? this.inspector!.color(object, material) : material;
     const deformed = this.deformations.has(object);
@@ -933,17 +1006,27 @@ export class VisibilityPass {
       // must see the same effective shadow state. Three's analytic lights
       // only invoke getShadow when shadows are enabled.
       if (stats.lights) renderer.shadowMap.enabled = true;
-      this.prepass(scene, camera);
+      const staged = this.staged;
+      if (this.inspector?.visual) staged?.clear();
+      else if (staged) {
+        const key = [original.id, original.version, this.gbuffer.texture.id, renderer.getMRT()?.id,
+          renderer.getRenderTarget()?.texture.id, enabled, ...this.lights.map(l => l.id)].join("/");
+        staged.begin(scene, camera, key);
+        this.deformations.forEachDraw((o, buffer) => {
+          if (!Array.isArray(o.material) && this.draws.receives(o, o.material)) staged.consider(scene, o, buffer);
+        });
+      }
+      this.prepass(scene, camera, stats);
       this.trace(scene, camera, stats, color);
       renderer.contextNode = this.context(original, enabled);
       const before = this.warmup?.prepared ?? 0;
-      renderer.setRenderObjectFunction(
-        this.warmup && !this.inspector?.visual ? this.warmup.wrap(scene, camera, this.drawLit, true) : this.drawLit
-      );
+      const lit = this.warmup && !this.inspector?.visual ? this.warmup.wrap(scene, camera, this.drawLit, true) : this.drawLit;
+      renderer.setRenderObjectFunction(this.stage(scene, camera, stats, lit, true));
       renderer.render(scene, camera);
       stats.prewarmedDraws = (this.warmup?.prepared ?? 0) - before;
       stats.active = true;
     } finally {
+      this.staged?.end();
       renderer.setRenderObjectFunction(null);
       renderer.contextNode = original;
       renderer.shadowMap.enabled = enabled;
@@ -957,9 +1040,11 @@ export class VisibilityPass {
 
   dispose() {
     this.pipelines.dispose();
+    this.staged?.clear();
     this.current = undefined;
     this.probe?.buffer.destroy();
     this.radiance?.dispose();
+    this.queue?.dispose();
     this.reflections?.dispose();
     this.reconstruction?.dispose();
     this.temporal?.dispose();

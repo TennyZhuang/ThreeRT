@@ -25,6 +25,7 @@ export interface VisibilityOptions {
   deformed?: boolean;
   guide?: boolean;
   split?: boolean;
+  materialBinning?: boolean;
 }
 
 // The temporal path decodes a unit vector from the motion attachment.
@@ -51,11 +52,15 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
     : undefined;
   // Keep the ordinary counters in main. With the cache, only the indirect
   // entry knows how many secondary samples were actually scheduled.
-  const trace = (entry: "main" | "indirectLight") => {
+  const trace = (entry: "main" | "indirectLight" | "traceHits") => {
     const direct = entry === "main";
+    const enqueue = entry === "traceHits";
+    const tiled = options.materialBinning && !direct;
     const indirect = !!bounce && (!split || !direct);
     return /* wgsl */ `@compute @workgroup_size(8, 8)
-fn ${entry}(@builtin(global_invocation_id) id: vec3u) {
+fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "id"}: vec3u) {
+  ${tiled ? `if (any(local.xy >= rayTile.zw)) { return; }
+  let id = local + vec3u(rayTile.xy,0u);` : ""}
   let size = textureDimensions(depth);
   if (any(id.xy >= textureDimensions(${direct ? "visibility" : "diffuseOut"}))) { return; }
   let pixel = sourcePixel(vec2i(id.xy), size);
@@ -80,14 +85,14 @@ ${direct ? `    for (var i = 0u; i < u32(params.sampling.x); i++) {
     result.a = ambient(origin, normal, phase, id.xy, counts.x);` : ""}
     ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
     let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
-    radiance = indirect(origin, normal, phase, lobe, id.xy, counts.y, counts.z);${sampler.adaptive ? `
+    ${enqueue ? "traceDirections" : "radiance = indirect"}(origin, normal, phase, lobe, id.xy, counts.y, counts.z);${!enqueue && sampler.adaptive ? `
     if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
   }
   ${direct && colored ? `if (z >= 1.0 || material.w < 0.0) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
   }` : ""}
   ${direct ? "textureStore(visibility, id.xy, result);" : ""}
-  ${indirect ? `
+  ${indirect && !enqueue ? `
   textureStore(diffuseOut, id.xy, radiance[0]);
   textureStore(specularOut, id.xy, radiance[1]);` : ""}
 }`;
@@ -200,7 +205,7 @@ fn sourcePixel(cell: vec2i, size: vec2u) -> vec2i {
   return min(cell * stride + offset, vec2i(size) - 1);
 }
 
-${trace("main")}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
+${trace("main")}${options.materialBinning ? "\n\n" + trace("traceHits") : ""}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
 
 // Cross-bilateral resolve. Test distance to the local tangent plane rather
 // than raw depth so a grazing floor can filter across several pixels without

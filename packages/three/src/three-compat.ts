@@ -55,6 +55,7 @@ export interface RayScene extends ReconstructionAPI {
   readonly tlasRefit?: boolean;
   readonly supportsSections?: boolean;
   profileHybrid?(pass: object): void;
+  prepareShader?(descriptor: { code: string; label: string }): Promise<GPUShaderModule>;
   vertexInputLimit?(shader: string): number;
   retain?(slot: number): void;
   add(
@@ -143,4 +144,28 @@ export function mapShadowGraphs(
     if (own) renderer._getShadowNodes = original;
     else Reflect.deleteProperty(renderer, "_getShadowNodes");
   };
+}
+
+// Use the render object's own builder cache, as in r187 getShaderAsync.
+// Only the current render context has the exact MRT, camera and light list.
+// Do not submit a synthetic draw, update uniforms or run render callbacks.
+export function prepareNodeState(
+  renderer: T.WebGPURenderer,
+  mesh: T.Mesh,
+  material: T.Material,
+  scene: T.Scene,
+  camera: T.Camera,
+  lights: unknown,
+  pass: string
+) {
+  const { _objects, _currentRenderContext: context, _currentRenderBundle, _currentSourceMaterial } = renderer as unknown as {
+    _objects?: { get(...args: unknown[]): { getNodeBuilderState?(): unknown } };
+    _currentRenderContext?: { clippingContext?: object };
+    _currentRenderBundle?: object;
+    _currentSourceMaterial?: T.Material;
+  };
+  if (!context?.clippingContext || typeof _objects?.get !== "function" || _currentRenderBundle || _currentSourceMaterial)
+    return false;
+  const draw = _objects.get(mesh, material, scene, camera, lights, context, context.clippingContext, pass);
+  return typeof draw?.getNodeBuilderState === "function" && !!draw.getNodeBuilderState();
 }

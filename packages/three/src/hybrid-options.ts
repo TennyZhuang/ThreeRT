@@ -7,12 +7,21 @@ import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
 export interface HybridOptions {
   /** Opt in to preparing hidden and offscreen node materials on first use of a view. */
   prewarm?: boolean;
+  /** Amortized milliseconds per view for staging off-camera deformation
+   * node builds. Defaults to 2 with prewarm enabled, otherwise 0. */
+  materialWarmupMs?: number;
   /** Keep rendering during background compilation. Compatible surfaces
    * can still be traced. Explicit compileAsync waits for the full view. */
   backgroundCompile?: boolean;
   /** Trace shadows and AO separately from indirect light. By default this
    * applies when custom coverage and separate surface programs coexist. */
   splitVisibility?: boolean;
+  /** Group secondary hits by material before shading. Automatically selected
+   * for diverse, texture-heavy programs with mixed coverage. */
+  materialBinning?: boolean;
+  /** Total scratch budget in MiB per pass, including instance transforms.
+   * Defaults to 64. Smaller budgets split the work or select inline tracing. */
+  materialBinBudgetMiB?: number;
   /** Include depth-tested world effects or only those marked with threeRTEffect. */
   effects?: "marked" | "world";
   /** Collect a JSON-compatible report for the last main view. Off by default. */
@@ -97,8 +106,12 @@ export type RasterReason =
 export interface HybridStats {
   /** How the visibility compute pipelines for this draw were obtained. */
   pipelineSource: PipelineSource | null;
-  /** Ray query dispatches, excluding reprojection, resolve and accumulation. */
+  /** Separate direct and indirect phases, excluding subpasses within each. */
   visibilityPasses: 0 | 1 | 2;
+  materialBinning: boolean;
+  materialBinningReason: "inline" | "reflection-mode" | "counters" | "radiance-cache" | "media" | "dispersion" | "limits" | "budget" | null;
+  materialBinTiles: number;
+  materialBinBytes: number;
   active: boolean;
   /** Why the whole view used the regular draw. Partial material or mesh
    * coverage and reconstruction provider fallback have separate counters. */
@@ -174,6 +187,9 @@ export interface HybridStats {
   programmedMaterials: number;
   /** Zero-vertex warmup submissions in the main color view this frame. */
   prewarmedDraws: number;
+  /** Deformation stages prepared this frame and time spent building them. */
+  prewarmedStages: number;
+  materialWarmupMs: number;
   volumes: number;
   skippedVolumes: number;
   denoiser: Exclude<NonNullable<HybridOptions["denoiser"]>, "auto">;
@@ -196,6 +212,10 @@ export function clamp(v: number, lo: number, hi: number) {
 export const emptyStats = (): HybridStats => ({
   pipelineSource: null,
   visibilityPasses: 0,
+  materialBinning: false,
+  materialBinningReason: null,
+  materialBinTiles: 0,
+  materialBinBytes: 0,
   active: false,
   bounce: false,
   raySampling: null,
@@ -232,6 +252,8 @@ export const emptyStats = (): HybridStats => ({
   materialPrograms: 0,
   programmedMaterials: 0,
   prewarmedDraws: 0,
+  prewarmedStages: 0,
+  materialWarmupMs: 0,
   volumes: 0,
   skippedVolumes: 0,
   blasBuilds: 0,
@@ -274,9 +296,14 @@ export interface RayTracingOptions extends HybridOptions {
 export function checkHybridOptions(options: HybridOptions) {
   if (options.effects !== undefined && options.effects !== "marked" && options.effects !== "world")
     throw new RangeError("Unknown effect selection " + options.effects);
+  for (const name of ["materialWarmupMs", "materialBinBudgetMiB"] as const) {
+    const budget = options[name];
+    if (budget !== undefined && (!Number.isFinite(budget) || budget < 0))
+      throw new RangeError(name + " must be a finite nonnegative number");
+  }
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
-  for (const name of ["radianceCache", "reflectionGuide"] as const) {
+  for (const name of ["radianceCache", "reflectionGuide", "materialBinning"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
   }

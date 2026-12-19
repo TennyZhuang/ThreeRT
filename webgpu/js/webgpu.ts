@@ -133,6 +133,12 @@ class GPURayScene extends GPUObjectBase {
   get library(): string { return N.rayLibrary; }
   get radianceLibrary(): string | undefined { return N.rayRadianceLibrary; }
   readonly profileHybrid = N.profileHybrid;
+  // Ray-scene preparation can wait for a validated module without blocking
+  // a draw. The standard GPUDevice factories keep their usual semantics.
+  readonly prepareShader = N.queueShaderModule ? async ({ code, label }: { code: string; label: string }) => {
+    const id = await compilationResult(N.queueShaderModule(code, label));
+    return new GPUShaderModule(id, label);
+  } : undefined;
   readonly vertexInputLimit = N.rayVertexInputLimit;
   prepareReconstruction(mode: string, iw: number, ih: number, w: number, h: number) {
     return JSON.parse(N.prepareReconstruction(this._id, mode, iw, ih, w, h));
@@ -196,6 +202,16 @@ let polling = false;
 function wait(token: number, cb: (status: Completion) => void) {
   waiting.set(token, cb);
   if (!polling) { polling = true; g.setTimeout(pollTick, 0); }
+}
+
+async function compilationResult(request: number | PipelineResult) {
+  const [id, error, reason] = typeof request === "number"
+    ? await new Promise<PipelineResult>((resolve, reject) => wait(request, result => {
+      if (typeof result === "number") reject(new Error("Unexpected WebGPU compiler response"));
+      else resolve(result);
+    })) : request;
+  if (error !== null) throw new GPUPipelineError(error, { reason: reason ?? "validation" });
+  return id;
 }
 
 function pollTick() {
@@ -843,13 +859,7 @@ export class GPUDevice extends EventTarget {
     } catch (e) {
       throw new TypeError(String((e as Error)?.message ?? e));
     }
-    const [id, error, reason] = typeof request === "number"
-      ? await new Promise<PipelineResult>((resolve,reject) => wait(request, result => {
-        if (typeof result === "number") reject(new Error("Unexpected WebGPU pipeline response"));
-        else resolve(result);
-      })) : request;
-    if (error !== null) throw new GPUPipelineError(error, { reason: reason ?? "validation" });
-    return new C(id, label);
+    return new C(await compilationResult(request), label);
   }
 }
 

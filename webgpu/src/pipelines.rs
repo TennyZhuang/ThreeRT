@@ -1,4 +1,4 @@
-//! Page-owned compiler for WebGPU's two asynchronous pipeline factories.
+//! Page-owned worker for asynchronous pipelines and ray-scene shaders.
 //! Only owned specifications and wgpu handles cross the thread boundary.
 //! The page resolves input IDs before enqueueing and inserts completed
 //! pipelines into its own slab on the next poll.
@@ -8,21 +8,29 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use crate::desc::{ComputePipelineSpec, PipelineInputs, RenderPipelineSpec};
-use crate::res::{ComputeRes, Res, Slab};
+use crate::res::{ComputeRes, Res, ShaderRes, Slab};
+use crate::shader::ShaderSpec;
 
 pub(crate) enum Spec {
+    Shader(ShaderSpec),
     Compute(ComputePipelineSpec),
     Render(RenderPipelineSpec),
 }
 
+enum Work {
+    Shader(ShaderSpec),
+    Compute(ComputePipelineSpec, PipelineInputs),
+    Render(RenderPipelineSpec, PipelineInputs),
+}
+
 struct Task {
     token: f64,
-    spec: Spec,
-    inputs: PipelineInputs,
+    work: Work,
     cache: Option<wgpu::PipelineCache>,
 }
 
 pub(crate) enum Compiled {
+    Shader(ShaderRes),
     Render(wgpu::RenderPipeline),
     Compute(ComputeRes),
 }
@@ -30,6 +38,7 @@ pub(crate) enum Compiled {
 impl Compiled {
     pub fn resource(self) -> Res {
         match self {
+            Self::Shader(s) => Res::Shader(s),
             Self::Render(p) => Res::RenderPipeline(p),
             Self::Compute(p) => Res::ComputePipeline(p),
         }
@@ -38,6 +47,7 @@ impl Compiled {
 
 pub(crate) struct Finished {
     pub token: f64,
+    pub shader: bool,
     pub elapsed_ns: u64,
     pub result: Result<Compiled, (String, &'static str)>,
 }
@@ -51,10 +61,22 @@ impl Task {
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let cache = self.cache.as_ref();
-        let pipeline = match self.spec {
-            Spec::Render(spec) => spec.build(device, &self.inputs, cache).map(Compiled::Render),
-            Spec::Compute(spec) => spec.build(device, &self.inputs, cache)
-                .map(|pipeline| Compiled::Compute(ComputeRes { pipeline, label: spec.label })),
+        let shader = matches!(self.work, Work::Shader(_));
+        let compiled = match self.work {
+            Work::Shader(spec) => {
+                let (shader, error) = spec.build(device);
+                match error {
+                    Some((e, message)) => Err(format!("{e}\n{message}")),
+                    None => Ok(Compiled::Shader(shader)),
+                }
+            }
+            Work::Render(spec, inputs) => spec.build(device, &inputs, cache).map(Compiled::Render),
+            Work::Compute(spec, inputs) => spec.build(device, &inputs, cache).map(|pipeline| {
+                Compiled::Compute(ComputeRes {
+                    pipeline,
+                    label: spec.label,
+                })
+            }),
         };
         let oom = pollster::block_on(oom.pop());
         let internal = pollster::block_on(internal.pop());
@@ -64,9 +86,14 @@ impl Task {
         } else if let Some(error) = validation {
             Err((error.to_string(), "validation"))
         } else {
-            pipeline.map_err(|message| (message, "validation"))
+            compiled.map_err(|message| (message, "validation"))
         };
-        Finished { token: self.token, elapsed_ns: start.elapsed().as_nanos() as u64, result }
+        Finished {
+            token: self.token,
+            shader,
+            elapsed_ns: start.elapsed().as_nanos() as u64,
+            result,
+        }
     }
 }
 
@@ -80,28 +107,59 @@ impl Compiler {
     pub fn new(device: wgpu::Device) -> std::io::Result<Self> {
         let (sender, jobs) = mpsc::channel::<Task>();
         let (finished, results) = mpsc::channel();
-        let worker = thread::Builder::new().name("WebGPU pipeline compiler".into()).spawn(move || {
-            for task in jobs {
-                let token = task.token;
-                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.compile(&device)))
+        let worker = thread::Builder::new()
+            .name("WebGPU pipeline compiler".into())
+            .spawn(move || {
+                for task in jobs {
+                    let token = task.token;
+                    let shader = matches!(task.work, Work::Shader(_));
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        task.compile(&device)
+                    }))
                     .unwrap_or_else(|_| Finished {
-                        token, elapsed_ns: 0, result: Err(("Pipeline compilation failed".into(), "internal")),
+                        token,
+                        shader,
+                        elapsed_ns: 0,
+                        result: Err(("GPU compilation failed".into(), "internal")),
                     });
-                if finished.send(done).is_err() {
-                    break; // The owning page was released. Discard queued tasks.
+                    if finished.send(done).is_err() {
+                        break; // The owning page was released. Discard queued tasks.
+                    }
                 }
-            }
-        })?;
-        Ok(Self { sender: Some(sender), results: Some(results), worker: Some(worker) })
+            })?;
+        Ok(Self {
+            sender: Some(sender),
+            results: Some(results),
+            worker: Some(worker),
+        })
     }
 
-    pub fn enqueue(&self, token: f64, spec: Spec, slab: &Slab, cache: Option<&wgpu::PipelineCache>) -> Result<(), String> {
-        let inputs = match &spec {
-            Spec::Compute(spec) => spec.resolve(slab)?,
-            Spec::Render(spec) => spec.resolve(slab)?,
+    pub fn enqueue(
+        &self,
+        token: f64,
+        spec: Spec,
+        slab: &Slab,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<(), String> {
+        let work = match spec {
+            Spec::Shader(spec) => Work::Shader(spec),
+            Spec::Compute(spec) => {
+                let inputs = spec.resolve(slab)?;
+                Work::Compute(spec, inputs)
+            }
+            Spec::Render(spec) => {
+                let inputs = spec.resolve(slab)?;
+                Work::Render(spec, inputs)
+            }
         };
-        self.sender.as_ref().unwrap()
-            .send(Task { token, spec, inputs, cache: cache.cloned() })
+        self.sender
+            .as_ref()
+            .unwrap()
+            .send(Task {
+                token,
+                work,
+                cache: cache.cloned(),
+            })
             .map_err(|_| "Pipeline compiler is unavailable".into())
     }
 
@@ -125,7 +183,6 @@ impl Drop for Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::res::ShaderRes;
     use std::time::Duration;
 
     fn fixture() -> (wgpu::Device, Slab, u32) {
@@ -152,7 +209,14 @@ mod tests {
         compiler.enqueue(1., spec(id, "bad"), &slab, None).unwrap();
         compiler.enqueue(2., spec(id, "main"), &slab, None).unwrap();
         drop(slab);
-        let receive = || compiler.results.as_ref().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+        let receive = || {
+            compiler
+                .results
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+        };
         let invalid = receive();
         assert_eq!(invalid.token, 1.);
         assert!(matches!(invalid.result, Err((_, "validation"))));
@@ -160,7 +224,55 @@ mod tests {
         assert_eq!(valid.token, 2.);
         assert!(matches!(valid.result, Ok(Compiled::Compute(_))));
         assert!(pollster::block_on(scope.pop()).is_none());
-        assert!(compiler.enqueue(3., spec(id, "main"), &Slab::default(), None).is_err());
+        assert!(
+            compiler
+                .enqueue(3., spec(id, "main"), &Slab::default(), None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn shader_jobs_report_validation_and_return_reusable_modules() {
+        let (device, mut slab, _) = fixture();
+        let compiler = Compiler::new(device.clone()).unwrap();
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = |code: &str| {
+            Spec::Shader(ShaderSpec {
+                label: Some("test".into()),
+                code: code.into(),
+            })
+        };
+        compiler
+            .enqueue(1., shader("invalid wgsl"), &slab, None)
+            .unwrap();
+        compiler
+            .enqueue(
+                2.,
+                shader("@compute @workgroup_size(1) fn main() {}"),
+                &slab,
+                None,
+            )
+            .unwrap();
+        let receive = || {
+            compiler
+                .results
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+        };
+        let invalid = receive();
+        assert!(invalid.shader && invalid.token == 1.);
+        assert!(matches!(invalid.result, Err((message, "validation")) if !message.is_empty()));
+        let valid = receive();
+        assert!(valid.shader && valid.token == 2.);
+        let id = slab.insert(valid.result.unwrap().resource());
+        compiler.enqueue(3., spec(id, "main"), &slab, None).unwrap();
+        drop(slab);
+        let pipeline = receive();
+        assert!(!pipeline.shader && pipeline.token == 3.);
+        assert!(matches!(pipeline.result, Ok(Compiled::Compute(_))));
+        assert!(pollster::block_on(scope.pop()).is_none());
     }
 
     #[test]
@@ -168,13 +280,21 @@ mod tests {
         let (device, slab, id) = fixture();
         let old = Compiler::new(device.clone()).unwrap();
         for token in 1..64 {
-            old.enqueue(token as f64, spec(id, "main"), &slab, None).unwrap();
+            old.enqueue(token as f64, spec(id, "main"), &slab, None)
+                .unwrap();
         }
         drop(old);
         let current = Compiler::new(device).unwrap();
         assert!(current.take().next().is_none());
-        current.enqueue(100., spec(id, "main"), &slab, None).unwrap();
-        let done = current.results.as_ref().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+        current
+            .enqueue(100., spec(id, "main"), &slab, None)
+            .unwrap();
+        let done = current
+            .results
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
         assert_eq!(done.token, 100.);
         assert!(done.result.is_ok());
     }

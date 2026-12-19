@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import * as T from "three/webgpu";
-import { attribute, lights } from "three/tsl";
+import { attribute, lights, positionLocal, texture, uv, vec3 } from "three/tsl";
 import { createHybridPass, type HybridOptions } from "../src/hybrid.ts";
 
 // Exercise the real preview and draw gathers, stopping at the first
@@ -12,18 +12,27 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
   const layouts: GPUBindGroupLayoutEntry[][] = [];
   const pipelines: GPUComputePipelineDescriptor[] = [];
   let raster = 0;
+  let nextSlot = 0;
   const viewport = new T.Vector4(0, 0, 640, 480);
   const calls = { begin: 0, add: 0, destroy: 0 };
   const device = {
     limits: {
       maxStorageBuffersPerShaderStage: limit,
       maxStorageBufferBindingSize: 128 * 1024 * 1024,
+      maxBufferSize: 256 * 1024 * 1024,
+      maxBindGroups: 4,
+      maxUniformBuffersPerShaderStage: 12,
+      maxDynamicUniformBuffersPerPipelineLayout: 8,
+      maxComputeWorkgroupsPerDimension: 65535,
+      minUniformBufferOffsetAlignment: 256,
       maxColorAttachments: 4,
       maxColorAttachmentBytesPerSample: 32,
       maxSampledTexturesPerShaderStage: 16,
       maxSamplersPerShaderStage: 16,
       maxTextureArrayLayers: 256,
     },
+    queue: { writeBuffer() {} },
+    createBindGroup: () => ({}),
     createBuffer: ({ size }: GPUBufferDescriptor) => ({ size, destroy() {} }),
     createShaderModule(descriptor: GPUShaderModuleDescriptor) {
       if (descriptor.label === "ThreeRT visibility") modules.push(descriptor.code);
@@ -41,9 +50,10 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
       return {};
     },
     createComputePipeline(descriptor: GPUComputePipelineDescriptor) {
-      // This independent depth pass is created by screen-first.
-      assert.equal(descriptor.label, "ThreeRT reflection depth");
-      return {};
+      // Screen-first depth and vertex deformation can run before the
+      // background visibility job. Visibility itself must stay asynchronous.
+      assert.match(descriptor.label ?? "", /^(ThreeRT reflection depth$|tslv_)/);
+      return { getBindGroupLayout: () => ({}) };
     },
     createRayScene: () => ({
       supportsSections: true,
@@ -51,10 +61,11 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
       radianceLibrary: cacheLibrary ? "// optional irradiance helpers" : undefined,
       begin() {
         calls.begin++;
+        nextSlot = 0;
       },
       add() {
         calls.add++;
-        return 0;
+        return nextSlot++;
       },
       destroy() {
         calls.destroy++;
@@ -111,6 +122,7 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
   });
   return {
     modules,
+    scene,
     stats: pass.stats,
     limits: device.limits,
     layouts,
@@ -338,6 +350,155 @@ test("shadow and reflection-only views never schedule an irradiance resolve", as
       } finally {
         view.dispose();
       }
+    }
+  }
+});
+
+test("hit sorting is optional at the exact trace binding limit and shares one scene layout", async t => {
+  installUsageFlags(t);
+  for (const [options, limit, blocker] of [
+    [{}, 13, null],
+    [{}, 12, "limits"],
+    [{ materialBinBudgetMiB: 0 }, 16, "budget"],
+    [{ splitVisibility: false }, 16, "inline"],
+    [{ reflectionMode: "screen-first" }, 16, "reflection-mode"],
+    [{ reflectionMode: "hit-reuse" }, 16, "reflection-mode"],
+    [{ reflectionCounters: true }, 16, "counters"],
+    [{ samplingCounters: true }, 16, "counters"],
+    [{ diffuseSamples: 1, radianceCache: true }, 16, "radiance-cache"],
+    [{ reflectionSamples: 0 }, 16, "inline"],
+  ] as const) {
+    const view = fixture(limit, { ...options, materialBinning: true }, true, true);
+    try {
+      assert.equal(view.draw(), "pipeline-compiling");
+      assert.equal(view.stats.materialBinningReason, blocker);
+      assert.equal(view.stats.materialBinning, !blocker);
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      assert.equal(view.modules[0].includes("fn traceHits("), !blocker);
+      if (blocker) {
+        assert.ok(!view.pipelines.some(p => p.compute.entryPoint === "shadeHits"));
+        continue;
+      }
+      const [scene, hits] = view.layouts;
+      assert.equal(scene.filter(e => e.buffer?.type?.endsWith("storage")).length, 9);
+      assert.equal(hits.filter(e => e.buffer?.type === "storage").length, 4);
+      assert.equal(hits.at(-1)?.buffer?.hasDynamicOffset, true);
+      const queued = view.pipelines.slice(-5);
+      assert.deepEqual(queued.map(p => p.compute.entryPoint),
+        ["traceHits", "hitOffsets", "groupHits", "shadeHits", "indirectLight"]);
+      assert.ok(queued.every(p => p.layout === queued[0].layout));
+      assert.notEqual(queued[0].layout, view.pipelines[0].layout);
+      const layouts = (p: GPUComputePipelineDescriptor) =>
+        (p.layout as unknown as { bindGroupLayouts: GPUBindGroupLayout[] }).bindGroupLayouts;
+      assert.equal(layouts(queued[0])[0], layouts(view.pipelines[0])[0]);
+      assert.equal(layouts(queued[0]).length, 2);
+    } finally {
+      view.dispose();
+    }
+  }
+});
+
+test("preview budgets one transform per ray instance before native slots exist", async t => {
+  installUsageFlags(t);
+  // The fixture already has one mesh. The next transform tier at 2049
+  // slots exceeds this budget even before allocating a single hit.
+  for (const [mode, copies, slots] of [
+    ["rigid", 2047, 2048],
+    ["rigid", 2048, 2049],
+    ["placed", 2048, 2],
+    ["projected", 2047, 2049],
+    ["unlit", 2047, 2048],
+  ] as const) {
+    const view = fixture(16, { materialBinning: true, materialBinBudgetMiB: 0.4 });
+    const surface = new T.MeshBasicNodeMaterial();
+    const mesh = new T.InstancedMesh(new T.PlaneGeometry(), surface, copies);
+    if (mode === "placed") surface.positionNode = positionLocal.add(vec3(0.02));
+    if (mode === "projected" || mode === "unlit") {
+      mesh.castShadow = true;
+      surface.castShadowPositionNode = positionLocal.add(vec3(0.03));
+    }
+    if (mode === "projected") {
+      const light = new T.DirectionalLight();
+      light.castShadow = true;
+      view.scene.add(light);
+    }
+    view.scene.add(mesh);
+    try {
+      assert.equal(view.draw(), "pipeline-compiling");
+      assert.equal(view.calls.add, slots, mode);
+      assert.equal(view.stats.materialBinningReason, slots <= 2048 ? null : "budget", mode);
+      await view.compile();
+      assert.equal(view.modules.length, 1, mode);
+      assert.equal(view.modules[0].includes("fn traceHits("), slots <= 2048, mode);
+    } finally {
+      mesh.dispose();
+      mesh.geometry.dispose();
+      surface.dispose();
+      view.dispose();
+    }
+  }
+});
+
+test("a mixed, texture-heavy view selects the same strategy in preview and render", async t => {
+  installUsageFlags(t);
+  for (const [options, sorted, blocker] of [
+    [{}, true, null],
+    [{ materialBinning: false }, false, null],
+    [{ materialBinBudgetMiB: 4 }, false, "budget"],
+    [{ materialBinning: true, materialBinBudgetMiB: 4 }, true, null],
+  ] as const) {
+    const view = fixture(16, options, true);
+    const geometry = new T.PlaneGeometry();
+    const materials: T.MeshBasicNodeMaterial[] = [];
+    try {
+      for (let i = 0; i < 24; i++) {
+        const surface = new T.MeshBasicNodeMaterial();
+        const image = view.material.map!;
+        const st = uv().mul(1 + 0.01 * i);
+        surface.colorNode = texture(image, st).rgb
+          .add(texture(image, st.mul(2)).rgb)
+          .add(texture(image, st.mul(3)).rgb)
+          .add(texture(image, st.mul(4)).rgb);
+        materials.push(surface);
+        view.scene.add(new T.Mesh(geometry, surface));
+      }
+      assert.equal(view.draw(), "pipeline-compiling");
+      assert.equal(view.stats.materialBinning, sorted);
+      assert.equal(view.stats.materialBinningReason, blocker);
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      assert.equal(view.modules[0].includes("fn shadeHits("), sorted);
+    } finally {
+      geometry.dispose();
+      for (const m of materials) m.dispose();
+      view.dispose();
+    }
+  }
+});
+
+test("local media and spectral paths retain inline shading even when sorting was requested", async t => {
+  installUsageFlags(t);
+  for (const reason of ["media", "dispersion"] as const) {
+    const view = fixture(16, { materialBinning: true }, true);
+    const geometry = new T.PlaneGeometry();
+    const glass = new T.MeshPhysicalMaterial({ transmission: 1, dispersion: 0.1 });
+    try {
+      if (reason === "media") {
+        const region = new T.Object3D();
+        region.userData.threeRTVolume = { shape: "sphere", color: 0x112233, density: 0.3 };
+        view.scene.add(region);
+      } else view.scene.add(new T.Mesh(geometry, glass));
+      assert.equal(view.draw(), "pipeline-compiling");
+      assert.equal(view.stats.materialBinning, false);
+      assert.equal(view.stats.materialBinningReason, reason);
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      assert.doesNotMatch(view.modules[0], /fn traceHits\(/);
+    } finally {
+      geometry.dispose();
+      glass.dispose();
+      view.dispose();
     }
   }
 });
