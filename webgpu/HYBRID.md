@@ -459,6 +459,8 @@ The hybrid pass owns its snapshots. The stock three.js modules, prototypes, mesh
 
 The scene graph is still visited and the comparisons are linear. Unchanged instances skip matrix multiplication, determinant tests and packing new ray records. A pass keeps 64 bytes of local matrix, a 4-byte slot and optionally 12 bytes of color per allocated instance, plus object overhead. World transforms, resource bindings, geometry versions, visibility gaps, material versions and shadow masks can invalidate reuse. Unsupported layouts, custom getters, dynamic vertex/index buffers and older hosts without slot retention take the regular path. A failed or skipped gather cannot advance the snapshot used for reuse.
 
+For single-surface pools of at least 32 copies, an unchanged run can advance ray membership, hit rows and motion history together. Edits and singular transforms split runs. The ray scene validates each slot even when a run is out of order. Multiple materials, changed hit data and runtimes without range support keep individual visits. Multi-row motion batches store their frame stamps in a contiguous array of 8 bytes per allocated row.
+
 `stats.reusedInstances` counts live slots carried forward. `stats.instanceUpdates` counts records actually sent, including removals. A material change may update hit data without changing a transform. Motion rows return to identity on the first stationary frame. Sparse ordered [storage writes](../packages/three/src/hybrid-surface.ts) skip gaps of at least 4 KiB. Disordered edits can coalesce into a wider write.
 
 ## Measure CPU transfer and ray cost

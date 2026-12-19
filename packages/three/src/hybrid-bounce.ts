@@ -36,6 +36,14 @@ type Program = {
   reduced?: { mask: number; fn: TSLMaterial };
 };
 
+function matchesInputs(entry: Program, geometry: THREE.BufferGeometry, count: number) {
+  for (let i = 0; i < entry.reads.length; i++) {
+    const d = entry.reads[i];
+    if (inputShape(geometry, count, d.name, d.source, d.instanced) !== d.signature) return false;
+  }
+  return true;
+}
+
 // Classification can supply a program for reservation within this collection.
 type SelectedSection = { program?: Program; decal?: Decal; layer?: BlendLayer };
 
@@ -382,8 +390,7 @@ export class BounceMaterials {
       this.cache.set(mat, variants);
     }
     for (const entry of variants.entries) {
-      if (!entry.reads.length || entry.reads.every(d =>
-        inputShape(geometry, count, d.name, d.source, d.instanced) === d.signature)) return entry;
+      if (matchesInputs(entry, geometry, count)) return entry;
     }
     const entry: Program = { reads: [] };
     if (variants.nodes) {
@@ -453,9 +460,10 @@ export class BounceMaterials {
       // CPU conversion can change the layout. A vertex callback can even
       // replace an attribute in place, leaving the attributes object intact.
       // Revalidate declared inputs through the same cache as classification.
-      const current = program && !program.reads.length ? this.cache.get(mat) : undefined;
+      const current = program && this.cache.get(mat);
       entry = program && current?.version === mat.version && current.displacement === mat.displacementMap &&
-        current.entries.includes(program)
+        current.entries.includes(program) &&
+        (!program.reads.length || matchesInputs(program, geometry, drawInstances(object)))
         ? program : this.compileMaterial(mat, geometry, drawInstances(object));
     }
     let key: object = particles ?? entry;
