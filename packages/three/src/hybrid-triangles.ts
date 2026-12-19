@@ -1,4 +1,5 @@
 import type { BufferGeometry } from "three/webgpu";
+import { hitRecords, type HitRecords } from "./hybrid-records.ts";
 
 // Hit shaders address 16-byte records. A geometry can appear many times and
 // in a different order each frame. Keep the live blocks in address order.
@@ -97,7 +98,7 @@ export abstract class TriangleTable<T extends TriangleBlock> {
     }
   }
 
-  protected abstract encode(block: T, data: Uint32Array): void;
+  protected abstract encode(block: T, data: Uint32Array, records?: HitRecords): void;
 
   upload(device: GPUDevice) {
     this.uploaded = false;
@@ -130,6 +131,7 @@ export abstract class TriangleTable<T extends TriangleBlock> {
       bytes += (end - start) * 16;
       start = -1;
     };
+    const records = hitRecords(device);
     for (const b of this.blocks) {
       if (b.deviceOnly) {
         flush();
@@ -137,7 +139,7 @@ export abstract class TriangleTable<T extends TriangleBlock> {
         continue;
       }
       if (b.dirty) {
-        this.encode(b, this.data);
+        this.encode(b, this.data, records);
         b.dirty = false;
       } else if (!full && !b.moved) continue;
       b.moved = false;
