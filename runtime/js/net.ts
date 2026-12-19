@@ -1,7 +1,7 @@
 // Network, clipboard and audio globals on top of `__native.net` (crates/net):
 //   fetch / Request / Response / Headers / Blob / File / FormData, WebSocket, and Web Audio (AudioContext,
 //   AudioParam, GainNode, OscillatorNode, AudioBuffer, AudioBufferSourceNode, BiquadFilterNode,
-//   DynamicsCompressorNode, StereoPannerNode, decodeAudioData; docs/WEB-AUDIO.md).
+//   DynamicsCompressorNode, DelayNode, StereoPannerNode, decodeAudioData; docs/WEB-AUDIO.md).
 //
 // Native work happens on worker threads; results come back through one handler installed with
 // `setHandler(fn)`: `fn(kind, id, ...)`. Bodies and binary messages arrive as ArrayBuffers and are
@@ -28,7 +28,7 @@ interface NativeNet {
   audioSuspend(ctx: number): void;
   audioResume(ctx: number): void;
   audioClose(ctx: number): void;
-  audioNode(ctx: number, kind: number): number;
+  audioNode(ctx: number, kind: number, maxDelayTime?: number): number;
   audioConnect(from: number, to: number, param: number): void;
   audioDisconnect(from: number, to: number, param: number): void;
   audioParam(node: number, index: number, intrinsic: number, events: Float64Array): void;
@@ -162,6 +162,21 @@ export class File extends Blob {
 
 // ---------------------------------------------------------------- ReadableStream (minimal)
 
+// Hosted players can transform a buffered Blob or response without
+// exposing a native handle. No open-ended input or output allocation.
+type Codec = (src: Uint8Array, decode: number) => ArrayBuffer;
+const gzip = (__native.sys as NativeSys & { gzip?: Codec }).gzip;
+class CompressionStream {
+  /** @internal */ _decode = 0;
+  /** @internal */ _used = false;
+  constructor(format: string) {
+    if (format !== "gzip" || !gzip) throw new TypeError("Unsupported compression format");
+  }
+}
+class DecompressionStream extends CompressionStream {
+  /** @internal */ override _decode = 1;
+}
+
 /** `Response.body` / `Blob.stream()`: one chunk holding the whole body. Enough for readers and
  *  `for await`; JavaScriptCore has no streams of its own here. */
 class ByteStream {
@@ -170,6 +185,17 @@ class ByteStream {
   /** @internal */ _done = false;
   constructor(bytes: Promise<Uint8Array>) { this._bytes = bytes; }
   get locked() { return this._locked; }
+  /** @internal */ _take() {
+    if (this._locked || this._done) throw new TypeError("Stream is locked or disturbed");
+    this._locked = this._done = true;
+    return this._bytes;
+  }
+  pipeThrough(transform: CompressionStream) {
+    if (!(transform instanceof CompressionStream) || transform._used) throw new TypeError("Invalid or used transform");
+    const source = this._take();
+    transform._used = true;
+    return new ByteStream(source.then(bytes => new Uint8Array(gzip!(bytes, transform._decode))));
+  }
   getReader() {
     if (this._locked) throw new TypeError("ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader");
     this._locked = true;
@@ -564,6 +590,11 @@ export class Response extends Body {
     this.headers = guarded(init.headers, "response");
     if (body != null) {
       if (NULL_BODY_STATUS.has(status)) throw new TypeError("Failed to construct 'Response': Response with null body status cannot have body");
+      if (body instanceof ByteStream) {
+        this._pending = body._take();
+        this._hasBody = true;
+        return;
+      }
       const e = extractBody(body);
       this._src = e.src;
       this._hasBody = true;
@@ -1364,6 +1395,19 @@ export class DynamicsCompressorNode extends AudioNode {
   get reduction() { return Math.fround(native.audioReduction(this._id)); }
 }
 
+export class DelayNode extends AudioNode {
+  readonly delayTime: AudioParam;
+  constructor(context: AudioContext, options: { maxDelayTime?: number; delayTime?: number } = {}) {
+    const maximum = Number(options.maxDelayTime ?? 1);
+    if (!Number.isFinite(maximum)) throw new TypeError("maxDelayTime must be finite");
+    if (maximum <= 0 || maximum >= 180) throw new DOMException("Invalid maximum delay", "NotSupportedError");
+    super(context, native.audioNode(context._id, 7, maximum), 1, 1);
+    this.delayTime = new AudioParam(this, 0, 0, 0, maximum);
+    if (options.delayTime !== undefined) this.delayTime.value = options.delayTime;
+    nodeRegistry?.register(this, this._id);
+  }
+}
+
 export class StereoPannerNode extends AudioNode {
   readonly pan: AudioParam;
   constructor(context: AudioContext, options: { pan?: number } = {}) {
@@ -1416,6 +1460,7 @@ export class AudioContext extends EventTarget {
   createBufferSource() { return new AudioBufferSourceNode(this); }
   createBiquadFilter() { return new BiquadFilterNode(this); }
   createDynamicsCompressor() { return new DynamicsCompressorNode(this); }
+  createDelay(maxDelayTime = 1) { return new DelayNode(this, { maxDelayTime }); }
   createStereoPanner() { return new StereoPannerNode(this); }
   /** Decodes on a worker thread (WAV everywhere; on macOS whatever Core Audio reads: MP3, AAC,
    *  FLAC, AIFF, CAF, ...), resampled to this context's rate. Detaches `audioData`, as the spec does. */
@@ -1520,6 +1565,7 @@ export function installAssetFetch() {
 }
 
 export function installNet() {
+  if (gzip) Object.assign(g, { CompressionStream, DecompressionStream });
   native.setHandler((kind, id, a, b, c, d, e, f) => {
     switch (kind) {
       case FETCH_HEAD: onFetchHead(id, a, b, c, d, e, f); break;
@@ -1533,6 +1579,6 @@ export function installNet() {
     fetch, Request, Response, Headers, Blob, File, FormData, WebSocket,
     AudioContext, webkitAudioContext: AudioContext, BaseAudioContext: AudioContext, AudioNode, AudioParam, GainNode, OscillatorNode,
     AudioScheduledSourceNode, AudioDestinationNode, PeriodicWave, AudioBuffer, AudioBufferSourceNode, BiquadFilterNode,
-    DynamicsCompressorNode, StereoPannerNode,
+    DynamicsCompressorNode, DelayNode, StereoPannerNode,
   });
 }

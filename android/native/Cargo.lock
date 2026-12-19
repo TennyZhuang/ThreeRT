@@ -2096,6 +2096,7 @@ name = "threert-android"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "flate2",
  "getrandom 0.3.4",
  "jni",
  "libc",
