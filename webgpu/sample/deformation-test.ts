@@ -1,7 +1,7 @@
 // Cross-check one GPU dispatch shared by two draws against meshes whose
 // positions have already been evaluated on the CPU.
 import * as THREE from "three/webgpu";
-import { attribute, ivec2, positionGeometry, sin, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vertexIndex } from "three/tsl";
+import { attribute, ivec2, positionGeometry, positionLocal, sin, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vertexIndex } from "three/tsl";
 import { createHybridPass, type HybridOptions } from "@threert/three/hybrid";
 
 declare const __threertGpuCanvas: HTMLCanvasElement;
@@ -225,6 +225,66 @@ async function main() {
     pass.diagnostics?.draws.some(d => d.issues.some(i => i.needs?.some(v => v.includes("bias")))),
     "attribute fallback " + JSON.stringify(pass.diagnostics));
   pass.dispose();
+
+  // Share one material across different vertex strides and high-water
+  // capacities. Bundle replay must retain the correct binding per draw.
+  scene.remove(...pair);
+  const bundle = new THREE.BundleGroup();
+  scene.add(bundle);
+  const direction = uniform(-1);
+  const shifted = new THREE.MeshBasicNodeMaterial({ color: 0x59d2ff });
+  shifted.positionNode = positionLocal.add(attribute("shift", "vec3").mul(direction));
+  const plain = new THREE.MeshBasicMaterial({ color: shifted.color });
+  const batches = [2, 4].map((count, i) => {
+    const g = new THREE.PlaneGeometry(0.5, 1, i + 1, i + 1);
+    const shift = new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3);
+    const dy = i ? 0.25 : -0.25;
+    for (let k = 0; k < shift.count; k++) shift.setXYZ(k, 0, dy, 0);
+    g.setAttribute("shift", shift);
+    const mesh = new THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material>(g, shifted, count);
+    for (let j = 0; j < count; j++)
+      mesh.setMatrixAt(j, new THREE.Matrix4().makeTranslation((j + i * 2 - 2.5) * 0.75, 1, 0));
+    mesh.castShadow = true;
+    bundle.add(mesh);
+    return { mesh, baked: g.clone().translate(0, dy, 0) };
+  });
+  const shared = createHybridPass(renderer, { reflectionSamples: 1, aoSamples: 0, lightRadius: 0, denoiser: "temporal" });
+  const drawShared = async (name: string) => {
+    await next();
+    shared.resetHistory();
+    shared.render(scene, camera);
+    check(shared.stats.active && !shared.stats.skippedMeshes, "shared vertex reader " + name);
+    __native.sys.shot(__THREERT_SHOT_DIR__ + "/deform-" + name + ".png");
+  };
+  const full = batches[1].mesh.count;
+  batches[1].mesh.count = 2;
+  await drawShared("shared-initial");
+  batches[1].mesh.count = full;
+  bundle.needsUpdate = true;
+  await drawShared("shared-full");
+  batches[1].mesh.count = 3;
+  batches[1].mesh.renderOrder = -1;
+  bundle.needsUpdate = true;
+  await drawShared("shared-prefix");
+  check(shared.stats.deformedVertices === 3 * batches[1].baked.attributes.position.count, "unchanged batch dispatched");
+  // Releasing a hidden group's buffers must invalidate the recording
+  // even though the application has not changed the bundle's contents.
+  bundle.visible = false;
+  await drawShared("shared-hidden");
+  bundle.visible = true;
+  await drawShared("shared-replay");
+  const version = bundle.version;
+  direction.value = 1;
+  await drawShared("shared");
+  check(bundle.version === version, "uniform animation re-recorded a bundle");
+  check(shared.stats.deformationUploadBytes > 0, "shared vertex uniforms did not update");
+  for (const { mesh, baked } of batches) {
+    mesh.geometry = baked;
+    mesh.material = plain;
+  }
+  bundle.needsUpdate = true;
+  await drawShared("shared-baked");
+  shared.dispose();
   await next();
   console.log("deformation checks passed");
   __native.sys.exit(0);

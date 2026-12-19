@@ -114,6 +114,35 @@ test("program reuse still checks every requested geometry layout", () => {
   assert.ok(draw(3).fn);
 });
 
+test("section selection follows shared attributes and rechecks converted input layouts", () => {
+  const hits = table();
+  const m = new T.MeshPhysicalNodeMaterial();
+  const g = new T.PlaneGeometry();
+  const mesh = new T.Mesh(g, m);
+  g.setAttribute("paint", g.getAttribute("normal").clone());
+  m.colorNode = attribute("paint", "vec3");
+  hits.begin(new T.Scene(), new T.PerspectiveCamera(), new Float32Array(128), 0);
+  const program = hits.compileMaterial(m, g, 1);
+  assert.ok(program.fn);
+  const view = g.clone();
+  view.attributes = g.attributes;
+  assert.equal(hits.reserve(m, view, mesh, { program }).info.entry, program);
+  const converted = g.clone();
+  converted.setAttribute("paint", new T.BufferAttribute(new Float32Array(16), 4));
+  const other = hits.reserve(m, converted, mesh, { program }).info.entry;
+  assert.notEqual(other, program);
+  assert.equal(other, hits.compileMaterial(m, converted, 1));
+  assert.notEqual(other.fn?.code, program.fn.code);
+  // Changing an attribute does not replace the attributes dictionary.
+  g.setAttribute("paint", converted.getAttribute("paint"));
+  assert.equal(hits.reserve(m, view, mesh, { program }).info.entry, other);
+  m.colorNode = vec3(0.5);
+  m.needsUpdate = true;
+  const edited = hits.reserve(m, view, mesh, { program }).info.entry;
+  assert.notEqual(edited, program);
+  assert.equal(edited, hits.compileMaterial(m, g, 1));
+});
+
 test("ray inputs stay live across camera-only changes and node revisions are honored", () => {
   const hits = table();
   const m = new T.MeshPhysicalNodeMaterial();

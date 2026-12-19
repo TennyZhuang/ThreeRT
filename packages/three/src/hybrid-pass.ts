@@ -639,7 +639,7 @@ export class VisibilityPass {
       Array.isArray((object as THREE.Mesh).material),
       this.temporal?.motion,
       this.hits.discards.has(material),
-      this.vertexMotion ? this.deformations.delta(object, material, !!this.staged) : undefined,
+      this.deformations.prepass(object, material),
       object
     );
   }

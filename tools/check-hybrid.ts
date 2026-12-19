@@ -240,6 +240,12 @@ if (!log.includes("hardware ray queries: true")) {
   compare("deform-height-texel","deform-height-texel-steady",true);
   compare("deform-receiver","deform-receiver-baked",true);
   compare("deform-extra","deform-extra-baked",true);
+  compare("deform-shared-initial", "deform-shared-full");
+  compare("deform-shared-full", "deform-shared-prefix");
+  compare("deform-shared-prefix", "deform-shared-hidden");
+  compare("deform-shared-prefix", "deform-shared-replay", true);
+  compare("deform-shared-prefix", "deform-shared");
+  compare("deform-shared", "deform-shared-baked", true);
   compare("deform-height-flat","deform-height-relief");
   compare("deform-height-relief","deform-height-relief-baked",true);
   const fold = PNG.sync.read(readFileSync(file("deform-height-fold")));

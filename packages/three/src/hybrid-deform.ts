@@ -4,7 +4,7 @@ import * as T from "three/webgpu";
 import { ComputePrograms } from "./hybrid-pipelines.ts";
 import { InstanceVertices, instanceNormalWGSL, trianglesPerCopy } from "./hybrid-instance-vertices.ts";
 import { drawInstances } from "./hybrid-attributes.ts";
-import { morphView } from "./hybrid-morph-view.ts";
+import { morphView, motionSource } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
 import { DeformationInputs, magnitude } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
@@ -73,22 +73,24 @@ const inputs = (slots:number) => /* wgsl */ `
 ${packNormal}
 struct Source { posU: vec4f, normalV: vec4f }
 struct VertIn { p: vec3f, n: vec3f, uv: vec2f, time: f32, id: u32, restP: vec3f, restN: vec3f, displacementAxis: vec3f, copy: u32 }
-struct Motion { params: array<vec4f,${slots}>, clock: f32, count: u32, copies: u32, capacity: u32 }
+struct Motion { params: array<vec4f,${slots}>, clock: f32 }
+struct Dimensions { count: u32, copies: u32, capacity: u32 }
 @group(0) @binding(0) var<storage,read> source: array<Source>;
 @group(0) @binding(1) var<storage,read_write> result: array<f32>;
 @group(0) @binding(2) var<uniform> motion: Motion;
+@group(0) @binding(3) var<uniform> shape: Dimensions;
 `;
 type VertexLayout = ReturnType<typeof vertexLayout>;
 function positionShader(v: Vertex, layoutInfo: VertexLayout) {
   const {restP,restN,extras,placed,width,targets,morphP,morphN,skin,words,relative,baseColor,morphC,alpha,tint} = layoutInfo;
   const maps = v.textures?.map((_,k) => `
-@group(0) @binding(${3+2*k}) var vertexMap${k}: texture_2d<f32>;
-@group(0) @binding(${4+2*k}) var vertexSampler${k}: sampler;
+@group(0) @binding(${4+2*k}) var vertexMap${k}: texture_2d<f32>;
+@group(0) @binding(${5+2*k}) var vertexSampler${k}: sampler;
 `).join("") ?? "";
   const input = inputs(layoutInfo.slots);
   const layout = extras.length ? input.replace("normalV: vec4f", "normalV: vec4f, extra: array<vec4f,"+extras.length+">") : input;
-  const poseBinding = 3+2*(v.textures?.length ?? 0);
-  const placement = placed ? /* wgsl */ `
+  const poseBinding = 4+2*(v.textures?.length ?? 0);
+  const placement = layoutInfo.placement ? /* wgsl */ `
 struct Placement { matrix: mat4x4f, ${width ? "extra: array<vec4f,"+width+">" : ""} }
 @group(0) @binding(${poseBinding}) var<storage,read> placement: array<Placement>;
 ${instanceNormalWGSL}
@@ -103,9 +105,9 @@ ${v.code}
   return p;
 }
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= motion.count*motion.copies) { return; }
-  let k = ${placed ? "id.x % motion.count" : "id.x"};
-  let copy = ${placed ? "id.x / motion.count" : "0u"};
+  if (id.x >= shape.count*shape.copies) { return; }
+  let k = ${placed ? "id.x % shape.count" : "id.x"};
+  let copy = ${placed ? "id.x / shape.count" : "0u"};
   let a = source[k];
   let uv = vec2f(a.posU.w, 1.0 - a.normalV.w);
   let restP = ${restP >= 0 ? "a.extra["+restP+"].xyz" : "a.posU.xyz"};
@@ -123,7 +125,7 @@ ${v.code}
   }` : ""}
   ${skin >= 0 ? skinningWGSL(skin,targets) : ""}
   let axis = authored * inverseSqrt(max(dot(authored,authored),1e-20));
-  ${placed ? `let m = placement[copy].matrix;
+  ${layoutInfo.placement ? `let m = placement[copy].matrix;
   let current = (m * vec4f(local,1)).xyz;
   let normal = placedNormal(m,authored);
   let displacement = (m * vec4f(axis,0)).xyz;` : `let current = local;
@@ -132,14 +134,14 @@ ${v.code}
   let p = position(VertIn(current,normal,uv,motion.clock,k,restP,restN,displacement,copy));
   ${layoutInfo.track ? `// Each invocation owns both records for one vertex. Save its
   // displacement before overwriting the previous pose in place.
-  let previous = ${layoutInfo.resultWidth}u * motion.capacity + 3u*id.x;
+  let previous = ${layoutInfo.resultWidth}u * shape.capacity + 3u*id.x;
   result[previous] = result[3u*id.x] - p.x;
   result[previous+1u] = result[3u*id.x+1u] - p.y;
   result[previous+2u] = result[3u*id.x+2u] - p.z;` : ""}
   result[3u*id.x] = p.x;
   result[3u*id.x+1u] = p.y;
   result[3u*id.x+2u] = p.z;
-  ${placed || words ? `let total = motion.capacity;
+  ${placed || words ? `let total = shape.capacity;
   // Positions retain their native float3 stride. Reuse the same output
   // for authored normals and, when present, linear RGBA vertex colors.
   result[3u*total + id.x] = bitcast<f32>(packed(normal) | 0x40000000u);` : ""}
@@ -157,7 +159,10 @@ ${v.code}
 // Recompute tangent frames for all combinations of UV and vertex color.
 const faceShader = (uv: boolean, wire: boolean, colors: boolean) => /* wgsl */ `
 ${packNormal}
-struct Layout { faces: u32, start: u32, authored: u32, vertices: u32, slots: array<vec4u,2>, morphed: u32 }
+struct Layout {
+  faces: u32, start: u32, authored: u32, vertices: u32, slots: array<vec4u,2>,
+  morphed: u32, facesPerCopy: u32, verticesPerCopy: u32,
+}
 @group(0) @binding(0) var<storage,read> positions: array<f32>;
 @group(0) @binding(1) var<storage,read> indices: array<u32>;
 @group(0) @binding(2) var<storage,read_write> normals: array<vec4u>;
@@ -171,10 +176,10 @@ fn vertexColor(i: u32) -> vec4f {
   let at = 4u*(info.vertices+i);
   return vec4f(positions[at],positions[at+1u],positions[at+2u],1.0-positions[at+3u]);
 }
-fn colorRecord(k: u32) -> vec4u {
-  let a = vertexColor(indices[3u*k]);
-  let b = vertexColor(indices[3u*k+1u]);
-  let c = vertexColor(indices[3u*k+2u]);
+fn colorRecord(ids: vec3u) -> vec4u {
+  let a = vertexColor(ids.x);
+  let b = vertexColor(ids.y);
+  let c = vertexColor(ids.z);
   let rgb = max(max(a.rgb,b.rgb),c.rgb);
   let scale = max(1.0,max(rgb.r,max(rgb.g,rgb.b)));
   let factor = vec4f(vec3f(1.0/scale),1.0);
@@ -201,17 +206,24 @@ fn tangent(at: u32, b: vec3f, c: vec3f) {
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
   let k = id.x;
   if (k >= info.faces) { return; }
-  let a = vertex(indices[3u*k]);
-  let b = vertex(indices[3u*k+1u]) - a;
-  let c = vertex(indices[3u*k+2u]) - a;
+  var start = 3u*k;
+  var offset = 0u;
+  if (info.facesPerCopy != 0u) {
+    let copy = k / info.facesPerCopy;
+    start = 3u*(k - copy*info.facesPerCopy);
+    offset = copy*info.verticesPerCopy;
+  }
+  let ids = vec3u(indices[start],indices[start+1u],indices[start+2u]) + vec3u(offset);
+  let a = vertex(ids.x);
+  let b = vertex(ids.y) - a;
+  let c = vertex(ids.z) - a;
   let face = packed(cross(b,c));
   let off = info.start + k;
   if (info.authored == 0u) { normals[off] = vec4u(face); }
   else if (info.authored == 2u) {
-    normals[off] = vec4u(surfaceNormal(indices[3u*k]),surfaceNormal(indices[3u*k+1u]),
-      surfaceNormal(indices[3u*k+2u]),face);
+    normals[off] = vec4u(surfaceNormal(ids.x),surfaceNormal(ids.y),surfaceNormal(ids.z),face);
   } else { normals[off].w = face; }
-  ${colors ? `let color = colorRecord(k);
+  ${colors ? `let color = colorRecord(ids);
   for (var i=2u; i<8u; i++) {
     if ((info.morphed & (1u<<i)) != 0u) {
       corners[info.slots[i/4u][i%4u]-1u+k*countOneBits(i)] = color;
@@ -254,15 +266,6 @@ class Deformed {
   refittable = false;
   readonly geometry = new T.BufferGeometry();
   readonly output: T.StorageBufferAttribute;
-  private position?: T.Node<"vec3">;
-  get node() {
-    if (!this.position) {
-      const result = storage(this.output,"float",this.output.count).toReadOnly();
-      const offset = (this.instances ? instanceIndex.mul(this.count).add(vertexIndex) : vertexIndex).mul(3);
-      this.position = vec3(result.element(offset), result.element(offset.add(1)), result.element(offset.add(2)));
-    }
-    return this.position;
-  }
   readonly buffer: GPUBuffer;
   readonly count: number;
   readonly instances?: InstanceVertices;
@@ -278,14 +281,15 @@ class Deformed {
   // prefix shrinks and grows. All plane offsets use the allocated size.
   readonly capacity: number;
   get total() { return this.count * (this.instances?.count ?? 1); }
-  private readonly shape: Uint32Array;
+  private uploadedCopies = 0;
   private source?: GPUBuffer;
-  readonly motion: GPUBuffer;
-  readonly data: Float32Array<ArrayBuffer>;
+  private readonly dimensions: GPUBuffer;
+  private uniforms?: VertexBindings;
+  private uniformRevision = 0;
   readonly layout = new Uint32Array(16);
-  images: ImageBinding[] = [];
+  private images: ImageBinding[] = [];
+  private bundles?: Set<{ group: WeakRef<T.BundleGroup>; version: number }>;
   readonly views = new Map<T.Material,T.Material>();
-  reader?: ReturnType<typeof motionReader>;
   varyingSource?: T.Node;
   frame = 0;
   revision = 0;
@@ -301,11 +305,11 @@ class Deformed {
 
   readonly stride: number;
   constructor(device: GPUDevice, count: number, allocate: ReadStorage, stride: number, copies: number,
-      {width,words,resultWidth,track,slots}: VertexLayout, trackBounds: boolean) {
+      {width,words,resultWidth,track}: VertexLayout, trackBounds: boolean) {
     this.resultWidth = resultWidth;
     if (words) this.pose = new MeshPose(device,words);
     this.stride = stride;
-    if (copies) this.instances = new InstanceVertices(device,copies,width,trackBounds);
+    if (copies) this.instances = new InstanceVertices(copies, width, trackBounds);
     this.capacity = count*(copies || 1);
     this.count = count;
     // Storage vec3 has a 16-byte stride. Three scalars keep the 12-byte
@@ -314,62 +318,55 @@ class Deformed {
     this.output = new T.StorageBufferAttribute(floats, 1);
     this.buffer = allocate(this.output);
     this.track = track;
-    this.data = new Float32Array(slots*4+4);
-    this.motion = uniform(device,this.data.byteLength);
-    this.shape = new Uint32Array(this.data.buffer, (slots*4+1)*4, 3);
-    this.shape.set([count,copies||1,this.capacity]);
+    this.dimensions = uniform(device, 4 * Uint32Array.BYTES_PER_ELEMENT);
   }
 
-  update(device: GPUDevice, g: T.BufferGeometry, pipeline: GPUComputePipeline, params: number[], clock: number,
-      images: ImageBinding[], rest: ReturnType<DeformationInputs["rest"]>, vertex: Vertex, limit: number) {
+  update(device: GPUDevice, g: T.BufferGeometry, pipeline: GPUComputePipeline, bindings: VertexBindings,
+      rest: ReturnType<DeformationInputs["rest"]>, vertex: Vertex, limit: number) {
+    const { images } = bindings;
     this.geometry.attributes = g.attributes;
     this.geometry.setIndex(g.index);
     const rebound = this.source !== rest.buffer;
     const copies = this.instances?.count ?? 1;
-    const resized = this.shape[1] !== copies;
-    const edited = resized || rebound || rest.changed === rest.frame;
-    this.source = rest.buffer;
-    if (edited || this.program !== pipeline) this.sourceRevision++;
-    if (rebound || this.program !== pipeline || images.length !== this.images.length || images.some((v,i) => v !== this.images[i])) {
-      this.program = pipeline;
-      this.images = images;
-      const entries: GPUBindGroupEntry[] = [this.source,this.buffer,this.motion].map((buffer,binding) =>
+    const resized = this.uploadedCopies !== copies;
+    const edited = resized || rebound || rest.changed === rest.frame || this.program !== pipeline;
+    if (rebound || this.program !== pipeline || this.uniforms !== bindings ||
+        images.length !== this.images.length || images.some((v, i) => v !== this.images[i])) {
+      const entries: GPUBindGroupEntry[] = [rest.buffer, this.buffer, bindings.buffer, this.dimensions].map((buffer,binding) =>
         ({binding,resource:{buffer}}));
       // An automatic pipeline layout omits the sampler on a texel-only
       // input. Keep subsequent bindings at their declared (sparse) indices.
       for (const [k,{view,sampler}] of images.entries()) {
-        entries.push({binding:3+2*k,resource:view});
+        entries.push({binding:4+2*k,resource:view});
         if (vertex.inputs.samplerMask & (1 << k)) {
-          entries.push({binding:4+2*k,resource:sampler});
+          entries.push({binding:5+2*k,resource:sampler});
         }
       }
       const pose = this.instances ?? this.pose;
-      if (pose) entries.push({binding:3+2*images.length,resource:{buffer:pose.buffer}});
+      if (pose?.buffer) entries.push({binding:4+2*images.length,resource:{buffer:pose.buffer}});
       this.group = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries});
+      this.source = rest.buffer;
+      this.uniforms = bindings;
+      this.program = pipeline;
+      this.images = images;
       this.changed = true;
     }
-    // A new palette or morph weight alone leaves the dispatch uniforms intact.
-    const clockOffset = this.data.length-4;
-    const uniformChanged = resized || this.revision === 0 || this.data[clockOffset] !== Math.fround(clock) ||
-      params.some((n,i) => this.data[i] !== Math.fround(n));
-    this.changed ||= !!edited || uniformChanged;
-    // When animation stops there is no dispatch. Never replay the last
-    // nonzero offset, even though its bytes are still in the buffer.
+    // A pose or instance edit can leave both sets of uniforms untouched.
+    this.changed ||= edited || this.uniformRevision !== bindings.revision;
     this.enabled = !resized && this.changed && this.revision > 0 ? 1 : 0;
     if (!this.changed) return 0;
-    if (uniformChanged) {
-      this.data.set(params);
-      this.data[clockOffset] = clock;
-      this.shape[1] = copies;
-      device.queue.writeBuffer(this.motion,0,this.data);
+    if (resized) {
+      const shape = new Uint32Array([this.count, copies, this.capacity, 0]);
+      device.queue.writeBuffer(this.dimensions, 0, shape);
+      this.uploadedCopies = copies;
     }
-    // The final three words are unsigned counts. Only the preceding
-    // floats (including the clock) are inputs to the vertex expression.
+    if (edited) this.sourceRevision++;
+    this.uniformRevision = bindings.revision;
     this.refittable = limit > 0 && rest.magnitude <= limit && (this.instances?.magnitude ?? 0) <= limit &&
-      magnitude(this.data,clockOffset+1) <= limit;
+      bindings.magnitude <= limit;
     this.revision++;
     this.facesDirty = true;
-    return uniformChanged ? this.data.byteLength : 0;
+    return resized ? this.dimensions.size : 0;
   }
 
   register(hit: Hit) {
@@ -386,17 +383,42 @@ class Deformed {
     if (a?.textured || a?.wire || a?.morphed) this.corners[Number(a.textured)+2*Number(a.colored)+4*Number(a.wire)] = a;
   }
 
+  // Replaying a bundle updates uniform values but keeps the recorded
+  // storage binding. A shared output must not keep removed groups alive.
+  recordBundle(group: T.BundleGroup) {
+    const uses = this.bundles ??= new Set();
+    for (const use of uses) {
+      const owner = use.group.deref();
+      if (!owner || owner.version !== use.version) uses.delete(use);
+      else if (owner === group) return;
+    }
+    uses.add({ group: new WeakRef(group), version: group.version });
+  }
+
   clearViews() {
     for (const view of this.views.values()) view.dispatchEvent({ type: "dispose" });
     this.views.clear();
   }
 
-  dispose() {
-    this.clearViews();
+  dispose(replacement?: Deformed) {
+    if (this.bundles) {
+      for (const use of this.bundles) {
+        const group = use.group.deref();
+        if (group && group.version === use.version) group.needsUpdate = true;
+      }
+      this.bundles.clear();
+    }
+    // The material reads a runtime binding. Growing the backing storage
+    // does not change the node graph or its dispose listeners.
+    if (replacement) {
+      replacement.varyingSource = this.varyingSource;
+      for (const [output, view] of this.views) replacement.views.set(output, view);
+      this.views.clear();
+    } else this.clearViews();
     this.pose?.buffer.destroy();
     this.instances?.dispose();
     this.output.dispose();
-    this.motion.destroy();
+    this.dimensions.destroy();
     this.faceInfo?.destroy();
   }
 }
@@ -450,37 +472,87 @@ function vertexLayout(o:T.Mesh, vertex:Vertex, pose:boolean, track:boolean) {
   if (colors) extras.push(...colors);
   const width = columns.length+Math.ceil(targets/4);
   const slots = vertex.parameterSlots ?? 8;
-  const variant = [vertex.name,slots,extras.length,restP,restN,track,placed ? width : -1,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
+  // A geometry can use instanceIndex without supplying an instance matrix
+  // or any per-instance attributes. It still needs one result per copy.
+  const matrix = o instanceof T.InstancedMesh;
+  const placement = placed && (matrix || width > 0);
+  const placementKey = placement ? width : placed ? "implicit" : -1;
+  const variant = [vertex.name,slots,extras.length,restP,restN,track,placementKey,skin,targets,relative,morphN,baseColor,morphC,alpha,tint].join(":");
   const resultWidth = morphC >= 0 ? 8 : placed || pose ? 4 : 3;
-  return {restP,restN,extras,columns,variant,placed,width,targets,morphP,morphN,morphC,baseColor,alpha,tint,
+  return {restP,restN,extras,columns,variant,placed,matrix,placement,width,targets,morphP,morphN,morphC,baseColor,alpha,tint,
     skin,words,relative,resultWidth,track,slots};
 }
 
-// Three refreshes storage bindings when their attribute changes. Use the
-// same TSL graph for identical layouts, binding the correct storage and
-// motion gate immediately before each synchronous normal draw.
-function motionReader(d: Deformed) {
-  const result = storage(d.output,"float",d.output.count).toReadOnly();
-  const enabled = nodeUniform(0);
-  const offset = (d.instances ? instanceIndex.mul(d.count).add(vertexIndex) : vertexIndex).mul(3);
-  const previous = offset.add(d.capacity*d.resultWidth);
-  const local = vec3(result.element(previous),result.element(previous.add(1)),result.element(previous.add(2)));
-  // Instance placement is already in the compute output. Rigid motion
-  // comes from the instance row and must be applied only once.
-  const delta = varying(modelWorldMatrix.mul(vec4(local.mul(enabled),0)).xyz);
-  return {result,enabled,delta,frame:d.frame};
+function replacesPosition(o: T.Object3D, source: T.Material) {
+  const m = source as Surface;
+  return !!(m.positionNode || m.displacementMap || (o instanceof T.InstancedMesh && o.morphTexture));
 }
 
-interface VertexBindings {
-  material: T.Material;
-  params: number[];
-  images: ImageBinding[];
-  clock: number;
+// A runtime-sized storage array and per-draw offsets let meshes share a
+// single graph. The normal pass reads both planes through the same binding.
+function vertexReader(lookup: (object: T.Object3D, material: T.Material) => Deformed | undefined) {
+  const idle = new T.StorageBufferAttribute(1, 1);
+  const result = storage(idle, "float", 0).toReadOnly();
+  const stride = nodeUniform(0, "uint");
+  const plane = nodeUniform(0, "uint");
+  const enabled = nodeUniform(0);
+  // Bind on the node update, including when a render bundle replays
+  // without calling the original render-object function again.
+  result.onObjectUpdate(({ object, material }) => {
+    const d = object && material && lookup(motionSource(object), material);
+    stride.value = d?.instances ? d.count : 0;
+    plane.value = d ? d.capacity * d.resultWidth : 0;
+    enabled.value = d?.enabled ?? 0;
+    return d?.output ?? idle;
+  });
+  const offset = instanceIndex.mul(stride).add(vertexIndex).mul(3);
+  const previous = offset.add(plane);
+  const position = vec3(result.element(offset), result.element(offset.add(1)), result.element(offset.add(2)));
+  const local = vec3(result.element(previous), result.element(previous.add(1)), result.element(previous.add(2)));
+  const delta = varying(modelWorldMatrix.mul(vec4(local.mul(enabled), 0)).xyz);
+  return {
+    position,
+    delta,
+    reset() { result.value = idle; },
+    dispose() { result.value = idle; idle.dispose(); },
+  };
+}
+
+// A shared vertex program can animate many different shapes. Upload its
+// uniforms once, and keep draw dimensions separate from material inputs.
+class VertexBindings {
+  readonly buffer: GPUBuffer;
+  private readonly data: Float32Array<ArrayBuffer>;
+  private uploaded = false;
+  frame = -1;
+  revision = 0;
+  magnitude = Infinity;
+  images: ImageBinding[] = [];
+
+  constructor(device: GPUDevice, slots: number) {
+    this.data = new Float32Array(slots * 4 + 4);
+    this.buffer = uniform(device, this.data.byteLength);
+  }
+
+  update(device: GPUDevice, params: number[], clock: number) {
+    const data = this.data, offset = data.length - 4;
+    if (this.uploaded && data[offset] === Math.fround(clock) &&
+        params.every((n, i) => data[i] === Math.fround(n))) return 0;
+    this.uploaded = false;
+    data.set(params);
+    data[offset] = clock;
+    device.queue.writeBuffer(this.buffer, 0, data);
+    this.uploaded = true;
+    this.magnitude = magnitude(data, offset + 1);
+    this.revision++;
+    return data.byteLength;
+  }
 }
 
 export class DeformationPass {
-  private readonly bindings = new Map<Vertex,VertexBindings>();
-  private readonly motionReaders = new Map<string,ReturnType<typeof motionReader>>();
+  private readonly bindings = new Map<Vertex, Map<T.Material | Deformed, VertexBindings>>();
+  private reader?: ReturnType<typeof vertexReader>;
+  private readonly groupSources = new WeakMap<T.Material, T.Material>();
   private readonly inputs: DeformationInputs;
   private displacementMaps = new WeakMap<T.Material,ReturnType<typeof displacement>>();
   private entries = new Map<T.BufferGeometry, Map<object, Deformed>>();
@@ -514,11 +586,7 @@ export class DeformationPass {
   }
 
   begin(scene: T.Scene, camera: T.Camera, time: number) {
-    for (const [key,view] of this.motionReaders) {
-      if (view.frame !== this.frame) this.motionReaders.delete(key);
-    }
     this.inputs.begin(++this.frame);
-    this.bindings.clear();
     this.live.length = 0;
     this.bytes = this.dispatched = 0;
     this.params.scene = scene;
@@ -586,9 +654,12 @@ export class DeformationPass {
   // The graph declares whether it reads object-local uniforms. Resolve a
   // shared material's bindings once per view, but always evaluate object
   // callbacks separately. Pose, instance and attribute data stay per draw.
-  private bind(o: T.Mesh, m: T.Material, vertex: Vertex, slots: number) {
-    const shared = this.bindings.get(vertex);
-    if (shared?.material === m) return shared;
+  private bind(o: T.Mesh, m: T.Material, vertex: Vertex, slots: number, draw: Deformed) {
+    let uses = this.bindings.get(vertex);
+    if (!uses) this.bindings.set(vertex, uses = new Map());
+    const key = vertex.perObject === false ? m : draw;
+    let bindings = uses.get(key);
+    if (bindings?.frame === this.frame) return bindings;
     this.params.material = m;
     this.params.object = o;
     let params: number[];
@@ -602,8 +673,10 @@ export class DeformationPass {
       images.push(entry);
     }
     const clock = vertex.inputs.time ? this.params.time : 0;
-    const bindings = {material:m,params,images,clock};
-    if (vertex.perObject === false) this.bindings.set(vertex,bindings);
+    if (!bindings) uses.set(key, bindings = new VertexBindings(this.device, slots));
+    this.bytes += bindings.update(this.device, params, clock);
+    bindings.images = images;
+    bindings.frame = this.frame;
     return bindings;
   }
 
@@ -619,7 +692,8 @@ export class DeformationPass {
     let entries = this.layouts.get(g);
     if (!entries) this.layouts.set(g,entries=new WeakMap());
     const prior = entries.get(vertex);
-    if (prior && prior.track === track && prior.placed === placedVertex(o,vertex)) {
+    if (prior && prior.track === track && prior.matrix === (o instanceof T.InstancedMesh) &&
+        prior.placed === placedVertex(o, vertex)) {
       let col = 0, extra = 0;
       const same = !vertex.attributes || vertex.attributes.every(a =>
         (a.source ?? g.getAttribute(a.name)) === (a.instanced ? prior.columns[col++] : prior.extras[extra++]));
@@ -652,7 +726,7 @@ export class DeformationPass {
         Math.max(total, corners/3) > 64*limits.maxComputeWorkgroupsPerDimension) return;
     let group = this.entries.get(g);
     if (!group) this.entries.set(g, group = new Map());
-    const source = vertex.perObject || copies || pose ? owner : m;
+    const source = vertex.perObject === false && !copies && !pose ? m : owner;
     let key: object = source;
     if (shadow) {
       key = this.shadowKeys.get(source) ?? {};
@@ -664,17 +738,18 @@ export class DeformationPass {
     // change. Growth is bounded by each buffer's device limit.
     const capacity = d?.instances?.capacity ?? 0;
     const maxCopies = copies ? Math.floor(max / (4 * Math.max(indices, 16+width*4, count*(resultWidth+(track ? 3 : 0))))) : 0;
-    if (!d || d.count !== count || d.stride !== stride || d.track !== track || d.data.length !== layout.slots*4+4 ||
+    if (!d || d.count !== count || d.stride !== stride || d.track !== track ||
         capacity < copies || capacity > maxCopies ||
         (d.instances?.width ?? 0) !== (copies ? width : 0) || (d.pose?.words ?? 0) !== words || d.resultWidth !== resultWidth) {
       const reserve = copies > capacity ? Math.min(maxCopies, Math.max(copies, Math.ceil(capacity*1.5))) : copies;
-      d?.dispose();
-      group.set(key,d = new Deformed(this.device,count,this.allocate,stride,reserve,layout,!!this.vertexInputLimit));
+      const next = new Deformed(this.device, count, this.allocate, stride, reserve, layout, !!this.vertexInputLimit);
+      d?.dispose(next);
+      group.set(key, next);
+      d = next;
     }
     if (d.frame !== this.frame) {
-      const bindings = this.bind(o,m,vertex,layout.slots);
+      const bindings = this.bind(o,m,vertex,layout.slots,d);
       if (!bindings) return;
-      const {params,images,clock} = bindings;
       if (d.pose) {
         const bytes = d.pose.update(this.device,o);
         this.bytes += bytes;
@@ -690,14 +765,8 @@ export class DeformationPass {
       const before = this.inputs.bytes;
       const rest = this.inputs.rest(this.device,g,extras);
       this.bytes += this.inputs.bytes-before +
-        d.update(this.device,g,pipeline,params,clock,images,rest,vertex,this.limits.get(variant) ?? 0);
+        d.update(this.device,g,pipeline,bindings,rest,vertex,this.limits.get(variant) ?? 0);
       d.frame = this.frame;
-      // Staged normal graphs can stay offscreen for several draws. Keep
-      // their shared reader live and drop references to expired buffers.
-      if (d.reader && d.reader.frame !== this.frame) {
-        d.reader.frame = this.frame;
-        d.reader.result.value = d.output;
-      }
       d.normal = undefined;
       d.corners.length = 0;
       this.live.push(d);
@@ -744,7 +813,13 @@ export class DeformationPass {
     let pass: GPUComputePassEncoder | undefined;
     for (const d of this.live) {
       if (!d.normal || !hits.normals.buffer) continue;
-      const g = d.geometry, idx = d.instances?.index ?? g.index;
+      // The BLAS needs rebased indices. The face pass can read a single
+      // copy and compute each vertex offset on the GPU instead of uploading
+      // another capacity-sized index stream. Keep partial triangles intact.
+      const g = d.geometry;
+      const range = g.index?.count ?? d.count;
+      const facesPerCopy = d.instances && range % 3 === 0 ? range / 3 : 0;
+      const idx = facesPerCopy ? g.index : d.instances?.index ?? g.index;
       const n = d.instances?.indexCount || g.index?.count || d.total;
       const corners = d.corners.length > 0;
       const textured = d.corners.some(a=>a?.textured), wire = d.corners.some(a=>a?.wire);
@@ -752,8 +827,8 @@ export class DeformationPass {
       const layout = [n/3,d.normal.offset,authored,d.capacity];
       for (let i=0;i<8;i++) layout.push((d.corners[i]?.offset ?? -1)+1);
       const colors = d.corners.reduce((mask,a,i) => a?.morphed ? mask | (1 << i) : mask,0);
-      layout.push(colors);
-      const stream = this.inputs.faces(device,idx,idx?.count ?? d.capacity);
+      layout.push(colors, facesPerCopy, d.count);
+      const stream = this.inputs.faces(device, idx, idx?.count ?? (facesPerCopy ? d.count : d.capacity));
       if (stream.buffer !== d.indices || stream.changed === this.frame) {
         d.indices = stream.buffer;
         d.facesDirty = true;
@@ -799,17 +874,22 @@ export class DeformationPass {
     return views instanceof Map ? views.get(this.source(material)) : views;
   }
 
-  delta(o:T.Object3D, material:T.Material, retain = false) {
-    const d = this.lookup(o,material);
-    if (!d?.track) return;
-    const key = [d.count,d.instances?.capacity ?? 0,d.resultWidth].join(":");
-    let view = this.motionReaders.get(key);
-    if (!view) this.motionReaders.set(key,view=motionReader(d));
-    view.frame = this.frame;
-    if (retain) d.reader = view;
-    view.result.value = d.output;
-    view.enabled.value = d.enabled;
-    return view.delta;
+  private vertexNodes() {
+    return this.reader ??= vertexReader((object, material) => {
+      const entries = this.draws.get(object);
+      return entries instanceof Map ? entries.get(this.groupSources.get(material) ?? material) : entries;
+    });
+  }
+
+  prepass(o: T.Object3D, material: T.Material) {
+    const d = this.lookup(o, material);
+    if (!d) return;
+    const reader = this.vertexNodes();
+    // A varying writer still needs the authored graph on its material view.
+    return {
+      position: !d.varyingSource && replacesPosition(o, material) ? reader.position : undefined,
+      delta: d.track ? reader.delta : undefined,
+    };
   }
 
   // Only draws collected for the current view. Grouped materials and
@@ -821,20 +901,26 @@ export class DeformationPass {
     }
   }
 
-  // NodeManager caches customProgramCacheKey by material identity/version.
-  // Each (material, buffer) needs a distinct identity even in a later frame.
+  // Keep the material identity stable for each draw, even across buffer
+  // growth. An authored varying writer still owns its own graph.
   // Forward live properties (including TSL uniforms) without editing the
   // app's material, changing its version or cloning custom material classes.
   material(o: T.Object3D, source: T.Material, output: T.Material) {
     const d = this.lookup(o,source);
-    if (d && ((source as Surface).positionNode || (source as Surface).displacementMap ||
-        (o instanceof T.InstancedMesh && o.morphTexture))) {
+    if (d) {
+      for (let parent = o.parent; parent; parent = parent.parent) {
+        if (parent instanceof T.BundleGroup) d.recordBundle(parent);
+      }
+    }
+    if (d && replacesPosition(o, source)) {
+      const { position } = this.vertexNodes();
+      if ((output as Surface).positionNode === position) return output;
       let view = d.views.get(output);
       if (!view) {
         // Preserve authored varying writes for both the camera and cutout
         // prepass while keeping their positions identical to the BLAS.
         const writer = d.varyingSource && sourceGraph(source,d.varyingSource);
-        const node = writer ? withPositionVaryings(writer,d.node) : d.node;
+        const node = writer ? withPositionVaryings(writer,position) : position;
         // EventDispatcher lazily stores an enumerable _listeners object.
         // Isolate dispose handlers from the original and other buffers.
         const listeners = {};
@@ -868,6 +954,7 @@ export class DeformationPass {
   draw(renderer: T.WebGPURenderer, args: Parameters<Draw>, output: T.Material, passId: string) {
     const [o,scene,camera,geometry,source,group,lights,clip] = args;
     output = this.material(o,source,output);
+    if (Array.isArray((o as T.Mesh).material)) this.groupSources.set(output, source);
     if (o instanceof T.InstancedMesh && o.morphTexture) {
       const view = morphView(o,output);
       renderer.renderObject(view,scene,camera,view.geometry,output,group,lights,clip,passId);
@@ -875,6 +962,8 @@ export class DeformationPass {
   }
 
   end() {
+    // Staged materials may outlive the last object that used this reader.
+    this.reader?.reset();
     for (const [geometry,group] of this.entries) {
       for (const [material,d] of group) {
         if (d.frame === this.frame) continue;
@@ -883,15 +972,24 @@ export class DeformationPass {
       }
       if (!group.size) this.entries.delete(geometry);
     }
-    this.bindings.clear();
+    for (const [vertex, uses] of this.bindings) {
+      for (const [key, bindings] of uses) {
+        if (bindings.frame === this.frame) continue;
+        bindings.buffer.destroy();
+        uses.delete(key);
+      }
+      if (!uses.size) this.bindings.delete(vertex);
+    }
     this.params.object = this.params.material = null;
     this.params.camera = this.params.scene = null;
   }
 
   dispose() {
     for (const group of this.entries.values()) for (const d of group.values()) d.dispose();
+    for (const uses of this.bindings.values()) for (const bindings of uses.values()) bindings.buffer.destroy();
     this.bindings.clear();
-    this.motionReaders.clear();
+    this.reader?.dispose();
+    this.reader = undefined;
     this.inputs.dispose();
     this.entries.clear();
     this.draws.clear();

@@ -5,7 +5,7 @@ import * as T from "three/webgpu";
 import { float, screenUV, uniform, uv, vec3, vec4 } from "three/tsl";
 import { compileNodeMaterial } from "../src/tsl.ts";
 import { hitModel, modelProperties, modelLighting } from "../src/hybrid-models.ts";
-import { propertyFloats } from "../src/hybrid-physical.ts";
+import { physicalProperties, propertyFloats } from "../src/hybrid-physical.ts";
 import { MaterialLights } from "../src/hybrid-lights.ts";
 import { HybridInspector } from "../src/hybrid-diagnostics.ts";
 import { BounceMaterials } from "../src/hybrid-bounce.ts";
@@ -88,6 +88,30 @@ test("SSS is gated by thickness color, with six independent inputs alongside phy
   assert.deepEqual(partial.dropped.map(d=>d.slot),["thicknessColorNode"]);
   assert.equal(hitModel(m,partial),"physical");
   assert.ok(partial.used.includes("thicknessNode"));
+});
+
+test("physical hit vectors overwrite their full range without touching the neighboring blocks", () => {
+  const m = new T.MeshPhysicalNodeMaterial();
+  const map = new T.Texture();
+  map.image = { width: 8, height: 4 };
+  m.specularColor.setRGB(0.125, 0.25, 0.75);
+  m.specularColorMap = m.clearcoatNormalMap = m.bumpMap = m.lightMap = m.transmissionMap = map;
+  m.bumpScale = m.clearcoat = m.thickness = 0.5;
+  m.lightMapIntensity = 3;
+  m.transmission = 0.75;
+  m.dispersion = 0.25;
+  const maps = { add: (t?: T.Texture | null) => t === map ? 13 : 0 };
+  const p = new Float32Array(propertyFloats).fill(-1);
+  assert.ok(physicalProperties(m, p, maps).uv);
+  assert.ok(p.subarray(0, 56).every(v => v === -1));
+  assert.ok(p.subarray(96).every(v => v === -1));
+  assert.deepEqual([...p.subarray(56, 64)], [0.125, 0.25, 0.75, 0, 0, 13, 0, 0]);
+  assert.deepEqual([...p.subarray(80, 96)], [1, 1, 13, 13, 0, 1, 13, 3, 13, 0, 0.5, 0.25, 0.125, 0.25, 0.5, 0]);
+  const plain = new T.MeshPhysicalNodeMaterial();
+  const fresh = new Float32Array(propertyFloats);
+  physicalProperties(plain, fresh, maps);
+  assert.equal(physicalProperties(plain, p, maps).uv, false);
+  assert.deepEqual(p.subarray(56, 96), fresh.subarray(56, 96));
 });
 
 test("regular and node material properties select the same hit models and maps",()=>{

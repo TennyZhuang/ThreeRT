@@ -46,34 +46,47 @@ const MAX_ROWS = 2048 * 2048;
 // Fall back to dense rows if a packed address would exceed 22 bits.
 const COPIES_PER_ROW = 64;
 
-// A material version covers a shader change. The color seen by the camera
-// can change without recompilation, or even without a texture upload (UV
-// animation). Check these inputs once per draw, including retained batches.
-class Appearance {
+class HistoryInputs {
   private readonly values: unknown[] = [];
   private at = 0;
-  private changed = false;
+  private count = 0;
+  protected changed = false;
 
-  private remember(value: unknown) {
-    if (this.values[this.at] !== value) this.changed = true;
-    this.values[this.at++] = value;
+  protected begin() {
+    this.at = 0;
+    this.changed = false;
   }
 
-  private attribute(a?: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) {
-    this.remember(a);
-    if (!a) return;
-    const data = a instanceof THREE.InterleavedBufferAttribute ? a.data : a;
-    this.remember(data.version);
-    if (data.usage === THREE.DynamicDrawUsage) this.changed = true;
+  protected remember(value: unknown) {
+    const i = this.at++;
+    if (this.values[i] !== value) {
+      this.values[i] = value;
+      this.changed = true;
+    }
   }
 
-  private texture(t: THREE.Texture | null | undefined, g: THREE.BufferGeometry) {
+  protected finish() {
+    const changed = this.count > 0 && (this.changed || this.at !== this.count);
+    if (this.count !== this.at) this.values.length = this.count = this.at;
+    return changed;
+  }
+}
+
+// The shader version alone misses live edits to color, maps and UV
+// transforms. Inspect these once per material during view submission.
+class MaterialAppearance extends HistoryInputs {
+  readonly uvs: string[] = [];
+  frame = -1;
+  revision = 0;
+
+  private texture(t: THREE.Texture | null | undefined) {
     this.remember(t);
     if (!t) return;
     this.remember(t.version);
     this.remember(t.source.version);
     this.remember(t.channel);
-    this.attribute(g.getAttribute(t.channel ? "uv" + t.channel : "uv"));
+    const name = t.channel ? "uv" + t.channel : "uv";
+    if (!this.uvs.includes(name)) this.uvs.push(name);
     this.remember(t.matrixAutoUpdate);
     if (t.matrixAutoUpdate) {
       this.remember(t.offset.x); this.remember(t.offset.y);
@@ -87,12 +100,10 @@ class Appearance {
     if (t.isRenderTargetTexture || t instanceof THREE.VideoTexture || t instanceof THREE.StorageTexture) this.changed = true;
   }
 
-  update(mesh: THREE.Mesh, m: THREE.MeshStandardMaterial) {
-    const g = mesh.geometry;
-    const previous = this.values.length;
-    this.at = 0;
-    this.changed = false;
-    this.remember(m); this.remember(m.version);
+  update(m: THREE.MeshStandardMaterial, frame: number) {
+    this.begin();
+    this.uvs.length = 0;
+    this.remember(m.version);
     this.remember(m.color?.r); this.remember(m.color?.g); this.remember(m.color?.b);
     this.remember(m.emissive?.r); this.remember(m.emissive?.g); this.remember(m.emissive?.b);
     this.remember(m.emissiveIntensity); this.remember(m.roughness); this.remember(m.metalness);
@@ -101,6 +112,37 @@ class Appearance {
     this.remember((m as THREE.MeshPhysicalMaterial).clearcoat);
     this.remember((m as THREE.MeshPhysicalMaterial).clearcoatRoughness);
     this.remember(m.vertexColors);
+    this.texture(m.map); this.texture(m.alphaMap); this.texture(m.emissiveMap);
+    this.texture(m.roughnessMap); this.texture(m.metalnessMap);
+    this.texture(m.normalMap); this.texture(m.bumpMap);
+    this.texture(m.aoMap); this.texture(m.lightMap);
+    if (m.normalMap) {
+      this.remember(m.normalScale.x); this.remember(m.normalScale.y);
+    }
+    if (m.bumpMap) this.remember(m.bumpScale);
+    if (m.aoMap) this.remember(m.aoMapIntensity);
+    if (m.lightMap) this.remember(m.lightMapIntensity);
+    if (this.finish()) this.revision++;
+    this.frame = frame;
+  }
+}
+
+// Distinct meshes sharing the same material still have independent UV,
+// normal, color and pose histories, even when their TLAS slots are retained.
+class Appearance extends HistoryInputs {
+  private attribute(a?: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) {
+    this.remember(a);
+    if (!a) return;
+    const data = a instanceof THREE.InterleavedBufferAttribute ? a.data : a;
+    this.remember(data.version);
+    if (data.usage === THREE.DynamicDrawUsage) this.changed = true;
+  }
+
+  update(mesh: THREE.Mesh, m: THREE.MeshStandardMaterial, appearance: MaterialAppearance) {
+    const g = mesh.geometry;
+    this.begin();
+    this.remember(appearance);
+    this.remember(appearance.revision);
     if (m.vertexColors) {
       this.attribute(g.getAttribute("color"));
       const colors = g.morphAttributes.color;
@@ -111,20 +153,9 @@ class Appearance {
       }
     }
     this.attribute(g.getAttribute("normal"));
-    this.texture(m.map,g); this.texture(m.alphaMap,g); this.texture(m.emissiveMap,g);
-    this.texture(m.roughnessMap,g); this.texture(m.metalnessMap,g);
-    this.texture(m.normalMap,g); this.texture(m.bumpMap,g);
-    this.texture(m.aoMap,g); this.texture(m.lightMap,g);
-    if (m.normalMap) {
-      this.attribute(g.getAttribute("tangent"));
-      this.remember(m.normalScale.x); this.remember(m.normalScale.y);
-    }
-    if (m.bumpMap) this.remember(m.bumpScale);
-    if (m.aoMap) this.remember(m.aoMapIntensity);
-    if (m.lightMap) this.remember(m.lightMapIntensity);
-    const changed = previous > 0 && (this.changed || this.at !== previous);
-    this.values.length = this.at;
-    return changed;
+    if (m.normalMap) this.attribute(g.getAttribute("tangent"));
+    for (const name of appearance.uvs) this.attribute(g.getAttribute(name));
+    return this.finish();
   }
 }
 
@@ -138,6 +169,7 @@ export class MotionTable {
   readonly bounds = new MotionRegions();
   private objects = new WeakMap<THREE.Object3D, MotionBatch>();
   private groups = new WeakMap<THREE.Object3D, WeakMap<THREE.Material, MotionBatch>>();
+  private readonly appearances = new WeakMap<THREE.Material, MaterialAppearance>();
   private readonly validateColor: boolean;
   private readonly packCopies: boolean;
   private readonly transform = new THREE.Matrix4();
@@ -197,7 +229,10 @@ export class MotionTable {
     if (this.validateColor) {
       // Color edits do not require material.needsUpdate in Three. Reject
       // stale radiance without rebuilding the instance transform or BLAS.
-      batch.recolored = (batch.appearance ??= new Appearance()).update(mesh,m);
+      let inputs = this.appearances.get(m);
+      if (!inputs) this.appearances.set(m, inputs = new MaterialAppearance());
+      if (inputs.frame !== this.frame) inputs.update(m, this.frame);
+      batch.recolored = (batch.appearance ??= new Appearance()).update(mesh, m, inputs);
     }
     // Placed copies get local motion from the vertex pass. Adaptive sampling
     // validates the shared material once, then uses a range of distinct IDs.
