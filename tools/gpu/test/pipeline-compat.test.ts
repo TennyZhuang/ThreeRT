@@ -41,3 +41,30 @@ for (const kind of ["Render", "Compute"]) {
     await assert.rejects(device[method](desc), { name: "TypeError", message: "invalid type" });
   });
 }
+
+test("ray-scene preparation uses the compiler queue only when supplied by the host", async () => {
+  const results: unknown[] = [];
+  const native: Record<string, unknown> = {
+    createRayScene: () => 1,
+    createShaderModule: () => 7,
+    takeErrors: () => null,
+    poll: () => results.splice(0),
+  };
+  const api = runInNewContext(script + "\nbridge", { __native: { gpu: native }, setTimeout });
+  api.installWebGPU();
+  const device = new api.GPUDevice(new Set(), {}, {});
+  assert.equal(device.createRayScene().prepareShader, undefined);
+  native.queueShaderModule = (code: string) => {
+    results.push(41, code === "ok" ? [11, null] : [0, "shader error", "validation"]);
+    return 41;
+  };
+  const scene = device.createRayScene();
+  const module = await scene.prepareShader({ code: "ok", label: "view" });
+  assert.ok(module instanceof api.GPUShaderModule);
+  assert.equal(module.label, "view");
+  assert.equal(module._id, 11);
+  await assert.rejects(scene.prepareShader({ code: "error" }), {
+    name: "GPUPipelineError", reason: "validation", message: "shader error",
+  });
+  assert.equal(device.createShaderModule({ code: "ok" })._id, 7);
+});

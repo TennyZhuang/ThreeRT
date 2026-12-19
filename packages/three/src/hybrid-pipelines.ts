@@ -1,15 +1,42 @@
 /// <reference types="@webgpu/types" />
 
+import type { RayScene } from "./three-compat.ts";
+
 export type PipelineSource = "render" | "compileAsync" | "cache";
-type Entry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance";
-type Source = () => string | { code: string; traceLayout?: GPUPipelineLayout; radianceCache?: boolean };
-type Batch = Partial<Record<Entry,GPUComputePipeline>> & { main: GPUComputePipeline };
+const hitEntries = ["traceHits", "hitOffsets", "groupHits", "shadeHits"] as const;
+type HitEntry = typeof hitEntries[number];
+type ViewEntry = "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance";
+type Entry = HitEntry | ViewEntry;
+type ViewSource = {
+  code: string;
+  traceLayout?: GPUPipelineLayout;
+  hitLayout?: GPUPipelineLayout;
+  radianceCache?: boolean;
+};
+type Source = () => string | ViewSource;
+
+function snapshot(source: Source): ViewSource {
+  const view = source();
+  return typeof view === "string" ? { code: view } : view;
+}
+
+function shader(view: ViewSource) {
+  return { label: "ThreeRT visibility", code: view.code };
+}
+
+export type HitBatch = Record<HitEntry | "indirectLight", GPUComputePipeline>;
+type Batch = Partial<Record<ViewEntry, GPUComputePipeline>> & { main: GPUComputePipeline } &
+  (HitBatch | { traceHits?: undefined });
 type Job = { key: string; promise: Promise<void>; result?: Batch };
 const labels: Record<Entry, string> = {
   main: "visibility",
   resolve: "visibility resolve",
   reproject: "reproject",
   accumulate: "accumulate",
+  traceHits: "trace hits",
+  hitOffsets: "hit offsets",
+  groupHits: "group hits",
+  shadeHits: "shade hits",
   indirectLight: "indirect light",
   resolveIrradiance: "irradiance resolve",
 };
@@ -19,33 +46,37 @@ const labels: Record<Entry, string> = {
 // Switching between cached variants must still replace the bind groups.
 export class VisibilityPipelines {
   private readonly device: GPUDevice;
-  private readonly entries: Entry[] = ["main"];
+  private readonly prepareShader: RayScene["prepareShader"];
+  private readonly entries: ViewEntry[] = ["main"];
   private active?: { key: string; batch: Batch };
   private next?: Job;
   private deferred?: {key:string; failed:boolean};
   private pendingView?: {key:string; first:number; since:number};
   private readonly recent = new Map<string,Batch>();
 
-  constructor(device: GPUDevice, resolve: boolean, temporal?: {accumulateLighting: boolean}) {
+  constructor(device: GPUDevice, resolve: boolean, temporal?: { accumulateLighting: boolean },
+      prepareShader?: RayScene["prepareShader"]) {
     this.device = device;
+    this.prepareShader = prepareShader;
     if (resolve) this.entries.push("resolve");
     if (temporal) this.entries.push("reproject");
     if (temporal?.accumulateLighting) this.entries.push("accumulate");
   }
 
-  private descriptors(source: ReturnType<Source>) {
-    const { code, traceLayout, radianceCache } = typeof source === "string" ? { code: source } : source;
-    const module = this.device.createShaderModule({label:"ThreeRT visibility",code});
+  private descriptors(view: ViewSource, module = this.device.createShaderModule(shader(view))) {
+    const { traceLayout, hitLayout, radianceCache } = view;
     // Queue the expensive indirect entry last. Resolve and the temporal
     // passes keep their own inferred layouts in either variant.
-    const entries = this.entries.slice();
-    if (radianceCache) entries.push("resolveIrradiance");
-    if (traceLayout) entries.push("indirectLight");
-    return entries.map((entryPoint): GPUComputePipelineDescriptor => ({
+    const entry = (entryPoint: Entry, layout: GPUPipelineLayout | "auto" = "auto"): GPUComputePipelineDescriptor => ({
       label: "ThreeRT " + labels[entryPoint],
-      layout: traceLayout && (entryPoint === "main" || entryPoint === "indirectLight") ? traceLayout : "auto",
+      layout,
       compute: { module, entryPoint },
-    }));
+    });
+    const descriptors = this.entries.map(name => entry(name, name === "main" ? traceLayout : undefined));
+    if (radianceCache) descriptors.push(entry("resolveIrradiance"));
+    if (hitLayout) for (const name of hitEntries) descriptors.push(entry(name, hitLayout));
+    if (traceLayout) descriptors.push(entry("indirectLight", hitLayout ?? traceLayout));
+    return descriptors;
   }
 
   private batch(descriptors: GPUComputePipelineDescriptor[], pipelines: GPUComputePipeline[]) {
@@ -57,16 +88,28 @@ export class VisibilityPipelines {
     if (this.active?.key === key || this.recent.has(key)) return;
     if (this.next?.key === key) return this.next.promise;
     if (this.deferred?.failed && this.deferred.key === key) this.deferred = undefined;
-    const descriptors = this.descriptors(code());
-    const promise = Promise.all(descriptors.map(async descriptor => this.device.createComputePipelineAsync
-      ? this.device.createComputePipelineAsync(descriptor) : this.device.createComputePipeline(descriptor)));
-    const job: Job = { key, promise:promise.then(pipelines => {
+    // Snapshot code and layouts before yielding. The next gather can reuse
+    // every input table while the worker validates this module.
+    const view = snapshot(code);
+    const build = async () => {
+      let module: GPUShaderModule | undefined;
+      if (this.prepareShader) {
+        module = await this.prepareShader(shader(view));
+        if (this.next !== job) return;
+      }
+      const descriptors = this.descriptors(view, module);
+      const pipelines = await Promise.all(descriptors.map(async descriptor => this.device.createComputePipelineAsync
+        ? this.device.createComputePipelineAsync(descriptor) : this.device.createComputePipeline(descriptor)));
       // An intervening draw, disposal or newer compile request wins.
       if (this.next === job) job.result = this.batch(descriptors, pipelines);
-    }).catch(error => {
-      if (this.next === job) this.next = undefined;
-      throw error;
-    }) };
+    };
+    const job: Job = {
+      key,
+      promise: build().catch(error => {
+        if (this.next === job) this.next = undefined;
+        throw error;
+      }),
+    };
     this.next = job;
     return job.promise;
   }
@@ -116,7 +159,7 @@ export class VisibilityPipelines {
     const ready = this.next?.key === key ? this.next.result : undefined;
     let batch = cached ?? ready;
     if (!batch) {
-      const descriptors = this.descriptors(code());
+      const descriptors = this.descriptors(snapshot(code));
       batch = this.batch(descriptors, descriptors.map(d => this.device.createComputePipeline(d)));
     }
     if (this.next?.key === key) this.next = undefined;

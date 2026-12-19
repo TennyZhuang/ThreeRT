@@ -27,7 +27,21 @@ fn rtStorage(m: Material, k: u32, index: u32, size: u32) -> vec4u {
 }
 `;
 }
-export const inputsWGSL = (helpers: string, uv: boolean, physicalFlags: number, extra: boolean, particles = false) => /* wgsl */ `
+// Specialize the shared surface only on map roles the shader can read.
+// A negative base slot is a shadow-only texture. IDs and transforms remain
+// runtime data. A shared metallic/roughness map has identical UVs and LOD.
+const colorMap = 1, emissionMap = 2, roughMap = 4, metalMap = 8, distinctMaps = 16;
+const normalMap = 32, coatMap = 64, coatRoughMap = 128;
+export function surfaceMapMask(row: Float32Array, props: Float32Array) {
+  return (row[12] > 0 ? colorMap : 0) | (row[13] > 0 ? emissionMap : 0) |
+    (row[14] > 0 ? roughMap : 0) | (row[15] > 0 ? metalMap : 0) |
+    (row[14] !== row[15] ? distinctMaps : 0) | (props[42] > 0 ? normalMap : 0) |
+    (props[54] > 0 ? coatMap : 0) | (props[55] > 0 ? coatRoughMap : 0);
+}
+
+export const inputsWGSL = (
+  helpers: string, uv: boolean, physicalFlags: number, extra: boolean, particles: boolean, maps: number
+) => /* wgsl */ `
 @group(0) @binding(11) var<storage, read> triangles: array<vec4u>;
 
 fn rtArrayElement(m: Material, k: u32) -> vec4f {
@@ -90,22 +104,23 @@ ${physicalTypes}
 struct HitMaterial { value: MatOut, coat: vec2f, localEnv: vec4f, fx: PhysicalHit }
 fn standardSurface(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
   let coords = vec2f(i.uv.x, 1.0-i.uv.y);
-  let color = mapAt(row.maps.x, coords, true);
-  let emissive = mapAt(row.maps.y, coords, true);
-  let rough = row.geometry.z * mapAt(row.maps.z, coords, true).g;
-  let metal = row.albedo.w * mapAt(row.maps.w, coords, true).b;
+  let color = ${maps & colorMap ? "mapAt(row.maps.x, coords, true)" : "vec4f(1)"};
+  let emissive = ${maps & emissionMap ? "mapAt(row.maps.y, coords, true)" : "vec4f(1)"};
+  ${maps & roughMap ? "let rg = mapAt(row.maps.z, coords, true);" : ""}
+  let rough = row.geometry.z${maps & roughMap ? " * rg.g" : ""};
+  let metal = row.albedo.w${maps & metalMap ? (maps & distinctMaps ? " * mapAt(row.maps.w, coords, true).b" : " * rg.b") : ""};
   var normal = i.n;
-  if (m.detail.z > 0.0 && row.optics.x >= 0.0) {
+  ${maps & normalMap ? `if (m.detail.z > 0.0 && row.optics.x >= 0.0) {
     let tn = 2.0 * mapAt(m.detail.z, coords, true).rgb - 1.0;
     normal = select(tangent_normal(i, tn * vec3f(m.detail.xy,1.0)),
       oriented(object_normal_matrix(i)*tn, -i.view), m.filmMaps.w > 0.0);
-  }
+  }` : ""}
   var base = MatOut(row.albedo.xyz * color.rgb, rough, metal, m.detail.w, false,
     row.emission.xyz * select(emissive.rgb, color.rgb, row.geometry.w > 0.5), normal, color.a);
   ${physicalSurface(physicalFlags)}
   var coat = m.coat.xy;
-  if (m.coat.z > 0.0) { coat.x *= mapAt(m.coat.z,coords,true).r; }
-  if (m.coat.w > 0.0) { coat.y *= mapAt(m.coat.w,coords,true).g; }
+  ${maps & coatMap ? "if (m.coat.z > 0.0) { coat.x *= mapAt(m.coat.z,coords,true).r; }" : ""}
+  ${maps & coatRoughMap ? "if (m.coat.w > 0.0) { coat.y *= mapAt(m.coat.w,coords,true).g; }" : ""}
   var localEnv = vec4f(0);
   if (m.coverage.w < 0.0) {
     let d = reflect(-i.view, base.normal);

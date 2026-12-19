@@ -1,5 +1,6 @@
 /// <reference types="@webgpu/types" />
 
+import { queueLayout } from "./hybrid-hit-queue.ts";
 import type { BounceMaterials } from "./hybrid-bounce.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
 import { radianceBinding } from "./hybrid-radiance.ts";
@@ -51,5 +52,9 @@ export function traceLayout(device: GPUDevice, hits: BounceMaterials, inputs: Vi
     add(fieldBinding + 2 * i + 1, { sampler: {} });
   }
 
-  return device.createPipelineLayout({ bindGroupLayouts: [device.createBindGroupLayout({ entries })] });
+  const scene = device.createBindGroupLayout({ entries });
+  return {
+    traceLayout: device.createPipelineLayout({ bindGroupLayouts: [scene] }),
+    hitLayout: inputs.materialBinning ? queueLayout(device, scene) : undefined,
+  };
 }
