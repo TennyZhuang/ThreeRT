@@ -76,6 +76,7 @@ pub mod raster;
 mod reclaim;
 mod replay;
 pub mod res;
+mod shader;
 pub mod timing;
 mod uploads;
 
@@ -213,6 +214,8 @@ pub struct Stats {
     pub pipelines: u64,
     pub pipeline_ns: u64,
     /// Worker time is separate from the CPU time charged to a frame.
+    pub async_shaders: u64,
+    pub async_shader_ns: u64,
     pub async_pipelines: u64,
     pub async_pipeline_ns: u64,
     /// Replay runs concurrently with the page. Only enqueue and join time

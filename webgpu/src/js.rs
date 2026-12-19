@@ -10,11 +10,12 @@ use serde_json::Value as J;
 use crate::args;
 use crate::canvas::{Canvas, Config};
 use crate::replay;
+use crate::shader::ShaderSpec;
 use crate::desc;
 use crate::fmt;
 use crate::gpu::{self, ErrKind};
 use crate::image;
-use crate::res::{BufferRes, MapState, QuerySetRes, Res, ShaderRes, TextureRes, ViewRes};
+use crate::res::{BufferRes, MapState, QuerySetRes, Res, TextureRes, ViewRes};
 use crate::{STATE, State, WINDOW, completion, flush_writes_now, token};
 
 type F = fn(Ctx, &[Value]) -> NativeResult;
@@ -182,6 +183,7 @@ pub fn install(c: Ctx, native: Value) {
         ("createBindGroup", create_bind_group),
         ("createRenderPipeline", create_render_pipeline),
         ("queuePipeline", queue_pipeline),
+        ("queueShaderModule", queue_shader_module),
         ("createRenderPipelineAsync", create_render_pipeline_async),
         ("createComputePipeline", create_compute_pipeline),
         ("createComputePipelineAsync", create_compute_pipeline_async),
@@ -418,8 +420,13 @@ fn poll(c: Ctx, _a: &[Value]) -> NativeResult {
     with(|st| {
         if let Some(compiler) = &st.compiler {
             for done in compiler.take() {
-                st.stats.async_pipelines += 1;
-                st.stats.async_pipeline_ns += done.elapsed_ns;
+                if done.shader {
+                    st.stats.async_shaders += 1;
+                    st.stats.async_shader_ns += done.elapsed_ns;
+                } else {
+                    st.stats.async_pipelines += 1;
+                    st.stats.async_pipeline_ns += done.elapsed_ns;
+                }
                 out.push(args::num_val(c, done.token));
                 out.push(match done.result {
                     Ok(p) => c.array(&[id_val(c, st.slab.insert(p.resource())), c.null()]),
@@ -664,94 +671,19 @@ fn create_sampler(c: Ctx, a: &[Value]) -> NativeResult {
 
 // ------------------------------------------------------------------------------------- shaders
 
-fn create_shader_module(c: Ctx, a: &[Value]) -> NativeResult {
-    let g = gpu()?;
+fn shader_spec(c: Ctx, a: &[Value]) -> ShaderSpec {
     let code = string(c, a, 0);
     let label = if is_missing(c, a, 1) { None } else { Some(string(c, a, 1)) };
-    let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: label.as_deref(), source: wgpu::ShaderSource::Wgsl(code.as_str().into()) });
-    if let Some(e) = pollster::block_on(scope.pop()) {
-        // wgpu 31 reports detailed shader diagnostics through the module.
-        let info = pollster::block_on(module.get_compilation_info());
-        let msg = info.messages.iter().map(|m| m.message.as_str()).collect::<Vec<_>>().join("\n");
-        if msg.contains("Abstract types may only appear in constant expressions") {
-            module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: label.as_deref(), source: wgpu::ShaderSource::Wgsl(concrete_float_literals(&code).into()) });
-        } else {
-            if msg.is_empty() { crate::gpu::sink_wgpu(e); }
-            else { gpu::validation(format!("{e}\n{msg}")); }
-        }
-    }
-    Ok(id_val(c, with(|st| st.slab.insert(Res::Shader(ShaderRes { module })))))
+    ShaderSpec { code, label }
 }
 
-/// `code` with an `f` suffix on every abstract float literal (`0.5`, `1.`, `.25`, `2e3`), leaving
-/// integers, suffixed literals and digits inside identifiers alone.
-pub(crate) fn concrete_float_literals(code: &str) -> String {
-    let b = code.as_bytes();
-    let mut out = String::with_capacity(code.len() + code.len() / 16);
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        let starts = c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit());
-        if starts && (i == 0 || !(ident(b[i - 1]) || b[i - 1] == b'.')) {
-            let start = i;
-            let hex = c == b'0' && i + 1 < b.len() && (b[i + 1] == b'x' || b[i + 1] == b'X');
-            if hex {
-                i += 2;
-                while i < b.len() && (b[i].is_ascii_hexdigit() || b[i] == b'.' || b[i] == b'p' || b[i] == b'P') {
-                    i += 1;
-                }
-                out.push_str(&code[start..i]);
-                continue;
-            }
-            let mut float = false;
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i < b.len() && b[i] == b'.' {
-                float = true;
-                i += 1;
-                while i < b.len() && b[i].is_ascii_digit() {
-                    i += 1;
-                }
-            }
-            if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-                let mut j = i + 1;
-                if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-                    j += 1;
-                }
-                if j < b.len() && b[j].is_ascii_digit() {
-                    float = true;
-                    i = j;
-                    while i < b.len() && b[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-            }
-            out.push_str(&code[start..i]);
-            if float && !(i < b.len() && ident(b[i])) {
-                out.push('f');
-            }
-            continue;
-        }
-        let ch = code[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+fn create_shader_module(c: Ctx, a: &[Value]) -> NativeResult {
+    let (shader, error) = shader_spec(c, a).build(&gpu()?.device);
+    if let Some((e, message)) = error {
+        if message.is_empty() { crate::gpu::sink_wgpu(e); }
+        else { gpu::validation(format!("{e}\n{message}")); }
     }
-    out
-}
-
-#[cfg(test)]
-mod literal_tests {
-    use super::concrete_float_literals as f;
-    #[test]
-    fn floats_become_f32_and_the_rest_stays() {
-        assert_eq!(f("smoothstep( 0.1, 0.9, 1.0 )"), "smoothstep( 0.1f, 0.9f, 1.0f )");
-        assert_eq!(f("let a = 1. + .5 + 2e3 + 3E-2;"), "let a = 1.f + .5f + 2e3f + 3E-2f;");
-        assert_eq!(f("nodeVar3 = vec3<f32>( 0.5h, 1u, 2i, 7 ); x.y1 = tex2D;"), "nodeVar3 = vec3<f32>( 0.5h, 1u, 2i, 7 ); x.y1 = tex2D;");
-        assert_eq!(f("0x1p4 + 0xFF + 1.0f + 中文 1.5"), "0x1p4 + 0xFF + 1.0f + 中文 1.5f");
-    }
+    Ok(id_val(c, with(|st| st.slab.insert(Res::Shader(shader)))))
 }
 
 /// shaderInfo(id) → JSON [{message, type, lineNum, linePos, offset, length}]
@@ -862,14 +794,25 @@ fn async_result(c: Ctx, r: (Result<Result<u32, String>, String>, Option<String>)
 
 /// Resolve resource IDs on the page and send owned inputs to the compiler.
 fn queue_pipeline(c: Ctx, a: &[Value]) -> NativeResult {
-    use crate::pipelines::{Compiler, Spec};
-    let g = gpu()?;
+    use crate::pipelines::Spec;
     let j = json(c, a, 0)?;
     let spec = if u(c, a, 1) == 1 {
         Spec::Compute(desc::compute_pipeline(&j)?)
     } else {
         Spec::Render(desc::render_pipeline(&j)?)
     };
+    queue_compile(c, spec)
+}
+
+// Private ray-scene preparation. WebGPU createShaderModule keeps its
+// synchronous result and error scopes, including for ordinary Three draws.
+fn queue_shader_module(c: Ctx, a: &[Value]) -> NativeResult {
+    queue_compile(c, crate::pipelines::Spec::Shader(shader_spec(c, a)))
+}
+
+fn queue_compile(c: Ctx, spec: crate::pipelines::Spec) -> NativeResult {
+    use crate::pipelines::Compiler;
+    let g = gpu()?;
     let tok = token();
     with(|st| {
         if st.compiler.is_none() {
@@ -1392,6 +1335,7 @@ fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
         "uploadOps": s.upload_ops, "uploadBytes": s.upload_bytes,
         "replayStageMs": s.replay_stage_ns as f64 / 1e6, "replayQueueMs": s.replay_queue_ns as f64 / 1e6,
         "asyncSubmits": s.async_submits, "replayMs": s.replay_ns as f64 / 1e6, "replayWaitMs": s.replay_wait_ns as f64 / 1e6,
+        "asyncShaders": s.async_shaders, "asyncShaderMs": s.async_shader_ns as f64 / 1e6,
         "asyncPipelines": s.async_pipelines, "asyncPipelineMs": s.async_pipeline_ns as f64 / 1e6,
     });
     #[cfg(feature = "native-raster")]
