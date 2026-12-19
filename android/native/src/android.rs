@@ -530,6 +530,31 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_event<'j>(
     })
 }
 
+/// A fetch reply whose body is a file on disk (a GitHub project's verified package file, Projects.java):
+/// read here, so a 166 MiB scene block never passes through the Java heap.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_eventFile<'j>(
+    env: EnvUnowned<'j>,
+    class: JClass<'j>,
+    json: JString<'j>,
+    path: JString<'j>,
+) -> JString<'j> {
+    invoke(env, class, |env, _| {
+        operate(|page| {
+            trace::stage("event");
+            let path = path.try_to_string(env).map_err(|e| e.to_string())?;
+            let payload = std::fs::read(&path).map_err(|e| format!("Package file unreadable: {e}"))?;
+            dispatch(
+                page.guest.ctx()?,
+                &json.try_to_string(env).map_err(|e| e.to_string())?,
+                Some(payload),
+            )?;
+            let _ = drain_completions(page.guest.ctx()?)?;
+            Ok(())
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_threert_play_NativeHost_eval<'j>(
     env: EnvUnowned<'j>,
@@ -615,6 +640,32 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_brotli<'j>(
         match net::brotli_decompress(&compressed, max_bytes as usize) {
             Ok(decoded) => env.byte_array_from_slice(&decoded),
             Err(_) => Ok(JByteArray::default()),
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Decodes a Brotli file into another, streaming (Projects.java downloads a package's files compressed). Returns
+/// null, or what went wrong. Any thread; it touches no page.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_brotliFile<'j>(
+    mut env: EnvUnowned<'j>,
+    _: JClass<'j>,
+    src: JString<'j>,
+    dst: JString<'j>,
+    max_bytes: i64,
+) -> JString<'j> {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let run = || -> Result<(), String> {
+            let src = src.try_to_string(env).map_err(|e| e.to_string())?;
+            let dst = dst.try_to_string(env).map_err(|e| e.to_string())?;
+            let input = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&src).map_err(|e| e.to_string())?);
+            let output = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&dst).map_err(|e| e.to_string())?);
+            net::brotli_decompress_stream(input, output, max_bytes.max(0) as u64).map(|_| ())
+        };
+        match run() {
+            Ok(()) => Ok(JString::default()),
+            Err(e) => JString::from_str(env, e),
         }
     })
     .resolve::<ThrowRuntimeExAndDefault>()

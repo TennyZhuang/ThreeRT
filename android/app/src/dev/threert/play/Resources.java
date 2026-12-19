@@ -16,11 +16,20 @@ final class Resources {
     private final ResourceClient client;
     // A packaged game (threert build) reads its own folder instead of a publisher.
     private final BundledFiles files;
+    // A GitHub project (docs/PROJECTS.md) reads its verified package.
+    private final PackageFiles pkg;
     private final AtomicInteger refs = new AtomicInteger(1);
 
     Resources(BundledFiles files) {
         client=null;
+        pkg=null;
         this.files=files;
+    }
+
+    Resources(PackageFiles pkg) {
+        client=null;
+        files=null;
+        this.pkg=pkg;
     }
 
     Resources(File cacheDir,JSONObject game) {
@@ -29,6 +38,7 @@ final class Resources {
 
     Resources(Context context,File cacheDir,JSONObject game) {
         files=null;
+        pkg=null;
         String playUrl=game.optString("playUrl","https://threert.invalid/index.html");
         URI base=URI.create(playUrl).resolve(".");
         Map<String,String> pins=new HashMap<>();
@@ -88,8 +98,9 @@ final class Resources {
         return this;
     }
     private final java.util.concurrent.atomic.AtomicInteger webIds=new java.util.concurrent.atomic.AtomicInteger(1_000_000);
-    boolean allowed(URI u) { return client!=null && client.allowed(u); }
+    boolean allowed(URI u) { return pkg!=null ? pkg.allowed(u) : client!=null && client.allowed(u); }
     android.webkit.WebResourceResponse webResponse(String url) {
+        if(pkg!=null)return pkg.webResponse(url);
         if(client==null)return null;
         java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
         int[] code={0};
@@ -121,6 +132,7 @@ final class Resources {
     void setFailure(Consumer<String> sink) { if(client!=null)client.setFailure(sink); }
     void request(JSONObject message,Reply reply) {
         if(files!=null){files.request(message,reply);return;}
+        if(pkg!=null){pkg.request(message,reply);return;}
         int id=message.optInt("id");
         String url=message.optString("url");
         client.request(id,message.optString("method","GET"),url,(status,mime,data,error)->{
@@ -132,9 +144,9 @@ final class Resources {
             }
         });
     }
-    void abort(int id) { if(files!=null)files.abort(id); else client.abort(id); }
+    void abort(int id) { if(files!=null)files.abort(id); else if(pkg!=null)pkg.abort(id); else client.abort(id); }
     void close() {
         if (refs.decrementAndGet()>0) return;
-        if(files!=null)files.close(); else client.close();
+        if(files!=null)files.close(); else if(pkg!=null)pkg.close(); else client.close();
     }
 }

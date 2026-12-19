@@ -44,6 +44,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
         JSONObject game=boot.optJSONObject("game");
         resources=library ? null : "app".equals(game.optString("slug"))
             ? new Resources(new BundledFiles(a.getAssets(),boot.optString("devServer",null)))
+            : game.has("package") ? new Resources(new PackageFiles(a.projects.blobs,game))
             : new Resources(a,a.getCacheDir(),game);
         if(resources!=null) {
             resources.setProgress(stage->a.runOnUiThread(()->{
@@ -157,7 +158,12 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     if(boot.optBoolean("optimize"))check(NativeHost.eval(asset(activity,"portable.js"),"portable.js"));
                     String id=boot.optJSONObject("game").optString("slug");
                     boolean project=id.equals("open")||id.equals("app");
-                    if (id.equals("showcase") || project || boot.optJSONObject("game").optString("renderer").equals("webgl")) {
+                    String renderer=boot.optJSONObject("game").optString("renderer");
+                    // A GitHub project's package gets three.js from the app (docs/PROJECTS.md): with ThreeRT's
+                    // ray-traced lighting for "hybrid" (three-hybrid.ts), as on the Mac and iPhone.
+                    boolean pkg=boot.optJSONObject("game").has("package");
+                    if (pkg && renderer.equals("hybrid")) check(NativeHost.eval(asset(activity,"three-hybrid.js"),"three-hybrid.js"));
+                    else if (id.equals("showcase") || project || pkg || renderer.equals("webgl")) {
                         check(NativeHost.eval(asset(activity,"three.js"),"three.js"));
                     }
                     JSONObject game=boot.optJSONObject("game");
@@ -247,7 +253,13 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
         if(disposed) return;
         owner.post(()->guard(()->{
             if(!started) return;
-            check(NativeHost.event(info.toString(),data));
+            // A large package file: the native side reads it (PackageFiles).
+            String file=info.optString("file",null);
+            if(file!=null){
+                JSONObject event=parse(info.toString());
+                event.remove("file");
+                check(NativeHost.eventFile(event.toString(),file));
+            }else check(NativeHost.event(info.toString(),data));
             pending=2;
             request();
         }));
@@ -278,7 +290,13 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     hints.useTimestamps(timestamps);
                 }
                 break;
-            case "diagnostic": if(boot.optBoolean("diagnostic"))trace("Diagnostic "+msg);break;
+            case "diagnostic":
+                if(boot.optBoolean("diagnostic")){
+                    // Settings → Diagnostics (or a development launch with --es log true): logcat and the Stats page.
+                    Log.w(TAG,"Diagnostic "+raw);
+                    activity.runOnUiThread(()->{if(!disposed)activity.menu.diagnostic(msg);});
+                }
+                break;
             case "backing": metrics.backing(msg);break;
             case "materials": metrics.materials(msg);break;
             case "profile": {

@@ -39,6 +39,28 @@ pub use audio::{suspend_for_background, resume_from_background};
 pub use audio::{capture_output, decode::encode_wav, device_running, sample_rate as audio_rate, take_captured};
 
 #[cfg(target_os = "android")]
+/// Decodes a Brotli stream from `input` into `output`, at most `max_bytes` decoded bytes; returns how many. For files
+/// too large to hold twice in memory (a GitHub project's package, android Projects.java).
+pub fn brotli_decompress_stream(input: impl std::io::Read, mut output: impl std::io::Write, max_bytes: u64) -> Result<u64, String> {
+    use std::io::Read;
+    let mut dec = brotli::Decompressor::new(input, 1 << 16);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut total = 0u64;
+    loop {
+        let n = dec.read(&mut buf).map_err(|e| format!("brotli: {e}"))?;
+        if n == 0 {
+            output.flush().map_err(|e| e.to_string())?;
+            return Ok(total);
+        }
+        total += n as u64;
+        if total > max_bytes {
+            return Err("brotli exceeds resource budget".into());
+        }
+        output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+}
+
+#[cfg(target_os = "android")]
 /// Decompress Brotli bytes bounded by `max_bytes` so compressed game scripts and JSON/GLB assets
 /// transfer 25-35% faster on Android HTTP clients.
 pub fn brotli_decompress(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {

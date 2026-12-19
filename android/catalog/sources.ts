@@ -12,7 +12,9 @@ import type { Entry } from "../tools/plan-cache.ts";
 
 type Listing = { slug: string; title: string; input?: TitleInput; badge?: string };
 export type Hosted = Entry & Listing & { shortTitle?: string; aliases?: string[] } & Record<string, any>;
-type Source = { id: string; name?: string; default?: boolean; kind: string; url?: string; updated?: string; description?: string; collection?: string };
+type Source = { id: string; name?: string; default?: boolean; kind: string; url?: string; updated?: string; description?: string; collection?: string;
+  /** Listed by default only on game handhelds (Menu.java defaultHidden): elsewhere the user turns it on. */
+  handheldsOnly?: boolean };
 type Config = Source & { manifests?: string; catalog?: string; games?: Listing[] };
 type Feed<T> = { games: T[]; supplemental?: T[]; pinned?: T[] };
 
@@ -110,7 +112,15 @@ export function readSources(root = import.meta.dirname) {
         games.push(game);
       }
     }
-    for (const entry of listed) games.push({ ...entry, source: source.id });
+    for (const { cover, ...entry } of listed as (Listing & { cover?: string })[]) {
+      // A listed title's cover (a file beside sources.json) travels in catalog.json as hosted covers do.
+      if (cover) {
+        const type = coverTypes[extname(cover).toLowerCase()];
+        if (!type || cover.includes("..") || !existsSync(join(root, cover))) throw Error(`sources.json: cover ${cover} must be a WebP, PNG or JPEG beside it`);
+        coverImages[entry.slug] = `data:${type};base64,${readFileSync(join(root, cover)).toString("base64")}`;
+      }
+      games.push({ ...entry, source: source.id });
+    }
     sources.push(source);
   }
 

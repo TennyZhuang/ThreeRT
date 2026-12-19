@@ -65,6 +65,9 @@ final class MenuView extends FrameLayout {
     private boolean typingOpen;
     private Legend legend;
     private PerfView perf;
+    private LinearLayout rayRow;
+    private TextView rayLabel, diagText;
+    private Widgets.Toggle rayToggle;
     private TextView consoleText;
     private Widgets.ScrollPane consoleScroll;
     private Widgets.Segmented consoleFilter;
@@ -185,7 +188,27 @@ final class MenuView extends FrameLayout {
         page("controls", controls);
 
         perf = new PerfView(ctx, menu.stats);
-        page("performance", perf);
+        // A hybrid project's ray tracing switch and, with Settings → Diagnostics, the page's report above the readings.
+        LinearLayout stats = new LinearLayout(ctx);
+        stats.setOrientation(LinearLayout.VERTICAL);
+        rayRow = new LinearLayout(ctx);
+        rayRow.setOrientation(LinearLayout.HORIZONTAL);
+        rayRow.setGravity(Gravity.CENTER_VERTICAL);
+        rayLabel = Widgets.text(ctx, "Ray tracing", 15, Theme.MEDIUM, Theme.IVORY);
+        rayRow.addView(rayLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        rayToggle = new Widgets.Toggle(ctx, "Ray tracing");
+        rayToggle.onChange = menu::setRayTracing;
+        rayRow.addView(rayToggle, new LinearLayout.LayoutParams(-2, -2));
+        rayRow.setPadding(Theme.px(ctx, 4), 0, Theme.px(ctx, 4), Theme.px(ctx, 8));
+        rayRow.setVisibility(GONE);
+        stats.addView(rayRow, new LinearLayout.LayoutParams(-1, -2));
+        diagText = Widgets.text(ctx, "", 12, Theme.REGULAR, Theme.MUTED);
+        diagText.setTypeface(Theme.MONO);
+        diagText.setPadding(Theme.px(ctx, 4), 0, Theme.px(ctx, 4), Theme.px(ctx, 8));
+        diagText.setVisibility(GONE);
+        stats.addView(diagText, new LinearLayout.LayoutParams(-1, -2));
+        stats.addView(perf, new LinearLayout.LayoutParams(-1, 0, 1));
+        page("performance", stats);
 
         LinearLayout console = new LinearLayout(ctx);
         console.setOrientation(LinearLayout.VERTICAL);
@@ -404,6 +427,8 @@ final class MenuView extends FrameLayout {
             title.set(menu.session == null ? "ThreeRT" : menu.session.optString("title"), sub);
             legend.set(game);
             perf.preset = preset(menu.session);
+            rayTracingChanged();
+            diagnosticChanged();
             keysChanged();
             pointerLockChanged();
             consoleRevision = -1;
@@ -448,6 +473,20 @@ final class MenuView extends FrameLayout {
     }
 
     /** A controller came or went, or the input mode changed: badges and Settings follow. */
+    /** The page reported its ray tracing state: the switch shows where the GPU can trace. */
+    void rayTracingChanged() {
+        boolean shown = gameMode && menu.rayAvailable;
+        rayRow.setVisibility(shown ? VISIBLE : GONE);
+        if (shown) rayToggle.set(Boolean.TRUE.equals(menu.rayTracing), true, true);
+        if (nav != null) nav.validate();
+    }
+
+    void diagnosticChanged() {
+        boolean shown = gameMode && !menu.diagnostics.isEmpty();
+        diagText.setVisibility(shown ? VISIBLE : GONE);
+        if (shown) diagText.setText(String.join("\n", menu.diagnostics));
+    }
+
     void inputChanged() {
         if (library != null) { library.feed.invalidate(); library.focus(menu.focus); }
         settings.input();

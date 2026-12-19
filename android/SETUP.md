@@ -21,6 +21,16 @@ For a parallel installation, run `node android/build.ts --preview` and install `
 
 Setup uses local caches and the current user's rustup installation. It leaves system packages, shell profiles, SDK license files and existing signing identities alone. The license switch confirms prior acceptance for that invocation. Setup never runs an SDK license acceptance command.
 
+## Distribution build
+
+The published app (threert.dev's Android download) is **ThreeRT** with the application id `dev.threert.android`. Its releases 0.4.0–0.5.3 were signed with the release keystore `~/.config/threert-platform/android-release.jks` (alias `threert`, certificate SHA-256 `b212b803…6766811`); its passwords sit beside it in `android-release.properties` (`storePassword`, `keyAlias`, `keyPassword`). Keep both out of the repository and backed up: an APK signed with any other key cannot update an installed copy.
+
+```sh
+node android/build.ts --distribution --version 0.6.0
+```
+
+writes `out/android/ThreeRT-0.6.0-android-arm64.apk`: the release profile, id `dev.threert.android`, version name `0.6.0` and version code `6000` (major × 100000 + minor × 1000 + patch, as 0.5.3 was 5003; `--build N` overrides it, and it must stay above 5003). `THREERT_ANDROID_KEYSTORE` and `THREERT_ANDROID_KEYSTORE_PROPERTIES` point at another keystore and properties file. The passwords reach `apksigner` through its environment, never its command line. Check the result with `apksigner verify --print-certs`.
+
 ## Build offline
 
 Prepare the host once while connected. To validate a disconnected build, keep the checkout, user toolchains and caches in place, then run the following commands.

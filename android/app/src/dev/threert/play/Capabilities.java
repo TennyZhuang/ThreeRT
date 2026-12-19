@@ -61,6 +61,27 @@ public final class Capabilities {
         return caps;
     }
 
+    /**
+     * Whether this is a game handheld (AYN Thor, Retroid Pocket): a built-in controller and no phone. Android marks
+     * the Thor's own controller external, so the controller alone cannot tell a handheld from a phone with a
+     * Bluetooth pad; a phone has telephony, a handheld does not. Once a device has been a handheld it stays one
+     * (the controller may enumerate late), stored in the menu's preferences.
+     */
+    public static boolean handheld(Context c) {
+        android.content.SharedPreferences prefs = c.getSharedPreferences("menu", Context.MODE_PRIVATE);
+        if (prefs.getBoolean("handheld", false)) return true;
+        if (c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return false;
+        boolean pad = false;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) continue;
+            int s = d.getSources();
+            pad |= has(s, InputDevice.SOURCE_GAMEPAD) || has(s, InputDevice.SOURCE_JOYSTICK) && d.hasKeys(KeyEvent.KEYCODE_BUTTON_A)[0];
+        }
+        if (pad) prefs.edit().putBoolean("handheld", true).apply();
+        return pad;
+    }
+
     private static boolean has(int sources, int source) { return (sources & source) == source; }
 
     private static boolean range(InputDevice d, int axis) { return d.getMotionRange(axis) != null; }

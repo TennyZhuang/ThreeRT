@@ -47,17 +47,19 @@ The second screen in the library has three pages.
 
 - **Library** filters by source and lists titles under their source. The list scrolls and flings like an Android list, and only visible rows are drawn, so a source can list many titles. The current source's heading stays at the top. The bar below shows the selected title with **Play**, **Benchmark** and the launch settings.
 - **Sources** lists the sources. See below.
-- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)) and offers the same three graphics preferences as the main screen (Auto, Quality and Performance).
+- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)), offers the same three graphics preferences as the main screen (Auto, Quality and Performance), and turns on **Diagnostics** for ray-traced projects (shown on the Stats page from the next title).
 
 If the second screen goes away, the main screen returns to the grid. If it comes back, the main screen shows the selected title again.
 
 ## Sources
 
-ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **Meshy Land** is the default source: it ships with the app, so the library is full on first launch and nothing needs to be set up. Every hosted title, Lockdown, Neon Coast, Brick Siege and Snowball Showdown, comes from Meshy Land, and **Open project** from **This device**.
+ThreeRT is the player. Sources supply titles, as package sources do for a package manager. **GitHub** lists projects that publish a ThreeRT package ([docs/PROJECTS.md](../docs/PROJECTS.md)): EdinburghRT ships listed, and a `threert://github.com/<owner>/<repo>` link adds a repository. **Meshy Land** is the default source: it ships with the app. Every hosted title, Lockdown, Neon Coast, Brick Siege and Snowball Showdown, comes from Meshy Land, and **Open project** from **This device**.
+
+Meshy Land is `handheldsOnly`: it shows by default only on game handhelds, devices with a built-in controller and no phone (Capabilities.handheld). On phones and tablets it starts off, and its Sources card says so; its switch turns it on, and the choice persists. GitHub projects and EdinburghRT show everywhere.
 
 The default source stays out of the way. The first screen is the library, with no setup step and no source prompt. Meshy Land appears as the source line of its titles, as **Default source** in its heading in the list, and on the **Sources** page.
 
-**Sources** lists each source with a fan of its covers, its kind (**Default**, **Included** or **Local**), address, title count and last update.
+**Sources** lists each source with a fan of its covers, its kind (**Default**, **Included**, **GitHub** or **Local**), address, title count and last update.
 
 - A switch shows or hides the source's titles on both screens. The last shown source cannot be turned off. The choice persists.
 - **Show every source** appears when a source is hidden and turns them all back on.
@@ -89,7 +91,7 @@ Each feed row shows a 2:1 cover beside the title. Each source card shows a fan o
 | Touchpad (second screen) | A laptop-style touchpad that fills the page, with **Click**, **Right click** and the keyboard key below it. The keyboard key opens a full keyboard over the top half of the second screen, with the touchpad below it. |
 | Keys (sheet) | Keycaps for the keys found in the game's source, in a grid. Touch to hold a key. With the controller, **A** taps the focused key. |
 | Controls | Each controller button and its action. How to start a title is on the main screen in the library, not repeated here |
-| Stats | Frame rate, frame time, script CPU, GPU, render height, graphics preference and thermal state, with a 10-second frame time chart. Hitch markers use the recent median frame time. |
+| Stats | Frame rate, frame time, script CPU, GPU, render height, graphics preference and thermal state, with a 10-second frame time chart. Hitch markers use the recent median frame time. A hybrid GitHub project (EdinburghRT) adds the **Ray tracing** switch above them where the GPU traces (it lasts the session: each launch starts traced); with **Settings › Diagnostics** on, the page's report (GPU, ray queries, whether the view is traced and if not why, trace size, denoiser) follows it. |
 | Console | The page's `console` output with timestamps. Filter by warnings or errors, or clear it. A dot on the rail marks new warnings or errors. |
 
 The menu remembers the last page for each title, separately for the second screen and the sheet. While a title loads, the menu shows Controls.

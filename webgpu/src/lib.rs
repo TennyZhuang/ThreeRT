@@ -166,6 +166,17 @@ pub(crate) struct Writes {
 }
 
 impl Writes {
+    /// Forget the copied writes. A one-off asset upload (hundreds of MB of geometry in a frame)
+    /// doesn't keep its batch's capacity for the rest of the page.
+    fn clear(&mut self) {
+        self.ops.clear();
+        if self.staging.capacity() > 16 << 20 {
+            self.staging = Vec::new();
+        } else {
+            self.staging.clear();
+        }
+    }
+
     /// No GPU work can observe the intermediate contents of adjacent queue
     /// writes to the same buffer. Preserve the order at every other boundary.
     fn push(&mut self, id: u32, dst: u64, bytes: &[u8], tuned: bool) {
@@ -368,17 +379,25 @@ pub(crate) fn encode_writes(st: &mut State, g: &Gpu, enc: &mut wgpu::CommandEnco
     // Animated geometry can exceed one 64 KiB chunk. Reuse medium-sized
     // allocations too, while keeping one-off asset uploads out of the pool.
     let staging_limit = if st.tuned { 4 * BELT_CHUNK } else { BELT_CHUNK };
-    let (staging, base) = if need <= staging_limit {
+    let mapped = if need <= staging_limit {
         let belt = w.belt.get_or_insert_with(|| wgpu::util::StagingBelt::new(g.device.clone(), BELT_CHUNK));
         let size = wgpu::BufferSize::new(need).expect("writes are not empty");
         let slice = belt.allocate(size, wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT).unwrap());
-        slice.get_mapped_range_mut().expect("mapped staging allocation").copy_from_slice(&w.staging);
-        (slice.buffer().clone(), slice.offset())
+        let ok = slice.get_mapped_range_mut().map(|mut range| range.copy_from_slice(&w.staging)).is_ok();
+        ok.then(|| (slice.buffer().clone(), slice.offset()))
     } else {
         let buf = g.device.create_buffer(&wgpu::BufferDescriptor { label: Some("writeBuffer staging"), size: need, usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
-        buf.slice(..).get_mapped_range_mut().expect("mapped staging allocation").copy_from_slice(&w.staging);
-        buf.unmap();
-        (buf, 0)
+        let ok = buf.slice(..).get_mapped_range_mut().map(|mut range| range.copy_from_slice(&w.staging)).is_ok();
+        if ok {
+            buf.unmap();
+        }
+        ok.then_some((buf, 0))
+    };
+    // A lost device hands out invalid staging buffers (the Adreno 740 loses it when a pipeline fails to
+    // build). The writes go nowhere; the page learns of the loss from the device.
+    let Some((staging, base)) = mapped else {
+        w.clear();
+        return;
     };
     for &(id, dst, src, size) in &w.ops {
         if let Ok(b) = st.slab.buffer(id) {
@@ -387,8 +406,7 @@ pub(crate) fn encode_writes(st: &mut State, g: &Gpu, enc: &mut wgpu::CommandEnco
             st.stats.upload_bytes += size as u64;
         }
     }
-    w.ops.clear();
-    w.staging.clear();
+    w.clear();
     st.stats.write_ns += t0.elapsed().as_nanos() as u64;
 }
 
@@ -433,8 +451,7 @@ fn flush_inline(st: &mut State, g: &Gpu, end_frame: bool) {
                 st.stats.upload_bytes += size as u64;
             }
         }
-        st.writes.ops.clear();
-        st.writes.staging.clear();
+        st.writes.clear();
         if !st.pending_uploads && !(end_frame && st.timer.is_some()) {
             return;
         }
