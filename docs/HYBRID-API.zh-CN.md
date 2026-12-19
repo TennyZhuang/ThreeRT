@@ -54,6 +54,18 @@ renderer.setAnimationLoop(() => pipeline.render());
 
 [NodeMaterial](https://threejs.org/docs/pages/NodeMaterial.html) 的相机绘制仍由 Three 执行。光追命中别处时可能没有片元导数、屏幕邻居或应用自定义的渲染上下文，所以要单独核对阴影和镜面。
 
+[相机反射输入](HYBRID-RADIANCE.zh-CN.md#逐像素反射输入)和二次命中着色分别记录。开启 `diagnostics` 时，可以在 `pass.diagnostics.draws` 的接收面记录中查看 `reflectionInput`，并用 `hitModel` 核对该物体出现在别处倒影里时的着色方式。
+
+| `reflectionInput` | 相机反射使用的输入 |
+| --- | --- |
+| `surface` | 逐像素解析贴图和受支持的节点 |
+| `scalar` | 几何法线与标量粗糙度 |
+| `zero` | 已知基础层粗糙度为 1 且无有效清漆。自适应模式可以跳过额外反射 |
+| `fallback` | 自定义材质、回调或设备限制使预绘制无法安全复现，保留标量采样 |
+| `none` | 该材质由应用片元、局部输出钩子或自有环境控制，或不接受额外反射 |
+
+`outputNode` 仍参与相机输出合成。`fragmentNode` 接管整个片元流程。`scene.environmentNode` 优先于 `scene.environment`。默认材质 uniform 上的 `onRenderUpdate` 和 `onFrameUpdate` 由 Three 执行，二次命中读取最近发布的值，诊断会提示近似。仅在相机回调里修改的值可能滞后一帧，离屏时可能一直保持上次的值。需要同帧一致时，先更新 uniform 再调用 `render`。自定义节点中隐藏的副作用无法全部静态识别。
+
 | 接口 | 支持范围和边界 |
 | --- | --- |
 | `MeshPhongMaterial`、`MeshPhongNodeMaterial` | 支持高光颜色、光泽度和 `specularMap`，支持节点版本的 `specularNode`、`shininessNode`。传统环境贴图组合会提示近似 |

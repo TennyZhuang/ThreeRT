@@ -28,7 +28,19 @@ console.log(pass.stats.radianceCache, pass.stats.radianceCacheReason)
 
 [相机材质钩子](../packages/three/src/hybrid-pass.ts)对基础反射乘以 `1 - roughness`，清漆另算。标准材质的粗糙度为 1、没有粗糙度贴图或节点、没有清漆且没有自定义片元路径时，额外的反射贡献为零。[运动表](../packages/three/src/hybrid-temporal.ts)将这个确定性结论传给重投影着色器。每条运动记录保持 64 字节。上传时用正整数实例编号的空闲符号位携带跳过标记。GPU 解码时先取绝对值，再加副本偏移，单独保留标记，粗糙度与历史编号的含义不变。重投影阶段把标记写入采样控制字，冷帧也能跳过这类反射。空间滤波会排除跳过的样本，邻近镜面不会混入这些零值。
 
-Three.js r187 在 `getOutput` 之前已经执行 `setupVariants`。仅指定 `outputNode` 仍可满足这个条件。粗糙度贴图、`roughnessNode`、`fragmentNode`、清漆等情况保留采样。对于漫反射占主导的粗糙表面，[历史分类](../packages/three/src/hybrid-history.ts)会参考掠射角、运动和残差决定预算。新露出、历史失效或高误差的有效反射仍有完整预算。逐像素的复杂 TSL 表面未必能由 CPU 上的标量粗糙度准确描述。
+Three.js r187 在 `getOutput` 之前已经执行 `setupVariants`。默认材质可以从粗糙度和清漆参数直接确定零贡献。只改变高光颜色的 `setupSpecular` 仍满足这一条件。自定义 `setupVariants`、逐次绘制时修改材质的回调和未知的片元流程会保留采样。这里的零贡献仅针对相机合成时额外加入的反射，物体仍可遮挡光线，也能出现在其他物体的倒影中。
+
+### 逐像素反射输入
+
+启用反射后，视图中出现可解析的粗糙度贴图、法线、清漆或相关 TSL 节点时，[预绘制](../packages/three/src/hybrid-prepass.ts)会追加一个全尺寸 RGBA16F 附件，每像素 8 字节。相机应用的 MRT 和后处理目标保持独立。普通标量表面沿用几何法线和材质宽度，匹配标准平面最低粗糙度 0.045，无法重现曲面导数产生的额外粗糙度。
+
+- [材质解析](../packages/three/src/hybrid-receiver.ts)复用 Three 的标准和物理节点材质。默认粗糙度取标量乘贴图绿色通道，显式 `roughnessNode` 优先。节点可自行引用 `materialRoughness`。贴图变换和 uniform 更新会反映到当前帧。
+- 附件记录压缩着色法线、有效粗糙度和额外反射响应。射线按着色法线和宽度采样，偏移和半球检查保留几何法线。基础层和清漆层同时生效时，按相对响应合并方向和宽度，两层共用一份入射辐射。两层反射方向差异较大时，无法精确还原两套倒影。
+- 仅 `adaptive` 的内置时间累积路径使用零贡献标记跳过反射。标记在写入半精度附件前生成，接近 1 的粗糙度即使量化到 1 也不会因此跳过。历史残差、掠射角和运动影响样本数。历史中的法线、粗糙度或零贡献状态发生明显变化时，拒绝不匹配的反射历史。阴影和漫反射沿用独立的几何校验。
+- `stats.reflectionGuide` 表示当前视图选择了额外附件。`stats.reflectionGuideReason` 为 `attachment-limit` 或 `texture-limit` 时，沿用几何法线和标量粗糙度，硬件求交保持开启。未请求或无需回退时原因为 `null`。
+- 若只需要低成本的标量输入，可传 `createHybridPass(renderer, { reflectionSamples: 4, reflectionGuide: false })`。比较开销时应固定分辨率、采样方式、路径长度和相机路线，同时检查 GPU 整帧与反射样本总数。额外的顶点数据、纹理读取和带宽可能超过节省的求交成本。
+
+[材质回归场景](../webgpu/sample/receiver-test.ts)用相机背后的发光板对比标量、贴图、TSL、材质组、法线和清漆。另用半幅贴图、动态 uniform 和自定义材质检查零贡献判断与历史切换。[后处理回归](../webgpu/sample/pass-node-test.ts)同时抽查应用的颜色和法线附件。
 
 ## 实例运动历史
 
@@ -79,6 +91,8 @@ npm run check:hybrid -- --require-rt
 | `diffuseRays` / `reflectionSamples` | 调度的漫反射射线和反射样本。半球剔除、屏幕命中及后续弹射另见 `readReflectionCounters()` |
 
 ## 实机对照
+
+以下历史测量对应引入逐像素反射输入前的实现。当前版本的材质预绘制和样本分配会改变开销，复测时请记录 `stats.reflectionGuide`。
 
 Windows x64，RTX 5070 Laptop GPU，Vulkan 硬件光线查询，wgpu 31.0.1，Three.js r187。基线取自 `0851773`，三组都用 `balanced`、`adaptive`、`temporal` 和硬件反射，漫反射上限 3、反射上限 4。第二组包含新的反射预算和共享实例运动记录，第三组额外启用漫反射缓存。计时前已预热管线。GPU 计时、整帧计时、采样计数和截图均独立运行。以下为开发阶段的两轮实测，采集时间早于原生着色器模块拆分和运动记录编码整理。数值只代表本机的这些测试条件。
 

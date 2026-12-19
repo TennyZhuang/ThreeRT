@@ -1,6 +1,7 @@
 import { failureDetail } from "./three-compat.ts";
 import * as THREE from "three/webgpu";
 import { vec4 } from "three/tsl";
+import type { ReflectionInput } from "./hybrid-receiver.ts";
 import type { HitModel } from "./hybrid-models.ts";
 import type { HybridStats, RasterReason } from "./hybrid.ts";
 import { drawSections, transmits, type Surface } from "./hybrid-sections.ts";
@@ -28,6 +29,8 @@ export interface HybridDraw {
   materialType: string;
   /** Lighting evaluated at a secondary hit. Omitted for raster and visibility only. */
   hitModel?: HitModel;
+  /** Receiver used by the camera reflection, independently of the secondary hit. */
+  reflectionInput?: ReflectionInput;
   group: number | null;
   materialIndex: number | null;
   start: number;
@@ -206,6 +209,8 @@ export class HybridInspector {
     }
     const materials = new Set<number>();
     for (const row of this.entries) {
+      if (reason) delete row.reflectionInput;
+      else if (row.reflectionInput === "surface" && !stats.reflectionGuide) row.reflectionInput = "fallback";
       if (reason && row.role !== "raster" && row.role !== "overlay") {
         row.coverage = "risk";
         row.role = "raster";

@@ -11,23 +11,9 @@ import {
   type Shadow,
   type Builder,
 } from "./three-compat.ts";
-import {
-  clearcoat,
-  clearcoatNormalView,
-  clearcoatRoughness,
-  context,
-  ivec2,
-  normalView,
-  output,
-  positionViewDirection,
-  roughness,
-  screenCoordinate,
-  specularColorBlended,
-  textureLoad,
-  int,
-  vec3,
-  vec4,
-} from "three/tsl";
+import { context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
+import { reflectionBinding } from "./hybrid-guide.ts";
+import { cameraReflection, reflectionResponse, untracedEnvironment } from "./hybrid-receiver.ts";
 import { visibilityWGSL } from "./hybrid-visibility.ts";
 import { traceLayout } from "./hybrid-trace-layout.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
@@ -89,6 +75,7 @@ class ShadowContext {
 export class VisibilityPass {
   private gbuffer = normalTarget();
   private origins = false;
+  private guide = false;
   private vertexMotion = false;
   private readonly normals = new NormalMaterials();
   private readonly deformations: DeformationPass;
@@ -258,6 +245,7 @@ export class VisibilityPass {
       bounce: !!this.bounce,
       occlusion: this.sampling[2] > 0,
       reflections: this.reflections,
+      traceReflections: this.bounceSamples[1] > 0 && options.reflectionGuide !== false,
     });
     this.uniform = device.createBuffer({
       size: this.projectedParams.byteLength,
@@ -343,6 +331,7 @@ export class VisibilityPass {
       Number(radianceCache) +
       Number(bounce.tintedShadows) +
       Number(colored) +
+      Number(stats.reflectionGuide) +
       Number(origins) +
       Number(vertexMotion) +
       Number(split);
@@ -360,6 +349,7 @@ export class VisibilityPass {
         colored,
         tinted: bounce.tintedShadows,
         origins,
+        guide: stats.reflectionGuide,
         deformed: vertexMotion,
         split,
       };
@@ -445,14 +435,30 @@ export class VisibilityPass {
       vertexMotion: false,
     });
     const { origins, vertexMotion } = view;
-    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion)) {
+    if (stats.reflectionGuide) {
+      const limits = this.device.limits;
+      const count = 2 + Number(origins) + Number(vertexMotion);
+      // Two sampled slots in the normal texture budget already cover motion
+      // and the previous HDR view. Split and single-pass layouts use the same budget.
+      const history = this.reflections?.reuse ? 2 : Number(this.raySampling === "adaptive" || !!this.radiance);
+      const extra = history + Number(origins) + 1 - 2;
+      if (count > limits.maxColorAttachments || count * 8 > limits.maxColorAttachmentBytesPerSample) {
+        stats.reflectionGuideReason = "attachment-limit";
+      } else if (extra > 0 && !view.hits.textures.reserveGuides(extra)) {
+        stats.reflectionGuideReason = "texture-limit";
+      }
+      if (stats.reflectionGuideReason) stats.reflectionGuide = false;
+    }
+    const guide = stats.reflectionGuide;
+    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion || this.guide !== guide)) {
       // Adding or removing a deforming mesh changes only a prepass
       // attachment. Preserve static receivers' independent guide textures.
-      if (this.origins !== origins) this.resetHistory();
+      if (this.origins !== origins || this.guide !== guide) this.resetHistory();
+      this.guide = guide;
       this.vertexMotion = vertexMotion;
       this.origins = origins;
       const old = this.gbuffer;
-      this.gbuffer = normalTarget(origins, vertexMotion);
+      this.gbuffer = normalTarget(origins, vertexMotion, guide);
       this.gbuffer.setSize(old.width, old.height);
       old.dispose();
       this.group = undefined;
@@ -498,7 +504,8 @@ export class VisibilityPass {
       Array.isArray((object as THREE.Mesh).material),
       this.temporal?.motion,
       this.hits.discards.has(material),
-      this.vertexMotion ? this.deformations.delta(object, material) : undefined
+      this.vertexMotion ? this.deformations.delta(object, material) : undefined,
+      object
     );
     const restore = mutePrepassCallbacks(object);
     try {
@@ -546,9 +553,9 @@ export class VisibilityPass {
       scene.background = null;
       scene.backgroundNode = null;
       renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = true;
-      renderer.setMRT(normalMRT(this.origins, this.vertexMotion));
+      renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.guide));
       renderer.setRenderTarget(gbuffer);
-      this.normals.begin(this.origins, this.vertexMotion);
+      this.normals.begin(this.origins, this.vertexMotion, this.guide ? this.draws.reflectionSurfaces : undefined);
       renderer.setRenderObjectFunction(this.drawNormals);
       renderer.render(scene, camera);
     } finally {
@@ -625,6 +632,8 @@ export class VisibilityPass {
         { binding: 4, resource: { buffer: uniform } },
       ];
       if (this.temporal) shared.push({ binding: 28, resource: { buffer: this.temporal.motion.rows.buffer! } });
+      if (this.guide)
+        shared.push({ binding: reflectionBinding, resource: backend.get(gbuffer.textures.at(-1)!).texture.createView() });
       const trace: GPUBindGroupEntry[] = [...shared, { binding: 0, resource: rays as unknown as GPUBindingResource }];
       const filter: GPUBindGroupEntry[] = [...shared];
       if (this.origins) trace.push({ binding: 51, resource: backend.get(gbuffer.textures[1]).texture.createView() });
@@ -751,26 +760,9 @@ export class VisibilityPass {
               if (builder.renderer.getMRT() && !mat.outputNode && result !== input) output.assign(result);
               return result;
             };
-            if (
-              !accepts(builder) ||
-              !mat.isMeshStandardMaterial ||
-              mat.envMap ||
-              mat.envNode ||
-              (builder.scene?.environment && !tracedEnvironment)
-            )
+            if (!accepts(builder) || !cameraReflection(mat, untracedEnvironment(builder.scene, tracedEnvironment)))
               return finish(input);
-            const grazing = normalView.dot(positionViewDirection).saturate().oneMinus().pow(5);
-            const f0 = specularColorBlended as unknown as THREE.Node<"vec3">;
-            const fresnel = f0.add(f0.oneMinus().mul(grazing));
-            let response = fresnel.mul(roughness.oneMinus());
-            const physical = builder.material as Surface;
-            if (physical.clearcoat > 0 || physical.clearcoatNode) {
-              // Reuse the physical material's resolved coat, including its
-              // maps and TSL. Three already evaluated its direct lighting.
-              const edge = clearcoatNormalView.dot(positionViewDirection).saturate().oneMinus().pow(5);
-              const weight = clearcoat.saturate().mul(edge.mul(0.96).add(0.04));
-              response = response.mul(weight.oneMinus()).add(weight.mul(clearcoatRoughness.oneMinus()));
-            }
+            const response = reflectionResponse(mat);
             return finish(vec4(input.rgb.add(specular.rgb.mul(response)).max(0), input.a));
           },
         }),

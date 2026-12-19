@@ -796,6 +796,7 @@ function compileSurface(
     helpers,
     params,
     ...(discards ? { discards: true } : {}),
+    ...(builder.cameraUpdates && { cameraUpdates: true }),
     ...(afterLighting && { afterLighting }),
     ...(mask && { coverageCode: "    let hit = i;\n" + rename(mask) }),
     ...(rgbFallback && { rgbFallback: true }),

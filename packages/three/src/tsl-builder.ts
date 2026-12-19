@@ -67,6 +67,7 @@ export class HitBuilder extends Builder {
     return !(this.hybrid && this.kind === "vertex");
   }
   perObject = false;
+  cameraUpdates = false;
   inputs = {
     uv: false,
     tangentFrame: false,
@@ -182,7 +183,19 @@ export class HitBuilder extends Builder {
         this.missing("an unbound lighting property in direct(): " + node.name);
       }
     }
-    if (typeof node.updateType === "string" && node.updateType !== "none") this.hit.updates.add(node);
+    if (typeof node.updateType !== "string" || node.updateType === "none") return;
+    // Three owns render/frame updates of material uniforms. A hit has no
+    // NodeFrame of its own. Read the last published value instead of
+    // advancing application state before the camera (also during warmup).
+    // Three's shared camera and clock accessors use render/frame groups.
+    if (
+      this.hybrid && this.kind === "hit" && node.isUniformNode &&
+      (node.updateType === "render" || node.updateType === "frame") &&
+      node.groupNode === T.objectGroup && Object.hasOwn(node, "update")
+    ) {
+      this.cameraUpdates = true;
+      this.approx("camera-updated uniform uses the last published value at a secondary hit");
+    } else this.hit.updates.add(node);
   }
   colorCheck?: ColorCheck;
   private readonly assigned = new Set<Node>();

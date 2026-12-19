@@ -1,7 +1,7 @@
 // A real r187 RenderPipeline, including an actively sampled second attachment.
 // The reference on the right is the game's normal buffer, not the RT prepass.
 import * as T from "three/webgpu";
-import { mrt, normalView, output, pass, screenUV, vec4, texture } from "three/tsl";
+import { mrt, normalView, output, pass, screenUV, vec4, texture, uniform } from "three/tsl";
 import { enableHybridRayTracing } from "@threert/three/hybrid";
 declare const __threertGpuCanvas: HTMLCanvasElement;
 declare const __THREERT_SHOT_DIR__: string;
@@ -129,6 +129,24 @@ async function main() {
     __native.sys.shot(__THREERT_SHOT_DIR__+"/pass-map-"+name+".png");
   }
   check(rt.stats.active && rt.stats.instances===2,"missed manual MRT beauty");
+  // The material's node must drive both the ray distribution and the
+  // final output while the app's own normal attachment stays unchanged.
+  const width = uniform(.125);
+  pane.material.roughness=1;
+  pane.material.roughnessNode=width;
+  pane.material.outputNode=vec4(0,0,0,1);
+  pane.material.needsUpdate=true;
+  await two.compileAsync(r);
+  await draw(dual,"mrt-wet");
+  check(rt.stats.reflectionGuide && rt.stats.active,"missing reflection inputs for a beauty MRT");
+  width.value=1;
+  await draw(dual,"mrt-dry");
+  width.value=.125;
+  await draw(dual,"mrt-wet-again");
+  pane.material.roughnessNode=null;
+  pane.material.outputNode=null;
+  pane.material.roughness=.025;
+  pane.material.needsUpdate=true;
   const hud = new T.Scene();
   const badge = new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({color:0x1866fe}));
   badge.position.x=1.6;

@@ -200,7 +200,7 @@ export class BounceMaterials {
     if (!this.visibilityOnly) this.media.begin(scene,params);
     this.frame.camera = camera;
     this.frame.time = time;
-    const env = scene.environment;
+    const env = scene.environmentNode?.isNode ? null : scene.environment;
     params[96] = !this.visibilityOnly && env && ((env as THREE.CubeTexture).isCubeTexture ||
       env.mapping === THREE.EquirectangularReflectionMapping ||
       env.mapping === THREE.EquirectangularRefractionMapping) ? this.textures.add(env) : 0;
@@ -1431,8 +1431,10 @@ fn incoming(start: vec3f, dir: vec3f, segments: u32, specularRay: bool) -> vec4f
   return rgb;` : "return spectralPath(start,dir,segments,specularRay,0.0);"}
 }
 
-fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
+fn indirect(origin: vec3f, n: vec3f, phase: f32, lobe: vec4f, cell: vec2u, samples: u32, mirrors: u32) -> mat2x4f {
   let frame = basis(n);
+  let specularFrame = basis(lobe.xyz);
+  let rough = lobe.w;
   let view = normalize(params.eye.xyz - origin * params.eye.w);
   var diffuse = vec3f(0);
   var specular = vec4f(0);
@@ -1446,13 +1448,13 @@ fn indirect(origin: vec3f, n: vec3f, phase: f32, rough: f32, cell: vec2u, sample
     var d: vec3f;
     if (mirror) {
       // A single tap without history can't resolve a subpixel lobe.
-      var h = n;
-      if (rough > 0.03 || mirrors > 1u || params.history.z != 0.0) {
+      var h = lobe.xyz;
+      if (rough > MIRROR_WIDTH || mirrors > 1u || params.history.z != 0.0) {
         let point = specularPoint(ray - samples, mirrors, phase, cell);
-        h = sample_vndf(view, frame, a, point.x, point.y);
+        h = sample_vndf(view, specularFrame, a, point.x, point.y);
       }
       d = reflect(-view, h);
-      if (dot(n,d) <= 0.0) { continue; }
+      if (dot(n,d) <= 0.0 || dot(lobe.xyz,d) <= 0.0) { continue; }
     } else {
       let xy = disk(ray, samples, phase, cell, 4u);
       d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
