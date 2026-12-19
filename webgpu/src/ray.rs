@@ -1,6 +1,7 @@
 //! Opt-in Vulkan ray queries for a WebGPU page. A scene owns the BLASes of its
 //! current geometries and one TLAS. Both are built on the same queue, from the
-//! same buffers, as the page's draws. No CPU copy of vertices or depth.
+//! same buffers, as the page's draws. Optional maintenance reads back only
+//! a bounded sample of positions from deforming meshes.
 use std::collections::{BTreeMap, HashMap};
 use threert_rt_scene::{BuildMode, MeshUsage, RayScene, TriangleBuffers, TriangleMesh, UpdatePolicy};
 
@@ -8,6 +9,9 @@ use crate::res::{MapState, Res, Slab};
 use crate::{Gpu, State, encode_writes, frame_encoder};
 
 pub use threert_gpu::RAY_QUERY as FEATURES;
+
+mod quality;
+pub(crate) mod vertex;
 
 // This text is linked only by the native ray-query feature. Its source is
 // also included directly by the path tracer's WESL compiler.
@@ -52,11 +56,13 @@ struct GeometryEntry {
     blas: TriangleMesh,
     revisions: Option<[u32; 2]>,
     references: usize,
+    history: quality::History,
 }
 
 #[derive(Default)]
 pub struct Scene {
     policy: UpdatePolicy,
+    monitor: Option<quality::Monitor>,
     split_timings: bool,
     reported_sizes: bool,
     slots: Vec<Option<Geometry>>,
@@ -67,8 +73,12 @@ pub struct Scene {
 
 impl Scene {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let policy = UpdatePolicy::for_device(device);
         Self {
-            policy: UpdatePolicy::for_device(device),
+            policy,
+            monitor: (policy != UpdatePolicy::Rebuild
+                && std::env::var("THREERT_RT_REFRESH").as_deref() != Ok("0"))
+                .then(quality::Monitor::default),
             split_timings: std::env::var("THREERT_RT_PROFILE_SPLIT").as_deref() == Ok("1")
                 && device.adapter_info().backend == wgpu::Backend::Vulkan,
             ..Self::default()
@@ -280,6 +290,8 @@ pub(crate) struct BuildStats {
     // Keep the legacy count (all BLAS commands) and rebind bit intact.
     pub commands: u32,
     pub refits: usize,
+    pub quality_rebuilds: usize,
+    pub sampled: usize,
     pub live: usize,
     pub top_refit: bool,
 }
@@ -330,7 +342,6 @@ pub(crate) fn build(
         unreachable!()
     };
     let mut pending = Vec::new();
-    let mut refits = 0;
     for (key, (input, revisions)) in inputs {
         let entry = scene.geometries.entry(key.clone()).or_insert_with(|| {
             let usage = if key.deforming {
@@ -344,10 +355,10 @@ pub(crate) fn build(
                 blas: TriangleMesh::new(&g.device, input.parts.clone(), usage),
                 revisions: None,
                 references: 0,
+                history: quality::History::default(),
             }
         });
         if let Some(mode) = entry.blas.plan(entry.revisions.replace(revisions), revisions) {
-            refits += usize::from(mode == BuildMode::Update);
             pending.push((key, input, mode));
         }
     }
@@ -403,14 +414,32 @@ pub(crate) fn build(
             scene.geometries.remove(&key);
         }
     }
+    quality::collect(&mut scene.monitor, &mut scene.geometries);
     if scene.geometries.is_empty() {
         scene.tlas = None;
         scene.slots.clear();
         return Ok(BuildStats { commands: REBOUND, ..BuildStats::default() });
     }
+    let encoder = frame_encoder(&mut st.frame, g);
+    let (mut refreshed, mut sampled) = (false, 0);
+    if let Some(monitor) = &mut scene.monitor {
+        (refreshed, sampled) = monitor.plan(&mut scene.geometries, &mut pending);
+        if sampled != 0 {
+            let mut sample = |enc: &mut wgpu::CommandEncoder| {
+                monitor.encode(&g.device, enc, &mut scene.geometries, &pending);
+            };
+            if let Some(timer) = st.timer.as_mut() {
+                timer.encoder_interval(encoder, "blas-samples", sample);
+            } else {
+                sample(encoder);
+            }
+        }
+    }
+    let mut refits = 0;
     let builds: Vec<_> = pending
         .iter()
         .map(|(key, m, mode)| {
+            refits += usize::from(*mode == BuildMode::Update);
             let entry = scene.geometries[key].blas.entry(TriangleBuffers {
                 vertices: &m.positions,
                 first_vertex: 0,
@@ -425,7 +454,6 @@ pub(crate) fn build(
     let encode = |enc: &mut wgpu::CommandEncoder| {
         top.encode_with_modes(enc, builds.iter().map(|(entry, mode)| (entry, *mode)), top_mode)
     };
-    let encoder = frame_encoder(&mut st.frame, g);
     if let Some(timer) = st.timer.as_mut() {
         // A diagnostic run may separate the timestamps. Production keeps
         // the two levels together, including the Metal ordering constraint.
@@ -467,6 +495,8 @@ pub(crate) fn build(
     Ok(BuildStats {
         commands: builds.len() as u32 | if rebound { REBOUND } else { 0 },
         refits,
+        quality_rebuilds: usize::from(refreshed),
+        sampled,
         live: scene.geometries.len(),
         top_refit: top_mode == BuildMode::Update,
     })

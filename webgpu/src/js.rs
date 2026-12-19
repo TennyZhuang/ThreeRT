@@ -105,11 +105,18 @@ pub fn install(c: Ctx, native: Value) {
     #[cfg(feature = "native-raster")]
     o.set(c, "raster", c.num(1.));
     #[cfg(feature = "ray-query")]
-    if gpu::get().is_some_and(|g| g.device.features().contains(crate::ray::FEATURES)) {
+    if let Some(g) = gpu::get().filter(|g| g.device.features().contains(crate::ray::FEATURES)) {
         o.set(c, "rayLibrary", c.str(crate::ray::SHADER_LIBRARY));
         o.set(c, "rayRadianceLibrary", c.str(crate::ray::RADIANCE_LIBRARY));
         o.set(c, "raySections", c.num(1.0));
         o.set(c, "rayRefit", c.num(1.0));
+        if threert_rt_scene::UpdatePolicy::for_device(&g.device)
+            != threert_rt_scene::UpdatePolicy::Rebuild
+        {
+            o.set(c, "rayVertexInputLimit", c.function(|c, _, a| {
+                Ok(c.num(crate::ray::vertex::input_limit(&string(c, a, 0))))
+            }));
+        }
         install_reconstruction(c, o);
         o.set(c, "createRayScene", c.function(|c, _, _| {
             let scene = crate::ray::Scene::new(&gpu()?.device);
@@ -147,7 +154,10 @@ pub fn install(c: Ctx, native: Value) {
             })?;
             let commands = c.num(built.commands as f64);
             Ok(if u(c, a, 5) != 0 {
-                c.array(&[commands, c.num(built.refits as f64), c.num(built.live as f64), c.bool(built.top_refit)])
+                c.array(&[
+                    commands, c.num(built.refits as f64), c.num(built.live as f64), c.bool(built.top_refit),
+                    c.num(built.quality_rebuilds as f64), c.num(built.sampled as f64),
+                ])
             } else { commands })
         }));
     }

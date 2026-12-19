@@ -684,6 +684,20 @@ if (!log.includes("hardware ray queries: true")) {
   for (let i=0;i<3;i++) equivalent("skin-mirror"+i,"skin-baked"+i);
   compare("skin-mirror0","skin-mirror1");
   if (log.includes("(Vulkan)")) {
+    const vertex = join(out, "test/vertex-refit.js");
+    await build({
+      entryPoints: [join(root, "webgpu/sample/vertex-refit-test.ts")],
+      define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out, "test")) },
+      format: "iife", target: "es2022", bundle: true, outfile: vertex,
+    });
+    for (const mode of ["build", "blas"]) {
+      const result = run(["--script", vertex], true, { THREERT_RT_UPDATE: mode, THREERT_RT_REFRESH: "1" });
+      assert.ok(result.includes("vertex refit checks passed " + (mode === "blas" ? "update" : "build")));
+    }
+    for (const name of ["first", "moving", "short", "partial", "spread"])
+      equivalent("vertex-build-" + name, "vertex-update-" + name);
+    compare("vertex-update-first", "vertex-update-moving");
+
     // Same camera, rays and poses, including off-screen actors, restarts,
     // simultaneous hide/show and same-size index edits.
     const script = join(out,"test/refit.js");
