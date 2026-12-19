@@ -1,4 +1,5 @@
 import {sessionBoot} from './launch.ts';
+import { pageRecords } from './records.ts';
 import "./polyfills.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { seedRandom } from "../bench/seed.ts";
@@ -11,6 +12,7 @@ installConvolverFallback();
 const g=globalThis as any;
 const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
 const profileBridge=installProfileBridge(g,post);
+if (g.__native.sys.readDatabase) g.indexedDB=pageRecords(g.__native.sys);
 const net=g.__native.net;
 if(net){
   net.fetch=(id:number,method:string,url:string)=>post({type:'fetch',id,method,url});

@@ -149,6 +149,8 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                 NativeHost.waker.set(wakeSignal);
                 JSONObject config=parse(boot.toString());
                 put(config,"cacheDir",activity.getCodeCacheDir().getAbsolutePath());
+                if(!library && !boot.optBoolean("benchmark"))
+                    put(config,"databaseDir",activity.getNoBackupFilesDir().getAbsolutePath());
                 put(config,"gpuTiming",boot.optBoolean("benchmark")||budget!=null);
                 put(config,"gpuPasses",boot.optBoolean("profile"));
                 check(NativeHost.start(surface,w,h,scale,config.toString(),asset(activity,"runtime.js"),

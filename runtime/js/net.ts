@@ -162,6 +162,21 @@ export class File extends Blob {
 
 // ---------------------------------------------------------------- ReadableStream (minimal)
 
+// Hosted players can transform a buffered Blob or response without
+// exposing a native handle. No open-ended input or output allocation.
+type Codec = (src: Uint8Array, decode: number) => ArrayBuffer;
+const gzip = (__native.sys as NativeSys & { gzip?: Codec }).gzip;
+class CompressionStream {
+  /** @internal */ _decode = 0;
+  /** @internal */ _used = false;
+  constructor(format: string) {
+    if (format !== "gzip" || !gzip) throw new TypeError("Unsupported compression format");
+  }
+}
+class DecompressionStream extends CompressionStream {
+  /** @internal */ override _decode = 1;
+}
+
 /** `Response.body` / `Blob.stream()`: one chunk holding the whole body. Enough for readers and
  *  `for await`; JavaScriptCore has no streams of its own here. */
 class ByteStream {
@@ -170,6 +185,17 @@ class ByteStream {
   /** @internal */ _done = false;
   constructor(bytes: Promise<Uint8Array>) { this._bytes = bytes; }
   get locked() { return this._locked; }
+  /** @internal */ _take() {
+    if (this._locked || this._done) throw new TypeError("Stream is locked or disturbed");
+    this._locked = this._done = true;
+    return this._bytes;
+  }
+  pipeThrough(transform: CompressionStream) {
+    if (!(transform instanceof CompressionStream) || transform._used) throw new TypeError("Invalid or used transform");
+    const source = this._take();
+    transform._used = true;
+    return new ByteStream(source.then(bytes => new Uint8Array(gzip!(bytes, transform._decode))));
+  }
   getReader() {
     if (this._locked) throw new TypeError("ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader");
     this._locked = true;
@@ -564,6 +590,11 @@ export class Response extends Body {
     this.headers = guarded(init.headers, "response");
     if (body != null) {
       if (NULL_BODY_STATUS.has(status)) throw new TypeError("Failed to construct 'Response': Response with null body status cannot have body");
+      if (body instanceof ByteStream) {
+        this._pending = body._take();
+        this._hasBody = true;
+        return;
+      }
       const e = extractBody(body);
       this._src = e.src;
       this._hasBody = true;
@@ -1534,6 +1565,7 @@ export function installAssetFetch() {
 }
 
 export function installNet() {
+  if (gzip) Object.assign(g, { CompressionStream, DecompressionStream });
   native.setHandler((kind, id, a, b, c, d, e, f) => {
     switch (kind) {
       case FETCH_HEAD: onFetchHead(id, a, b, c, d, e, f); break;
