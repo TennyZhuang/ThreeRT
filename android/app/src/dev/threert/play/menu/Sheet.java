@@ -22,6 +22,7 @@ final class Sheet {
     private final Menu menu;
     final FrameLayout layer;
     final MenuView view;
+    private static final int TOUCH_HANDLE_DP = 52;
     private final View scrim, handle;
     private final FrameLayout panel;
     private final Hint hint;
@@ -79,12 +80,19 @@ final class Sheet {
 
     private boolean available() { return inGame() || menu.mode == Menu.Mode.LIBRARY; }
 
+    // Reserve the largest hit target even if the player undocks or changes
+    // input mode. Neither transition should move a game's controls mid-press.
+    int handleInset() {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) handle.getLayoutParams();
+        return lp.rightMargin + Theme.px(layer.getContext(), TOUCH_HANDLE_DP);
+    }
+
     /** Shows the handle on a single screen during a game; hides everything otherwise.
      * With a controller it fades once the game is under way. In touch mode it is the
      * way into the menu, so it stays in view and grows to a full touch target. */
     void sync() {
         boolean want = inGame() && !menu.docked() && !open, touch = menu.touchMode();
-        int size = Theme.px(layer.getContext(), touch ? 52 : 44);
+        int size = Theme.px(layer.getContext(), touch ? TOUCH_HANDLE_DP : 44);
         FrameLayout.LayoutParams hp = (FrameLayout.LayoutParams) handle.getLayoutParams();
         if (hp.width != size) { hp.width = hp.height = size; handle.setLayoutParams(hp); }
         if (want && handle.getVisibility() != View.VISIBLE) {

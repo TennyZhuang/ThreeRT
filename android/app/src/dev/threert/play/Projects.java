@@ -77,7 +77,9 @@ final class Projects {
             String repo = g.optString("repo");
             listed.add(repo.toLowerCase(Locale.ROOT));
             JSONObject m = manifests.optJSONObject(repo);
-            if (m != null) apply(g, m);
+            // Pre-profile caches only kept input, even for projects with a controller.
+            // Do not let one shadow a newer snapshot shipped in the app.
+            if (m != null && m.optInt("build") >= g.optInt("build")) apply(g, m);
             last = i;
         }
         List<JSONObject> added = new ArrayList<>();
@@ -108,8 +110,46 @@ final class Projects {
         if (!about.isEmpty()) { put(g, "hint", about); put(g, "description", about); }
         for (String k : new String[]{"renderer", "package", "web", "version"}) if (!m.optString(k).isEmpty()) put(g, k, m.optString(k));
         if (m.optInt("resolution") > 0) put(g, "resolution", m.optInt("resolution"));
-        if (m.optJSONObject("input") != null) put(g, "input", m.optJSONObject("input"));
+        if (m.optInt("build") > 0) put(g, "build", m.optInt("build"));
+        applyInput(g, m);
         if ("hybrid".equals(g.optString("renderer"))) put(g, "badge", "Ray traced");
+    }
+
+    /** A project declares the same input profile as a catalog game. Replace it as
+     * a unit, including removals. A legacy files.json inherits the repository's
+     * profile. A new package always uses the controls for the code it contains. */
+    static void applyInput(JSONObject game, JSONObject manifest) {
+        JSONObject input = manifest.optJSONObject("input");
+        if (input == null) return;
+        put(game, "input", input);
+        JSONObject controls = manifest.optJSONObject("controls");
+        if (input.optJSONObject("gamepad") == null) controls = null;
+        else if (controls == null) controls = json("gamepad", "standard");
+        put(game, "controlSpec", controls);
+        put(game, "controls", controlLabels(controls));
+        put(game, "guide", manifest.optJSONObject("guide"));
+        put(game, "companion", manifest.optJSONObject("companion"));
+    }
+
+    // The native shortcut panel reads the flat labels used by catalog games
+    // (flatControlsSummary). Do not keep bindings from a previous revision.
+    private static JSONObject controlLabels(JSONObject controls) {
+        if (controls == null) return null;
+        JSONObject labels = new JSONObject();
+        if (controls.opt("stick") instanceof String s) put(labels, "stick", s);
+        if (controls.opt("aim") instanceof String aim) put(labels, "aim", aim);
+        else if (controls.optJSONObject("aim") != null) put(labels, "aim", "relative");
+        JSONObject bindings = controls.optJSONObject("bindings");
+        if (bindings != null) for (Iterator<String> it = bindings.keys(); it.hasNext(); ) {
+            String button = it.next();
+            Object value = bindings.opt(button);
+            if (value instanceof String code) put(labels, button, code);
+            else if (value instanceof JSONObject target) {
+                String action = target.has("touch") ? "Touch action" : "Action";
+                put(labels, button, target.optString("label", target.optString("key", action)));
+            }
+        }
+        return labels;
     }
 
     /** Fresh manifests for every project, quietly: the library works offline. Runs `changed` on success. */
@@ -137,7 +177,8 @@ final class Projects {
 
     private synchronized boolean save(String repo, JSONObject m) {
         JSONObject keep = new JSONObject();
-        for (String k : new String[]{"name", "description", "renderer", "package", "web", "version", "resolution", "input"})
+        for (String k : new String[]{"name", "description", "renderer", "package", "web", "version", "build",
+                "resolution", "input", "controls", "guide", "companion"})
             if (m.has(k)) put(keep, k, m.opt(k));
         JSONObject all = stored();
         JSONObject prior = all.optJSONObject(repo);
@@ -226,6 +267,7 @@ final class Projects {
         }
         URI index = files.resolve(plan.optString("html", "index.html"));
         JSONObject out = parse(game.toString());
+        applyInput(out, plan);
         put(out, "entry", entry);
         put(out, "renderer", plan.optString("renderer", game.optString("renderer", "webgpu")));
         put(out, "revision", json("modules", modules));

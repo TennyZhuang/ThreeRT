@@ -284,7 +284,9 @@ export function installProfileBridge(host: any, post: (msg: unknown) => void) {
     const dev = boot.deviceProfile ?? {};
     const tier = resolveTier(boot);
     const caps: readonly string[] = Array.isArray(boot.input?.capabilities) ? boot.input.capabilities : [];
-    const inputScheme: 'touch' | 'gamepad' = boot.input?.scheme === 'touch' ? 'touch' : 'gamepad';
+    const scheme = boot.input?.scheme ?? boot.input?.mode;
+    const inputScheme: 'touch' | 'keyboard' | 'gamepad' =
+      scheme === 'touch' || scheme === 'keyboard' ? scheme : 'gamepad';
     return Object.freeze({
       tier,
       soc: typeof dev.soc === 'string' ? dev.soc : '',

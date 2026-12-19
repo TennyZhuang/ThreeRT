@@ -83,6 +83,16 @@ export function loadManifest(root: string): AppManifest {
   return { ...app, build: m.build!, entry: m.entry!, ...normalizeQuality(m) };
 }
 
+/** The profile used by the project's input schemes, for app.json and files.json. */
+export function projectInput(m: AppManifest, controls = m.controls) {
+  return {
+    input: m.input,
+    ...(controls ? { controls } : {}),
+    ...(m.guide ? { guide: m.guide } : {}),
+    ...(m.companion ? { companion: m.companion } : {}),
+  };
+}
+
 /** The part of the manifest the shells read at launch (staged as app.json). */
 export function shellConfig(m: AppManifest) {
   return {
@@ -91,12 +101,9 @@ export function shellConfig(m: AppManifest) {
     version: m.version,
     build: m.build,
     ...normalizeQuality(m),
-    input: m.input,
+    ...projectInput(m),
     ...(m.shortName ? { shortName: m.shortName } : {}),
     ...(m.limits ? { limits: m.limits } : {}),
-    ...(m.controls ? { controls: m.controls } : {}),
-    ...(m.guide ? { guide: m.guide } : {}),
-    ...(m.companion ? { companion: m.companion } : {}),
     ...(m.trial ? { trial: m.trial } : {}),
     ...(m.cover ? { cover: m.cover } : {}),
     // The bundle stages a splash image as splash.png beside app.json.

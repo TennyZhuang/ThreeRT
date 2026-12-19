@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -252,4 +253,52 @@ test("package refuses an entry that exports", async () => {
   const root = project({ "src/main.ts": "export const x = 1;\n" });
   await assert.rejects(packageProject(root, loadManifest(root)), /entry must be the game itself/);
   rmSync(root, { recursive: true, force: true });
+});
+
+test("downloadable projects carry their controls, guide and deck together with the code", async t => {
+  const guide = { hint: "Walk", rows: [["Left stick", "Walk"]] };
+  const companion = { defaultTab: "controls", deck: [{ label: "Tour", action: "KeyM" }] };
+  const root = project({ "src/main.ts": "globalThis.ready = true" }, { guide, companion });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const m = loadManifest(root);
+  const { out } = await packageProject(root, m);
+  const plan = JSON.parse(readFileSync(join(out, "files.json"), "utf8"));
+  assert.equal(plan.build, m.build);
+  assert.deepEqual(plan.input, m.input);
+  assert.deepEqual(plan.controls, { gamepad: "standard" });
+  assert.deepEqual(plan.guide, guide);
+  assert.deepEqual(plan.companion, companion);
+
+  const code = readFileSync(join(out, "game.js"), "utf8");
+  const original = () => [];
+  const events = new EventTarget();
+  const env = () => ({
+    navigator: { userAgent: "Android ThreeRT/0.6", getGamepads: original },
+    performance, __inputEvent() {}, addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  });
+  const old: any = env();
+  runInNewContext(code, old);
+  old.__pad({ type: "axis", lx: -.86, ly: .34, rx: .5, ry: -.75 });
+  assert.deepEqual(Array.from(old.navigator.getGamepads()[0].axes), [-.86, .34, .5, -.75]);
+  events.dispatchEvent(new Event("blur"));
+  assert.equal(old.navigator.getGamepads().length, 0);
+  events.dispatchEvent(new Event("pagehide"));
+  assert.equal(old.__pad, undefined);
+  assert.equal(old.navigator.getGamepads, original);
+
+  const existing = () => {};
+  const current = { ...env(), __pad: existing };
+  runInNewContext(code, current);
+  assert.equal(current.__pad, existing);
+  assert.equal(current.navigator.getGamepads, original);
+  const web = { navigator: { userAgent: "Android", getGamepads: original } };
+  runInNewContext(code, web);
+  assert.equal(web.navigator.getGamepads, original);
+  for (const profile of [{ input: { touch: m.input.touch } }, { controls: { stick: "wasd" as const } }]) {
+    await packageProject(root, { ...m, ...profile });
+    const result = JSON.parse(readFileSync(join(out, "files.json"), "utf8"));
+    assert.deepEqual(result.controls, "controls" in profile ? profile.controls : undefined);
+    assert.doesNotMatch(readFileSync(join(out, "game.js"), "utf8"), /__pad/);
+  }
 });

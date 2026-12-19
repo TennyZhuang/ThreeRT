@@ -733,6 +733,12 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
   return problems;
 }
 
+/** A downloadable project without a synthetic mapping handles controller
+ * input itself. The declaration still controls whether it can start. */
+export function projectControls(input?: TitleInput, controls?: ControlsSpec): ControlsSpec | undefined {
+  return controls ?? (input?.gamepad ? { gamepad: "standard" } : undefined);
+}
+
 /** Flatten string-explainable bindings for native Android Legend / KeyDeck display. */
 export function flatControlsSummary(controls?: ControlsSpec): Record<string, string> | undefined {
   if (!controls) return undefined;
