@@ -10,8 +10,12 @@ export function nativeThree():Plugin{
   return {
     name:'three-android-webgpu',
     setup(build){
-      build.onResolve({filter:/^three\/(webgpu|tsl)$/},({path})=>({
-        path:resolve(base,path==='three/webgpu'?'Three.WebGPU.js':'Three.TSL.js')
+      // Bare `three` is the same build. packages/three's modules written for vanilla Three.js (lines, geometry,
+      // textures, renderer, …) import "three", which would otherwise bring build/three.module.js: a second Three.js in
+      // the bundle (2 MB more to parse and keep, its own classes, "Multiple instances of Three.js being imported").
+      // They use only names Three.WebGPU.js also exports (WebGLRenderTarget is in its core).
+      build.onResolve({filter:/^three(\/(webgpu|tsl))?$/},({path})=>({
+        path:resolve(base,path==='three/tsl'?'Three.TSL.js':'Three.WebGPU.js')
       }));
       build.onLoad({filter:/[\\/]src[\\/]Three\.WebGPU\.js$/},async ({path})=>{
         const source=await readFile(path,'utf8');

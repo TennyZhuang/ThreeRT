@@ -49,16 +49,28 @@ struct ThreeRTApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Add a GitHub Project…") { if app.playing { app.stop() }; app.screen = .library; app.adding = true }.keyboardShortcut("o")
             }
-            CommandMenu("Game") {
-                Button("Restart") { Page.shared.retry() }.keyboardShortcut("r").disabled(!app.playing)
-                Button(settings.rayTracing ? "Turn Ray Tracing Off" : "Turn Ray Tracing On") { Page.shared.setRayTracing(!settings.rayTracing) }
-                    .keyboardShortcut("t").disabled(!app.playing || Page.shared.state.rayTracing == nil)
-                Divider()
-                Button("Back to Library") { app.back() }.keyboardShortcut("[").disabled(app.screen == .library)
-            }
+            GameCommands(app: app, settings: settings, player: Page.shared.state)
         }
         Settings {
             SettingsView().environmentObject(library).environmentObject(settings).environmentObject(updates).preferredColorScheme(.dark)
+        }
+    }
+}
+
+/// The Game menu. It observes the player: the page reports whether it can trace only after the game opens, and a
+/// scene's commands read `Page.shared.state` once, so Turn Ray Tracing Off (⌘T) stayed disabled for the whole game.
+struct GameCommands: Commands {
+    @ObservedObject var app: AppState
+    @ObservedObject var settings: Preferences
+    @ObservedObject var player: PlayerState
+
+    var body: some Commands {
+        CommandMenu("Game") {
+            Button("Restart") { Page.shared.retry() }.keyboardShortcut("r").disabled(!app.playing)
+            Button(settings.rayTracing ? "Turn Ray Tracing Off" : "Turn Ray Tracing On") { Page.shared.setRayTracing(!settings.rayTracing) }
+                .keyboardShortcut("t").disabled(!app.playing || player.rayTracing == nil)
+            Divider()
+            Button("Back to Library") { app.back() }.keyboardShortcut("[").disabled(app.screen == .library)
         }
     }
 }
