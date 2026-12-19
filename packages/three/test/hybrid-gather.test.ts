@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import * as T from "three/webgpu";
+import { positionLocal } from "three/tsl";
 import { BounceMaterials } from "../src/hybrid-bounce.ts";
 import { DeformationPass } from "../src/hybrid-deform.ts";
 import { RayEffects } from "../src/hybrid-effects.ts";
@@ -211,7 +212,7 @@ test("group changes invalidate the slot and each material retains its own histor
   assert.equal(frame().reusedInstances, 0);
 });
 
-test("vertex bindings refresh per view, retain object callbacks and rebind named inputs", () => {
+function vertexFixture(t: TestContext) {
   const usage = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
   if (!usage)
     Object.defineProperty(globalThis, "GPUBufferUsage", {
@@ -219,14 +220,28 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
       configurable: true,
     });
   const shaders: string[] = [];
+  const uniforms = new Set<GPUBuffer>();
+  const uploads: GPUBuffer[] = [];
+  const state = { interrupt: false };
   const device = {
     limits: { maxStorageBufferBindingSize: 1 << 20, maxBufferSize: 1 << 20 },
-    queue: { writeBuffer() {}, submit() {} },
+    queue: {
+      writeBuffer(buffer: GPUBuffer) {
+        if (!uniforms.has(buffer)) return;
+        if (state.interrupt) throw Error("interrupted upload");
+        uploads.push(buffer);
+      },
+      submit() {},
+    },
     createCommandEncoder: () => ({
       beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
       finish: () => ({}),
     }),
-    createBuffer: ({ size }: GPUBufferDescriptor) => ({ size, destroy() {} }),
+    createBuffer: ({ size, usage }: GPUBufferDescriptor) => {
+      const buffer = { size, destroy() { uniforms.delete(buffer); } } as GPUBuffer;
+      if (usage & GPUBufferUsage.UNIFORM) uniforms.add(buffer);
+      return buffer;
+    },
     createBindGroup: () => ({}),
     createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
     createShaderModule: ({ code }: GPUShaderModuleDescriptor) => {
@@ -242,6 +257,15 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
       throw Error("no texture expected");
     }
   );
+  t.after(() => {
+    pass.dispose();
+    if (!usage) Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  });
+  return { pass, shaders, uniforms, uploads, state };
+}
+
+test("vertex bindings refresh per view, retain object callbacks and rebind named inputs", t => {
+  const { pass, shaders, uniforms, uploads, state } = vertexFixture(t);
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera();
   const material = new T.MeshStandardNodeMaterial();
@@ -270,7 +294,7 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
     },
   };
   const frame = (v: Vertex, t: number, stride = 16) => {
-    calls.length = 0;
+    calls.length = uploads.length = 0;
     pass.begin(scene, camera, t);
     const first = pass.add(a, a.geometry, material, v)!;
     const second = pass.add(b, b.geometry, material, v)!;
@@ -279,25 +303,78 @@ test("vertex bindings refresh per view, retain object callbacks and rebind named
     assert.deepEqual([first.stride, second.stride], [stride, stride]);
     return [first.revision, second.revision];
   };
-  try {
-    assert.deepEqual(frame(vertex, 1), [1, 1]);
-    assert.deepEqual(calls, [a]);
-    assert.deepEqual(frame(vertex, 1), [1, 1]);
-    assert.deepEqual(calls, [a]);
-    assert.deepEqual(frame(vertex, 2), [2, 2]);
-    a.geometry.setAttribute("offset", a.geometry.getAttribute("offset").clone());
-    assert.deepEqual(frame(vertex, 2), [3, 2]);
-    frame({ ...vertex, perObject: true }, 2);
-    assert.deepEqual(calls, [a, b]);
-    // Shrink the same program in place, then remove all its named inputs.
-    vertex.attributes!.pop();
-    frame(vertex, 2, 12);
-    assert.match(shaders.at(-1)!, /extra: array<vec4f,1>/);
-    delete vertex.attributes;
-    frame(vertex, 2, 8);
-    assert.doesNotMatch(shaders.at(-1)!, /extra: array/);
-  } finally {
-    pass.dispose();
-    if (!usage) Reflect.deleteProperty(globalThis, "GPUBufferUsage");
-  }
+  assert.deepEqual(frame(vertex, 1), [1, 1]);
+  assert.deepEqual(calls, [a]);
+  assert.equal(uniforms.size, 3); // One shared input block and two sets of draw dimensions.
+  assert.equal(uploads.length, 3);
+  assert.deepEqual(frame(vertex, 1), [1, 1]);
+  assert.deepEqual(calls, [a]);
+  assert.equal(uploads.length, 0);
+  state.interrupt = true;
+  assert.throws(() => frame(vertex, 2), /interrupted upload/);
+  state.interrupt = false;
+  assert.deepEqual(frame(vertex, 2), [2, 2]);
+  assert.equal(uploads.length, 1);
+  const shared = uploads[0];
+  a.geometry.setAttribute("offset", a.geometry.getAttribute("offset").clone());
+  assert.deepEqual(frame(vertex, 2), [3, 2]);
+  assert.equal(uploads.length, 0);
+  const local = { ...vertex, perObject: true };
+  frame(local, 2);
+  assert.deepEqual(calls, [a, b]);
+  assert.ok(!uniforms.has(shared));
+  frame(local, 3);
+  assert.deepEqual(calls, [a, b]);
+  assert.equal(new Set(uploads).size, 2);
+  // Shrink the same program in place, then remove all its named inputs.
+  vertex.attributes!.pop();
+  frame(vertex, 2, 12);
+  assert.match(shaders.at(-1)!, /extra: array<vec4f,1>/);
+  delete vertex.attributes;
+  frame(vertex, 2, 8);
+  assert.doesNotMatch(shaders.at(-1)!, /extra: array/);
+  pass.begin(scene, camera, 4);
+  pass.end();
+  assert.equal(uniforms.size, 0);
+});
+
+test("growing placement buffers retains the material view and distinguishes explicit transforms", t => {
+  const { pass } = vertexFixture(t);
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const material = new T.MeshStandardNodeMaterial();
+  material.positionNode = positionLocal;
+  const geometry = new T.PlaneGeometry();
+  const bare = new T.Mesh(geometry, material);
+  const placed = new T.InstancedMesh(geometry, material, 4);
+  const vertex: Parameters<DeformationPass["add"]>[3] = {
+    name: "instanceIndex",
+    code: "return vert.p;",
+    inputs: { uv: false, normal: false, restPosition: false, restNormal: false, time: false, samplerMask: 0 },
+    helpers: "",
+    perObject: false,
+    params: () => new Array(32).fill(0),
+  };
+  const draw = (count: number) => {
+    bare.count = placed.count = count;
+    pass.begin(scene, camera, 0);
+    const a = pass.add(bare, geometry, material, vertex)!;
+    const b = pass.add(placed, geometry, material, vertex)!;
+    pass.end();
+    pass.dispatch();
+    assert.equal(a.instances!.buffer, undefined);
+    assert.ok(b.instances!.buffer);
+    assert.notEqual(a.program, b.program);
+    return { output: a.output, view: pass.material(bare, material, material) };
+  };
+  const first = draw(2);
+  let disposed = 0;
+  first.view.addEventListener("dispose", () => disposed++);
+  const grown = draw(4);
+  assert.notEqual(grown.output, first.output);
+  assert.equal(grown.view, first.view);
+  assert.equal(disposed, 0);
+  pass.begin(scene, camera, 0);
+  pass.end();
+  assert.equal(disposed, 1);
 });

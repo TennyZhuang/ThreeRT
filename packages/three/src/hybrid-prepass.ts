@@ -40,19 +40,25 @@ export function mutePrepassCallbacks(object: THREE.Object3D) {
 
 // Keep each attachment at a stable index. The last slot is optional and
 // contains the shading normal, width and response for reflection rays only.
+// Name even the single output. Three keys a render context by MRT identity
+// and color layout, omitting depth format. A default MRT could replay a
+// prepass bundle into the camera's color pass.
 const combinations = Array.from({ length: 8 }, (_, mask) =>
-  mask === 0
-    ? null
-    : mrt({
-        output,
-        ...(mask & 1 ? { shadowDelta: vec4(0) } : {}),
-        ...(mask & 2 ? { vertexDelta: vec4(0) } : {}),
-        ...(mask & 4 ? { reflectionSurface: vec4(0, 0, -1, 0) } : {}),
-      })
+  mrt({
+    output,
+    ...(mask & 1 ? { shadowDelta: vec4(0) } : {}),
+    ...(mask & 2 ? { vertexDelta: vec4(0) } : {}),
+    ...(mask & 4 ? { reflectionSurface: vec4(0, 0, -1, 0) } : {}),
+  })
 );
 export function normalMRT(origins: boolean, motion: boolean, guide = false) {
   return combinations[Number(origins) + 2 * Number(motion) + 4 * Number(guide)];
 }
+
+// Thin surfaces draw a different set of objects. A separate MRT identity
+// keeps their bundles independent even for two single-output targets.
+export const paneMRT = mrt({ output });
+
 export function normalTarget(origins = false, motion = false, guide = false) {
   const target = new THREE.RenderTarget(1, 1, {
     type: THREE.HalfFloatType,
@@ -94,9 +100,10 @@ export class NormalMaterials {
     grouped: boolean,
     motion?: MotionTable,
     discards = false,
-    delta?: THREE.Node<"vec3">,
+    vertices?: { delta?: THREE.Node<"vec3">; position?: THREE.Node<"vec3"> },
     object?: THREE.Object3D
   ) {
+    const { delta, position } = vertices ?? {};
     const mat = source as THREE.MeshStandardMaterial;
     const flat = !!mat.flatShading || !geometry.hasAttribute("normal");
     const cutout = hasCutout(mat) || discards;
@@ -109,13 +116,14 @@ export class NormalMaterials {
       (cutout ? 12 : 0) +
       (this.attachments ? 24 : 0) +
       (grouped || cutout || origin || surface ? 48 * (mat.id + 1) : 0);
-    const slot = delta ? variant + ":" + delta.id : variant;
+    const slot = delta || position ? variant + ":" + (delta?.id ?? "") + ":" + (position?.id ?? "") : variant;
     const coat = surface && ((source as Surface).clearcoat > 0 || (source as Surface).clearcoatNode);
     const key = surface ? (coat ? "coat:" : "surface:") + slot : slot;
     let entry = this.entries.get(key);
     if (!entry) {
       const normal = surface ? createReceiver(source) : new THREE.MeshBasicNodeMaterial();
       normal.side = mat.side;
+      if (position) normal.positionNode = position;
       normal.fog = normal.toneMapped = false;
       // Geometry and coverage only. MeshBasicNodeMaterial normally sets
       // lights=true even though its outgoing color is unlit.

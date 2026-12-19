@@ -43,11 +43,11 @@ test("instance uploads without refit support leave the input range unknown", t =
   const g = new T.PlaneGeometry();
   const mesh = new T.InstancedMesh(g, new T.MeshBasicMaterial(), 1);
   mesh.setMatrixAt(0, new T.Matrix4().makeTranslation(4, 0, 0));
-  const copies = new InstanceVertices(device, 1, 0);
+  const copies = new InstanceVertices(1, 0);
   copies.update(device, mesh, g, []);
   assert.equal(words[12], 4);
   assert.equal(copies.magnitude, Infinity);
-  const packed = new InstanceVertices(device, 1, 1);
+  const packed = new InstanceVertices(1, 1);
   packed.update(device, mesh, g, [new T.InstancedBufferAttribute(new Float32Array([12]), 1)]);
   assert.equal(words[16], 12);
   assert.equal(packed.magnitude, Infinity);
@@ -57,7 +57,7 @@ test("refit input bounds cover the uploaded prefix and expire with the placement
   const { device } = buffers(t);
   const g = new T.PlaneGeometry();
   const mesh = new T.InstancedMesh(g, new T.MeshBasicMaterial(), 3);
-  const copies = new InstanceVertices(device, 3, 0, true);
+  const copies = new InstanceVertices(3, 0, true);
   mesh.setMatrixAt(1, new T.Matrix4().makeTranslation(-8, 0, 0));
   mesh.setMatrixAt(2, new T.Matrix4().makeTranslation(Infinity, 0, 0));
   copies.update(device, mesh, g, [], 2);
@@ -70,7 +70,7 @@ test("refit input bounds cover the uploaded prefix and expire with the placement
   assert.equal(copies.magnitude, 8);
 
   const extra = new T.InstancedBufferAttribute(new Float32Array([1, 2, NaN]), 1);
-  const packed = new InstanceVertices(device, 3, 1, true);
+  const packed = new InstanceVertices(3, 1, true);
   packed.update(device, mesh, g, [extra], 3);
   assert.ok(Number.isNaN(packed.magnitude));
   extra.setX(2, -9);
@@ -83,7 +83,7 @@ test("placed copies concatenate complete triangles and preserve coverage boundar
   const { device } = buffers(t);
   const g = new T.PlaneGeometry();
   const o = new T.InstancedMesh(g, new T.MeshBasicMaterial(), 3);
-  const copies = new InstanceVertices(device, o.count, 0);
+  const copies = new InstanceVertices(o.count, 0);
   copies.update(device, o, g, []);
   assert.deepEqual([...copies.index!.array], [0, 2, 1, 2, 3, 1, 4, 6, 5, 6, 7, 5, 8, 10, 9, 10, 11, 9]);
   const full = copies.packet(6);
@@ -117,9 +117,10 @@ test("a changing live prefix reuses rebased indices but never exposes unused tri
   const { device } = buffers(t);
   const g = new T.PlaneGeometry();
   const field = new T.Mesh(g);
-  const copies = new InstanceVertices(device, 5, 0);
+  const copies = new InstanceVertices(5, 0);
   const mask = new Uint32Array([0, 6, 1]);
-  assert.equal(copies.update(device, field, g, [], 3), 5 * 64);
+  assert.equal(copies.update(device, field, g, [], 3), 0);
+  assert.equal(copies.buffer, undefined);
   const index = copies.index!;
   const version = index.version;
   for (const count of [3, 1, 5, 2]) {

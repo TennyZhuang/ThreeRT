@@ -14,12 +14,13 @@ test("the reflection attachment coexists with vertex motion, shadow origins and 
   material.roughnessNode = positionWorld.x.abs().saturate();
   material.receivedShadowPositionNode = positionWorld;
   pass.begin(true, true, new Set([material]));
-  const draw = () => pass.get(material, geo, false, undefined, false, delta);
+  const draw = () => pass.get(material, geo, false, undefined, false, { delta });
   const first = draw();
   for (const name of ["shadowDelta", "vertexDelta", "reflectionSurface"]) assert.ok(first.mrtNode?.has(name));
   material.receivedShadowPositionNode = null;
   assert.equal(first, draw());
   assert.ok(!first.mrtNode?.has("shadowDelta"));
+  assert.ok(first.mrtNode?.has("vertexDelta"));
   assert.ok(first.mrtNode?.has("reflectionSurface"));
   pass.end();
   pass.begin(true, true);
