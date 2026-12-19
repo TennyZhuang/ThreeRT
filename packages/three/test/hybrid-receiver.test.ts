@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import * as T from "three/webgpu";
 import { context, Fn, time, uniform, vec3, vec4, viewportTexture } from "three/tsl";
-import { normalMRT, normalTarget, NormalMaterials } from "../src/hybrid-prepass.ts";
+import { normalMRT, normalTarget, NormalMaterials, paneMRT } from "../src/hybrid-prepass.ts";
 import { HitTextures } from "../src/hybrid-surface.ts";
 import { reflectionInput, receiverRoughness, untracedEnvironment, usesShadowMask, zeroReflection } from "../src/hybrid-receiver.ts";
 import { rayTracingOptions } from "../src/hybrid-options.ts";
@@ -40,7 +40,8 @@ test("the per-view guide switch preserves reflection samples and rejects non-boo
 });
 
 test("the reflection attachment follows the named MRT outputs without changing normal and motion addresses", () => {
-  const layouts = new Set<ReturnType<typeof normalMRT>>();
+  assert.ok(paneMRT.has("output"));
+  const layouts = new Set<ReturnType<typeof normalMRT>>([paneMRT]);
   for (const origins of [false, true])
     for (const motion of [false, true])
       for (const guide of [false, true]) {

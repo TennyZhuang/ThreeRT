@@ -37,7 +37,7 @@ import { MaterialWarmup } from "./hybrid-warmup.ts";
 import { DeformationWarmup } from "./hybrid-deformation-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
-import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT } from "./hybrid-prepass.ts";
+import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT, paneMRT } from "./hybrid-prepass.ts";
 import { depthTransform } from "./hybrid-depth.ts";
 import { RadianceCache } from "./hybrid-radiance.ts";
 import { ReflectionPass } from "./hybrid-reflections.ts";
@@ -733,7 +733,7 @@ export class VisibilityPass {
       if (this.thinReflections) {
         const guide = this.paneGuide ??= normalTarget();
         guide.setSize(size.x,size.y);
-        renderer.setMRT(normalMRT(false,false));
+        renderer.setMRT(paneMRT);
         renderer.setRenderTarget(guide);
         this.paneNormals.begin();
         renderer.setRenderObjectFunction(this.drawPanes);

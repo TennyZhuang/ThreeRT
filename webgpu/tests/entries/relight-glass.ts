@@ -51,6 +51,13 @@ await renderer.setAnimationLoop(()=>{
   pane.roughness=step===3?0.46:0.045;
   front.position.x=step===5?0:9;
   wall.visible=step!==6;
+  // Restore the same reflection with the glass inside a render bundle.
+  // The opaque prepass must not supply the recorded draws for the pane.
+  if (capture && frameId === 8 * stride) {
+    const bundle = new T.BundleGroup();
+    bundle.add(glass);
+    scene.add(bundle);
+  }
   const enabled=step!==7;
   if(pane.userData.threeRTThinReflection!==enabled){
     pane.userData.threeRTThinReflection=enabled;

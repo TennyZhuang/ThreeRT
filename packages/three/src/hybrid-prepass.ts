@@ -54,6 +54,11 @@ const combinations = Array.from({ length: 8 }, (_, mask) =>
 export function normalMRT(origins: boolean, motion: boolean, guide = false) {
   return combinations[Number(origins) + 2 * Number(motion) + 4 * Number(guide)];
 }
+
+// Thin surfaces draw a different set of objects. A separate MRT identity
+// keeps their bundles independent even for two single-output targets.
+export const paneMRT = mrt({ output });
+
 export function normalTarget(origins = false, motion = false, guide = false) {
   const target = new THREE.RenderTarget(1, 1, {
     type: THREE.HalfFloatType,
