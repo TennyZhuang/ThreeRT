@@ -29,15 +29,27 @@ const jsc = process.env.THREERT_JSC_LIB_DIR ?? join(cache,'modern/oven-groups');
 const bin = join(jdk,'bin');
 const flags = new Set(process.argv.slice(2));
 const preview = flags.has('--preview');
-const apkName = preview ? 'ThreeRT-Preview.apk' : 'ThreeRT.apk';
 const option = (name:string)=>{const i=process.argv.indexOf(name);return i>1?process.argv[i+1]:undefined;};
-const profile = flags.has('--release')?'release':'device';
+// --distribution --version X.Y.Z [--build N]: the published app (threert.dev/download) — id dev.threert.android,
+// the release profile, signed with the release keystore the published 0.4–0.5 APKs were signed with, so it
+// updates them in place. The keystore and its properties file (storePassword, keyAlias, keyPassword) default to
+// ~/.config/threert-platform/android-release.{jks,properties}; THREERT_ANDROID_KEYSTORE and
+// THREERT_ANDROID_KEYSTORE_PROPERTIES override them. The version is the release's; nothing here chooses one.
+const distribution = flags.has('--distribution');
+const version = option('--version');
+if (distribution && (!version || !/^\d+\.\d+\.\d+$/.test(version))) throw Error('--distribution needs --version X.Y.Z');
+// Version codes as the 0.4–0.5 releases had them: 0.5.3 was 5003.
+const versionCode = version ? Number(option('--build') ?? (([a,b,c])=>a*100000+b*1000+c)(version.split('.').map(Number))) : undefined;
+if (distribution && !(versionCode! > 5003)) throw Error(`version code ${versionCode} must be above the published 0.5.3's 5003`);
+const apkName = distribution ? `ThreeRT-${version}-android-arm64.apk` : preview ? 'ThreeRT-Preview.apk' : 'ThreeRT.apk';
+const profile = flags.has('--release')||distribution?'release':'device';
 // --app <dir>: one packaged game instead of the library (cli/README.md). The
 // folder is what `threert bundle` stages: game.js, app.json and the game's files.
 const appDir = option('--app');
 const app = appDir ? JSON.parse(readFileSync(join(appDir,'app.json'),'utf8')) : null;
 if (app && !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(app.id)) throw Error('app.json: id must be a reverse-DNS name');
 if (app && preview) throw Error('--app and --preview are separate builds');
+if (distribution && (app || preview)) throw Error('--distribution builds the library app');
 const env = {...process.env, JAVA_HOME:jdk, PATH:bin+':'+process.env.PATH,
   CXX_aarch64_linux_android:join(pre,'bin/aarch64-linux-android29-clang++'),
   AR_aarch64_linux_android:join(pre,'bin/llvm-ar'),
@@ -62,6 +74,8 @@ await Promise.all([
     js('hud','runtime/hud.ts'),
     js('ui','ui/index.ts',{target:'es2019'}),
     js('player','catalog/player.ts'),
+    // A GitHub project with "renderer": "hybrid" (docs/PROJECTS.md): three.js with ThreeRT's ray-traced lighting.
+    js('three-hybrid','runtime/three-hybrid.ts',{plugins:[nativeThree()],target:'es2020'}),
     ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts'),
       js('portable','bench/portable.ts',{define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__ANDROID_HOST__:'false',__DEVELOPMENT__:'true'}})]:[]),
     js('showcase','runtime/showcase.ts'),
@@ -140,6 +154,7 @@ if (preview) {
   writeFileSync(manifest,xml);
   identity.push('--rename-manifest-package','dev.threert.preview');
 }
+if (distribution) identity.push('--rename-manifest-package','dev.threert.android','--version-code',String(versionCode),'--version-name',version!,'--replace-version');
 if(app){
   // Same classes, the game's name, id, version and icon. A development build
   // may load the game from the CLI's dev server on this device's loopback.
@@ -177,12 +192,24 @@ exec(join(tool,'aapt2'),'compile','--dir',res,'-o','res.zip');
 exec(join(tool,'aapt2'),'link',...(profile==='device'?['--debug-mode']:[]),'-o','base.apk','-I',jar,'--manifest',manifest,'-A',assets,'--min-sdk-version','29','--target-sdk-version','35',...identity,'res.zip');
 exec('zip','-q','-9','base.apk','classes.dex',...readdirSync(libs).filter(x=>x.endsWith('.so')).map(x=>'lib/arm64-v8a/'+x));
 exec(join(tool,'zipalign'),'-f','-P','16','4','base.apk','aligned.apk');
-const key=process.env.THREERT_ANDROID_KEY ?? join(cache,'dev-key.pk8');
-const cert=process.env.THREERT_ANDROID_CERT ?? join(cache,'dev-cert.pem');
-if (!existsSync(key) || !existsSync(cert)) throw Error('Configure signing files. See android/README.md.');
 const output=resolve(option('--out')??join(out,apkName));
 mkdirSync(dirname(output),{recursive:true});
-exec(join(tool,'apksigner'),'sign','--key',key,'--cert',cert,'--out',output,'aligned.apk');
+if (distribution) {
+  const keystore=process.env.THREERT_ANDROID_KEYSTORE ?? join(homedir(),'.config/threert-platform/android-release.jks');
+  const properties=process.env.THREERT_ANDROID_KEYSTORE_PROPERTIES ?? join(homedir(),'.config/threert-platform/android-release.properties');
+  if (!existsSync(keystore) || !existsSync(properties)) throw Error(`The release keystore is missing: ${keystore}. Restore it from its backup; a new key cannot update installed copies.`);
+  const props=Object.fromEntries(readFileSync(properties,'utf8').split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')&&l.includes('='))
+    .map(l=>[l.slice(0,l.indexOf('=')).trim(),l.slice(l.indexOf('=')+1).trim()]));
+  // Passwords reach apksigner through its environment, never its command line.
+  execFileSync(join(tool,'apksigner'),['sign','--ks',keystore,'--ks-key-alias',props.keyAlias??'threert','--ks-pass','env:THREERT_KS_PASS',
+    '--key-pass','env:THREERT_KEY_PASS','--out',output,'aligned.apk'],
+    {cwd:out,stdio:'inherit',env:{...env,THREERT_KS_PASS:props.storePassword,THREERT_KEY_PASS:props.keyPassword??props.storePassword}});
+} else {
+  const key=process.env.THREERT_ANDROID_KEY ?? join(cache,'dev-key.pk8');
+  const cert=process.env.THREERT_ANDROID_CERT ?? join(cache,'dev-cert.pem');
+  if (!existsSync(key) || !existsSync(cert)) throw Error('Configure signing files. See android/README.md.');
+  exec(join(tool,'apksigner'),'sign','--key',key,'--cert',cert,'--out',output,'aligned.apk');
+}
 exec(join(tool,'apksigner'),'verify',...(app?[]:['--verbose']),output);
 const apk=readFileSync(output);
 console.log(`${output} · ${(apk.length/1048576).toFixed(1)} MiB · ${createHash('sha256').update(apk).digest('hex')}`);

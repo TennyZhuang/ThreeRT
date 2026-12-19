@@ -33,7 +33,7 @@ export interface InputState { capabilities: string[]; mode: Scheme }
 export interface Source {
   id: string;
   name: string;
-  kind?: "included" | "local";
+  kind?: "included" | "local" | "github";
   /** The source a build ships with to fill the library on first launch (android/catalog/sources.json). */
   default?: boolean;
   url?: string;
@@ -137,7 +137,7 @@ export class Library {
 
   get page() { return Math.floor(this.selected / pageSize); }
   get game() { return this.games[this.selected]; }
-  get canBenchmark() { return !!this.game && !this.game.roomRequired && this.game.slug !== "open" && this.playable; }
+  get canBenchmark() { return !!this.game && !this.game.roomRequired && this.game.slug !== "open" && this.game.source !== "github" && this.playable; }
   /** Whether this device can play a title, and how. */
   admission(game = this.game): Admission | undefined { return game && admit(game.input, this.capabilities, this.mode); }
   get playable() { return this.admission()?.ok !== false; }

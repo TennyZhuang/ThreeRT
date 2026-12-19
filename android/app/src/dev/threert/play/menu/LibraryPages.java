@@ -136,7 +136,9 @@ final class LibraryPages {
             if (message.isEmpty() && admission != null) message = admission.reason();
             now.set(game == null ? "" : game.optString("title"), message, catalog.byline(game), busy);
             settings.set(GraphicsMode.restore(state.optString("quality")).label, true);
-            bench.set("Benchmark", game != null && !room && !open && !busy && playable);
+            // A GitHub project's package is not a benchmark title (its frame budget is its own).
+            boolean project = game != null && "github".equals(catalog.sourceId(game));
+            bench.set("Benchmark", game != null && !room && !open && !busy && playable && !project);
             play.set(open ? "Choose file" : room ? "Lobby" : "Play", game != null && !busy && playable);
             requestLayout();
         }
@@ -340,9 +342,13 @@ final class LibraryPages {
             ap.bottomMargin = Theme.px(c, 10);
             list.addView(new AddSource(c), ap);
             Catalog.Source home = catalog.defaultSource();
+            // Off handhelds, Meshy Land starts off: say so, and that it is one switch away.
+            String off = "";
+            for (Catalog.Source s : catalog.sources)
+                if (menu.offByDefault(s.id())) off += " On phones and tablets " + s.name() + " starts off: turn it on to list its titles.";
             TextView note = Widgets.text(c, "ThreeRT is a player. Sources list the titles it plays, as package sources do for a "
-                + "package manager. " + home.name() + " is the default source: it comes with ThreeRT, so the library is ready "
-                + "the first time it opens. Turn a source off to hide its titles.", 13, Theme.REGULAR, Theme.FAINT);
+                + "package manager. " + home.name() + " comes with ThreeRT; GitHub lists projects that publish a ThreeRT "
+                + "package, EdinburghRT first. Turn a source off to hide its titles." + off, 13, Theme.REGULAR, Theme.FAINT);
             note.setPadding(Theme.px(c, 4), Theme.px(c, 6), Theme.px(c, 4), Theme.px(c, 12));
             list.addView(note);
             restore = new Widgets.Pill(c, "Show every source", null, false, 40, menu::restoreSources);
@@ -587,6 +593,7 @@ final class LibraryPages {
     static final class Settings extends Widgets.ScrollPane {
         private final Menu menu;
         final Widgets.Segmented mode, quality;
+        private final Widgets.Toggle diagnostics;
         private final TextView qualityNote, modeNote;
 
         Settings(Context c, Menu menu, boolean docked) {
@@ -610,6 +617,20 @@ final class LibraryPages {
             qualityNote = note(c, "");
             list.addView(qualityNote);
             list.addView(note(c, "Play and Benchmark use the same mode. Local projects and the sample use their own settings."));
+            // As on the iPhone (Settings → Diagnostics): a hybrid project's GPU, ray queries and why a view is not
+            // ray traced, on the game menu's Stats page.
+            list.addView(new Widgets.Caption(c, "Diagnostics"));
+            LinearLayout diag = new LinearLayout(c);
+            diag.setOrientation(LinearLayout.HORIZONTAL);
+            diag.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            diag.addView(Widgets.text(c, "Show ray tracing diagnostics", 15, Theme.MEDIUM, Theme.IVORY), new LinearLayout.LayoutParams(0, -2, 1));
+            diagnostics = new Widgets.Toggle(c, "Show ray tracing diagnostics");
+            diagnostics.onChange = menu::setDiagnostics;
+            diagnostics.set(menu.diagnosticsOn(), true, false);
+            diag.addView(diagnostics, new LinearLayout.LayoutParams(-2, -2));
+            diag.setPadding(Theme.px(c, 4), Theme.px(c, 4), Theme.px(c, 4), 0);
+            list.addView(diag, new LinearLayout.LayoutParams(-1, -2));
+            list.addView(note(c, "The game menu's Stats page then lists the GPU, whether it has ray queries and, when a view is not ray traced, why. From the next title opened."));
             list.addView(new Widgets.Caption(c, "Game menu"));
             list.addView(note(c, docked
                 ? "In a game, this screen is the game menu. Back, L3 or the menu button hands it the controller; B gives it back."

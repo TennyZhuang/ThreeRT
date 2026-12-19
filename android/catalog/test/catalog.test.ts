@@ -15,12 +15,19 @@ test("every catalog game has one valid self-contained threert.json manifest and 
 
   const { catalog, hosted, manifests } = readSources();
   assert.equal(hosted.length, 4);
-  assert.deepEqual(catalog.sources.map(s => s.id), ["meshy.land", "device"]);
+  // GitHub projects first (EdinburghRT ships listed), then Meshy Land, which shows by default only on handhelds.
+  assert.deepEqual(catalog.sources.map(s => s.id), ["github", "meshy.land", "device"]);
+  assert.deepEqual(catalog.sources.filter(s => s.handheldsOnly).map(s => s.id), ["meshy.land"]);
   // Meshy Land lists its titles by rank: Lockdown, Neon Coast and Brick Siege lead.
   assert.deepEqual(catalog.games.map(g => [g.slug, g.source]), [
+    ["github.com/threert/EdinburghRT", "github"],
     ["lockdown", "meshy.land"], ["neon-coast-z2eikiyl4tnx", "meshy.land"], ["brick-siege", "meshy.land"],
     ["snowball-showdown-aziya2emdfxl", "meshy.land"], ["open", "device"],
   ]);
+  const edinburgh = catalog.games[0] as Record<string, any>;
+  assert.equal(edinburgh.repo, "threert/EdinburghRT");
+  assert.equal(edinburgh.renderer, "hybrid");
+  assert.match(edinburgh.package, /^https:\/\//);
   for (const g of hosted) assert.match(g.pageUrl, new RegExp("^https://meshy\\.land/games/"), g.slug);
   const solo = hosted.filter(g => !g.roomRequired);
   assert.equal(solo.length, 4);
@@ -43,7 +50,8 @@ test("every catalog game has one valid self-contained threert.json manifest and 
 
 test("each hosted title carries its Meshy Land cover, a 2:1 WebP beside its manifest", () => {
   const { catalog, hosted } = readSources();
-  assert.deepEqual(Object.keys(catalog.coverImages).sort(), hosted.map(g => g.slug).sort());
+  // And EdinburghRT, listed with its own cover (catalog/github/).
+  assert.deepEqual(Object.keys(catalog.coverImages).sort(), [...hosted.map(g => g.slug), "github.com/threert/EdinburghRT"].sort());
   for (const [slug, url] of Object.entries(catalog.coverImages)) {
     const bytes = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
     assert.ok(url.startsWith("data:image/webp;base64,"), slug);

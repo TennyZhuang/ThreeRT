@@ -226,10 +226,33 @@ public final class Menu implements DisplayManager.DisplayListener {
     // ---- Shell state ------------------------------------------------------
 
     public void catalog(JSONObject json) {
-        Catalog next = new Catalog(json, hiddenSources());
+        Catalog next = new Catalog(json, hiddenSources(json));
         next.caps = catalog.caps;
         next.mode = catalog.mode;
         catalog = next;
+    }
+
+    /** The titles changed (a GitHub project was added or its threert.json refreshed): both screens list them now. */
+    public void catalogChanged(JSONObject json) {
+        String slug = focus.optString("slug");
+        catalog(json);
+        int index = Math.max(0, catalog.indexOf(slug));
+        JSONObject game = catalog.game(index);
+        slug = game == null ? "" : game.optString("slug");
+        try {
+            focus = new JSONObject(focus.toString()).put("index", index).put("slug", slug);
+        } catch (JSONException ignored) {}
+        if (mode == Mode.LIBRARY) host.send(json("catalog", "catalog", catalog.shown(), "selected", slug));
+        for (MenuView v : views()) v.catalogChanged();
+    }
+
+    /** Moves the library's selection to a title (a threert:// link opened). */
+    public void select(String slug) {
+        int index = catalog.indexOf(slug);
+        if (index < 0) return;
+        try { focus = new JSONObject(focus.toString()).put("index", index).put("slug", slug); } catch (JSONException ignored) {}
+        if (mode == Mode.LIBRARY) host.send(json("set", "selected", index));
+        for (MenuView v : views()) v.focus();
     }
 
     // ---- Input (android/INPUT.md) ------------------------------------------------
@@ -264,9 +287,31 @@ public final class Menu implements DisplayManager.DisplayListener {
     /** The catalog for the library guest: the titles of the sources the user shows. */
     public JSONObject libraryCatalog() { return catalog.shown(); }
 
-    private Set<String> hiddenSources() {
-        return new HashSet<>(activity.getSharedPreferences("menu", Activity.MODE_PRIVATE)
-            .getStringSet("hiddenSources", Collections.emptySet()));
+    private Set<String> hiddenSources(JSONObject json) {
+        android.content.SharedPreferences prefs = activity.getSharedPreferences("menu", Activity.MODE_PRIVATE);
+        if (prefs.contains("hiddenSources")) return new HashSet<>(prefs.getStringSet("hiddenSources", Collections.emptySet()));
+        return defaultHidden(json);
+    }
+
+    /**
+     * Sources hidden until the person turns them on: Meshy Land ("handheldsOnly" in catalog/sources.json) everywhere
+     * but on game handhelds (the user's rule, 2026-12-19: on a phone, unasked-for Meshy Land titles look like
+     * something slipped in). EdinburghRT and GitHub projects show everywhere.
+     */
+    private Set<String> defaultHidden(JSONObject json) {
+        Set<String> out = new HashSet<>();
+        JSONArray list = json == null ? null : json.optJSONArray("sources");
+        if (list == null || dev.threert.play.Capabilities.handheld(activity)) return out;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s != null && s.optBoolean("handheldsOnly")) out.add(s.optString("id"));
+        }
+        return out;
+    }
+
+    /** Whether a source is hidden on this device until turned on (Sources explains it). */
+    boolean offByDefault(String id) {
+        return !dev.threert.play.Capabilities.handheld(activity) && catalog.handheldsOnly(id);
     }
 
     /** Shows or hides a source's titles on both screens. The last shown source stays. */
@@ -340,6 +385,9 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     public void session(JSONObject boot) {
         session = boot;
+        rayTracing = null;
+        rayAvailable = false;
+        diagnostics = new ArrayList<>();
         sheet.close(false);
         engage(false);
         mode = Mode.LOADING;
@@ -460,6 +508,48 @@ public final class Menu implements DisplayManager.DisplayListener {
     }
 
     /** Render-thread frame sample: never blocks, never allocates. */
+    // ---- Ray tracing (hybrid projects, three-hybrid.ts) ------------------------------------------
+
+    /** What the page last said: null before a hybrid page reports. */
+    Boolean rayTracing;
+    boolean rayAvailable;
+    /** The page's diagnostic report as lines (Settings → Diagnostics), newest. */
+    List<String> diagnostics = new ArrayList<>();
+
+    /** The page's ray tracing state ({type:"rayTracing"}). */
+    public void rayTracing(boolean enabled, boolean available) {
+        rayAvailable = available;
+        rayTracing = available ? enabled : null;
+        for (MenuView v : views()) v.rayTracingChanged();
+    }
+
+    /** The ray tracing switch on the Stats page. */
+    void setRayTracing(boolean on) { host.command(on ? "rayTracing:on" : "rayTracing:off"); }
+
+    /** Whether the person asked for diagnostics (Settings): the next title opens with its report on the Stats page. */
+    public boolean diagnosticsOn() { return activity.getSharedPreferences("menu", Activity.MODE_PRIVATE).getBoolean("diagnostics", false); }
+
+    void setDiagnostics(boolean on) { activity.getSharedPreferences("menu", Activity.MODE_PRIVATE).edit().putBoolean("diagnostics", on).apply(); }
+
+    /** A diagnostic report from the page (three-hybrid.ts report()). */
+    public void diagnostic(JSONObject m) {
+        List<String> lines = new ArrayList<>();
+        if (!m.optString("gpu").isEmpty()) lines.add("GPU  " + m.optString("gpu"));
+        if (m.has("rayQueries")) lines.add("Ray queries  " + (m.optBoolean("rayQueries") ? "yes" : "no"));
+        JSONObject h = m.optJSONObject("hybrid");
+        if (h != null) {
+            if (h.has("error")) lines.add("Ray tracing  " + h.optString("error"));
+            else {
+                lines.add("Ray tracing  " + (h.optBoolean("active") ? "active" : "off") + (h.optString("rasterReason").isEmpty() ? "" : " · " + h.optString("rasterReason")));
+                lines.add("Trace size  " + h.optString("size") + " · denoiser " + h.optString("denoiser") + " · upscaler " + h.optString("upscaler"));
+                lines.add("Instances  " + h.optInt("instances") + " · lights " + h.optInt("lights") + (h.optInt("skippedMeshes") > 0 ? " · skipped " + h.optInt("skippedMeshes") : ""));
+            }
+        } else if (m.has("hybrid")) lines.add("Ray tracing  " + m.optString("hybrid"));
+        if (lines.isEmpty()) return;
+        diagnostics = lines;
+        for (MenuView v : views()) v.diagnosticChanged();
+    }
+
     public void frame(long vsync, long[] s, int height, int thermal) {
         stats.add(vsync, s[0] != 0, s[3], s[11], height, thermal);
     }
