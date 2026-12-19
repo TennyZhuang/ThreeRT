@@ -56,6 +56,7 @@ The markup is repeated in each page; change it in all of them (the privacy page 
 | `download/` | The five clients, a card each (below), then how a client opens a project from GitHub: `threert package`, publish, open the `threert://github.com/…` link (EdinburghRT's, as a QR code). |
 | `docs/` | Getting started: install the client, open an example, write a scene, the dev loop with the `threert` CLI, the package format and building standalone native apps, links to the reference documents in `docs/` on GitHub. |
 | `docs/desktop/` | Desktop apps: desk pets, screensavers and overlays in three.js as native Mac apps on the desktop host of [threert/examples](https://github.com/threert/examples). Written from that repository's code (`hosts/desktop/src/{lib,bridge,mac}.rs`, `build.mjs`, the apps, `bench/README.md`) and ThreeRT's `docs/OS-ASSETS.md` and `docs/WEB-AUDIO.md`: window kinds, the bridge as reference tables, frames on demand, `ThreeRT.os`, Web Audio, Rapier, three recipes (each built and run headless against the examples' commit the page names), tests and recordings, signing, sizes, the Electron numbers, the examples. Re-check it when the host's bridge changes. |
+| `docs/integrate/` | Integration FAQ: keep the three.js web build, add a download button. One codebase, two builds (a diagram: the browser lane unlit, the app lane lit), the code side by side with `threert.json` (the two lines that matter, `renderer` and `package`, lit; the whole file is a minimal manifest `threert package` accepts), the player's trip (Play in browser → Get ThreeRT → Open in ThreeRT), the iPhone order (TestFlight first; EdinburghRT's "didn't open" check), a device table, publishing and updates, EdinburghRT as the reference. Written from `docs/PROJECTS.md`, `cli/`, the clients (`macos/`, `windows/app/`, `iphone/`) and threert/EdinburghRT; the sizes come from `releases/latest.json` at run time. Android and the Steam Deck play the browser build until their clients open GitHub projects: change the table's last row then. |
 | `blog/` | The blog: an index (`blog/index.html`, a row per post, newest first) and a directory a post (`blog/ps3/`). A post is the docs article layout (contents on the left) with its own figures drawn in HTML and SVG, its own `og:image` and `og:type` article. The first: three.js on a Sony PS3. |
 | `privacy/` | What the apps and the site do with data, including the requests the pages make to other services (below). |
 | `showcase/` | Points readers to standalone examples on GitHub (`threert/examples`), the desktop apps guide, and the comparisons on the front page. `showcase/community.json` stays where it is for backwards compatibility. |
@@ -90,7 +91,10 @@ the first button is a link to `docs/`.
    to its section: **Path tracing** (Bistro, `media/bistro/live-800.webp`; footnote 2), **Desktop apps**
    (`media/desktop/arrive.webp`; footnote 1) and **Mobile apps** (the two `threert build` commands). The footnote
    marks inside a card are plain numbers: a card is a link already.
-2. **Real-time path tracing for three.js.** (`#rt`, `path`): one line, then two comparisons in a row, three.js on
+2. **Keep your web build. Add a download button.** (`#integrate`, after `#edinburgh`): what a developer adds, drawn as
+   their own page with its three buttons (Play in browser, Get ThreeRT, Open in ThreeRT) beside `threert.json` with
+   its two lines lit, then **Integration FAQ** (`docs/integrate/`).
+3. **Real-time path tracing for three.js.** (`#rt`, `path`): one line, then two comparisons in a row, three.js on
    WebGL, tuned (left) against the same scene path traced by ThreeRT (right), each with a caption that says what to
    look at: Bistro at night, the live clip (`media/bistro/hero-720.mp4` over `hero-three.webp` / `hero-rt.webp`;
    both sides in one file, drawn under one divider), and Zero-Day (`media/zero-day/tuned.webp` / `live.webp`). Which
@@ -99,19 +103,19 @@ the first button is a link to `docs/`.
    under reduced motion. Under them: a diff of an ordinary three.js setup with `WebGLRenderer` swapped for
    `PathTracedRenderer` from `@threert/three/path`, three numbers (footnote 2: `docs/COMPARE.md`, milestone 1, and
    `media/bistro/hero.json`), and what it needs (ray-tracing hardware, macOS or Linux).
-3. **Ship it like a native app.** (`#desktop`): one paragraph, three tiles: **System access** (`ThreeRT.os`: every
+4. **Ship it like a native app.** (`#desktop`): one paragraph, three tiles: **System access** (`ThreeRT.os`: every
    app icon with physics), **Desk pets** and **Live wallpapers** (the Linux wallpaper and the macOS screensaver, one
    tile). A tile opens a dialog with a prompt to build one like it, which ends by asking kindly for a star, and a small
    link to its part of `docs/desktop/` (`#os`, `#pet`, `#saver`); without script the tile is that link. Then the size
    of the same three.js desk pet natively and in Electron (footnote 3), **Build a desktop app** (`docs/desktop/`) and
    **Example apps** (github.com/threert/examples).
-4. **Android and iOS apps, straight from three.js.** (`#mobile`): one line, the `threert` commands, and what the app
+5. **Android and iOS apps, straight from three.js.** (`#mobile`): one line, the `threert` commands, and what the app
    gets (its own name, icon and id; it opens straight into the scene; Vulkan or Metal).
-5. **Down to the bare metal.** (`#lab`, experimental): ThreeRT makes three.js work where there is no browser and no
+6. **Down to the bare metal.** (`#lab`, experimental): ThreeRT makes three.js work where there is no browser and no
    OpenGL or Vulkan. A picture for each console whose capture is in `media/console/`: the PS3 (from the console; it
    links to `blog/ps3/`) and the 3DS (from the Azahar emulator at 3× internal resolution). The PS Vita joins when
    `media/console/vita.webp` does; footnote 4 says where each picture comes from.
-6. **Bring your three.js.** The mark, the buttons, a line of links.
+7. **Bring your three.js.** The mark, the buttons, a line of links.
 
 **Notes.** A footnote mark is a link (`sup a.fn`) to its note in the footer. The notes stay folded
 (`details#notes`, "Notes and measurements") until one is followed: then the notes open, the note scrolls into view and
