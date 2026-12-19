@@ -34,6 +34,12 @@ public final class MainActivity extends Activity implements Menu.Host {
         @Override public void onInputDeviceChanged(int id){refreshInput();}
     };
     private JSONObject catalog,boot;
+    // The bundled catalog; `catalog` adds the GitHub projects' current manifests (Projects.merge).
+    private JSONObject baseCatalog;
+    // GitHub projects (docs/PROJECTS.md): EdinburghRT and those added by threert:// links.
+    Projects projects;
+    // The project download under way, if any: Back in the library stops it.
+    private java.util.concurrent.atomic.AtomicBoolean opening;
     private boolean library;
     private String selected="",target="native",quality="auto";
     private boolean direct;
@@ -58,6 +64,12 @@ public final class MainActivity extends Activity implements Menu.Host {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         Support.verbose=development();
+        // Development: `--es hwrt 0` creates the GPU device without ray queries (THREERT_HWRT=0), before
+        // the first surface opens it.
+        if(development()&&"0".equals(getIntent().getStringExtra("hwrt"))){
+            try{android.system.Os.setenv("THREERT_HWRT","0",true);}
+            catch(android.system.ErrnoException e){Log.w(TAG,"THREERT_HWRT not set",e);}
+        }
         devices=getSystemService(InputManager.class);
         devices.registerInputDeviceListener(pad,null);
         devices.registerInputDeviceListener(inputWatch,null);
@@ -100,8 +112,10 @@ public final class MainActivity extends Activity implements Menu.Host {
         window.addView(cursor,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
         window.addView(menu.overlayLayer(),new FrameLayout.LayoutParams(-1,-1));
         setContentView(window);
-        catalog=parse(text(this,"catalog.json"));
-        appMode=catalog.optBoolean("app");
+        projects=new Projects(this);
+        baseCatalog=parse(text(this,"catalog.json"));
+        appMode=baseCatalog.optBoolean("app");
+        catalog=appMode?baseCatalog:projects.merge(baseCatalog);
         menu.app=appMode;
         // A packaged game's window is its splash colour from launch (build.ts --app).
         if(appMode)window.setBackgroundColor(Splash.background(find("app")));
@@ -112,12 +126,83 @@ public final class MainActivity extends Activity implements Menu.Host {
         String id=getIntent().getStringExtra("game");
         JSONObject game=find(id);
         if(appMode)startApp();
+        else if(Projects.is(game)){
+            // A project opens from the library, which shows its download.
+            selected=game.optString("slug");
+            library();
+            openProject(game);
+        }
         else if(game!=null && !game.optString("slug").equals("open") && !game.optBoolean("roomRequired")){
             direct=true;
             height=resolution(option("resolution",height,540,1080));
             target=development() && "web".equals(getIntent().getStringExtra("renderer"))?"web":"native";
             launch(game,"web".equals(target)||"true".equals(getIntent().getStringExtra("benchmark")),null);
         } else library();
+        if(!appMode){
+            projects.refresh(baseCatalog,()->runOnUiThread(this::catalogChanged));
+            link(getIntent());
+        }
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        link(intent);
+    }
+    /** A threert://github.com/<owner>/<repo> link (docs/PROJECTS.md), from LinkActivity: add the project and select it. */
+    private void link(Intent intent){
+        String uri=intent==null?null:intent.getStringExtra("link");
+        if(uri==null&&intent!=null&&intent.getData()!=null&&"threert".equals(intent.getData().getScheme()))uri=intent.getData().toString();
+        String repo=Projects.repo(uri);
+        if(repo==null||appMode)return;
+        intent.removeExtra("link");
+        String slug="github.com/"+repo;
+        if(library)input(json("type","status","busy",false,"message","Adding github.com/"+repo+"…"));
+        projects.add(repo,error->runOnUiThread(()->{
+            if(stopped)return;
+            if(error!=null){if(library)input(json("type","status","busy",false,"message",error));return;}
+            catalogChanged();
+            JSONObject game=find(slug);
+            if(game!=null)selected=game.optString("slug");
+            if(library){menu.select(selected);input(json("type","status","busy",false,"message",""));}
+        }));
+    }
+    /** The projects' manifests changed: both screens list the titles as they are now. */
+    private void catalogChanged(){
+        if(stopped)return;
+        catalog=projects.merge(baseCatalog);
+        menu.catalogChanged(catalog);
+    }
+    /** Brings a GitHub project's package up to date (the library shows the download), then opens it. */
+    private void openProject(JSONObject game){
+        Admission admission=Capabilities.admit(game,caps,inputMode);
+        if(!admission.ok){input(json("type","status","busy",false,"message",admission.detail()));return;}
+        if(opening!=null)opening.set(true);
+        java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+        opening=cancelled;
+        selected=game.optString("slug");
+        store.edit().putString("selected",selected).apply();
+        JSONObject origin=boot;
+        String title=game.optString("title");
+        input(json("type","status","busy",true,"message","Opening "+title+"…"));
+        projects.open(game,cancelled,new Projects.Listener(){
+            @Override public void progress(String message){
+                runOnUiThread(()->{if(!cancelled.get()&&!stopped&&boot==origin)input(json("type","status","busy",true,"message",message));});
+            }
+            @Override public void ready(JSONObject prepared){
+                runOnUiThread(()->{
+                    if(cancelled.get()||stopped||boot!=origin)return;
+                    opening=null;
+                    launch(prepared,false,null);
+                });
+            }
+            @Override public void failed(String reason){
+                runOnUiThread(()->{
+                    if(cancelled.get()||stopped||boot!=origin)return;
+                    opening=null;
+                    input(json("type","status","busy",false,"message",title+" · "+reason));
+                });
+            }
+        });
     }
     boolean hasRuntime(){return runtime!=null;}
     boolean development(){return Development.ENABLED&&(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;}
@@ -151,6 +236,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         return null;
     }
     private void clean() {
+        if(opening!=null){opening.set(true);opening=null;}
         pad.clear();
         userPaused=false;
         if(runtime!=null){runtime.dispose();runtime=null;}
@@ -227,7 +313,13 @@ public final class MainActivity extends Activity implements Menu.Host {
         String backend=bench&&development()?target:"native";
         String requested=direct&&development()?getIntent().getStringExtra("tune"):null;
         String tune="stock".equals(requested)||"bridge".equals(requested)?requested:"handheld";
-        if(game.has("entry")){
+        // A GitHub project's package (Projects): its plan came with it. A hybrid project runs three.js's own
+        // renderer with ray tracing on it (three-hybrid.ts), untouched by the handheld pipeline, as on the Mac.
+        boolean pkg=game.has("package");
+        boolean hybrid=pkg&&"hybrid".equals(game.optString("renderer"));
+        rayTracingOff=false;
+        if(hybrid){tune="stock";game=HybridProfile.apply(game,deviceProfile,development()?getIntent():null);}
+        if(game.has("entry")&&!pkg){
             JSONObject revision=parse(text(this,"plans/"+game.optString("entrySha256")+".json"));
             JSONObject modules=revision==null?null:revision.optJSONObject("modules");
             JSONObject entry=modules==null?null:modules.optJSONObject(game.optString("entry"));
@@ -241,7 +333,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         String preset=direct&&development()?getIntent().getStringExtra("trial"):null;
         GraphicsMode mode=GraphicsMode.baseline(baseline);
         if(!direct||(!bench&&baseline==null&&preset==null))mode=GraphicsMode.restore(quality);
-        boolean adaptive=mode!=null&&backend.equals("native")&&(game.has("entry")||appMode||code!=null)&&tune.equals("handheld");
+        boolean adaptive=!pkg&&mode!=null&&backend.equals("native")&&(game.has("entry")||appMode||code!=null)&&tune.equals("handheld");
         boolean generic="generic".equals(baseline);
         if(adaptive){
             JSONObject graphics=generic?null:game.optJSONObject("graphics");
@@ -260,6 +352,10 @@ public final class MainActivity extends Activity implements Menu.Host {
         // run may deliberately override it for a paired resolution trial.
         boolean forceSize=direct&&development()&&getIntent().hasExtra("resolution");
         int ceiling=forceSize?height:Math.min(height,resolution(game.optInt("resolution",height)));
+        if(hybrid&&!forceSize){
+            int rt=HybridProfile.forcedHeight(development()?getIntent():null);
+            ceiling=rt>=270&&rt<=1080?rt:Math.min(ceiling,HybridProfile.height(deviceProfile));
+        }
         int initial=ceiling;
         int minNormal=324;
         String debug=direct&&development()?getIntent().getStringExtra("debug"):null;
@@ -286,7 +382,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             "calibration",calibration,
             "quality",adaptive?mode.key:"","generic",generic,
             "optimize",optimize,"fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
-            "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log")),
+            "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log"))||menu.diagnosticsOn(),
             "warmup",option("warmup",3000,0,30000),"duration",option("duration",12000,1000,120000),
             "frameLatency",direct&&development()?option("frameLatency",defaultLatency,1,3):defaultLatency,
             "presentWorker",useWorker,
@@ -333,6 +429,9 @@ public final class MainActivity extends Activity implements Menu.Host {
     void problem(String problem) {
         if(stopped||terminal())return;
         Log.e(TAG,"Page error "+problem);
+        // EdinburghRT's raster shaders fail to build on the Adreno 740 (VK_ERROR_UNKNOWN); reopening traces again.
+        if(rayTracingOff&&problem.contains("device lost"))
+            problem="This GPU cannot draw the scene without ray tracing: its driver failed to build the raster shaders. Reopen it to play it traced.";
         menu.ended("Session error",problem,true);
         JSONObject game=find(selected);
         end(SessionNotice.failure(this,game==null?"ThreeRT":game.optString("title"),problem));
@@ -340,6 +439,9 @@ public final class MainActivity extends Activity implements Menu.Host {
     void drew() {
         if(notice==null||terminal())return;
         if(!library)menu.started();
+        // A hybrid project: the person's ray tracing choice (on unless they turned it off), as the Mac does on reveal.
+        if(!library&&boot!=null&&"hybrid".equals(boot.optJSONObject("game").optString("renderer"))&&boot.optJSONObject("game").has("package"))
+            input(json("type","rayTracing","enabled",rayTracingWanted()));
         root.removeView(notice);
         notice=null;
     }
@@ -374,7 +476,8 @@ public final class MainActivity extends Activity implements Menu.Host {
             if(game.optString("slug").equals("open")){
                 Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 try{startActivityForResult(picker,OPEN);}catch(ActivityNotFoundException e){input(json("type","status","message","Files unavailable","busy",false));}
-            }else launch(game,msg.optBoolean("benchmark"),null);
+            }else if(Projects.is(game))openProject(game);
+            else launch(game,msg.optBoolean("benchmark"),null);
         } else if(type.equals("overlay")){
             if(web==null){
                 web=new WebLayer(this,boot,runtime!=null?runtime.resources():null);
@@ -382,6 +485,8 @@ public final class MainActivity extends Activity implements Menu.Host {
                 web.startHud();
             }
             web.overlay(msg);
+        } else if(type.equals("rayTracing")) {
+            menu.rayTracing(msg.optBoolean("enabled"),msg.optBoolean("available"));
         } else if(type.equals("status")) {
             trace("Status "+msg.optString("message"));
             if(notice!=null)notice.stage(msg.optString("message"));
@@ -458,6 +563,11 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(terminal()){leave();return;}
         // In a game, Back opens the game menu; leaving is one of its actions.
         if(!library){if(!menu.summon())leave();return;}
+        if(opening!=null){
+            opening.set(true);opening=null;
+            input(json("type","status","busy",false,"message","Download stopped · Play continues it"));
+            return;
+        }
         if(runtime==null || !runtime.ready()){finish();return;}
         input(json("type","button","code","back","down",true));
     }
@@ -505,9 +615,22 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
         if(runtime!=null)runtime.deliver(event,null);
     }
+    /** The ray tracing switch lasts one session: a project whose raster path the GPU cannot draw (EdinburghRT's on
+     *  the Adreno 740 loses the device) must not stay off on the next launch. */
+    private boolean rayTracingOff;
+    private boolean rayTracingWanted(){
+        String forced=development()?getIntent().getStringExtra("rayTracing"):null;
+        return forced!=null?!"off".equals(forced):!rayTracingOff;
+    }
     @Override public void command(String action){
         if(stopped)return;
         switch(action){
+            case "rayTracing:on","rayTracing:off"->{
+                boolean on=action.endsWith(":on");
+                rayTracingOff=!on;
+                getIntent().removeExtra("rayTracing");
+                if(!library&&runtime!=null)runtime.deliver(json("type","rayTracing","enabled",on),null);
+            }
             case "library"->leave();
             case "input"->refreshInput();
             case "restart"->{if(!library&&lastGame!=null)launch(lastGame,lastBench,lastCode);}

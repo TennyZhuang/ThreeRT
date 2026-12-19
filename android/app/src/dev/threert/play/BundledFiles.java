@@ -33,7 +33,8 @@ final class BundledFiles {
             reply.complete(json("type","net","id",id,"error","A packaged game reads only its own files: "+url),null);
             return;
         }
-        jobs.put(id,pool.submit(()->{
+        // Registered before it runs: a job that finishes first would otherwise find no entry and never reply.
+        FutureTask<Void> job=new FutureTask<>(()->{
             try{
                 byte[] body=dev==null?bytes(assets.open("app/"+path),Bundled.MAX_FILE):download(Bundled.devUrl(dev,path),Bundled.MAX_FILE);
                 if(jobs.remove(id)==null)return;
@@ -44,7 +45,9 @@ final class BundledFiles {
                 trace("Bundled "+path+" "+e);
                 if(jobs.remove(id)!=null)reply.complete(json("type","net","id",id,"error",String.valueOf(e.getMessage())),null);
             }
-        }));
+        },null);
+        jobs.put(id,job);
+        pool.execute(job);
     }
     void abort(int id){Future<?> job=jobs.remove(id);if(job!=null)job.cancel(true);}
     void close(){jobs.clear();pool.shutdownNow();}

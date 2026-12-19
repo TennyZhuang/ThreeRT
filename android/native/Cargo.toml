@@ -30,8 +30,10 @@ serde_json = "1"
 sha2 = "0.10"
 meshopt = "=0.7.0"
 
-# The Mac, Windows and iPhone clients open hybrid projects (renderer "hybrid"): native ray queries.
-[target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
+# Every client opens hybrid projects (renderer "hybrid"): native ray queries (Vulkan's VK_KHR_ray_query on
+# Android, e.g. Adreno 740). The library must carry the ray code on every target: check with
+# `strings libthreert_android.so | grep -c createRayScene` (iOS once shipped without it).
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))'.dependencies]
 webgpu = { package = "threert-webgpu", path = "../../webgpu", features = ["ray-query"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

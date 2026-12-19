@@ -335,9 +335,25 @@ pub(crate) fn build(
         }
     }
 
+    // Batched builds read geometry the page wrote or computed earlier in the frame, so everything
+    // queued so far goes out first.
+    let batched = SCRATCH_BUDGET.is_some() && {
+        let Some(Res::RayScene(scene)) = st.slab.get(id) else { unreachable!() };
+        let added: u64 = inputs
+            .iter()
+            .filter(|(key, _)| !scene.geometries.contains_key(*key))
+            .flat_map(|(_, (m, _))| &m.parts)
+            .map(|(_, s)| u64::from(s.index_count.unwrap_or(s.vertex_count) / 3))
+            .sum();
+        added > BATCH_TRIANGLES
+    };
     // Never borrow the JS resource table across the writes. The handles in
     // inputs are clones of wgpu handles, not copies of the underlying data.
-    before_build(g, st);
+    if batched {
+        crate::flush_writes_now(st, g);
+    } else {
+        before_build(g, st);
+    }
     let Some(Res::RayScene(scene)) = st.slab.get_mut(id) else {
         unreachable!()
     };
@@ -420,6 +436,11 @@ pub(crate) fn build(
         scene.slots.clear();
         return Ok(BuildStats { commands: REBOUND, ..BuildStats::default() });
     }
+    // Before the monitor plans: its samples index the builds left in `pending`.
+    let (mut prebuilt, mut refits) = (0, 0);
+    if let (true, Some(budget)) = (batched, SCRATCH_BUDGET) {
+        (prebuilt, refits) = prebuild(g, &scene.geometries, &mut pending, budget);
+    }
     let encoder = frame_encoder(&mut st.frame, g);
     let (mut refreshed, mut sampled) = (false, 0);
     if let Some(monitor) = &mut scene.monitor {
@@ -435,7 +456,6 @@ pub(crate) fn build(
             }
         }
     }
-    let mut refits = 0;
     let builds: Vec<_> = pending
         .iter()
         .map(|(key, m, mode)| {
@@ -493,13 +513,78 @@ pub(crate) fn build(
         encode(encoder);
     }
     Ok(BuildStats {
-        commands: builds.len() as u32 | if rebound { REBOUND } else { 0 },
+        commands: (prebuilt + builds.len()) as u32 | if rebound { REBOUND } else { 0 },
         refits,
         quality_rebuilds: usize::from(refreshed),
         sampled,
         live: scene.geometries.len(),
         top_refit: top_mode == BuildMode::Update,
     })
+}
+
+/// Build scratch is allocated for every BLAS of a build call at once and released only when the
+/// GPU is done with that submission. Android drivers ask for a lot of it (Adreno 740: 512 bytes per
+/// triangle, four times the BLAS), so a large scene built in one call (EdinburghRT: 5.1 M
+/// triangles, 2.6 GB of scratch) exhausts a handheld's memory and takes Android down with it. There,
+/// new BLASes go out in batches of bounded scratch. Other platforms keep a single build per frame.
+const SCRATCH_BUDGET: Option<u64> = if cfg!(target_os = "android") { Some(256 << 20) } else { None };
+/// Transactions adding fewer triangles than this keep the single build in the frame's encoder.
+const BATCH_TRIANGLES: u64 = 256 * 1024;
+
+type Build = (Geometry, Mesh, BuildMode);
+
+/// Build static meshes of `pending` in scratch-bounded batches, each in a submission of its own
+/// and waited for so its scratch is freed before the next is allocated. The last batch, deforming
+/// meshes (sampled by the quality monitor) and the TLAS stay in the frame's encoder. Returns the
+/// number of BLASes built here and how many of them were refits.
+fn prebuild(g: &Gpu, geometries: &HashMap<Geometry, GeometryEntry>, pending: &mut Vec<Build>, budget: u64) -> (usize, usize) {
+    let scratch = |(key, _, mode): &Build| {
+        geometries[key].blas.handle().build_sizes().map_or(0, |s| {
+            if *mode == BuildMode::Update { s.update_scratch_size } else { s.build_scratch_size }
+        })
+    };
+    if pending.iter().map(scratch).sum::<u64>() <= budget {
+        return (0, 0);
+    }
+    let (mut built, mut refits) = (0, 0);
+    let mut kept = Vec::new();
+    let mut batch: Vec<Build> = Vec::new();
+    let mut size = 0;
+    for item in std::mem::take(pending) {
+        if item.0.deforming {
+            kept.push(item);
+            continue;
+        }
+        let s = scratch(&item);
+        if !batch.is_empty() && size + s > budget {
+            let entries: Vec<_> = batch
+                .iter()
+                .map(|(key, m, mode)| {
+                    let entry = geometries[key].blas.entry(TriangleBuffers {
+                        vertices: &m.positions,
+                        first_vertex: 0,
+                        vertex_stride: 12,
+                        indices: m.indices.as_ref(),
+                        first_index: 0,
+                    });
+                    (entry, *mode)
+                })
+                .collect();
+            let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("blas batch") });
+            enc.build_acceleration_structures_with_modes(entries.iter().map(|(entry, mode)| (entry, *mode)), []);
+            g.queue.submit([enc.finish()]);
+            let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+            built += batch.len();
+            refits += batch.iter().filter(|(_, _, mode)| *mode == BuildMode::Update).count();
+            batch.clear();
+            size = 0;
+        }
+        size += s;
+        batch.push(item);
+    }
+    batch.append(&mut kept);
+    *pending = batch;
+    (built, refits)
 }
 
 pub(crate) fn before_build(g: &Gpu, st: &mut State) {

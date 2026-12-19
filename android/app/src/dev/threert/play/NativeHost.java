@@ -34,4 +34,8 @@ final class NativeHost {
     static native String frame(long timeNs, long desiredNs, long[] stats);
     static native String drain();
     static native byte[] brotli(byte[] input, int maxBytes);
+    /** A fetch reply whose body is a file (a verified package file): native reads it, the Java heap never holds it. */
+    static native String eventFile(String json, String path);
+    /** Decodes a Brotli file into dst, streaming. Null, or the reason it failed. */
+    static native String brotliFile(String src, String dst, long maxBytes);
 }

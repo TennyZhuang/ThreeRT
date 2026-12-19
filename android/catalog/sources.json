@@ -1,6 +1,45 @@
 {
-  "$comment": "The sources a ThreeRT build ships with. Each hosted title in a manifests folder is one self-contained threert.json under android/catalog/games/<slug>/threert.json, listed in origin.rank order.",
+  "$comment": "The sources a ThreeRT build ships with. Each hosted title in a manifests folder is one self-contained threert.json under android/catalog/games/<slug>/threert.json, listed in origin.rank order. GitHub lists projects whose threert.json publishes a package (docs/PROJECTS.md): EdinburghRT ships listed; the app adds the ones the user opens. Meshy Land (handheldsOnly) shows by default only on game handhelds; elsewhere the user turns it on in Sources.",
   "sources": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "kind": "github",
+      "url": "https://github.com/",
+      "description": "three.js projects whose threert.json publishes a ThreeRT package. Open a threert://github.com/<owner>/<repo> link to add one.",
+      "games": [
+        {
+          "slug": "github.com/threert/EdinburghRT",
+          "title": "EdinburghRT",
+          "author": "threert",
+          "genre": "walk",
+          "repo": "threert/EdinburghRT",
+          "featured": true,
+          "renderer": "hybrid",
+          "badge": "Ray traced",
+          "package": "https://edinburgh.threert.app/threert/v2/",
+          "web": "https://edinburgh.threert.app/play/",
+          "resolution": 900,
+          "hint": "Walk Edinburgh’s Royal Mile in a white spacesuit. Follow the afternoon crowd past St Giles’, cross a rain-swept High Street and light the Old Town after dark. Press M for the guided walk or move freely.",
+          "description": "Walk Edinburgh’s Royal Mile in a white spacesuit. Follow the afternoon crowd past St Giles’, cross a rain-swept High Street and light the Old Town after dark. Press M for the guided walk or move freely.",
+          "input": {
+            "touch": {
+              "needs": [
+                "input.touch"
+              ],
+              "controls": "page"
+            },
+            "keyboard": {
+              "needs": [
+                "input.text",
+                "input.pointer"
+              ]
+            }
+          },
+          "cover": "github/edinburghrt.webp"
+        }
+      ]
+    },
     {
       "id": "meshy.land",
       "name": "Meshy Land",
@@ -10,7 +49,8 @@
       "manifests": "games",
       "updated": "Dec 18, 2026",
       "collection": "Popular games and selected titles",
-      "description": "Three.js games published on Meshy Land, checked for ThreeRT."
+      "description": "Three.js games published on Meshy Land, checked for ThreeRT.",
+      "handheldsOnly": true
     },
     {
       "id": "device",
@@ -18,8 +58,14 @@
       "kind": "local",
       "description": "Open a self-contained JavaScript project from Files.",
       "games": [
-        {"slug": "open", "title": "Open project", "genre": "Local", "author": "On device",
-         "hint": "Choose a bundled .js scene from your device", "badge": "Local"}
+        {
+          "slug": "open",
+          "title": "Open project",
+          "genre": "Local",
+          "author": "On device",
+          "hint": "Choose a bundled .js scene from your device",
+          "badge": "Local"
+        }
       ]
     }
   ]

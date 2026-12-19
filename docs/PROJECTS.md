@@ -1,6 +1,6 @@
 # Open a GitHub project in ThreeRT
 
-ThreeRT for macOS, Windows and iPhone plays three.js projects straight from GitHub. A repository qualifies when its root
+ThreeRT for macOS, Windows, iPhone and Android plays three.js projects straight from GitHub. A repository qualifies when its root
 has a `threert.json` that names a published **package**: the built page, ready to download. The app reads the
 manifest, downloads the package once, checks every file against its SHA-256 and plays it on the native renderer,
 with hardware ray tracing for projects that ask for it. [EdinburghRT](https://github.com/threert/EdinburghRT) is
@@ -103,18 +103,22 @@ set `package` to its address and push `threert.json`. The app reads `threert.jso
 ## What the page runs in
 
 The package plays in the same native page as the Meshy Land titles on Android: JavaScriptCore with a browser-shaped
-DOM, `WebGPURenderer` on Metal (macOS, iPhone) or Direct3D 12 / Vulkan (Windows), and the HTML of `index.html` in a web view
+DOM, `WebGPURenderer` on Metal (macOS, iPhone), Direct3D 12 / Vulkan (Windows) or Vulkan (Android), and the HTML of `index.html` in a web view
 over the game ([android/README.md](../android/README.md)).
 
 - **Keyboard and mouse.** `keydown`/`keyup` with `code` and `key`, pointer events from the mouse, `wheel`, and
   `requestPointerLock()` for mouse look (`movementX`/`movementY` while locked; Esc releases it). Game controllers
   play Meshy Land titles through their control profiles; packages get the keyboard and mouse for now
   (`navigator.getGamepads()` is empty).
-- **Touch (iPhone, iPad).** Pointer events with `pointerType: "touch"` and one `pointerId` per finger, and
+- **Touch (iPhone, iPad, Android).** Pointer events with `pointerType: "touch"` and one `pointerId` per finger, and
   `matchMedia("(pointer: coarse)")` matches. The page draws its own touch controls, as EdinburghRT does (left thumb
   walks, right thumb looks).
 - **Ray tracing switch.** For `"hybrid"` projects the window has a ray tracing switch (⌘T on the Mac). It turns
   the ray-traced passes off and on; the game does not need to handle it. On iPhone it takes
-  an iPhone 15 Pro or later (hardware ray queries); older iPhones draw raster.
+  an iPhone 15 Pro or later (hardware ray queries); older iPhones draw raster. On Android it is on the game menu's
+  **Stats** page and takes Vulkan ray queries (`VK_KHR_ray_query`: Snapdragon 8 Gen 2 / Adreno 740 or later). A
+  handheld traces shadows only (one sample, at most two lights) at 540p, whatever the project's `hybrid` block asks
+  for: on the AYN Thor EdinburghRT runs at about 15 fps that way, and at under 1 fps with reflections, indirect
+  light and ambient occlusion.
 - **Size.** The page is a 960 × 540 CSS-pixel stage scaled to the window, 16:9 with bars if needed. The drawable is
   up to `resolution` pixels tall.

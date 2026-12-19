@@ -50,7 +50,8 @@ final class ResourceClient implements AutoCloseable {
     private ScheduledFuture<?> pulse;
 
     private static volatile int usbProxyState = 0; // 0=unknown, 1=active on 127.0.0.1:7890, -1=absent
-    private static HttpsURLConnection openHttps(URI uri) throws IOException {
+    /** HTTPS through the USB proxy when one listens on 127.0.0.1:7890 (adb reverse; android/SETUP.md), else direct. */
+    static HttpsURLConnection openHttps(URI uri) throws IOException {
         if (usbProxyState == 0) {
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", 7890), 200);

@@ -178,10 +178,14 @@ impl VulkanWindow {
         latency: u32,
         display: DisplayMode,
     ) -> Result<Self, String> {
+        // Ray queries for hybrid projects (renderer "hybrid", three-hybrid.ts) where the GPU has them
+        // (VK_KHR_ray_query: Adreno 740 and later). The device is created once per process and only what
+        // the adapter has is requested; THREERT_HWRT=0 leaves them out.
         let gpu = webgpu::init(&webgpu::GpuOptions {
             extra_features: wgpu::Features::PIPELINE_CACHE
                 | wgpu::Features::TIMESTAMP_QUERY
-                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | wgpu::Features::EXPERIMENTAL_RAY_QUERY,
             ..Default::default()
         })?;
         let window_id = window.ptr().as_ptr() as usize;

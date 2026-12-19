@@ -34,10 +34,10 @@ import org.json.JSONObject;
 final class Catalog {
     record Source(String id, String name, String kind, boolean isDefault, String url, String description,
                   String collection, String updated) {
-        /** "Default", "Included" or "Local". */
+        /** "Default", "Included", "GitHub" or "Local". */
         String kindLabel() {
             if (isDefault) return "Default";
-            return kind.equals("local") ? "Local" : "Included";
+            return kind.equals("local") ? "Local" : kind.equals("github") ? "GitHub" : "Included";
         }
 
         String host() {
@@ -113,6 +113,16 @@ final class Catalog {
     }
 
     boolean shows(String sourceId) { return !hidden.contains(sourceId); }
+
+    /** A source the library lists by default only on game handhelds (catalog/sources.json handheldsOnly). */
+    boolean handheldsOnly(String sourceId) {
+        JSONArray s = json.optJSONArray("sources");
+        for (int i = 0; s != null && i < s.length(); i++) {
+            JSONObject o = s.optJSONObject(i);
+            if (o != null && o.optString("id").equals(sourceId)) return o.optBoolean("handheldsOnly");
+        }
+        return false;
+    }
 
     /** The default source, which fills the library on first launch. */
     Source defaultSource() {

@@ -129,11 +129,18 @@ test("the static matrix: what each reference device can play before anything is 
     const caps = devices().find(d => d.id === device)!.capabilities;
     return Object.fromEntries(titles.map(t => [t.slug, cell(admit(t.input, caps, mode))]));
   };
+  // EdinburghRT (the GitHub source) plays by its page's touch controls or with a keyboard and a mouse: a handheld
+  // in controller mode plays it by touch, a device with neither cannot.
+  const edinburgh = "github.com/threert/EdinburghRT";
   for (const device of ["retroid-pocket-duo-lite", "touch-handheld", "controller-only"]) {
     for (const [slug, value] of Object.entries(row(device, "gamepad"))) {
+      if (slug === edinburgh) continue;
       assert.match(value, slug === "open" ? /^\? gamepad/ : /^✓ gamepad$/, `${device} ${slug}`);
     }
   }
+  assert.equal(row("retroid-pocket-duo-lite", "gamepad")[edinburgh], "✓ touch only");
+  assert.equal(row("touch-handheld", "gamepad")[edinburgh], "✓ touch only");
+  assert.equal(row("controller-only", "gamepad")[edinburgh], "✗ Needs a touchscreen or a keyboard and a mouse");
   for (const [slug, value] of Object.entries(row("phone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
   // A D-pad alone cannot aim in Snowball.
   const remote = row("dpad-only", "gamepad");
@@ -144,5 +151,6 @@ test("the static matrix: what each reference device can play before anything is 
   // The other clients: a desktop plays every title as the page was written, a phone by touch.
   for (const [slug, value] of Object.entries(row("desktop", "keyboard"))) assert.match(value, slug === "open" ? /^\? keyboard/ : /^✓ keyboard$/, slug);
   for (const [slug, value] of Object.entries(row("iphone", "touch"))) assert.match(value, slug === "open" ? /^\? touch/ : /^✓ touch$/, slug);
-  for (const [slug, value] of Object.entries(row("iphone-controller", "gamepad"))) assert.match(value, slug === "open" ? /^\? gamepad/ : /^✓ gamepad$/, slug);
+  for (const [slug, value] of Object.entries(row("iphone-controller", "gamepad")))
+    assert.match(value, slug === "open" ? /^\? gamepad/ : slug === edinburgh ? /^✓ touch only$/ : /^✓ gamepad$/, slug);
 });
