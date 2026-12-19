@@ -268,3 +268,40 @@ test("secondary filters change bindings without duplicating the material graph o
     for (const key of added) Reflect.deleteProperty(globalThis, key);
   }
 });
+
+test("background validation captures one view, and cancelled modules launch no pipelines", async () => {
+  const queued: { code: string; done: (m: GPUShaderModule) => void }[] = [];
+  const submissions: GPUComputePipelineDescriptor[] = [];
+  const device = {
+    createShaderModule: () => assert.fail("synchronous shader validation"),
+    async createComputePipelineAsync(desc: GPUComputePipelineDescriptor) {
+      submissions.push(desc);
+      return {};
+    },
+  } as unknown as GPUDevice;
+  const cache = new VisibilityPipelines(device, false, undefined, ({ code }) =>
+    new Promise<GPUShaderModule>(done => queued.push({ code, done })));
+  let code = "first";
+  const layout = {} as GPUPipelineLayout;
+  const pending = cache.compileAsync(code, () => ({ code, traceLayout: layout }));
+  const duplicate = cache.compileAsync(code, () => assert.fail("duplicated module"));
+  code = "next";
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].code, "first");
+  assert.equal(submissions.length, 0);
+  const module = {} as GPUShaderModule;
+  queued[0].done(module);
+  await Promise.all([pending, duplicate]);
+  assert.equal(cache.use("first", () => "").source, "compileAsync");
+  assert.equal(submissions.length, 2);
+  assert.ok(submissions.every(p => p.compute.module === module && p.layout === layout));
+  const superseded = cache.compileAsync("superseded", () => "discard");
+  const next = cache.compileAsync(code, () => code);
+  queued[1].done(module);
+  await superseded;
+  assert.equal(submissions.length, 2);
+  cache.dispose();
+  queued[2].done(module);
+  await next;
+  assert.equal(submissions.length, 2);
+});

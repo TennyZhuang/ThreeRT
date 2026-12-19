@@ -138,7 +138,7 @@ export class HitBuilder extends Builder {
     textures: THREE.Texture[];
     missing: string[];
     approximations: string[];
-    samples: boolean;
+    samples: number;
     places: boolean;
     colors: boolean;
     carried: Carried[];
@@ -151,7 +151,7 @@ export class HitBuilder extends Builder {
     textures: [],
     missing: [],
     approximations: [],
-    samples: false,
+    samples: 0,
     places: false,
     colors: false,
     carried: [],
@@ -773,12 +773,11 @@ export class HitBuilder extends Builder {
     }
     if (this.hybrid && texture.isCubeTexture)
       return `msample_cube(m, ${k}u, ${uv}, ${lod ? "f32(" + lod + ")" : "0.0"})`;
+    this.hit.samples++;
     if (this.hybrid && lod) {
-      this.hit.samples = true;
       return `msample_level(m, hit, ${k}u, engine_uv(${uv}), f32(${lod}))`;
     }
     const f = texture.colorSpace === THREE.SRGBColorSpace ? "msample_color" : "msample";
-    this.hit.samples = true;
     return `${f}(m, hit, ${k}u, engine_uv(${uv}), exp2(hit.uvd${lod === "" ? "" : ` + (${lod})`}))`;
   }
   private get mapLimit() {

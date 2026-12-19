@@ -285,6 +285,7 @@ class Deformed {
   readonly layout = new Uint32Array(16);
   images: ImageBinding[] = [];
   readonly views = new Map<T.Material,T.Material>();
+  reader?: ReturnType<typeof motionReader>;
   varyingSource?: T.Node;
   frame = 0;
   revision = 0;
@@ -691,6 +692,12 @@ export class DeformationPass {
       this.bytes += this.inputs.bytes-before +
         d.update(this.device,g,pipeline,params,clock,images,rest,vertex,this.limits.get(variant) ?? 0);
       d.frame = this.frame;
+      // Staged normal graphs can stay offscreen for several draws. Keep
+      // their shared reader live and drop references to expired buffers.
+      if (d.reader && d.reader.frame !== this.frame) {
+        d.reader.frame = this.frame;
+        d.reader.result.value = d.output;
+      }
       d.normal = undefined;
       d.corners.length = 0;
       this.live.push(d);
@@ -792,24 +799,33 @@ export class DeformationPass {
     return views instanceof Map ? views.get(this.source(material)) : views;
   }
 
-  delta(o:T.Object3D, material:T.Material) {
+  delta(o:T.Object3D, material:T.Material, retain = false) {
     const d = this.lookup(o,material);
     if (!d?.track) return;
     const key = [d.count,d.instances?.capacity ?? 0,d.resultWidth].join(":");
     let view = this.motionReaders.get(key);
     if (!view) this.motionReaders.set(key,view=motionReader(d));
     view.frame = this.frame;
+    if (retain) d.reader = view;
     view.result.value = d.output;
     view.enabled.value = d.enabled;
     return view.delta;
+  }
+
+  // Only draws collected for the current view. Grouped materials and
+  // morph views require their own object identity.
+  forEachDraw(visit: (o:T.Mesh, buffer:T.StorageBufferAttribute)=>void) {
+    for (const [o,d] of this.draws) {
+      if (!(d instanceof Map) && o instanceof T.Mesh && !(o instanceof T.InstancedMesh && o.morphTexture))
+        visit(o,d.output);
+    }
   }
 
   // NodeManager caches customProgramCacheKey by material identity/version.
   // Each (material, buffer) needs a distinct identity even in a later frame.
   // Forward live properties (including TSL uniforms) without editing the
   // app's material, changing its version or cloning custom material classes.
-  draw(renderer: T.WebGPURenderer, args: Parameters<Draw>, output: T.Material, passId: string) {
-    const [o,scene,camera,geometry,source,group,lights,clip] = args;
+  material(o: T.Object3D, source: T.Material, output: T.Material) {
     const d = this.lookup(o,source);
     if (d && ((source as Surface).positionNode || (source as Surface).displacementMap ||
         (o instanceof T.InstancedMesh && o.morphTexture))) {
@@ -844,8 +860,14 @@ export class DeformationPass {
         d.views.set(output,view);
         this.originals.set(view,output);
       }
-      output = view;
+      return view;
     }
+    return output;
+  }
+
+  draw(renderer: T.WebGPURenderer, args: Parameters<Draw>, output: T.Material, passId: string) {
+    const [o,scene,camera,geometry,source,group,lights,clip] = args;
+    output = this.material(o,source,output);
     if (o instanceof T.InstancedMesh && o.morphTexture) {
       const view = morphView(o,output);
       renderer.renderObject(view,scene,camera,view.geometry,output,group,lights,clip,passId);

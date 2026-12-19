@@ -1,0 +1,111 @@
+// Keep the full path after the first committed hit. A material program
+// selects a bin, never a shader or a resource address. Collisions affect
+// coherence only, including slots beyond the fixed histogram.
+import { traceQuery } from "./hybrid-alpha.ts";
+
+const bins = 256;
+export const headerBytes = 16 + bins * 8;
+// The low byte of a bin rank selects the bucket. Keep the remaining 24
+// bits available even when every sample lands in the same bucket.
+export const maxBinHits = 0x100000000 / bins;
+export const rayBytes = 32;
+export const frameBytes = 112;
+export const shadeWidth = 64;
+
+export function hitQueueWGSL(candidates: boolean) {
+  return /* wgsl */ `
+struct RayEntry {
+  bary: vec2f, t: f32, address: u32,
+  slot: u32, primitive: u32, geometry: u32, binRank: u32,
+}
+struct RayBin { count: atomic<u32>, first: u32 }
+struct HitQueue {
+  dispatch: vec3u, size: atomic<u32>,
+  bins: array<RayBin,${bins}>,
+  entries: array<RayEntry>,
+}
+struct ObjectFrame {
+  model: mat3x4f, inverse: mat3x4f, present: atomic<u32>,
+}
+struct SurfaceIntersection {
+  kind: u32, t: f32, instance_custom_data: u32,
+  geometry_index: u32, primitive_index: u32,
+  barycentrics: vec2f, front_face: bool,
+  object_to_world: mat4x3f, world_to_object: mat4x3f,
+}
+@group(1) @binding(0) var<storage,read_write> hitQueue: HitQueue;
+@group(1) @binding(1) var<storage,read_write> hitFrames: array<ObjectFrame>;
+@group(1) @binding(2) var<storage,read_write> rayValues: array<vec4f>;
+@group(1) @binding(3) var<storage,read_write> hitOrder: array<u32>;
+@group(1) @binding(4) var<uniform> rayTile: vec4u;
+var<private> firstIntersection: SurfaceIntersection;
+
+// Each cell owns one origin followed by its sample slots in sequence order.
+// Shading replaces the direction in its own slot with the resulting radiance.
+// No origin is overwritten, even when workgroups shade neighboring samples.
+fn cellStride() -> u32 { return 1u + u32(params.bounce.x + params.bounce.y); }
+fn cellAddress(cell: vec2u) -> u32 {
+  let local = cell - rayTile.xy;
+  return (local.y * rayTile.z + local.x) * cellStride();
+}
+fn sampleAddress(cell: vec2u, ray: u32) -> u32 { return cellAddress(cell) + 1u + ray; }
+
+fn classifyHit(origin: vec3f, d: vec3f, address: u32, mirror: bool) {
+  // A new path has its complete crossing and layer budgets. Candidate
+  // coverage is identical to the inline query, including alpha discards.
+  var q: ray_query;
+  ${traceQuery("q", "4u", "params.up.w", "d", candidates)}
+  let hit = rayQueryGetCommittedIntersection(&q);
+  if (hit.kind == 0u) { return; }
+  let slot = hit.instance_custom_data;
+  let prim = hit.primitive_index;
+  let geo = hit.geometry_index;
+  // One writer per TLAS slot. Matrices stay in full precision and are
+  // consumed only by a subsequent dispatch. Transpose avoids vec3 padding.
+  if (atomicExchange(&hitFrames[slot].present,1u) == 0u) {
+    hitFrames[slot].model = transpose(hit.object_to_world);
+    hitFrames[slot].inverse = transpose(hit.world_to_object);
+  }
+  let flags = u32(hit.front_face) | (u32(mirror) << 1u);
+  rayValues[address] = vec4f(d,f32(flags));
+  let key = u32(resolveHit(slot,geo,prim).row.emission.w) % ${bins}u;
+  let rank = atomicAdd(&hitQueue.bins[key].count,1u);
+  let k = atomicAdd(&hitQueue.size,1u);
+  hitQueue.entries[k] = RayEntry(hit.barycentrics,hit.t,address,slot,prim,geo,rank * ${bins}u + key);
+}
+
+// A small exclusive scan gives each material a contiguous range. The
+// indirect dispatch covers committed hits only. No CPU readback.
+@compute @workgroup_size(1)
+fn hitOffsets() {
+  var total = 0u;
+  for (var i=0u; i<${bins}u; i++) {
+    hitQueue.bins[i].first = total;
+    total += atomicLoad(&hitQueue.bins[i].count);
+  }
+  hitQueue.dispatch = vec3u((total+${shadeWidth - 1}u)/${shadeWidth}u,1u,1u);
+}
+
+@compute @workgroup_size(${shadeWidth})
+fn groupHits(@builtin(global_invocation_id) id: vec3u) {
+  let k = id.x;
+  if (k >= atomicLoad(&hitQueue.size)) { return; }
+  let binRank = hitQueue.entries[k].binRank;
+  let key = binRank % ${bins}u;
+  hitOrder[hitQueue.bins[key].first + binRank / ${bins}u] = k;
+}
+
+@compute @workgroup_size(${shadeWidth})
+fn shadeHits(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= atomicLoad(&hitQueue.size)) { return; }
+  let r = hitQueue.entries[hitOrder[id.x]];
+  let ray = rayValues[r.address];
+  let origin = rayValues[r.address - r.address % cellStride()].xyz;
+  let flags = u32(ray.w);
+  firstIntersection = SurfaceIntersection(1u,r.t,r.slot,r.geometry,r.primitive,r.bary,(flags & 1u) != 0u,
+    transpose(hitFrames[r.slot].model),transpose(hitFrames[r.slot].inverse));
+  let mirror = (flags & 2u) != 0u;
+  rayValues[r.address] = incoming(origin,ray.xyz,select(1u,u32(params.bounce.z),mirror),mirror);
+}
+`;
+}

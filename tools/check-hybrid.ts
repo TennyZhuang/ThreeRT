@@ -835,6 +835,14 @@ if (!log.includes("hardware ray queries: true")) {
     equivalent(prefix+"order","warm-off-edit");
   }
   compare("warm-on-first","warm-on-edit");
+  await runFixture("material-scheduling", /material scheduling checks passed/);
+  compare("stage-before", "stage-after");
+  equivalent("stage-after", "stage-control");
+  for (const step of ["start", "edit", "empty"]) {
+    for (const path of ["auto", "bins", "limited"]) equivalent(path + "-" + step, "inline-" + step);
+  }
+  compare("bins-start", "bins-edit");
+  compare("bins-edit", "bins-empty");
   await runFixture("physical",/physical checks passed/);
   equivalent("physical-constant","physical-node");
   equivalent("physical-constant","physical-mapped");

@@ -183,9 +183,9 @@ export class NormalMaterials {
     return normal;
   }
 
-  end() {
+  end(retained?: ReadonlySet<THREE.Material>) {
     for (const [key, entry] of this.entries) {
-      if ((typeof key === "string" || key >= 48) && this.frame - entry.frame > 1) {
+      if ((typeof key === "string" || key >= 48) && this.frame - entry.frame > 1 && !retained?.has(entry.material)) {
         entry.material.dispose();
         this.entries.delete(key);
       }

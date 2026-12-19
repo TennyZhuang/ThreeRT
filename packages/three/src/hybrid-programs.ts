@@ -2,7 +2,7 @@ import type { TSLMaterial } from "./tsl.ts";
 
 type Kernel = Pick<
   TSLMaterial,
-  "name" | "code" | "helpers" | "afterLighting" | "directLighting" | "coverageCode" | "bindings"
+  "name" | "code" | "helpers" | "afterLighting" | "directLighting" | "coverageCode" | "bindings" | "textureSamples"
 >;
 type Program = Kernel & { slot: number; decal: boolean };
 
@@ -42,6 +42,7 @@ export class SurfacePrograms {
   private readonly occupied = new Set<number>();
   private next = 1;
   private changed = false;
+  private heavy = false;
   private key = "";
 
   // A compile preview must assign the same switch labels as the next
@@ -50,6 +51,7 @@ export class SurfacePrograms {
     if (previous) {
       this.resident = new Map(previous.resident);
       this.key = previous.key;
+      this.heavy = previous.heavy;
       for (const id of previous.occupied) this.occupied.add(id);
     }
   }
@@ -62,6 +64,7 @@ export class SurfacePrograms {
 
   get count() { return this.active.size; }
   get size() { return this.resident.size; }
+  get textureHeavy() { return this.heavy; }
   get programs() { return this.resident.values(); }
   get used() { return this.active.values(); }
 
@@ -82,6 +85,7 @@ export class SurfacePrograms {
         ...(directLighting && { directLighting }),
         ...(coverageCode && { coverageCode }),
         ...(bindings && { bindings }),
+        ...(fn.textureSamples && { textureSamples: fn.textureSamples }),
         slot: row?.slot ?? this.next++,
         decal,
       };
@@ -97,7 +101,19 @@ export class SurfacePrograms {
       this.resident = new Map(sorted.map(entry=>[entry.name,entry]));
       this.key = sorted.map(p=>p.slot+"/"+p.name+(p.decal?"*":"")).join(",");
       this.occupied.clear();
-      for (const item of sorted) this.occupied.add(item.slot);
+      // Sorting incurs traffic even on misses. Restrict automatic use to
+      // diverse, texture-heavy switches. Count sample sites rather than
+      // bound images and cap each case so a lone complex graph cannot
+      // dominate. Keep the decision stable for subsets of the same switch.
+      let textured = 0, sites = 0;
+      for (const item of sorted) {
+        this.occupied.add(item.slot);
+        if (item.textureSamples) {
+          textured++;
+          sites += Math.min(item.textureSamples, 8);
+        }
+      }
+      this.heavy = textured >= 16 && sites >= 96;
     }
     return this.key;
   }
