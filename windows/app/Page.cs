@@ -18,7 +18,15 @@ namespace ThreeRT;
 public sealed class PlayerState
 {
     public string Stage = "Opening";
+    /// Something to show: the first frame, or the HUD's first layout (a page may show its CSS menu before it draws).
     public bool Presented;
+    /// The first WebGPU frame reached the screen. Until then the player shows the title's poster and the loading line
+    /// (MainWindow.RebuildOverlay), never a black screen.
+    public bool Drawn;
+    /// What the page has read of its package (each file once), of Expected (Launch.Bytes).
+    public long Served, Expected;
+    /// The page is waiting on files.
+    public bool Reading;
     public string? Failure;
     public bool Locked;
     /// A hybrid project's ray tracing: null until the page reports, then whether it is on.
@@ -36,14 +44,15 @@ public sealed class PlayerView : Grid
     public const double StageWidth = 960, StageHeight = 540;
 
     public readonly SwapChainPanel Panel = new();
-    readonly Canvas canvas = new() { Background = new SolidColorBrush(Colors.Black) };
+    readonly Canvas canvas = new() { Background = new SolidColorBrush(Colors.Transparent) };
     WebView2? hud;
     IntPtr surface;
     public event Action? Layout;
 
     public PlayerView()
     {
-        Background = new SolidColorBrush(Colors.Black);
+        // Clear until the first frame (Drawn): the player's poster backdrop shows in the bars and under the HUD.
+        Background = new SolidColorBrush(Colors.Transparent);
         IsTabStop = true;
         AllowFocusOnInteraction = true;
         UseSystemFocusVisuals = false;
@@ -58,6 +67,13 @@ public sealed class PlayerView : Grid
     }
 
     public double RasterScale => XamlRoot?.RasterizationScale ?? 1;
+
+    /// The first frame is on the screen: from now on the view is the game in black bars.
+    public void Drawn()
+    {
+        Background = new SolidColorBrush(Colors.Black);
+        canvas.Background = new SolidColorBrush(Colors.Black);
+    }
 
     /// The largest 16:9 box that fits, centred (DIPs).
     public Windows.Foundation.Rect Box
@@ -157,6 +173,9 @@ public sealed class Page
     long receivedAtStart;
     int frames, shown;
     bool storageDirty;
+    /// Package files the page has read (each counted once), and the page's fetches still open.
+    readonly HashSet<string> servedUrls = [];
+    int pending;
     readonly bool diagnostic = Environment.GetEnvironmentVariable("THREERT_DIAGNOSTIC") == "1";
     // Input.
     readonly Dictionary<string, bool> held = new();
@@ -192,6 +211,12 @@ public sealed class Page
         State.RayTracing = null;
         State.RayTracingAvailable = false;
         State.Received = 0;
+        State.Drawn = false;
+        State.Served = 0;
+        State.Expected = launch.Bytes;
+        State.Reading = false;
+        servedUrls.Clear();
+        pending = 0;
         frames = shown = 0;
         receivedAtStart = Http.Received;
         progress = ui.CreateTimer();
@@ -337,6 +362,8 @@ public sealed class Page
         if (!started || failed) return;
         PollGamepad();
         PollHover();
+        // A new loading line reaches the screen before a frame that may hold the UI thread for seconds.
+        if (Building()) return;
         byte presented = 0;
         unsafe
         {
@@ -344,6 +371,14 @@ public sealed class Page
         }
         frames++;
         if (presented != 0) shown++;
+        if (presented != 0 && !State.Drawn)
+        {
+            State.Drawn = true;
+            State.Stage = "Playing";
+            View?.Drawn();
+            Log.Write($"first frame {Launch?.Id}");
+            State.Notify();
+        }
         if (diagnostic && frames % 120 == 0) Log.Write($"frames {frames} presented {shown}");
         if (frames % 120 == 0) SaveStorage();
         if (presented != 0) Reveal();
@@ -363,6 +398,27 @@ public sealed class Page
     }
 
     public event Action? Presented;
+
+    /// The loading line while the page waits on files (Building says when it works with what it has).
+    void Reading(int change)
+    {
+        pending = Math.Max(0, pending + change);
+        if (State.Drawn || Launch is not { } launch || pending == 0 || State.Reading) return;
+        State.Reading = true;
+        State.Stage = launch.Bytes > 0 ? "Loading the scene" : "Downloading";
+        State.Notify();
+    }
+
+    /// The page has the files it asked for and works on them: its first frame compiles the shaders and builds the ray
+    /// tracing structures, which holds the UI thread for seconds. Says so first.
+    bool Building()
+    {
+        if (State.Drawn || !State.Reading || pending > 0 || Launch is not { } launch) return false;
+        State.Reading = false;
+        State.Stage = launch.Renderer == "hybrid" ? "Building the scene: shaders and ray tracing structures" : "Building the scene: shaders";
+        State.Notify();
+        return true;
+    }
 
     /// Checks a call's result, then handles what the page posted during it. False when the page failed.
     bool Check(IntPtr error)
@@ -435,7 +491,18 @@ public sealed class Page
         {
             case "fetch":
                 if (J.I(m["id"]) is not { } id || J.S(m["url"]) is not { } url) return;
-                resources?.Fetch(id, J.S(m["method"]) ?? "GET", url, (e, data) => ui?.TryEnqueue(() => { if (Launch == page) Reply(e, data); }));
+                Reading(+1);
+                resources?.Fetch(id, J.S(m["method"]) ?? "GET", url, (e, data) => ui?.TryEnqueue(() =>
+                {
+                    if (Launch != page) return;
+                    if (data != null && servedUrls.Add(url) && !State.Drawn && State.Expected > 0)
+                    {
+                        State.Served = Math.Min(State.Expected, State.Served + data.Length);
+                        State.Notify();
+                    }
+                    Reading(-1);
+                    Reply(e, data);
+                }));
                 break;
             case "abort":
                 if (J.I(m["id"]) is { } abort) resources?.Abort(abort);
@@ -448,7 +515,7 @@ public sealed class Page
                 ui?.TryEnqueue(() => Fail(reason));
                 break;
             case "status":
-                if (J.S(m["message"]) is { Length: > 0 } s)
+                if (J.S(m["message"]) is { Length: > 0 } s && !State.Reading && servedUrls.Count == 0)
                 {
                     State.Stage = s.Split('·').Last().Trim();
                     State.Notify();

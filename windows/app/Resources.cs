@@ -147,7 +147,30 @@ public static class Http
         return into.ToArray();
     }
 
-    /// Downloads `url` to a file of its own (for Blobs.Adopt); `progress` gets the bytes as they arrive.
+    /// HEADs without decoding, asking for the encodings Client accepts: what a download of the file moves. Client's
+    /// automatic decompression drops Content-Length and Content-Encoding from what it hands back, so this uses its own.
+    static readonly HttpClient Raw = new(new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.None, MaxConnectionsPerServer = 8 })
+    { Timeout = TimeSpan.FromSeconds(10) };
+
+    /// The bytes a GET of `url` moves (its Content-Length, compressed where the server compresses it), or null when the
+    /// server names none or names a length that cannot be the file (`bytes` uncompressed).
+    public static async Task<long?> EncodedLength(Uri url, long bytes)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Head, url);
+            request.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip, deflate, br");
+            request.Headers.UserAgent.ParseAdd($"ThreeRT/{Program.Version} (Windows)");
+            using var response = await Raw.SendAsync(request);
+            if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength is not { } length) return null;
+            var encoded = response.Content.Headers.ContentEncoding.Any(e => !e.Equals("identity", StringComparison.OrdinalIgnoreCase));
+            return encoded || length == bytes ? length : null;
+        }
+        catch { return null; }
+    }
+
+    /// Downloads `url` to a file of its own (for Blobs.Adopt); `progress` gets the bytes as they arrive (decoded: more
+    /// than travel when the server compresses the file).
     public static async Task<string> Download(string url, CancellationToken cancel, Action<long>? progress = null)
     {
         using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancel);

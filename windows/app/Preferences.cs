@@ -12,6 +12,10 @@ public sealed class Preferences
     public int ResolutionCap { get; set; } = 1080;
     /// Ray tracing in hybrid projects, where the GPU has ray queries.
     public bool RayTracing { get; set; } = true;
+    /// The Meshy Land section of the library (three.js games from meshy.land that the Android catalog checked). Off by
+    /// default: the library shows the featured project and the GitHub projects a person adds, and the Meshy Land games
+    /// appear only after they turn this on (the Android handheld client shows them by default; this app does not).
+    public bool MeshyLand { get; set; }
     public List<string> Recents { get; set; } = [];
     /// Each title's storage (the page's JSON), by library id.
     public Dictionary<string, string> Storage { get; set; } = new();

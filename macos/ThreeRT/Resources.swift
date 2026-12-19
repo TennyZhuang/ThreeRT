@@ -7,8 +7,11 @@ import CryptoKit
 import Foundation
 
 enum Paths {
+    /// THREERT_DATA=<folder>: a test run's own library, downloads and caches (Hooks.swift).
+    private static let data = ProcessInfo.processInfo.environment["THREERT_DATA"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
     static let support: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ThreeRT", isDirectory: true)
+        let base = data?.appendingPathComponent("support", isDirectory: true)
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ThreeRT", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
     }()
@@ -18,7 +21,8 @@ enum Paths {
         return dir
     }()
     static let caches: URL = {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ThreeRT", isDirectory: true)
+        let dir = data?.appendingPathComponent("caches", isDirectory: true)
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ThreeRT", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
@@ -63,10 +67,13 @@ final class HTTP: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
     private(set) var session: URLSession!
     private let lock = NSLock()
     private var downloads: [Int: (URL?, URLResponse?, Error?) -> Void] = [:]
+    private var progress: [Int: (Int64) -> Void] = [:]
     private var data: [Int: (Data, URLResponse?, Error?) -> Void] = [:]
     private var buffers: [Int: Data] = [:]
-    /// Bytes received since launch, for "loading" lines.
+    /// Bytes received since launch, for "loading" lines (decoded: URLSession reports bytes after Content-Encoding).
     private(set) var received: Int64 = 0
+    /// Response body bytes as they came over the network, for finished requests (URLSessionTaskMetrics).
+    private(set) var wire: Int64 = 0
 
     override init() {
         super.init()
@@ -91,11 +98,12 @@ final class HTTP: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
         return task
     }
 
-    func download(_ url: URL, done: @escaping (URL?, URLResponse?, Error?) -> Void) -> URLSessionTask {
+    /// `progress` hears the bytes written so far: decoded, so more than arrive when the server compresses the file.
+    func download(_ url: URL, progress: ((Int64) -> Void)? = nil, done: @escaping (URL?, URLResponse?, Error?) -> Void) -> URLSessionTask {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let task = session.downloadTask(with: request)
-        lock.lock(); downloads[task.taskIdentifier] = done; lock.unlock()
+        lock.lock(); downloads[task.taskIdentifier] = done; self.progress[task.taskIdentifier] = progress; lock.unlock()
         task.resume()
         return task
     }
@@ -109,6 +117,8 @@ final class HTTP: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData written: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         count(written)
+        lock.lock(); let hear = progress[downloadTask.taskIdentifier]; lock.unlock()
+        hear?(totalBytesWritten)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -123,9 +133,15 @@ final class HTTP: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
         }
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let n = metrics.transactionMetrics.reduce(Int64(0)) { $0 + $1.countOfResponseBodyBytesReceived }
+        lock.lock(); wire += n; lock.unlock()
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         let download = downloads.removeValue(forKey: task.taskIdentifier)
+        progress.removeValue(forKey: task.taskIdentifier)
         let get = data.removeValue(forKey: task.taskIdentifier)
         let body = buffers.removeValue(forKey: task.taskIdentifier) ?? Data()
         lock.unlock()

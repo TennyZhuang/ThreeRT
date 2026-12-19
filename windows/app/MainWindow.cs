@@ -39,6 +39,8 @@ public sealed class MainWindow : Window
     readonly Grid detailHost = new() { Visibility = Visibility.Collapsed };
     readonly Grid playerHost = new() { Visibility = Visibility.Collapsed, Background = new SolidColorBrush(Colors.Black) };
     readonly Grid overlay = new();
+    /// The title's poster under the page's view until its first frame (the view is clear until then).
+    readonly Grid backdrop = new() { IsHitTestVisible = false };
     readonly Grid noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 560, Margin = new Thickness(20) };
     readonly List<FrameworkElement> interactive = [];
     bool closing;
@@ -272,7 +274,12 @@ public sealed class MainWindow : Window
         detailHost.Children.Add(library.Detail(ScreenId));
     }
 
-    public void Show(string id) => Go(ScreenKind.Detail, id);
+    public void Show(string id)
+    {
+        Go(ScreenKind.Detail, id);
+        // The download and disk sizes of the project's published package (once per files.json).
+        if (Library.Shared.Project(id) != null) _ = Library.Shared.Measure(id);
+    }
     public void Home() => Go(ScreenKind.Library, "");
 
     public void Back()
@@ -296,6 +303,7 @@ public sealed class MainWindow : Window
             Page.Shared.AttachInput(Hwnd);
             var view = Page.Shared.Open(launch);
             playerHost.Children.Clear();
+            playerHost.Children.Add(backdrop);
             playerHost.Children.Add(view);
             playerHost.Children.Add(overlay);
             Go(ScreenKind.Player, id);
@@ -334,10 +342,13 @@ public sealed class MainWindow : Window
         Go(kind == ScreenKind.Player ? ScreenKind.Library : kind, id);
     }
 
-    /// The loading card until the first frame, or a card when the game stops.
+    /// The loading card until the first frame, or a card when the game stops. Before anything shows, the card covers
+    /// the player; once the page's HUD has laid out (a menu may come before the first frame), the poster stays under
+    /// the page's view and the loading line runs along the bottom, out of the menu's way.
     void RebuildOverlay()
     {
         overlay.Children.Clear();
+        backdrop.Children.Clear();
         var state = Page.Shared.State;
         var lib = Library.Shared;
         var name = lib.Titles.FirstOrDefault(t => t.Id == ScreenId)?.Name ?? lib.Project(ScreenId)?.Name ?? "";
@@ -359,18 +370,39 @@ public sealed class MainWindow : Window
             overlay.Children.Add(card);
             return;
         }
-        if (state.Presented) return;
+        if (state.Drawn) return;
+        var under = state.Presented ? backdrop : overlay;
         var cover = UI.Picture(lib.Covers.GetValueOrDefault(ScreenId), 44);
-        cover.Opacity = 0.3;
-        overlay.Children.Add(cover);
-        overlay.Children.Add(new Border { Background = new SolidColorBrush(Ink.C(0x060709, 0.55)) });
+        cover.Opacity = 0.5;
+        under.Children.Add(cover);
+        under.Children.Add(new Border { Background = new SolidColorBrush(Ink.C(0x060709, 0.55)) });
+        var line = UI.H(10, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Ink.Bone2 }, UI.Caption(state.Stage, Ink.Bone2));
+        var reading = state.Reading && state.Expected > 0;
+        if (reading) line.Children.Add(UI.Text($"{Format.Bytes(state.Served)} of {Format.Bytes(state.Expected)}", 11, false, Ink.Mute, mono: true));
+        else if (state.Expected == 0 && state.Received > 0) line.Children.Add(UI.Text(Format.Bytes(state.Received), 11, false, Ink.Mute, mono: true));
+        line.HorizontalAlignment = HorizontalAlignment.Center;
+        var stack = UI.V(10, line);
+        if (reading)
+        {
+            var bar = new ProgressBar { Maximum = state.Expected, Value = state.Served, Width = 280, Foreground = Ink.Tungsten, HorizontalAlignment = HorizontalAlignment.Center };
+            stack.Children.Add(bar);
+        }
+        stack.HorizontalAlignment = HorizontalAlignment.Center;
+        stack.IsHitTestVisible = false;
+        if (state.Presented)
+        {
+            // Over the page's view (whatever its swap chain shows before the first frame), along the bottom.
+            stack.VerticalAlignment = VerticalAlignment.Bottom;
+            stack.Padding = new Thickness(16, 10, 16, 10);
+            var strip = new Border { Child = stack, Background = new SolidColorBrush(Ink.C(0x060709, 0.72)), VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false };
+            overlay.Children.Add(strip);
+            return;
+        }
         var heading = UI.Text(name, 22, true);
         heading.HorizontalAlignment = HorizontalAlignment.Center;
-        var progress = UI.H(10, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Ink.Bone2 }, UI.Caption(state.Stage, Ink.Bone2));
-        if (state.Received > 0) progress.Children.Add(UI.Text(Format.Bytes(state.Received), 11, false, Ink.Mute, mono: true));
-        progress.HorizontalAlignment = HorizontalAlignment.Center;
-        var stack = UI.V(14, UI.Mark(44, mono: false), heading, progress);
-        stack.HorizontalAlignment = HorizontalAlignment.Center;
+        stack.Children.Insert(0, heading);
+        stack.Children.Insert(0, UI.Mark(44, mono: false));
+        stack.Spacing = 14;
         stack.VerticalAlignment = VerticalAlignment.Center;
         overlay.Children.Add(stack);
     }
@@ -382,10 +414,17 @@ public sealed class MainWindow : Window
         if (text != null) noticeHost.Children.Add(LibraryView.Notice(text, Tone.Warn, "Dismiss", () => Notify(null)));
     }
 
-    /// A link from outside: threert://github.com/owner/repo (or an https://github.com address, or a title's id).
+    /// A link from outside: threert://github.com/owner/repo (or an https://github.com address, or a title's id; a Meshy
+    /// Land title only when Settings shows them).
     public async void OpenLink(string text)
     {
-        if (Library.Shared.Titles.Any(t => t.Id == text)) { if (Playing) Stop(); Show(text); return; }
+        if (Library.Shared.Titles.FirstOrDefault(t => t.Id == text) is { } title)
+        {
+            if (!Preferences.Shared.MeshyLand) { Notify($"{title.Name} is a Meshy Land game: turn on Settings → Meshy Land games to play it here."); return; }
+            if (Playing) Stop();
+            Show(text);
+            return;
+        }
         // threert://host:port and threerts:// package links are ThreeRT 0.5's scenes and dev servers.
         if (Library.Repo(text) is not { } repo) { Notify($"This version opens GitHub projects (threert://github.com/owner/repo). {text} is a link for ThreeRT 0.5's scenes and dev servers."); return; }
         if (Playing) Stop();
@@ -488,6 +527,15 @@ public sealed class MainWindow : Window
         };
         var rays = new ToggleSwitch { IsOn = prefs.RayTracing, OnContent = "On", OffContent = "Off" };
         rays.Toggled += (_, _) => { prefs.RayTracing = rays.IsOn; prefs.Save(); };
+        var meshy = new ToggleSwitch { IsOn = prefs.MeshyLand, OnContent = "On", OffContent = "Off" };
+        meshy.Toggled += (_, _) =>
+        {
+            prefs.MeshyLand = meshy.IsOn;
+            prefs.Save();
+            if (Screen == ScreenKind.Library) library.Refresh();
+        };
+        var meshyNote = UI.Caption("Shows a Meshy Land section in the library: three.js games published on meshy.land that ThreeRT has checked. They play from meshy.land. Off, the library has EdinburghRT and the GitHub projects you add.", null, 4);
+        meshyNote.TextWrapping = TextWrapping.Wrap;
         var note = UI.Caption("The most pixels a game draws at (its height); the window scales the picture to fit. Ray tracing needs a DirectX 12 GPU with ray queries (NVIDIA RTX, AMD RX 6000 or later, Intel Arc); elsewhere hybrid projects draw raster.", null, 5);
         note.TextWrapping = TextWrapping.Wrap;
         var size = UI.Caption(Format.Bytes(Library.Shared.CacheSize()), Ink.Bone2);
@@ -510,6 +558,7 @@ public sealed class MainWindow : Window
         }
         var content = UI.V(14,
             UI.Label("Graphics"), Line("Resolution", resolution), Line("Ray tracing in hybrid projects", rays), note,
+            UI.Label("Library"), Line("Meshy Land games", meshy), meshyNote,
             UI.Label("Downloads"), Line("Packages and game files", size), clear,
             UI.Caption($"ThreeRT {Program.Version} for Windows · logs in {Log.Dir}", Ink.Faint, 2));
         content.Width = 480;

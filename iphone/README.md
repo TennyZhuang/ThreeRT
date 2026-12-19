@@ -6,10 +6,11 @@ library through its C interface ([ios/Shell/threert.h](../ios/Shell/threert.h)):
 Where the GPU has ray queries (iPhone 15 Pro, iPhone 16 and later; iPads from M3), `"hybrid"` projects get ThreeRT's
 ray-traced shadows, reflections and indirect light. The HUD of a title is a WKWebView over the game.
 
-- **Library.** The Meshy Land titles of the Android catalog, EdinburghRT as the featured project, and GitHub projects
-  added by link (`threert://github.com/owner/repo`) or with **+** ([docs/PROJECTS.md](../docs/PROJECTS.md)). The
-  library, project files and preferences are shared code with the Mac app (`macos/ThreeRT/{AppState,Hooks,Launch,
-  Library,Preferences,Resources,Theme}.swift`); the screens are in [ThreeRT/](ThreeRT).
+- **Library.** EdinburghRT as the featured project, and GitHub projects added by link
+  (`threert://github.com/owner/repo`) or with **+** ([docs/PROJECTS.md](../docs/PROJECTS.md)); the Meshy Land titles
+  of the Android catalog when **Settings › Meshy Land games** is on (off by default). The library, project files,
+  preferences and loading card are shared code with the Mac app (`macos/ThreeRT/{AppState,Hooks,Launch,Library,
+  Loading,Preferences,Resources,Theme}.swift`); the screens are in [ThreeRT/](ThreeRT).
 - **Player.** Sideways, full screen, 960 × 540 stage scaled to fit. Input follows [android/INPUT.md](../android/INPUT.md):
   the phone reports `input.touch`, and a connected controller adds `input.buttons` and both sticks
   ([Controls.swift](../macos/ThreeRT/Controls.swift)). A title plays in a scheme it declares for what the phone has, and
@@ -18,7 +19,9 @@ ray-traced shadows, reflections and indirect light. The HUD of a title is a WKWe
   the phone cannot play is dimmed in the library with its badge ("Needs controller"). With a controller connected,
   **Settings › Controls** picks Controller (the default) or Touch. The round buttons at the top are Back and, for hybrid projects, the ray tracing switch.
 - **Downloads.** As on the Mac: Meshy Land titles through a cache, packages once into a content-addressed store,
-  updated when their `files.json` changes. Settings shows the size and clears it.
+  updated when their `files.json` changes, sized by what they move and keep (EdinburghRT ≈206 MB download, 643 MB
+  on the phone). Settings shows the size and clears it. Until the first frame the player shows the title's poster and
+  what it is doing (reading the package, then building shaders and ray tracing structures).
 
 ## Build
 

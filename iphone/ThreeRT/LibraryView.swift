@@ -1,11 +1,12 @@
-// The library on a phone: the featured project (EdinburghRT), Meshy Land's titles, projects from GitHub; a title's
-// page; adding a project. The parts and the type are the macOS client's (macos/ThreeRT/Theme.swift).
+// The library on a phone: the featured project (EdinburghRT), projects from GitHub, Meshy Land's titles when Settings
+// turns them on (Preferences.meshyLand); a title's page; adding a project. The parts and the type are the macOS client's (macos/ThreeRT/Theme.swift).
 import SwiftUI
 import UIKit
 
 struct LibraryView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @EnvironmentObject var preferences: Preferences
     @ObservedObject private var device = InputDevice.shared
     @Binding var settings: Bool
 
@@ -26,16 +27,6 @@ struct LibraryView: View {
                 if let featured = library.projects.first(where: \.featured) {
                     Hero(project: featured).padding(.bottom, 32)
                 }
-                SectionHead(title: "Meshy Land", note: "three.js games from meshy.land, checked for ThreeRT · touch controls, or a controller", count: library.titles.count)
-                    .padding(.bottom, 12)
-                LazyVGrid(columns: columns, spacing: 14) {
-                    ForEach(library.titles) { t in
-                        let said = device.admit(library.input(t.id)).badge
-                        Card(id: t.id, name: t.name, line: [t.author, t.genre.capitalized].filter { !$0.isEmpty }.joined(separator: " · "),
-                             badge: !said.isEmpty ? said : t.multiplayer ? "Online" : nil, cover: library.covers[t.id], dim: !device.admit(library.input(t.id)).ok)
-                    }
-                }
-                .padding(.bottom, 32)
                 SectionHead(title: "From GitHub", note: "Any repository with a threert.json and a published package opens here")
                     .padding(.bottom, 12)
                 LazyVGrid(columns: columns, spacing: 14) {
@@ -45,6 +36,18 @@ struct LibraryView: View {
                              lit: said.isEmpty && p.renderer == "hybrid", dim: !device.admit(library.input(p.id)).ok)
                     }
                     AddCard()
+                }
+                // Off by default (Settings → Library → Meshy Land games).
+                if preferences.meshyLand {
+                    SectionHead(title: "Meshy Land", note: "three.js games from meshy.land, checked for ThreeRT · touch controls, or a controller", count: library.titles.count)
+                        .padding(.top, 32).padding(.bottom, 12)
+                    LazyVGrid(columns: columns, spacing: 14) {
+                        ForEach(library.titles) { t in
+                            let said = device.admit(library.input(t.id)).badge
+                            Card(id: t.id, name: t.name, line: [t.author, t.genre.capitalized].filter { !$0.isEmpty }.joined(separator: " · "),
+                                 badge: !said.isEmpty ? said : t.multiplayer ? "Online" : nil, cover: library.covers[t.id], dim: !device.admit(library.input(t.id)).ok)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: 1100)
@@ -112,6 +115,9 @@ struct Hero: View {
                     Button { app.show(project.id) } label: { Text("Details") }.buttonStyle(InkButtonStyle(kind: .secondary))
                 }
                 .padding(.top, 6)
+                if !library.installed(project), library.installs[project.id] == nil, let size = project.size {
+                    Text(size.line).font(.mono(11)).foregroundStyle(Ink.bone2)
+                }
             }
             .padding(16)
         }
@@ -137,7 +143,7 @@ struct PlayButton: View {
         } else if let install = library.installs[project.id], install.failure == nil {
             HStack(spacing: 10) {
                 ProgressView(value: install.fraction).progressViewStyle(.linear).tint(Ink.tungsten).frame(maxWidth: wide ? .infinity : 140)
-                Text(install.total > 0 ? "\(bytes(install.done)) of \(bytes(install.total))" : "Reading the package…").font(.mono(11)).foregroundStyle(Ink.bone2)
+                Text(install.line).font(.mono(11)).foregroundStyle(Ink.bone2)
                     .lineLimit(1).fixedSize()
             }
             .frame(height: 36)
@@ -246,7 +252,12 @@ struct DetailView: View {
                     Button { app.play(title.id) } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(InkButtonStyle(kind: .primary, wide: true))
                         .disabled(!admission.ok)
                 }
-                if let p = project { PlayButton(project: p, wide: true) }
+                if let p = project {
+                    PlayButton(project: p, wide: true)
+                    if !library.installed(p), library.installs[p.id] == nil, let size = p.size {
+                        Text(size.line).font(.mono(11)).foregroundStyle(Ink.bone2)
+                    }
+                }
                 // Why it can't be played here, or how it plays when not the phone's own way (android/INPUT.md).
                 if !admission.detail.isEmpty {
                     Notice(symbol: admission.ok ? "gamecontroller" : "hand.raised", text: admission.detail, tone: admission.ok ? .plain : .warn)
@@ -267,7 +278,8 @@ struct DetailView: View {
                         LinkLine(symbol: "chevron.left.forwardslash.chevron.right", text: p.repo, url: p.page)
                         if let web = p.web, let url = URL(string: web) { LinkLine(symbol: "safari", text: "Web preview (no ray tracing)", url: url) }
                         Facts(rows: [("Renderer", p.renderer == "hybrid" ? "Hybrid ray tracing" : "three.js WebGPU"), ("Controls", InputModel.ways(library.input(id))),
-                                     ("Version", p.version ?? "–"), ("Download", p.bytes.map(bytes) ?? "–")])
+                                     ("Version", p.version ?? "–"), ("Download", p.size?.download ?? "–"),
+                                     ("On disk", (library.installed(p) ? p.bytes : p.size?.disk).map(bytes) ?? "–")])
                         HStack {
                             if library.installed(p) {
                                 Button("Remove download") { library.uninstall(p.id) }.buttonStyle(InkButtonStyle(kind: .ghost, inset: true))
@@ -285,6 +297,7 @@ struct DetailView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
+        .task { await library.measure(id) }
     }
 
     private func subtitle(_ t: Title?, _ p: Project?) -> String {
