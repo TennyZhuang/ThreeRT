@@ -1,7 +1,7 @@
 // Translate native build and command-line flags using the public quality profiles.
 import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@threert/three/hybrid";
 
-export type LightingFlags = Pick<RayTracingOptions, "retainedPrepass" | "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "diffuseBounces" | "irradianceProbes" | "coverageRepair" | "maxShadowLights" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
+export type LightingFlags = Pick<RayTracingOptions, "retainedPrepass" | "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "diffuseBounces" | "irradianceProbes" | "coverageRepair" | "maxShadowLights" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale" | "shadowRayScale" | "diffuseRayScale" | "reflectionRayScale">;
 declare const __THREERT_HYBRID_OPTIONS__: LightingFlags;
 declare const __native: { sys: LightingFlags & {
   mode: string; balanced: number; live: number; interactive: number; samplingCounters?: number; reflectionCounters?: number; bounces?: 1 | 2 | 3 | 4;
@@ -48,6 +48,9 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
     denoiser: sys.denoiser ?? defaults.denoiser ?? (quality || live || radianceCache || sys.raySampling === "adaptive" ? "temporal" : "spatial"),
     upscaler: sys.upscaler ?? defaults.upscaler ?? "off",
     renderScale: sys.renderScale ?? defaults.renderScale ?? (quality ? preset.renderScale : 2/3),
+    shadowRayScale: sys.shadowRayScale ?? defaults.shadowRayScale,
+    diffuseRayScale: sys.diffuseRayScale ?? defaults.diffuseRayScale,
+    reflectionRayScale: sys.reflectionRayScale ?? defaults.reflectionRayScale,
     rayScale: sys.balanced ? 0.5 : sys.interactive || !quality ? 1 : preset.rayScale,
     lightRadius: defaultsForView?.lightRadius, aoRadius: defaultsForView?.aoRadius,
     shadows: !!full || mode === "shadows" || mode === "visibility",

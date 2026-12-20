@@ -214,7 +214,7 @@ export class VisibilityPass {
       throw new RangeError("maxShadowLights must be an integer from 1 to 11");
     const plan = planSampling(options);
     this.samplingPlan = plan;
-    if (plan.half && options.coverageRepair) this.repair = new CoverageRepair();
+    if (plan.grid.hasHalf && options.coverageRepair) this.repair = new CoverageRepair();
     if (options.radianceCache) this.radiance = new RadianceCache(rays.radianceLibrary);
     const countRays = (options.reflectionSamples ?? 0) >= 1 && !!options.reflectionCounters;
     if (options.samplingCounters || countRays) this.probe = new RayProbe(device, !!options.samplingCounters, countRays);
@@ -395,6 +395,7 @@ export class VisibilityPass {
       sampling +
       Number(radianceCache) +
       Number(coverageRepair) +
+      Number(this.samplingPlan.grid.mixed && !!this.temporal?.joint) +
       Number(filterIrradiance) +
       Number(scattering) +
       Number(stats.thinReflections) +
@@ -411,7 +412,8 @@ export class VisibilityPass {
       const options = {
         bounce: bounceCode,
         coverage,
-        half: this.samplingPlan.half,
+        grid: this.samplingPlan.grid,
+        filterFull: this.samplingPlan.filter !== "off" && !this.temporal?.joint,
         coverageRepair,
         temporal: !!this.temporal,
         filterIrradiance,
@@ -463,7 +465,7 @@ export class VisibilityPass {
     if (hits.dispersive) return "dispersion";
     const target = this.renderer.getRenderTarget();
     const { width, height } = target ?? this.renderer.getDrawingBufferSize(this.queueSize);
-    const stride = this.samplingPlan.half ? 2 : 1;
+    const stride = this.samplingPlan.grid.dispatch;
     return this.queue.blocker(
       buffers, slots, Math.ceil(width / stride), Math.ceil(height / stride), this.materialBinning === undefined
     );
@@ -781,8 +783,15 @@ export class VisibilityPass {
     const earlyMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
     stats.renderWidth = size.x;
     stats.renderHeight = size.y;
-    stats.rayWidth = this.samplingPlan.half ? Math.ceil(size.x / 2) : size.x;
-    stats.rayHeight = this.samplingPlan.half ? Math.ceil(size.y / 2) : size.y;
+    const { grid } = this.samplingPlan;
+    stats.rayWidth = Math.ceil(size.x / grid.dispatch);
+    stats.rayHeight = Math.ceil(size.y / grid.dispatch);
+    stats.shadowRayWidth = Math.ceil(size.x / grid.shadow);
+    stats.shadowRayHeight = Math.ceil(size.y / grid.shadow);
+    stats.diffuseRayWidth = Math.ceil(size.x / grid.diffuse);
+    stats.diffuseRayHeight = Math.ceil(size.y / grid.diffuse);
+    stats.reflectionRayWidth = Math.ceil(size.x / grid.reflection);
+    stats.reflectionRayHeight = Math.ceil(size.y / grid.reflection);
     depthTransform(camera, this.matrix).toArray(params);
     for (const [i, light] of lights.entries()) {
       if (i >= 3) {
@@ -843,7 +852,7 @@ export class VisibilityPass {
     // A joint provider receives noisy lighting and handles its own history.
     // Half-rate tracing still needs the edge-aware expansion to render size.
     const joint = !!this.temporal?.joint;
-    const resolve = joint && !this.samplingPlan.half ? undefined : this.resolve;
+    const resolve = joint && !grid.hasHalf ? undefined : this.resolve;
     if (!this.group || rays.version !== this.sceneVersion || joint !== this.joint) {
       this.joint = joint;
       const depth = backend.get(gbuffer.depthTexture!).texture;
@@ -859,12 +868,12 @@ export class VisibilityPass {
       const filter: GPUBindGroupEntry[] = [...shared];
       if (this.origins) trace.push({ binding: 51, resource: backend.get(gbuffer.textures[1]).texture.createView() });
       if (this.scattering) {
-        this.scattered.setSize(stats.rayWidth,stats.rayHeight,1);
+        this.scattered.setSize(stats.shadowRayWidth, stats.shadowRayHeight, 1);
         renderer.initTexture(this.scattered);
         trace.push({ binding: scatterBinding, resource: backend.get(this.scattered).texture.createView() });
       }
       if (this.thinReflections) {
-        this.paneRadiance.setSize(stats.rayWidth,stats.rayHeight,1);
+        this.paneRadiance.setSize(stats.reflectionRayWidth, stats.reflectionRayHeight, 1);
         renderer.initTexture(this.paneRadiance);
         const guide = this.paneGuide!;
         const normal = backend.get(guide.texture).texture.createView();
@@ -876,7 +885,7 @@ export class VisibilityPass {
         );
         if (thinHorizontal && thinVertical) {
           this.paneScratch ??= device.createTexture({
-            size: [stats.rayWidth,stats.rayHeight], format: "rgba16float",
+            size: [stats.reflectionRayWidth, stats.reflectionRayHeight], format: "rgba16float",
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
           });
           const tmp = this.paneScratch.createView();
@@ -972,8 +981,8 @@ export class VisibilityPass {
     }
     if (resolveIrradiance) this.radiance!.resolve(encoder, resolveIrradiance);
     if (thinHorizontal && thinVertical) {
-      dispatch(thinHorizontal,this.paneHorizontal!,stats.rayWidth,stats.rayHeight);
-      dispatch(thinVertical,this.paneVertical!,stats.rayWidth,stats.rayHeight);
+      dispatch(thinHorizontal,this.paneHorizontal!,stats.reflectionRayWidth,stats.reflectionRayHeight);
+      dispatch(thinVertical,this.paneVertical!,stats.reflectionRayWidth,stats.reflectionRayHeight);
     }
     if (resolve && this.filterGroup) dispatch(resolve, this.filterGroup, size.x, size.y);
     repair?.trace(encoder, pipeline, indirectLight);
@@ -1028,7 +1037,7 @@ export class VisibilityPass {
       const hooks = flow(original);
       const visibility = this.diffuseVisibility;
       const fogLight = this.scattering ? this.scattered : undefined;
-      const half = this.samplingPlan.half;
+      const { grid } = this.samplingPlan;
       // Shadows-only views allocate the visibility mask alone.
       const reflection = this.bounce ? specular.rgb.mul(this.specularVisibility) : vec3(0);
       const pane = this.thinReflections ? this.paneRadiance : undefined;
@@ -1041,7 +1050,7 @@ export class VisibilityPass {
           getGI(input: THREE.Node<"vec3"> | null, builder: Builder) {
             if (hooks.getGI) input = hooks.getGI(input, builder);
             if (pane && draws.thinReceiver(builder.object,builder.material)) {
-              const reflected = replaceThinRadiance(pane,half,builder.camera instanceof THREE.OrthographicCamera,paneVisibility);
+              const reflected = replaceThinRadiance(pane,grid.reflection === 2,builder.camera instanceof THREE.OrthographicCamera,paneVisibility);
               return input ? input.add(reflected) : reflected;
             }
             if (!accepts(builder)) return input;
@@ -1073,7 +1082,7 @@ export class VisibilityPass {
             const finish = (color: THREE.Node<"vec4">) => {
               const air = media.camera(color, builder.object, mat, builder.camera);
               const lit = fogLight && builder.object instanceof THREE.Mesh && !builder.object.userData.threeRTComposite
-                ? compositeFog(air,fogResolve(fogLight, half, builder.camera instanceof THREE.OrthographicCamera),mat) : air;
+                ? compositeFog(air,fogResolve(fogLight, grid.shadow === 2, builder.camera instanceof THREE.OrthographicCamera),mat) : air;
               const result = hooks.getOutput ? hooks.getOutput(lit, builder) : lit;
               // r187 resolves the shared output variable *before* getOutput.
               // With a custom outputNode, Three itself performs this write.

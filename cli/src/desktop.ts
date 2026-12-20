@@ -7,7 +7,8 @@ import { loadManifest } from "./manifest.ts";
 import { REPO } from "./bundle.ts";
 import type { Args } from "../threert.ts";
 
-const values = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
+export const desktopValueFlags = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale",
+  "shadow-ray-scale", "diffuse-ray-scale", "reflection-ray-scale", "analyze-frame", "analyze-frames"];
 const toggles = ["coverage-repair", "prewarm", "radiance-cache", "with-dlss", "with-oidn", "debug", "js-only", "analyze"];
 
 export function desktopArgs({ flags, _ }: Args) {
@@ -26,7 +27,7 @@ export function desktopArgs({ flags, _ }: Args) {
     if (toggles.includes(key)) {
       if (flags.get(key) !== true) throw new Error("--" + key + " takes no value");
       params.push("--" + key);
-    } else if (values.includes(key)) {
+    } else if (desktopValueFlags.includes(key)) {
       params.push("--" + key, value(key)!);
     } else if (!["project", "renderer", "out", "entry", "html", "assets", "release"].includes(key)) {
       throw new Error("Unknown desktop build option --" + key);

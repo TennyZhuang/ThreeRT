@@ -30,16 +30,18 @@ fn coverageIndex(id: vec3u) -> u32 {
 }
 `;
 
-export function coverageStart(output: string) {
+export function coverageStart(output: string, mixed = false) {
   return /* wgsl */ `
-  let repair = all(textureDimensions(${output})==size) && any(size>vec2u(1u));
+  // The queue is cleared before tracing and filled only by the resolve.
+  // Mixed grids have full-sized scratch and cannot infer repair from extent.
+  let repair = ${mixed ? "atomicLoad(&coverageList.count) != 0u" : `all(textureDimensions(${output})==size) && any(size>vec2u(1u))`};
   var id = thread;
   if (repair) {
     let index = coverageIndex(thread);
     if (index >= min(atomicLoad(&coverageList.count),arrayLength(&coverageList.pixels))) { return; }
     let flat = coverageList.pixels[index];
     id = vec3u(flat%size.x,flat/size.x,0u);
-  }
+  }${mixed ? " else { id = groupRayPhases(thread, size); }" : ""}
   if (any(id.xy >= textureDimensions(${output}))) { return; }
   let pixel = select(sourcePixel(vec2i(id.xy),size),vec2i(id.xy),repair);`;
 }

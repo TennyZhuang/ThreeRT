@@ -29,7 +29,7 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
   // After moving a whole ray cell, the previous footprint can miss narrow
   // highlights even when reprojection still finds the same receiver.
   let sharp = rough <= MIRROR_WIDTH;
-  let moved = speed >= f32(stride);
+  let moved = speed >= f32(reflectionStride);
   if (!sharp || measured || moved) {
     let risk = specular * (0.65 + contribution) + min(speed * 0.015,0.19);
     // Low-contrast broad lobes need extra samples chiefly when moving or

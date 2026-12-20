@@ -65,7 +65,7 @@ function parseArgs(argv: string[]) {
       const v = a === "--bundler" ? argv[++i] : a.slice(10);
       if (v !== "auto" && v !== "vite" && v !== "esbuild") throw new Error("Expected --bundler auto|vite|esbuild");
       opts.bundler = v;
-    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|diffuse-bounces|shadow-lights|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|out|assets|html|base)(=|$)/.test(a)) {
+    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|diffuse-bounces|shadow-lights|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|shadow-ray-scale|diffuse-ray-scale|reflection-ray-scale|out|assets|html|base)(=|$)/.test(a)) {
       const name = a.slice(2).split("=")[0];
       const v = a.includes("=") ? a.slice(a.indexOf("=")+1) : argv[++i];
       if (!v || v.startsWith("--")) throw new Error("--" + name + " needs a value");
@@ -82,6 +82,11 @@ function parseArgs(argv: string[]) {
         const max = name === "bounces" || name === "diffuse-bounces" ? 4 : 16;
         if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > max) throw new Error("--"+name+" must be an integer from 1 to "+max);
         opts.defaults[key] = Number(v);
+      } else if (name.endsWith("-ray-scale")) {
+        const scale = Number(v);
+        if (scale !== 0.5 && scale !== 1) throw new Error("--" + name + " must be 0.5 or 1");
+        const key = name === "shadow-ray-scale" ? "shadowRayScale" : name === "diffuse-ray-scale" ? "diffuseRayScale" : "reflectionRayScale";
+        opts.defaults[key] = scale;
       } else if (name === "render-scale") {
         if (!(Number(v) >= 1/3 && Number(v) <= 1)) throw new Error("--render-scale must be between 1/3 and 1");
         opts.defaults.renderScale = Number(v);
@@ -114,7 +119,7 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--radiance-cache] [--coverage-repair] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--shadow-ray-scale 0.5|1] [--diffuse-ray-scale 0.5|1] [--reflection-ray-scale 0.5|1] [--radiance-cache] [--coverage-repair] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
       console.log("--bundler auto|vite|esbuild runs project Vite config and plugins for declared Vite projects by default. Select esbuild to bypass them.");
       process.exit(0);
     } else {

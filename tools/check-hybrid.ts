@@ -60,7 +60,8 @@ if (application) {
   if (requireOIDN) assert.ok(automatic.calls.some(s => s.denoiser === "oidn"));
   process.exit(0);
 }
-for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],["--reflection-samples"],
+for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],
+                                    ["--shadow-ray-scale","0"],["--diffuse-ray-scale","0.75"],["--reflection-ray-scale"],["--reflection-samples"],
                                     ["--transparent-layers","0"],["--transparent-layers","17"],["--transmission-crossings","2.5"],["--bounces","5"],
                                     ["--reflection-samples","-1"],["--reflection-samples","1.5"],["--reflection-samples","65"]]) {
   const invalid = spawnSync(bin,["--frames","1",flag,...value],{cwd:root,encoding:"utf8",timeout:10_000,windowsHide:true});
@@ -924,6 +925,7 @@ if (!log.includes("hardware ray queries: true")) {
   for (const step of ["start", "edit", "empty"]) {
     for (const path of ["auto", "bins", "limited"]) equivalent(path + "-" + step, "inline-" + step);
     equivalent("multi-bins-" + step, "multi-inline-" + step);
+    equivalent("mixed-bins-" + step, "mixed-inline-" + step);
   }
   compare("multi-bins-start", "multi-bins-edit");
   compare("multi-bins-edit", "multi-bins-empty");
@@ -1152,6 +1154,10 @@ if (!log.includes("hardware ray queries: true")) {
   assert.ok(measureLight("relit-1").red > 0.7 * referenceLight, "delayed response on a dark receiver");
   assert.ok(Math.abs(measureLight("relit").red / referenceLight - 1) < 0.05, "black cells stayed dark after relighting");
 
+  await runFixture("ray-grid", /ray grid checks passed/);
+  equivalent("grid-1-1", "grid-1-0.5");
+  equivalent("grid-0.5-1", "grid-0.5-0.5");
+  compare("grid-1-1", "grid-0.5-0.5");
   const samplingTest = join(out, "test/sampling.js");
   for (const name of ["cold", "split", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
       "glossy-0","glossy-1","glossy-12","glossy-13","glossy-reference","glossy-dark","glossy-off"]) {
@@ -1369,6 +1375,11 @@ if (!log.includes("hardware ray queries: true")) {
   capture("circuit", "circuit");
   capture("circuit", "repeat", "--ray-sampling", "fixed");
   compare("circuit", "repeat", true);
+  assert.partialDeepStrictEqual(capture("gallery", "mixed-grid", "--shadow-ray-scale", "0.5",
+    "--diffuse-ray-scale", "1", "--reflection-ray-scale", "0.5"), {
+    rayWidth: 641, rayHeight: 401, shadowRayWidth: 321, shadowRayHeight: 201,
+    diffuseRayWidth: 641, diffuseRayHeight: 401, reflectionRayWidth: 321, reflectionRayHeight: 201,
+  });
   capture("gallery", "gallery");
   assert.equal(capture("orrery", "orrery").sampledTextures, 2);
   capture("kaleido", "single", "--bounces", "1");

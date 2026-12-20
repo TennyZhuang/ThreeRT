@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { planRayGrid } from "../src/hybrid-options.ts";
 import * as T from "three/webgpu";
 import { NormalMaterials } from "../src/hybrid-prepass.ts";
 import { visibilityWGSL } from "../src/hybrid-visibility.ts";
 
 test("only the indirect dispatch traces panes and shares one material program with opaque receivers",()=>{
-  const base={bounce:"// test",temporal:true,half:true,guide:true};
+  const base={bounce:"// test",temporal:true,grid:planRayGrid({rayScale:0.5}),guide:true};
   const plain=visibilityWGSL("",base);
   assert.ok(!plain.includes("thinGuide"));
   for(const split of [true,false]){
