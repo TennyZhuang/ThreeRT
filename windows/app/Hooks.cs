@@ -3,10 +3,16 @@
 //   THREERT_OPEN=<id>          open a title (a catalog slug) or a GitHub project
 //                              (github.com/owner/repo; installed first if needed) at launch
 //   THREERT_DRIVE='[[ms,{…}]]' events to the page at times after its first frame
-//                              (the shell's own: key, hover, touch, button, axis, rayTracing…;
-//                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title)
+//                              (the shell's own: key, hover, touch, button, axis…;
+//                              {"type":"rayTracing","enabled":b} is the switch, as the pill and Ctrl+Shift+T;
+//                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title;
+//                              {"type":"settings"} opens Settings;
+//                              {"type":"fail","message":…} fails the page as an error would (the lock);
+//                              {"type":"report","enabled":b,"available":b,"reason":…} a ray tracing report as
+//                              the page's)
 //   THREERT_STATE=<path>       writes where the app is as JSON every second
-//                              (screen, stage, presented, failure, rayTracing)
+//                              (screen, stage, presented, failure, rayTracing; ray: the switch's case,
+//                              rayNotice, rayReason, rayTracingPreference, gpu {name, traces})
 //   THREERT_QUIT=<seconds>     quits that long after the first frame
 using System.Text.Json.Nodes;
 
@@ -68,6 +74,9 @@ public static class Hooks
                     switch (J.S(e["type"]))
                     {
                         case "rayTracing": Page.Shared.SetRayTracing(J.B(e["enabled"])); break;
+                        case "settings": w.Settings(); break;
+                        case "fail": Page.Shared.Fail(J.S(e["message"]) ?? "The game stopped"); break;
+                        case "report": Page.Shared.State.RayReport(J.B(e["enabled"]), J.B(e["available"]), J.S(e["reason"])); break;
                         case "back": w.Stop(); break;
                         case "open": if (J.S(e["id"]) is { } id) w.Play(id); break;
                         default: Page.Shared.Send((JsonObject)e.DeepClone()); break;
@@ -105,6 +114,9 @@ public static class Hooks
         {
             ["screen"] = screen, ["stage"] = s.Stage, ["presented"] = s.Presented, ["failure"] = s.Failure,
             ["rayTracing"] = s.RayTracing, ["rayTracingAvailable"] = s.RayTracingAvailable,
+            ["ray"] = s.Switch(Preferences.Shared.RayTracing)?.Name(), ["rayNotice"] = s.Notice?.Text(), ["rayReason"] = s.RayReason,
+            ["rayTracingPreference"] = Preferences.Shared.RayTracing,
+            ["gpu"] = new JsonObject { ["name"] = RayDevice.Gpu, ["traces"] = RayDevice.Traces },
             ["locked"] = s.Locked, ["received"] = s.Received, ["notice"] = w.NoticeText,
             ["installs"] = installs, ["window"] = w.Hwnd.ToInt64().ToString(),
             ["drawn"] = s.Drawn, ["served"] = s.Served, ["expected"] = s.Expected, ["sizes"] = sizes, ["httpReceived"] = Http.Received,

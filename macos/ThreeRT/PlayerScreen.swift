@@ -6,6 +6,7 @@ import SwiftUI
 struct PlayerScreen: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @EnvironmentObject var settings: Preferences
     @ObservedObject private var state = Page.shared.state
 
     var body: some View {
@@ -14,8 +15,25 @@ struct PlayerScreen: View {
             if !state.drawn && state.failure == nil { LoadingCard(name: name, cover: library.covers[id], state: state).transition(.opacity) }
             if let view = app.playerView { PageHost(view: view) }
             if let failure = state.failure { stopped(failure) }
+            rays
         }
         .animation(.easeOut(duration: 0.25), value: state.drawn)
+    }
+
+    /// The ray tracing switch's notice (top centre, after a change) and explainer (under the bar's pill, while it is
+    /// hovered), over the picture.
+    @ViewBuilder private var rays: some View {
+        if let notice = state.rayNotice {
+            RayNoticeView(notice: notice).padding(.top, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .transition(.opacity.combined(with: .offset(y: -6)))
+        }
+        if state.rayExplainer, state.failure == nil, let rays = state.raySwitch(preference: settings.rayTracing) {
+            RayExplainer(state: rays, shortcut: "⌘T").padding(.top, 10).padding(.trailing, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
     }
 
     private var name: String { library.titles.first { $0.id == id }?.name ?? library.project(id)?.name ?? "" }
@@ -71,9 +89,14 @@ struct SettingsView: View {
                 Picker("Resolution", selection: $settings.resolutionCap) {
                     ForEach(Preferences.caps, id: \.0) { Text($0.1).tag($0.0) }
                 }
-                Toggle("Ray tracing in hybrid projects", isOn: $settings.rayTracing)
-                Text("The most pixels a game draws at (its height); the window scales the picture to fit. Ray tracing needs a Mac with hardware ray queries (Apple M3 or later); elsewhere hybrid projects draw raster.")
+                Text("The most pixels a game draws at (its height); the window scales the picture to fit.")
                     .font(.caption).foregroundStyle(.secondary)
+                // docs/RAY-TRACING-SWITCH.md: the default for every hybrid project; a running one follows it.
+                Toggle(isOn: Binding(get: { settings.rayTracing }, set: { Page.shared.setRayTracing($0) })) {
+                    Text(RayWords.name)
+                }
+                .tint(Ink.tungsten)
+                RaySettingText().font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Meshy Land games", isOn: $settings.meshyLand)

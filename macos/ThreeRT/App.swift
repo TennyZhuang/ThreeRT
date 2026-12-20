@@ -59,16 +59,22 @@ struct ThreeRTApp: App {
 
 /// The Game menu. It observes the player: the page reports whether it can trace only after the game opens, and a
 /// scene's commands read `Page.shared.state` once, so Turn Ray Tracing Off (⌘T) stayed disabled for the whole game.
+/// ⌘T does what a click on the bar's pill does (docs/RAY-TRACING-SWITCH.md): off while it can't switch.
 struct GameCommands: Commands {
     @ObservedObject var app: AppState
     @ObservedObject var settings: Preferences
     @ObservedObject var player: PlayerState
 
     var body: some Commands {
+        let rays = app.playing ? player.raySwitch(preference: settings.rayTracing) : nil
         CommandMenu("Game") {
             Button("Restart") { Page.shared.retry() }.keyboardShortcut("r").disabled(!app.playing)
-            Button(settings.rayTracing ? "Turn Ray Tracing Off" : "Turn Ray Tracing On") { Page.shared.setRayTracing(!settings.rayTracing) }
-                .keyboardShortcut("t").disabled(!app.playing || player.rayTracing == nil)
+            // The action reads the switch when it runs: a menu keeps the closure of the body it was built from.
+            Button(rays?.lit ?? settings.rayTracing ? "Turn Ray Tracing Off" : "Turn Ray Tracing On") {
+                guard let now = Page.shared.state.raySwitch(preference: Preferences.shared.rayTracing), now.toggles else { return }
+                Page.shared.setRayTracing(!now.lit)
+            }
+            .keyboardShortcut("t").disabled(!(rays?.toggles ?? false))
             Divider()
             Button("Back to Library") { app.back() }.keyboardShortcut("[").disabled(app.screen == .library)
         }
@@ -117,6 +123,7 @@ struct RootView: View {
 
 struct TopBar: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var settings: Preferences
     @ObservedObject private var state = Page.shared.state
 
     var body: some View {
@@ -130,11 +137,7 @@ struct TopBar: View {
                     .font(.title).foregroundStyle(Ink.bone).lineLimit(1)
                 if state.locked { Text("Esc releases the mouse").font(.caption).foregroundStyle(Ink.mute) }
                 Spacer(minLength: 12)
-                if let on = state.rayTracing {
-                    RayToggle(on: on) { Page.shared.setRayTracing(!on) }
-                } else if Library.shared.project(id)?.renderer == "hybrid", state.presented, !state.rayTracingAvailable {
-                    Badge(text: "Raster · no ray queries", tone: .warn)
-                }
+                if let rays = state.raySwitch(preference: settings.rayTracing) { RayPill(state: rays) }
             case .detail:
                 Button { app.back() } label: { Label("Library", systemImage: "chevron.left") }
                     .buttonStyle(InkButtonStyle(kind: .ghost, inset: true))
@@ -159,26 +162,41 @@ struct TopBar: View {
     }
 }
 
-/// The player's ray tracing switch: tungsten when the light is traced.
-struct RayToggle: View {
-    let on: Bool
-    let action: () -> Void
+/// The player's ray tracing switch (docs/RAY-TRACING-SWITCH.md, RayTracing.swift): at the bar's right end the whole
+/// time a hybrid project plays. A click switches (⌘T too); hovering brings up the explainer over the picture's corner
+/// below it (PlayerScreen); where it can't switch (no ray queries, locked on) a click brings it up and keeps it.
+struct RayPill: View {
+    let state: RaySwitch
+    @ObservedObject private var player = Page.shared.state
     @State private var hover = false
+    @State private var pending: DispatchWorkItem?
+
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                Circle().fill(on ? Ink.tungsten : Ink.faint).frame(width: 7, height: 7).shadow(color: on ? Ink.tungsten.opacity(0.8) : .clear, radius: 4)
-                Text(on ? "Ray tracing on" : "Ray tracing off").font(.geist(13, bold: on))
+        Button {
+            pending?.cancel()
+            if state.toggles {
+                player.rayExplainer = false
+                Page.shared.setRayTracing(!state.lit)
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) { player.rayExplainer.toggle() }
             }
-            .foregroundStyle(on ? Ink.filament : Ink.bone2)
-            .padding(.horizontal, 12).frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Radius.inset).fill(on ? Ink.tungsten.opacity(hover ? 0.16 : 0.1) : Ink.bone.opacity(hover ? 0.08 : 0.04)))
-            .overlay(RoundedRectangle(cornerRadius: Radius.inset).strokeBorder(on ? Ink.tungsten.opacity(0.35) : Ink.line))
-            .contentShape(Rectangle())
+        } label: {
+            RayPillFace(state: state, hover: hover)
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .help("⌘T")
+        .onHover { inside in
+            hover = inside
+            pending?.cancel()
+            if inside {
+                let show = DispatchWorkItem { withAnimation(.easeOut(duration: 0.15)) { player.rayExplainer = true } }
+                pending = show
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: show)
+            } else {
+                withAnimation(.easeIn(duration: 0.12)) { player.rayExplainer = false }
+            }
+        }
+        .accessibilityLabel(state.spoken)
+        .accessibilityHint(state.toggles ? "Turns ray tracing \(state.lit ? "off" : "on") (⌘T)" : state.reason ?? "")
     }
 }
 

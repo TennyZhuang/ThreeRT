@@ -43,9 +43,29 @@ final class PlayerState: ObservableObject {
     @Published var reading = false
     @Published var failure: String?
     @Published var locked = false
-    /// A hybrid project's ray tracing: nil until the page reports, then whether it is on.
+    // The ray tracing switch (RayTracing.swift, docs/RAY-TRACING-SWITCH.md).
+    /// The open title is a hybrid project: the only kind with a switch.
+    @Published var hybrid = false
+    /// The page has reported ({type:"rayTracing"}) since the title opened.
+    @Published var rayReported = false
+    /// A hybrid project's ray tracing: nil until the page reports (or when it can't trace), then whether it is on.
     @Published var rayTracing: Bool?
     @Published var rayTracingAvailable = false
+    /// Why the page draws raster when it can't trace (the report's `reason`; "hardware": no ray queries).
+    @Published var rayReason: String?
+    /// The switch was used: what it asked for, until the picture has it.
+    @Published var rayAsked: Bool?
+    /// This project can't draw raster on this GPU (RayLocks): tracing stays on.
+    @Published var rayLocked = false
+    /// The short line over the picture after a change.
+    @Published var rayNotice: RayNotice?
+    /// The explainer card is up (the Mac: hovering the pill; iPhone: a long press).
+    @Published var rayExplainer = false
+    /// The page has answered the switch since it was used; the next frame on screen settles it.
+    var rayAnswered = false
+    var rayAskToken = 0, rayNoticeToken = 0
+    /// The title was reopened traced after it failed raster: say so with its first report.
+    var rayAnnounceLock = false
     @Published var received: Int64 = 0
     /// The diagnostics panel's lines (ThreeRT for iPhone, Settings → Diagnostics).
     @Published var diagnostics: [String] = []
