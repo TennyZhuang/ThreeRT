@@ -21,7 +21,14 @@ use crate::{STATE, State, WINDOW, completions, flush_writes_now, token};
 type F = fn(Ctx, &[Value]) -> NativeResult;
 
 fn arg(a: &[Value], i: usize) -> Value {
-    a.get(i).copied().unwrap_or(Value(std::ptr::null()))
+    #[cfg(feature = "v8")]
+    {
+        a.get(i).copied().unwrap_or_else(Value::none)
+    }
+    #[cfg(not(feature = "v8"))]
+    {
+        a.get(i).copied().unwrap_or(Value(std::ptr::null()))
+    }
 }
 fn is_missing(c: Ctx, a: &[Value], i: usize) -> bool {
     a.get(i).is_none_or(|v| args::is_nullish(c, *v))
@@ -261,9 +268,7 @@ pub fn install(c: Ctx, native: Value) {
         ("querySetDestroy", query_set_destroy),
         ("createRenderBundleEncoder", create_render_bundle_encoder),
         ("finishBundle", finish_bundle),
-        ("finish", finish),
         ("submit", submit),
-        ("writeBuffer", write_buffer),
         ("writeTexture", write_texture),
         ("copyExternal", copy_external),
         ("pushErrorScope", push_error_scope),
@@ -277,13 +282,13 @@ pub fn install(c: Ctx, native: Value) {
         ("canvasResize", canvas_resize),
         ("canvasConfigure", canvas_configure),
         ("canvasUnconfigure", canvas_unconfigure),
-        ("canvasTexture", canvas_texture),
         ("canvasRead", canvas_read),
         ("canvasRelease", canvas_release),
         ("stats", stats),
     ];
-    for &(name, f) in fns {
-        let value = if let Some(trace) = rt::call_trace() {
+    let trace = rt::call_trace();
+    let bind = |name: &'static str, f: F| {
+        let value = if let Some(trace) = trace {
             c.function(move |c, _this, a| {
                 trace(name);
                 let result = f(c, a);
@@ -294,7 +299,130 @@ pub fn install(c: Ctx, native: Value) {
             c.function(move |c, _this, a| f(c, a))
         };
         o.set(c, name, value);
+    };
+    for &(name, f) in fns {
+        bind(name, f);
     }
+    #[cfg(feature = "v8")]
+    {
+        let bind_fast = |name: &'static str, f: F, overloads: &'static [jsc::v8::fast_api::CFunction]| {
+            if trace.is_some() {
+                bind(name, f);
+            } else {
+                o.set(c, name, c.fast_function(move |c, _this, a| f(c, a), overloads));
+            }
+        };
+        bind_fast("writeBuffer", write_buffer, fast::WRITE_BUFFER);
+        bind_fast("writeBuffers", write_buffers, fast::WRITE_BUFFERS);
+        bind_fast("writeBuffersSubmitOne", write_buffers_submit_one, fast::WRITE_BUFFERS_SUBMIT_ONE);
+        bind_fast("finish", finish, fast::FINISH);
+        bind_fast("submitOne", submit_one, fast::SUBMIT_ONE);
+        bind_fast("canvasTexture", canvas_texture, fast::CANVAS_TEXTURE);
+        bind_fast("createDefaultView", create_default_view, fast::CREATE_DEFAULT_VIEW);
+    }
+    #[cfg(not(feature = "v8"))]
+    {
+        bind("writeBuffer", write_buffer);
+        bind("writeBuffers", write_buffers);
+        bind("writeBuffersSubmitOne", write_buffers_submit_one);
+        bind("finish", finish);
+        bind("submitOne", submit_one);
+        bind("canvasTexture", canvas_texture);
+        bind("createDefaultView", create_default_view);
+    }
+}
+
+#[cfg(feature = "v8")]
+mod fast {
+    use super::*;
+    use jsc::v8::fast_api::{CFunction, CFunctionInfo, Int64Representation, Type};
+
+    pub const WRITE_BUFFER: &[CFunction] = &[CFunction::new(
+        write_buffer_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::Uint64.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::Int64.as_info(),
+            ],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const WRITE_BUFFERS: &[CFunction] = &[CFunction::new(
+        write_buffers_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[
+                Type::V8Value.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+            ],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const WRITE_BUFFERS_SUBMIT_ONE: &[CFunction] = &[CFunction::new(
+        write_buffers_submit_one_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[
+                Type::V8Value.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::Uint32.as_info(),
+            ],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const FINISH: &[CFunction] = &[CFunction::new(
+        finish_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[
+                Type::V8Value.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+            ],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const SUBMIT_ONE: &[CFunction] = &[CFunction::new(
+        submit_one_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[Type::V8Value.as_info(), Type::Uint32.as_info()],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const CANVAS_TEXTURE: &[CFunction] = &[CFunction::new(
+        canvas_texture_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[Type::V8Value.as_info(), Type::Uint32.as_info()],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const CREATE_DEFAULT_VIEW: &[CFunction] = &[CFunction::new(
+        create_default_view_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[Type::V8Value.as_info(), Type::Uint32.as_info()],
+            Int64Representation::Number,
+        ),
+    )];
 }
 
 // ------------------------------------------------------------------------------------- adapter
@@ -573,8 +701,8 @@ fn unmap(c: Ctx, a: &[Value]) -> NativeResult {
         for i in 0..n / 2 {
             let off = list.at(c, i * 2).to_num(c).max(0.0) as u64;
             let v = list.at(c, i * 2 + 1);
-            if let Some(b) = v.bytes(c) {
-                writes.push((off, b.to_vec()));
+            if let Some(b) = args::with_buffer_or_view_bytes(c, v, |b| b.to_vec()) {
+                writes.push((off, b));
             }
         }
     }
@@ -613,26 +741,21 @@ fn unmap(c: Ctx, a: &[Value]) -> NativeResult {
     Ok(args::undef(c))
 }
 
-/// writeBuffer(id, bufferOffset, data, dataByteOffset, byteSize|-1)
-fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
-    let t0 = Instant::now();
-    let (id, dst) = (u(c, a, 0), u64a(c, a, 1));
-    let data = arg(a, 2);
-    let src_off = u64a(c, a, 3) as usize;
-    let requested = opt_u64(c, a, 4);
-    let bytes: &[u8] = match args::view(c, data) {
-        Some(b) => b,
-        None => match data.bytes(c) {
-            Some(b) => b,
-            None => return Err("TypeError: writeBuffer data must be an ArrayBuffer or ArrayBufferView".into()),
-        },
-    };
-    let size = requested.map(|s| s as usize).unwrap_or(bytes.len().saturating_sub(src_off));
+fn write_buffer_core(
+    id: u32,
+    dst: u64,
+    bytes: &[u8],
+    src_off: usize,
+    requested: Option<usize>,
+) -> u32 {
+    let size = requested.unwrap_or_else(|| bytes.len().saturating_sub(src_off));
     if src_off > bytes.len() || size > bytes.len() - src_off {
-        return Err("OperationError: writeBuffer data range is out of bounds".into());
+        return 2;
     }
     let src = &bytes[src_off..src_off + size];
     with(|st| {
+        #[cfg(feature = "ray-query")]
+        let t0 = st.stats.bridge.is_some().then(Instant::now);
         let err = match st.slab.buffer(id) {
             Err(e) => Some(e),
             Ok(b) if b.destroyed => Some("writeBuffer: the buffer is destroyed".into()),
@@ -664,14 +787,220 @@ fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
         }
         st.stats.writes += 1;
         st.stats.write_bytes += size as u64;
-        let elapsed = t0.elapsed().as_nanos() as u64;
-        st.stats.write_ns += elapsed;
         #[cfg(feature = "ray-query")]
-        if let Some(b) = &mut st.stats.bridge {
-            b.write_capture_ns += elapsed;
+        if let Some(t0) = t0 {
+            let elapsed = t0.elapsed().as_nanos() as u64;
+            st.stats.write_ns += elapsed;
+            if let Some(b) = &mut st.stats.bridge {
+                b.write_capture_ns += elapsed;
+            }
         }
     });
-    Ok(args::undef(c))
+    0
+}
+
+/// writeBuffer(id, bufferOffset, data, dataByteOffset, byteSize|-1)
+fn write_buffer(c: Ctx, a: &[Value]) -> NativeResult {
+    let (id, dst) = (u(c, a, 0), u64a(c, a, 1));
+    let data = arg(a, 2);
+    let src_off = u64a(c, a, 3) as usize;
+    let requested = opt_u64(c, a, 4).map(|s| s as usize);
+    let code = args::with_buffer_or_view_bytes(c, data, |bytes| {
+        write_buffer_core(id, dst, bytes, src_off, requested)
+    })
+    .unwrap_or(1);
+    match code {
+        0 => Ok(args::int_val(c, 0)),
+        1 => Err("TypeError: writeBuffer data must be an ArrayBuffer or ArrayBufferView".into()),
+        _ => Err("OperationError: writeBuffer data range is out of bounds".into()),
+    }
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn write_buffer_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    id: u32,
+    dst: u64,
+    data: jsc::v8::Local<jsc::v8::Value>,
+    src_off: u32,
+    req_size: i64,
+) -> u32 {
+    let mut stack = [0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+    let Some(bytes) = jsc::view_bytes_stack(data, &mut stack) else {
+        return 1;
+    };
+    let requested = if req_size >= 0 { Some(req_size as usize) } else { None };
+    write_buffer_core(id, dst, bytes, src_off as usize, requested)
+}
+
+fn write_buffers_core(
+    meta_bytes: &[u8],
+    op_count: u32,
+    data_bytes: &[u8],
+    data_len: u32,
+) -> u32 {
+    let op_count = op_count as usize;
+    let data_len = data_len as usize;
+    let Some(meta_need) = op_count.checked_mul(12) else {
+        return 2;
+    };
+    if meta_need > meta_bytes.len() || data_len > data_bytes.len() {
+        return 2;
+    }
+    if op_count == 0 {
+        return 0;
+    }
+    with(|st| {
+        #[cfg(feature = "ray-query")]
+        let t0 = st.stats.bridge.is_some().then(Instant::now);
+        st.writes.staging.reserve(data_len);
+        st.writes.ops.reserve(op_count);
+        let tuned = st.tuned;
+        let mut cursor = 0usize;
+        let mut ok_ops = 0u64;
+        let mut total_bytes = 0u64;
+        let mut rc = 0u32;
+        for chunk in meta_bytes[..meta_need].chunks_exact(12) {
+            let id = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let dst = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as u64;
+            let byte_size = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+            let size = byte_size as usize;
+            let Some(end) = cursor.checked_add(size) else {
+                rc = 2;
+                break;
+            };
+            if end > data_len {
+                rc = 2;
+                break;
+            }
+            let src = &data_bytes[cursor..end];
+            cursor = end;
+            let err = match st.slab.buffer(id) {
+                Err(e) => Some(e),
+                Ok(b) if b.destroyed => Some("writeBuffer: the buffer is destroyed".into()),
+                Ok(b) if b.map != MapState::Unmapped => Some("writeBuffer: the buffer is mapped".into()),
+                Ok(b) if !b.usage.contains(wgpu::BufferUsages::COPY_DST) => Some("writeBuffer: the buffer lacks COPY_DST usage".into()),
+                Ok(b) if dst % 4 != 0 || size % 4 != 0 || dst.checked_add(size as u64).is_none_or(|e| e > b.size) =>
+                    Some(format!("writeBuffer: invalid range [{dst}, {}) for a buffer of size {}", dst.saturating_add(size as u64), b.size)),
+                Ok(_) => None,
+            };
+            if let Some(e) = err {
+                gpu::validation(e);
+                rc = 2;
+                continue;
+            }
+            if size == 0 {
+                continue;
+            }
+            if tuned {
+                #[cfg(feature = "native-raster")]
+                let cacheable = st.slab.raster_access(id).is_none();
+                #[cfg(not(feature = "native-raster"))]
+                let cacheable = true;
+                let dirty = if cacheable {
+                    let b = st.slab.buffer(id).expect("validated buffer");
+                    st.history.update(id, b.usage, b.size, dst, src)
+                } else {
+                    0..size
+                };
+                if !dirty.is_empty() {
+                    st.writes.push(id, dst + dirty.start as u64, &src[dirty], true);
+                }
+            } else {
+                let start = st.writes.staging.len() as u32;
+                st.writes.staging.extend_from_slice(src);
+                st.writes.ops.push((id, dst, start, byte_size));
+            }
+            ok_ops += 1;
+            total_bytes += size as u64;
+        }
+        st.stats.writes += ok_ops;
+        st.stats.write_bytes += total_bytes;
+        #[cfg(feature = "ray-query")]
+        if let Some(t0) = t0 {
+            let elapsed = t0.elapsed().as_nanos() as u64;
+            st.stats.write_ns += elapsed;
+            if let Some(b) = &mut st.stats.bridge {
+                b.write_capture_ns += elapsed;
+            }
+        }
+        rc
+    })
+}
+
+/// writeBuffers(meta: Uint32Array, opCount, data: Uint8Array, byteLen) → 0 ok, 1 bad view, 2 bad bounds/buffer
+fn write_buffers(c: Ctx, a: &[Value]) -> NativeResult {
+    let op_count = u(c, a, 1);
+    let data_len = u(c, a, 3);
+    let code = args::with_view_bytes(c, arg(a, 0), |meta| {
+        args::with_view_bytes(c, arg(a, 2), |data| {
+            write_buffers_core(meta, op_count, data, data_len)
+        })
+    })
+    .flatten()
+    .unwrap_or(1);
+    Ok(args::int_val(c, code as i32))
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn write_buffers_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    meta: jsc::v8::Local<jsc::v8::Value>,
+    op_count: u32,
+    data: jsc::v8::Local<jsc::v8::Value>,
+    data_len: u32,
+) -> u32 {
+    let mut meta_stack = [0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+    let mut data_stack = [0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+    let (Some(meta_bytes), Some(data_bytes)) = (
+        jsc::view_bytes_stack(meta, &mut meta_stack),
+        jsc::view_bytes_stack(data, &mut data_stack),
+    ) else {
+        return 1;
+    };
+    write_buffers_core(meta_bytes, op_count, data_bytes, data_len)
+}
+
+/// writeBuffersSubmitOne(meta, opCount, data, byteLen, cbId) → has_uncaptured
+fn write_buffers_submit_one(c: Ctx, a: &[Value]) -> NativeResult {
+    let _ = gpu()?;
+    let op_count = u(c, a, 1);
+    let data_len = u(c, a, 3);
+    let cb_id = u(c, a, 4);
+    let ok = args::with_view_bytes(c, arg(a, 0), |meta| {
+        args::with_view_bytes(c, arg(a, 2), |data| {
+            let _ = write_buffers_core(meta, op_count, data, data_len);
+            true
+        })
+    })
+    .flatten()
+    .unwrap_or(false);
+    if !ok {
+        gpu::validation("writeBuffersSubmitOne: expected TypedArray arguments");
+    }
+    Ok(args::int_val(c, submit_one_core(cb_id) as i32))
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn write_buffers_submit_one_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    meta: jsc::v8::Local<jsc::v8::Value>,
+    op_count: u32,
+    data: jsc::v8::Local<jsc::v8::Value>,
+    data_len: u32,
+    cb_id: u32,
+) -> u32 {
+    let mut meta_stack = [0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+    let mut data_stack = [0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+    if let (Some(meta_bytes), Some(data_bytes)) = (
+        jsc::view_bytes_stack(meta, &mut meta_stack),
+        jsc::view_bytes_stack(data, &mut data_stack),
+    ) {
+        let _ = write_buffers_core(meta_bytes, op_count, data_bytes, data_len);
+    } else {
+        gpu::validation("writeBuffersSubmitOne: expected TypedArray arguments");
+    }
+    submit_one_core(cb_id)
 }
 
 // ------------------------------------------------------------------------------------- textures
@@ -706,6 +1035,43 @@ fn texture_destroy(c: Ctx, a: &[Value]) -> NativeResult {
         }
     });
     Ok(args::undef(c))
+}
+
+fn create_default_view_core(tex: u32) -> u32 {
+    let r = with(|st| -> Result<u32, String> {
+        let t = st.slab.texture(tex)?;
+        let view = t.tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let canvas = t.canvas;
+        let format = t.format;
+        let id = st.slab.insert(Res::View(ViewRes { view, texture: tex, base_mip: 0, format }));
+        if canvas {
+            if let Some(Some(cv)) = st.canvases.get_mut(st.window_canvas as usize) {
+                if cv.current == tex && cv.owned.is_none() {
+                    cv.direct_views.push(id);
+                }
+            }
+        }
+        Ok(id)
+    });
+    match r {
+        Ok(id) => id,
+        Err(e) => {
+            gpu::validation(format!("createView: {e}"));
+            0
+        }
+    }
+}
+
+fn create_default_view(c: Ctx, a: &[Value]) -> NativeResult {
+    Ok(id_val(c, create_default_view_core(u(c, a, 0))))
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn create_default_view_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    tex: u32,
+) -> u32 {
+    create_default_view_core(tex)
 }
 
 fn create_view(c: Ctx, a: &[Value]) -> NativeResult {
@@ -984,14 +1350,22 @@ fn finish_bundle(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     let n = u(c, a, 2) as usize;
     let label = string(c, a, 3);
-    let bytes = args::view(c, arg(a, 1)).ok_or("finishBundle: expected a Uint32Array")?;
-    let result = with(|st| {
-        let encoder = st.bundle_encoders.remove(&id).ok_or("invalid or finished bundle encoder")?;
-        st.slab.remove(id);
-        let words = command_words(bytes, n)?;
-        let bundle = crate::cmd::bundle(encoder, &st.slab, words, Some(&label))?;
-        Ok::<_, String>(st.slab.insert(Res::RenderBundle(bundle)))
-    });
+    let result = args::with_view_bytes(c, arg(a, 1), |bytes| {
+        with(|st| {
+            let encoder = st.bundle_encoders.remove(&id).ok_or("invalid or finished bundle encoder")?;
+            st.slab.remove(id);
+            let bundle = if bytes.as_ptr() as usize % 4 == 0 {
+                let words = command_words(bytes, n)?;
+                crate::cmd::bundle(encoder, &st.slab, words, Some(&label))?
+            } else {
+                let mut words = Vec::with_capacity(n);
+                copy_words_into(bytes, n, &mut words)?;
+                crate::cmd::bundle(encoder, &st.slab, &words, Some(&label))?
+            };
+            Ok::<_, String>(st.slab.insert(Res::RenderBundle(bundle)))
+        })
+    })
+    .ok_or("finishBundle: expected a Uint32Array")?;
     match result {
         Ok(id) => Ok(id_val(c, id)),
         Err(e) => invalid(c, format!("GPURenderBundleEncoder.finish: {e}")),
@@ -1007,39 +1381,151 @@ fn command_words(bytes: &[u8], n: usize) -> Result<&[u32], String> {
     Ok(unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u32>(), n) })
 }
 
-/// finish(words: Uint32Array, length) → command buffer id. The stream is kept and replayed at
-/// submit, into the frame's encoder.
-fn finish(c: Ctx, a: &[Value]) -> NativeResult {
-    let t0 = Instant::now();
-    let n = u(c, a, 1) as usize;
-    let bytes = args::view(c, arg(a, 0)).ok_or("finish: expected a Uint32Array")?;
-    let src = command_words(bytes, n)?;
+fn copy_words_into(bytes: &[u8], n: usize, dst: &mut Vec<u32>) -> Result<(), String> {
+    if n > bytes.len() / 4 {
+        return Err("finish: bad command stream length".into());
+    }
+    let old = dst.len();
+    dst.reserve(n);
+    // SAFETY: dst has capacity for `n` u32s, `bytes` has at least `n * 4` bytes,
+    // and JS Uint32Array bytes are in native endianness.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            dst.as_mut_ptr().add(old).cast::<u8>(),
+            n * 4,
+        );
+        dst.set_len(old + n);
+    }
+    Ok(())
+}
+
+fn finish_core(bytes: &[u8], n: usize) -> Result<u32, String> {
+    if n > bytes.len() / 4 {
+        return Err("finish: bad command stream length".into());
+    }
     let id = with(|st| {
-        let mut words = if st.tuned { std::mem::take(&mut st.command_words) } else { Vec::new() };
-        words.extend_from_slice(src);
-        st.stats.finish_ns += t0.elapsed().as_nanos() as u64;
         #[cfg(feature = "ray-query")]
-        if let Some(b) = &mut st.stats.bridge {
-            b.command_bytes += n as u64 * 4;
+        let t0 = st.stats.bridge.is_some().then(Instant::now);
+        let mut words = replay::take_command_words(st);
+        let _ = copy_words_into(bytes, n, &mut words);
+        #[cfg(feature = "ray-query")]
+        if let Some(t0) = t0 {
+            st.stats.finish_ns += t0.elapsed().as_nanos() as u64;
+            if let Some(b) = &mut st.stats.bridge {
+                b.command_bytes += n as u64 * 4;
+            }
         }
         st.slab.insert(Res::CommandBuffer(Some(words)))
     });
+    Ok(id)
+}
+
+/// finish(words: Uint32Array, length) → command buffer id. The stream is kept and replayed at
+/// submit, into the frame's encoder.
+fn finish(c: Ctx, a: &[Value]) -> NativeResult {
+    let n = u(c, a, 1) as usize;
+    let id = args::with_view_bytes(c, arg(a, 0), |bytes| finish_core(bytes, n))
+        .ok_or("finish: expected a Uint32Array")??;
     Ok(id_val(c, id))
+}
+
+#[cfg(feature = "v8")]
+#[repr(C, align(8))]
+struct AlignedViewStack([u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP]);
+
+#[cfg(feature = "v8")]
+extern "C" fn finish_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    words: jsc::v8::Local<jsc::v8::Value>,
+    n: u32,
+) -> u32 {
+    let mut stack = AlignedViewStack([0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP]);
+    let Some(bytes) = jsc::view_bytes_stack(words, &mut stack.0) else {
+        return 0;
+    };
+    finish_core(bytes, n as usize).unwrap_or(0)
 }
 
 /// Ids from a Uint32Array (or a plain array) argument.
 fn ids(c: Ctx, v: Value, n: usize) -> Vec<u32> {
-    if let Some(b) = args::view(c, v) {
-        if b.as_ptr() as usize % 4 == 0 && b.len() >= n * 4 {
-            // SAFETY: aligned and long enough; read before any further JSC call.
-            return unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u32, n) }.to_vec();
+    if let Some(out) = args::with_view_bytes(c, v, |b| {
+        if b.len() >= n * 4 {
+            let mut out = Vec::with_capacity(n);
+            let _ = copy_words_into(b, n, &mut out);
+            Some(out)
+        } else {
+            None
         }
+    })
+    .flatten()
+    {
+        return out;
     }
     if v.is_array(c) {
         let len = (v.len(c) as usize).min(n);
         return (0..len).map(|i| v.at(c, i as u32).to_u32(c)).collect();
     }
     Vec::new()
+}
+
+fn submit_one_core(id: u32) -> u32 {
+    let Some(g) = gpu::get() else {
+        gpu::validation("no GPU device");
+        return gpu::has_uncaptured() as u32;
+    };
+    with(|st| {
+        #[cfg(feature = "ray-query")]
+        let t0 = st.stats.bridge.as_mut().map(|b| {
+            b.submit_bytes += 4;
+            Instant::now()
+        });
+        let words = match st.slab.get_mut(id) {
+            Some(Res::CommandBuffer(cb)) => {
+                let w = cb.take();
+                st.slab.remove(id);
+                match w {
+                    Some(words) => words,
+                    None => {
+                        gpu::validation(format!("submit: command buffer {id} is invalid or was already submitted"));
+                        return;
+                    }
+                }
+            }
+            _ => {
+                gpu::validation(format!("submit: {id} is not a command buffer"));
+                return;
+            }
+        };
+        #[cfg(feature = "ray-query")]
+        let write_before = st.stats.write_ns;
+        replay::submit_one(st, g.as_ref(), words);
+        #[cfg(feature = "ray-query")]
+        if let Some(t0) = t0 {
+            st.stats.submit_ns += (t0.elapsed().as_nanos() as u64).saturating_sub(st.stats.write_ns - write_before);
+        }
+        if crate::submit_mode() == crate::SubmitMode::Each {
+            flush_writes_now(st, g.as_ref());
+        }
+        #[cfg(feature = "ray-query")]
+        if let (Some(t0), Some(b)) = (t0, &mut st.stats.bridge) {
+            b.submit_work_ns += t0.elapsed().as_nanos() as u64;
+        }
+    });
+    gpu::has_uncaptured() as u32
+}
+
+fn submit_one(c: Ctx, a: &[Value]) -> NativeResult {
+    let _ = gpu()?;
+    Ok(args::int_val(c, submit_one_core(u(c, a, 0)) as i32))
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn submit_one_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    id: u32,
+) -> u32 {
+    submit_one_core(id)
 }
 
 /// submit(ids, n): replay the command buffers into an encoder of their own, after the writes
@@ -1077,11 +1563,9 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
         }
         let write_before = st.stats.write_ns;
         replay::submit(st, g.as_ref(), &mut streams);
-        if st.tuned {
-            if let Some(mut words) = streams.pop().filter(|v| v.capacity() <= 256 * 1024) {
-                words.clear();
-                st.command_words = words;
-            }
+        if let Some(mut words) = streams.pop().filter(|v| v.capacity() <= 256 * 1024) {
+            words.clear();
+            st.command_words = words;
         }
         // The staging copy is already included in write_ns.
         st.stats.submit_ns += (t0.elapsed().as_nanos() as u64).saturating_sub(st.stats.write_ns - write_before);
@@ -1093,7 +1577,7 @@ fn submit(c: Ctx, a: &[Value]) -> NativeResult {
             b.submit_work_ns += t0.elapsed().as_nanos() as u64 - read;
         }
     });
-    Ok(args::undef(c))
+    Ok(args::int_val(c, gpu::has_uncaptured() as i32))
 }
 
 /// writeTexture(tex, mip, x, y, z, aspect, data, byteOffset, bytesPerRow|-1, rowsPerImage|-1, w, h, d)
@@ -1108,28 +1592,27 @@ fn write_texture(c: Ctx, a: &[Value]) -> NativeResult {
     let bpr = opt_u64(c, a, 8).map(|v| v as u32);
     let rpi = opt_u64(c, a, 9).map(|v| v as u32);
     let size = wgpu::Extent3d { width: u(c, a, 10), height: u(c, a, 11), depth_or_array_layers: u(c, a, 12) };
-    let bytes: &[u8] = match args::view(c, data).map(|b| &*b).or_else(|| data.bytes(c).map(|b| &*b)) {
-        Some(b) => b,
-        None => return Err("TypeError: writeTexture data must be an ArrayBuffer or ArrayBufferView".into()),
-    };
-    if off > bytes.len() {
-        gpu::validation("writeTexture: data offset is past the end of the data");
-        return Ok(args::undef(c));
-    }
-    let src = &bytes[off..];
-    with(|st| crate::before_texture_upload(st, g.as_ref()));
-    with(|st| match st.slab.texture(tex) {
-        Ok(t) => {
-            g.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: mip, origin, aspect },
-                src,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: bpr, rows_per_image: rpi },
-                size,
-            );
-            st.pending_uploads = true;
+    args::with_buffer_or_view_bytes(c, data, |bytes| {
+        if off > bytes.len() {
+            gpu::validation("writeTexture: data offset is past the end of the data");
+            return;
         }
-        Err(e) => gpu::validation(format!("writeTexture: {e}")),
-    });
+        let src = &bytes[off..];
+        with(|st| crate::before_texture_upload(st, g.as_ref()));
+        with(|st| match st.slab.texture(tex) {
+            Ok(t) => {
+                g.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: mip, origin, aspect },
+                    src,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: bpr, rows_per_image: rpi },
+                    size,
+                );
+                st.pending_uploads = true;
+            }
+            Err(e) => gpu::validation(format!("writeTexture: {e}")),
+        });
+    })
+    .ok_or("TypeError: writeTexture data must be an ArrayBuffer or ArrayBufferView")?;
     Ok(args::undef(c))
 }
 
@@ -1163,11 +1646,15 @@ fn copy_external(c: Ctx, a: &[Value]) -> NativeResult {
             upload(image::Source { width: bm.width, height: bm.height, stride: bm.stride, data: bm.data, premultiplied: true })
         }),
         2 => {
-            let Some(bytes) = args::view(c, arg(a, 1)) else { return Err("TypeError: bad ImageData".into()) };
-            if (sw as usize).saturating_mul(sh as usize).saturating_mul(4) > bytes.len() {
-                return Err("TypeError: ImageData is smaller than its size".into());
-            }
-            Some(upload(image::Source { width: sw, height: sh, stride: sw as usize * 4, data: bytes, premultiplied: false }))
+            let Some(res) = args::with_view_bytes(c, arg(a, 1), |bytes| {
+                if (sw as usize).saturating_mul(sh as usize).saturating_mul(4) > bytes.len() {
+                    return Err("TypeError: ImageData is smaller than its size".to_string());
+                }
+                Ok(upload(image::Source { width: sw, height: sh, stride: sw as usize * 4, data: bytes, premultiplied: false }))
+            }) else {
+                return Err("TypeError: bad ImageData".into());
+            };
+            Some(res?)
         }
         3 => {
             let ctx = u(c, a, 1);
@@ -1267,7 +1754,7 @@ fn release(c: Ctx, a: &[Value]) -> NativeResult {
             crate::reclaim::arm(&g.queue);
         }
     });
-    Ok(args::undef(c))
+    Ok(args::int_val(c, gpu::has_uncaptured() as i32))
 }
 
 // ------------------------------------------------------------------------------------- canvases
@@ -1384,29 +1871,43 @@ fn canvas_unconfigure(c: Ctx, a: &[Value]) -> NativeResult {
     Ok(args::undef(c))
 }
 
-/// getCurrentTexture → texture id (throws "InvalidStateError: …" when unconfigured).
-fn canvas_texture(c: Ctx, a: &[Value]) -> NativeResult {
+fn canvas_texture_core(id: u32) -> Result<u32, String> {
     let g = gpu()?;
-    let id = u(c, a, 0);
-    let r = WINDOW.with(|w| {
+    let need_acquire = with(|st| {
+        st.canvases
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|cv| cv.window && cv.config.is_some() && cv.width > 0 && cv.height > 0)
+    });
+    WINDOW.with(|w| {
         let mut w = w.borrow_mut();
+        if need_acquire {
+            w.acquire()?;
+        }
         with(|st| {
             let State { canvases, slab, .. } = st;
             match canvases.get_mut(id as usize) {
-                Some(Some(cv)) => {
-                    if cv.window && cv.config.is_some() && cv.width > 0 && cv.height > 0 {
-                        w.acquire()?;
-                    }
-                    cv.current_texture(&g.device, slab, w.target.as_ref())
-                }
+                Some(Some(cv)) => cv.current_texture(&g.device, slab, w.target.as_ref()),
                 _ => Err("unknown canvas context".into()),
             }
         })
-    });
-    match r {
+    })
+}
+
+/// getCurrentTexture → texture id (throws "InvalidStateError: …" when unconfigured).
+fn canvas_texture(c: Ctx, a: &[Value]) -> NativeResult {
+    match canvas_texture_core(u(c, a, 0)) {
         Ok(t) => Ok(id_val(c, t)),
         Err(e) => Err(format!("InvalidStateError: {e}")),
     }
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn canvas_texture_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    id: u32,
+) -> u32 {
+    canvas_texture_core(id).unwrap_or(0)
 }
 
 /// canvasRead(id) → [width, height, Uint8Array RGBA (unpremultiplied, top-down)] or null
