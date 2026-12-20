@@ -4,13 +4,23 @@
 //                              (github.com/owner/repo; installed first if needed) at launch
 //   THREERT_DRIVE='[[ms,{…}]]' events to the page at times after its first frame
 //                              (the shell's own: key, hover, touch, button, axis, rayTracing…;
-//                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title)
+//                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title,
+//                              {"type":"fail","message":…} stops the page as a failure would, {"type":"report",
+//                              "enabled":…,"available":…,"reason":…} acts as the page's ray tracing report,
+//                              {"type":"settings"} opens Settings (the Mac's window, the iPhone's sheet), {"type":"click","x":…,"y":…} clicks the
+//                              main window (or the one titled "window") through AppKit's event queue at points from
+//                              its top left (a negative x counts from its right edge); for ⌘ shortcuts send real
+//                              keystrokes (System Events) to the app in front: the menus' state isn't visible here)
 //   THREERT_STATE=<path>       writes where the app is as JSON every second
-//                              (screen, stage, presented, failure, rayTracing)
+//                              (screen, stage, presented, failure, rayTracing, ray: the switch's case, rayNotice, gpu)
 //   THREERT_QUIT=<seconds>     quits that long after the first frame
+//   THREERT_RAY_STATE=<case>   holds the player's ray tracing switch in a case, for pictures of it where the page
+//                              can't run (the iOS Simulator): on, off, switching-on, switching-off, no-hardware,
+//                              locked-on, waiting-on, waiting-off; `+notice` adds the notice, `+explainer` the
+//                              explainer (e.g. `off+notice`)
 //   THREERT_DATA=<folder>      keeps the library, downloads and caches there instead of Application Support / Caches
-//                              (a fresh download without touching the person's own; preferences stay in UserDefaults:
-//                              override them for a run with launch arguments, e.g. `--args -rayTracing NO`)
+//                              (a fresh download without touching the person's own); settings are read from UserDefaults
+//                              but no change is saved: set them for a run with launch arguments, e.g. `--args -rayTracing NO`
 //
 // Shared with ThreeRT for iPhone (iphone/): there the variables come from `simctl launch` (SIMCTL_CHILD_THREERT_…) or
 // `devicectl device process launch --environment-variables`.
@@ -42,6 +52,9 @@ enum Hooks {
         NotificationCenter.default.addObserver(forName: .pagePresented, object: nil, queue: .main) { _ in
             Task { @MainActor in presented() }
         }
+        if let forced = env["THREERT_RAY_STATE"], !forced.isEmpty {
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in Task { @MainActor in hold(forced) } }
+        }
         if let path = env["THREERT_STATE"] {
             Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in Task { @MainActor in write(path) } }
         }
@@ -61,6 +74,16 @@ enum Hooks {
                     MainActor.assumeIsolated {
                         switch event["type"] as? String {
                         case "rayTracing": Page.shared.setRayTracing(event["enabled"] as? Bool ?? true)
+                        case "fail": Page.shared.fail(event["message"] as? String ?? "Test failure")
+                        case "report":
+                            Page.shared.state.rayReport(enabled: event["enabled"] as? Bool ?? false, available: event["available"] as? Bool ?? true, reason: event["reason"] as? String)
+                        #if os(iOS)
+                        case "settings": AppState.shared.settingsShown = true
+                        #endif
+                        #if os(macOS)
+                        case "settings": openSettings()
+                        case "click": click(event)
+                        #endif
                         case "back": AppState.shared.stop()
                         case "open": if let id = event["id"] as? String { AppState.shared.play(id) }
                         default: Page.shared.send(event)
@@ -76,6 +99,62 @@ enum Hooks {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { Page.shared.close(wait: true); exit(0) }
             #endif
         }
+    }
+
+    #if os(macOS)
+    /// A real click (mouse down, mouse up through the event queue), so hit testing decides what gets it.
+    private static func click(_ event: [String: Any]) {
+        let title = event["window"] as? String ?? "ThreeRT"
+        guard let w = NSApp.windows.first(where: { $0.isVisible && $0.title == title }), let content = w.contentView,
+              let x = (event["x"] as? NSNumber)?.doubleValue, let y = (event["y"] as? NSNumber)?.doubleValue else { return }
+        w.makeKeyAndOrderFront(nil)
+        let at = NSPoint(x: x < 0 ? content.bounds.width + x : x, y: content.bounds.height - y)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+            else { continue }
+            NSApp.postEvent(e, atStart: false)
+        }
+    }
+
+    /// The app menu's Settings… item, as a click on it.
+    private static func openSettings() {
+        guard let item = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.keyEquivalent == "," }), let action = item.action else {
+            NSLog("ThreeRT hooks: no Settings item")
+            return
+        }
+        NSApp.sendAction(action, to: item.target, from: item)
+    }
+    #endif
+
+    /// THREERT_RAY_STATE: the switch held in one case while a title is in the player.
+    private static func hold(_ spec: String) {
+        guard AppState.shared.playing else { return }
+        let parts = spec.split(separator: "+").map(String.init)
+        let s = Page.shared.state
+        if !s.hybrid { s.hybrid = true }
+        let name = parts.first ?? "on"
+        let want: (reported: Bool, available: Bool, on: Bool, asked: Bool?, locked: Bool) = switch name {
+        case "off": (true, true, false, nil, false)
+        case "switching-on": (true, true, false, true, false)
+        case "switching-off": (true, true, true, false, false)
+        case "no-hardware": (true, false, false, nil, false)
+        case "locked-on": (true, true, true, nil, true)
+        case "waiting-on", "waiting-off": (false, false, false, nil, false)
+        default: (true, true, true, nil, false)
+        }
+        if name.hasPrefix("waiting") { Preferences.shared.rayTracing = name == "waiting-on" }
+        if s.rayReported != want.reported { s.rayReported = want.reported }
+        if s.rayTracingAvailable != want.available { s.rayTracingAvailable = want.available }
+        let on: Bool? = want.available ? want.on : nil
+        if s.rayTracing != on { s.rayTracing = on }
+        if s.rayAsked != want.asked { s.rayAsked = want.asked }
+        if s.rayLocked != want.locked { s.rayLocked = want.locked }
+        if !want.available, want.reported, s.rayReason == nil { s.rayReason = "hardware" }
+        if parts.contains("notice"), s.rayNotice == nil {
+            s.rayNotice = want.locked ? .locked : on == false ? .off : .on
+        }
+        if parts.contains("explainer"), !s.rayExplainer { s.rayExplainer = true }
     }
 
     private static func write(_ path: String) {
@@ -96,8 +175,14 @@ enum Hooks {
                 p.size.map { (p.id, ["transfer": $0.transfer, "disk": $0.disk, "exact": $0.exact] as [String: Any]) }
             }),
         ]
+        now["ray"] = s.raySwitch(preference: Preferences.shared.rayTracing)?.name ?? NSNull()
+        now["rayNotice"] = s.rayNotice?.text ?? NSNull()
+        now["rayReason"] = s.rayReason ?? NSNull()
+        now["gpu"] = ["name": RayDevice.shared.gpu, "traces": RayDevice.shared.traces]
+        now["rayTracingPreference"] = Preferences.shared.rayTracing
         #if os(macOS)
         now["window"] = NSApp.windows.first(where: \.isVisible).map { "\(Int($0.windowNumber))" } ?? ""
+        now["windows"] = Dictionary(NSApp.windows.filter(\.isVisible).map { ($0.title.isEmpty ? "untitled" : $0.title, Int($0.windowNumber)) }, uniquingKeysWith: { a, _ in a })
         #endif
         if let data = try? JSONSerialization.data(withJSONObject: now, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)

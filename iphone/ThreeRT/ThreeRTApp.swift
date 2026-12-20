@@ -63,14 +63,13 @@ struct ThreeRTApp: App {
 struct RootView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
-    @State private var settings = false
 
     var body: some View {
         ZStack {
             Ink.bg.ignoresSafeArea()
             switch app.screen {
             case .library:
-                LibraryView(settings: $settings).transition(.opacity)
+                LibraryView(settings: $app.settingsShown).transition(.opacity)
             case .detail(let id):
                 DetailView(id: id).id(id).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 28)), removal: .opacity))
             case .player:
@@ -88,7 +87,7 @@ struct RootView: View {
         .tint(Ink.bone2)
         .animation(.easeOut(duration: 0.2), value: app.screen)
         .sheet(isPresented: $app.adding) { AddProjectSheet().presentationDetents([.medium]).presentationBackground(Ink.bg) }
-        .sheet(isPresented: $settings) { SettingsView().presentationBackground(Ink.bg) }
+        .sheet(isPresented: $app.settingsShown) { SettingsView().presentationBackground(Ink.bg) }
         .onChange(of: app.playing) { _, playing in Orientation.playing(playing) }
     }
 }
@@ -104,12 +103,20 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    // docs/RAY-TRACING-SWITCH.md: the default for every hybrid project; a running one follows it.
+                    Toggle(isOn: Binding(get: { settings.rayTracing }, set: { Page.shared.setRayTracing($0) })) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(RayWords.name)
+                            Text(RayWords.setting).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(Ink.tungsten)
+                    RayCapabilityRow()
                     Picker("Resolution", selection: $settings.resolutionCap) {
                         ForEach(Preferences.caps, id: \.0) { Text($0.1).tag($0.0) }
                     }
-                    Toggle("Ray tracing in hybrid projects", isOn: $settings.rayTracing)
                 } header: { Text("Graphics") } footer: {
-                    Text("The most pixels a game draws (its height); the screen scales the picture to fit. Ray tracing needs hardware ray queries: iPhone 15 Pro, iPhone 16 and later, or an iPad with an M-series chip from M3 on. Elsewhere hybrid projects draw raster.")
+                    Text("Resolution: the most pixels a game draws (its height); the screen scales the picture to fit.")
                 }
                 Section {
                     Toggle("Meshy Land games", isOn: $settings.meshyLand)
@@ -159,6 +166,17 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .onAppear { cache = library.cacheSize() }
+    }
+}
+
+/// Settings › Graphics: what this phone's GPU can do with ray tracing (from the GPU, then from what a page reported).
+struct RayCapabilityRow: View {
+    @ObservedObject private var device = RayDevice.shared
+    var body: some View {
+        HStack(spacing: 8) {
+            RayLamp(lit: device.traces, size: 6)
+            Text(device.line).font(.footnote).foregroundStyle(.secondary)
+        }
     }
 }
 
