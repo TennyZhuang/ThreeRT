@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import * as T from "three/webgpu";
 import { float, positionLocal, uniform } from "three/tsl";
+import { RayUpdates } from "../../../webgpu/js/ray-updates.ts";
 import { BounceMaterials } from "../src/hybrid-bounce.ts";
 import { DeformationPass } from "../src/hybrid-deform.ts";
 import { RayEffects } from "../src/hybrid-effects.ts";
@@ -23,8 +24,8 @@ import {
   WORLD_SYNC_STRIDE,
 } from "../src/hybrid-instances.ts";
 
-// Exercise actual collection, material rows and motion history. Only the
-// GPU bindings and the final native TLAS slot allocator are stand-ins.
+// Exercise collection, slot allocation, material rows and motion history.
+// Only GPU buffers and the native build are stand-ins.
 function fixture() {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera();
@@ -50,28 +51,32 @@ function fixture() {
   const deformations = new DeformationPass(device, renderer, unused, unused);
   const effects = new RayEffects();
   const particles = new ParticlePass();
-  const slots = new Map<number, number>();
+  const updates = new RayUpdates();
   const submitted: Parameters<RayScene["add"]>[] = [];
   const retained: number[] = [];
   const ranges: number[][] = [];
   const rays = {
     supportsSections: true,
+    build() { return updates.build(() => 0); },
+    abort() { updates.abort(); },
     begin() {
+      updates.begin();
       submitted.length = retained.length = ranges.length = 0;
     },
     add(...args: Parameters<RayScene["add"]>) {
       submitted.push(args);
-      if (!slots.has(args[0])) slots.set(args[0], slots.size);
-      return slots.get(args[0])!;
+      const [key, , verts, pv, idx, ic, iw, iv, mask, world, sections, deforming] = args;
+      return updates.add(key, 1, verts, pv, idx ? 2 : 0, ic, iw, iv, mask, world, sections, deforming);
     },
     retain(slot: number) {
+      updates.retain(slot);
       retained.push(slot);
     },
     retainRange(ids: Int32Array, start: number, end: number) {
       const run = ids.subarray(start, end);
       ranges.push([start, end]);
       retained.push(...run);
-      return Math.max(...run);
+      return updates.retainRange(ids, start, end);
     },
   } as RayScene;
   const input = {
@@ -88,9 +93,9 @@ function fixture() {
     occlusion: true,
   };
   const draws = new SceneDraws(input);
-  function frame(commit = true) {
+  function frame(commit = true, viewCamera: T.Camera = camera) {
     const stats = emptyStats();
-    const view = draws.collect(scene, camera, {
+    const view = draws.collect(scene, viewCamera, {
       stats,
       hits,
       effects,
@@ -101,13 +106,13 @@ function fixture() {
       vertexMotion: false,
     });
     hits.layout(1 << 20);
-    draws.submit(camera, view);
-    if (commit) draws.commit();
+    draws.submit(viewCamera, view);
+    if (commit) draws.build();
     assert.equal(stats.instances, submitted.length + retained.length);
     assert.equal(stats.reusedInstances, retained.length);
     return stats;
   }
-  return { scene, camera, frame, draws, hits, submitted, retained, ranges, motion, buffers, rays, input };
+  return { scene, camera, frame, draws, hits, submitted, retained, ranges, motion, buffers, rays, input, updates };
 }
 
 test("retained scalar draws follow visibility, parents, layers, buffer replacement and failed frames", () => {
@@ -685,10 +690,10 @@ test("a cached mesh with zero draws leaves the ray scene and can rejoin", () => 
   }
 });
 
-test("native RetainedWorld instanced sync streams dirty deltas, retains runs, handles colors/singulars, and falls back on error", () => {
-  const { scene, frame, draws, motion, rays, submitted, retained, ranges } = fixture();
+function nativeFixture() {
+  const base = fixture();
+  const { motion, rays, submitted } = base;
   const rowMajorCalls: { key: number; tx: number; ty: number; tz: number }[] = [];
-  const slots = new Map<number, number>();
   let failSync = false;
   let track: ReturnType<typeof motion.register> | undefined;
   const register = motion.register.bind(motion);
@@ -875,11 +880,24 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
     ) {
       rowMajorCalls.push({ key, tx: w34[off + 3], ty: w34[off + 7], tz: w34[off + 11] });
       submitted.push([key, pos, verts, pv, idx, ic, iw, iv, mask, w34.subarray(off, off + 12), sections, deforming]);
-      if (!slots.has(key)) slots.set(key, slots.size);
-      return slots.get(key)!;
+      return base.updates.addRowMajor(key, 1, verts, pv, idx ? 2 : 0, ic, iw, iv, mask, w34, off, sections, deforming);
     },
   });
 
+  return {
+    ...base, world, prims, rowMajorCalls,
+    get track() { return track!; },
+    get beginFrames() { return beginFrames; },
+    get removedPrims() { return removedPrims; },
+    get nativeLayers() { return nativeLayers; },
+    get failSync() { return failSync; },
+    set failSync(value: boolean) { failSync = value; },
+  };
+}
+
+test("native RetainedWorld instanced sync streams dirty deltas, retains runs, handles colors/singulars, and falls back on error", () => {
+  const f = nativeFixture();
+  const { scene, frame, draws, motion, rays, submitted, retained, ranges, rowMajorCalls, prims, world } = f;
   const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 4);
   const m = new T.Matrix4();
   const col = new T.Color();
@@ -892,7 +910,7 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
   // Frame 1: initial sync submits all 4 instances via addRowMajor.
   rowMajorCalls.length = 0;
   let s = frame();
-  assert.equal(beginFrames, 1);
+  assert.equal(f.beginFrames, 1);
   assert.equal(rowMajorCalls.length, 4);
   assert.equal(s.instances, 4);
   assert.equal(s.reusedInstances, 0);
@@ -926,7 +944,7 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
   assert.equal(motion.moving, 0);
 
   // Frame 5: native sync error sentinel falls back cleanly to pure TS path.
-  failSync = true;
+  f.failSync = true;
   rowMajorCalls.length = 0;
   s = frame();
   assert.equal(rowMajorCalls.length, 0);
@@ -938,7 +956,7 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
   inst.setMatrixAt(1, m.makeTranslation(45, 0, 0));
   assert.equal(frame().instances, 3);
   inst.setMatrixAt(1, m.makeTranslation(12, 0, 0));
-  failSync = false;
+  f.failSync = false;
   rowMajorCalls.length = 0;
   assert.equal(frame().instances, 3);
   assert.equal(rowMajorCalls[1]?.tx, 12);
@@ -954,11 +972,11 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
     inst.setColorAt(i, col.setRGB(1, 0.5, 0.25));
   }
   assert.equal(frame().instances, 8);
-  failSync = true;
+  f.failSync = true;
   assert.equal(frame().instances, 8);
 
   // An older host expects a float32 parent. Do not pass it a different layout.
-  failSync = false;
+  f.failSync = false;
   rowMajorCalls.length = 0;
   inst.position.x = 1_000_000.025;
   inst.setMatrixAt(0, m.makeTranslation(-1_000_000, 0, 0));
@@ -973,23 +991,189 @@ test("native RetainedWorld instanced sync streams dirty deltas, retains runs, ha
 
   inst.layers.enable(2);
   assert.equal(frame().reusedInstances, 8);
-  assert.equal(nativeLayers, inst.layers.mask);
+  assert.equal(f.nativeLayers, inst.layers.mask);
 
   // A new owner has no previous transform, even when the input attributes match.
   inst.instanceColor = null;
   frame();
   frame();
-  const previousId = track!.instances[0].id;
+  const previousId = f.track.instances[0].id;
   inst.setMatrixAt(0, m.makeTranslation(3, 0, 0));
+  const beforeSwap = f.removedPrims;
   Object.assign(rays, { world: { ...world } });
   assert.equal(frame().reusedInstances, 0);
-  assert.notEqual(track!.instances[0].id, previousId);
+  assert.notEqual(f.track.instances[0].id, previousId);
   assert.equal(motion.moving, 0);
-  assert.equal(removedPrims, 1);
+  assert.equal(f.removedPrims, beforeSwap + 1);
   assert.equal(prims.size, 1);
   draws.dispose();
-  assert.equal(removedPrims, 2);
+  assert.equal(f.removedPrims, beforeSwap + 2);
   assert.equal(prims.size, 0);
+  inst.geometry.dispose();
+  (inst.material as T.Material).dispose();
+});
+
+test("only the most recent successful gather owns native handles, even for live JS objects", () => {
+  const f = nativeFixture();
+  const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 3);
+  f.scene.add(inst);
+  assert.equal(f.frame().instances, 3);
+  assert.equal(f.prims.size, 1);
+  const id = [...f.prims.keys()][0];
+  inst.visible = false;
+  assert.equal(f.frame(false).instances, 0);
+  assert.ok(f.prims.has(id), "abandoned hide must not release the committed primitive");
+  assert.equal(f.frame().instances, 0);
+  assert.equal(f.prims.size, 0);
+  inst.visible = true;
+  assert.equal(f.frame().reusedInstances, 0);
+  assert.ok(!f.prims.has(id));
+  assert.equal(f.frame().reusedInstances, 3);
+  inst.count = 0;
+  assert.equal(f.frame().instances, 0);
+  assert.equal(f.prims.size, 0);
+  inst.count = 2;
+  assert.equal(f.frame().instances, 2);
+  f.failSync = true;
+  assert.equal(f.frame().instances, 2);
+  assert.equal(f.prims.size, 0);
+  f.failSync = false;
+  assert.equal(f.frame().reusedInstances, 0);
+  f.scene.remove(inst);
+  f.frame();
+  assert.equal(f.prims.size, 0);
+  f.draws.dispose();
+  inst.geometry.dispose();
+  (inst.material as T.Material).dispose();
+});
+
+test("a failed gather or a different camera cannot seed motion from an unseen pose", () => {
+  const f = nativeFixture();
+  const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 2);
+  const other = new T.PerspectiveCamera();
+  f.scene.add(inst);
+  f.frame();
+  const m = new T.Matrix4();
+  inst.setMatrixAt(0, m.makeTranslation(2, 0, 0));
+  f.frame(false);
+  const abandoned = f.track.instances[0].id;
+  inst.setMatrixAt(0, m.makeTranslation(4, 0, 0));
+  assert.equal(f.frame().reusedInstances, 0);
+  assert.equal(f.motion.moving, 0);
+  assert.notEqual(f.track.instances[0].id, abandoned);
+  const recovered = f.track.instances[0].id;
+  inst.setMatrixAt(0, m.makeTranslation(9, 0, 0));
+  f.frame(true, other);
+  assert.equal(f.motion.moving, 0);
+  assert.notEqual(f.track.instances[0].id, recovered);
+  assert.equal(f.frame(true, other).reusedInstances, 2);
+  inst.layers.set(3);
+  other.layers.set(3);
+  assert.equal(f.frame().instances, 0);
+  assert.equal(f.prims.size, 0);
+  assert.equal(f.frame(true, other).instances, 2);
+  assert.equal(f.motion.moving, 0);
+  f.draws.dispose();
+  inst.geometry.dispose();
+  (inst.material as T.Material).dispose();
+});
+
+test("only successful builds publish stable TLAS slots, with no transfer on transform-only edits", () => {
+  const f = nativeFixture();
+  const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 4);
+  const other = new T.Mesh(inst.geometry, inst.material);
+  const published: number[][] = [];
+  let commits = 0, rejects = false;
+  f.world.commitFrame = () => { commits++; };
+  f.world.bindSlots = (id, slots, count) => {
+    assert.ok(f.prims.has(id));
+    published.push([...slots.subarray(0, count)]);
+    return true;
+  };
+  f.rays.build = () => f.updates.build(() => {
+    if (rejects) throw Error("rejected build");
+    return 0;
+  });
+  f.scene.add(inst);
+  f.frame();
+  assert.deepEqual(published, [[0, 1, 2, 3]]);
+  const m = new T.Matrix4();
+  inst.setMatrixAt(0, m.makeTranslation(2, 0, 0));
+  f.frame();
+  f.frame();
+  assert.equal(commits, 3);
+  assert.equal(published.length, 1);
+
+  inst.count = 2;
+  rejects = true;
+  assert.throws(() => f.frame(), /rejected build/);
+  f.draws.abort();
+  assert.equal(commits, 3);
+  assert.equal(published.length, 1);
+  rejects = false;
+  f.frame();
+  assert.deepEqual(published.at(-1), [0, 1]);
+  f.scene.add(other);
+  f.frame(); // the scalar mesh takes one of the released tail slots
+  inst.count = 4;
+  f.frame();
+  assert.deepEqual(published.at(-1), [0, 1, 2, 4]);
+  inst.setMatrixAt(1, m.makeScale(0, 0, 0));
+  f.frame();
+  assert.deepEqual(published.at(-1), [0, -1, 2, 4]);
+  inst.setMatrixAt(1, m.identity());
+  f.frame();
+  assert.deepEqual(published.at(-1), [0, 1, 2, 4]);
+
+  rejects = true;
+  f.scene.clear();
+  const before = commits;
+  assert.throws(() => f.frame(), /rejected build/);
+  f.draws.abort();
+  assert.equal(commits, before);
+  assert.equal(f.prims.size, 1);
+  rejects = false;
+  assert.equal(f.frame().instances, 0);
+  assert.equal(commits, before + 1);
+  assert.equal(f.prims.size, 0);
+  f.draws.dispose();
+  inst.geometry.dispose();
+  (inst.material as T.Material).dispose();
+});
+
+test("aborted additions and rejected native handles leave no orphaned registrations", () => {
+  const f = nativeFixture();
+  const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 2);
+  f.scene.add(inst);
+  let meshes = 0, materials = 0;
+  const { upsertMesh, upsertMaterial, upsertPrimitive } = f.world;
+  f.world.upsertMesh = (...args) => { if (!args[0]) meshes++; return upsertMesh(...args); };
+  f.world.upsertMaterial = (...args) => { if (!args[0]) materials++; return upsertMaterial(...args); };
+  f.world.removeMesh = () => { meshes--; };
+  f.world.removeMaterial = () => { materials--; };
+  const counts = () => [meshes, materials, f.prims.size];
+  f.frame(false);
+  assert.deepEqual(counts(), [1, 1, 1]);
+  f.draws.abort();
+  f.draws.abort();
+  assert.deepEqual(counts(), [0, 0, 0]);
+  f.frame();
+  inst.layers.enable(3);
+  f.world.upsertPrimitive = () => 0;
+  assert.equal(f.frame().instances, 2);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  f.world.upsertPrimitive = upsertPrimitive;
+  f.world.bindSlots = () => false;
+  assert.equal(f.frame().instances, 2);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  f.world.bindSlots = () => true;
+  inst.position.x++;
+  assert.equal(f.frame().reusedInstances, 0);
+  assert.equal(f.motion.moving, 0);
+  assert.equal(f.frame().reusedInstances, 2);
+  assert.deepEqual(counts(), [1, 1, 1]);
+  f.draws.dispose();
+  assert.deepEqual(counts(), [0, 0, 0]);
   inst.geometry.dispose();
   (inst.material as T.Material).dispose();
 });

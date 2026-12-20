@@ -149,6 +149,54 @@ test("failed or abandoned gathers keep pending writes and removals", () => {
   assert.equal(u.version, 1);
 });
 
+test("abandoned additions return new and recycled slots without publishing removals", () => {
+  const u = new RayUpdates();
+  const add = (key: number) => u.add(key, 3, 3, 0, 0, 0, 0, 0, 1, matrix);
+  u.begin();
+  const live = add(10), recycled = add(20);
+  u.build(() => 1);
+  u.begin();
+  u.retain(live);
+  u.build(() => 0);
+  for (let k = 1; k <= 12; k++) {
+    u.begin();
+    assert.equal(add(100 + k), recycled);
+    assert.equal(add(200 + k), 2);
+    // Simulate alternating early exits and rejected native builds. Neither
+    // may publish the removal of 10 or hold on to a speculative key.
+    if (k % 2) assert.throws(() => u.build(() => { throw Error("retry"); }), /retry/);
+  }
+  u.begin();
+  u.retain(live);
+  assert.equal(add(30), recycled);
+  assert.equal(add(40), 2);
+  u.build((rows, words) => {
+    assert.equal(words, 2 * RAY_STRIDE);
+    assert.deepEqual([rows[0], rows[RAY_STRIDE]], [recycled, 2]);
+    return 0;
+  });
+});
+
+test("retrying a rejected build in place sends each removal once", () => {
+  const u = new RayUpdates();
+  const add = (key: number) => u.add(key, 3, 3, 0, 0, 0, 0, 0, 1, matrix);
+  u.begin();
+  add(1);
+  u.build(() => 1);
+  u.begin();
+  const replacement = add(2);
+  assert.throws(() => u.build(() => { throw Error("rejected"); }), /rejected/);
+  u.build((rows, used) => {
+    assert.equal(used, 2 * RAY_STRIDE);
+    assert.deepEqual([rows[0], rows[RAY_STRIDE]], [replacement, 0x80000000]);
+    return 0;
+  });
+  u.begin();
+  u.retain(replacement);
+  assert.equal(add(3), 0);
+  assert.notEqual(add(4), 0);
+});
+
 test("only edited layouts join ray updates and rejected ranges never replace the last layout", () => {
   const u = new RayUpdates(), groups = new Uint32Array([0, 3, 1, 3, 3, 0]);
   const frame = (sections?: Uint32Array) => {

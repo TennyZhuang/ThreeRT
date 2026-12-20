@@ -1244,7 +1244,7 @@ if (!log.includes("hardware ray queries: true")) {
   // getter (always recompute) and once with ordinary cached instances.
   const history = await bundleHybridEntry(join(root, "webgpu/tests/entries/instance-history.ts"),
     { defaults: { quality: "balanced" } });
-  const frames = 23;
+  const frames = 32;
   const baseline: Buffer[] = [];
   for (const readThrough of [true, false]) {
     const mode = readThrough ? "rescan" : "tracked";
