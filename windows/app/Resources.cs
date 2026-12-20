@@ -169,29 +169,39 @@ public static class Http
         catch { return null; }
     }
 
+    /// How long a download may go without a byte before it fails (Client's own timeout is an hour: a package is large).
+    public static readonly TimeSpan Stall = TimeSpan.FromSeconds(45);
+
     /// Downloads `url` to a file of its own (for Blobs.Adopt); `progress` gets the bytes as they arrive (decoded: more
-    /// than travel when the server compresses the file).
+    /// than travel when the server compresses the file). A connection that stops sending fails after Stall, with a
+    /// reason, rather than leaving the progress bar where it was.
     public static async Task<string> Download(string url, CancellationToken cancel, Action<long>? progress = null)
     {
-        using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancel);
-        if (response.StatusCode != HttpStatusCode.OK) throw new Failure($"HTTP {(int)response.StatusCode} for {Path.GetFileName(new Uri(url).AbsolutePath)}");
+        var name = Path.GetFileName(new Uri(url).AbsolutePath);
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        quiet.CancelAfter(Stall);
         var file = Path.Combine(Paths.Cache, "dl-" + Guid.NewGuid().ToString("N"));
         try
         {
-            using var s = await response.Content.ReadAsStreamAsync(cancel);
+            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, quiet.Token);
+            if (response.StatusCode != HttpStatusCode.OK) throw new Failure($"HTTP {(int)response.StatusCode} for {name}");
+            using var s = await response.Content.ReadAsStreamAsync(quiet.Token);
             using var to = File.Create(file);
             var buffer = new byte[1 << 16];
             int n;
-            while ((n = await s.ReadAsync(buffer, cancel)) > 0)
+            while ((n = await s.ReadAsync(buffer, quiet.Token)) > 0)
             {
+                quiet.CancelAfter(Stall);
                 await to.WriteAsync(buffer.AsMemory(0, n), cancel);
                 Interlocked.Add(ref received, n);
                 progress?.Invoke(n);
             }
         }
-        catch
+        catch (Exception e)
         {
             try { File.Delete(file); } catch { }
+            if (e is OperationCanceledException && !cancel.IsCancellationRequested)
+                throw new Failure($"The download stopped: no data for {Stall.TotalSeconds:0} seconds ({name}). Check the connection and try again.");
             throw;
         }
         return file;

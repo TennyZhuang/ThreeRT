@@ -18,7 +18,20 @@ namespace ThreeRT;
 /// What the player shows around the game (its ray tracing: RayTracing.cs).
 public sealed partial class PlayerState
 {
-    public string Stage = "Opening";
+    string stage = "Opening";
+    /// What the player is doing before its first frame, and since when (Since).
+    public string Stage
+    {
+        get => stage;
+        set
+        {
+            if (value != stage) Since = DateTime.UtcNow;
+            stage = value;
+        }
+    }
+    public DateTime Since = DateTime.UtcNow;
+    /// The loading line: the stage, with how long it has taken once that is more than a moment.
+    public string Line => (DateTime.UtcNow - Since).TotalSeconds is var s and >= 5 ? $"{Stage} · {s:0} s" : Stage;
     /// Something to show: the first frame, or the HUD's first layout (a page may show its CSS menu before it draws).
     public bool Presented;
     /// The first WebGPU frame reached the screen. Until then the player shows the title's poster and the loading line
@@ -33,9 +46,12 @@ public sealed partial class PlayerState
     public long Received;
     public event Action? Changed;
     public void Notify() => Changed?.Invoke();
+    /// A second of loading went by: the line's clock (Line), without rebuilding the card.
+    public event Action? Ticked;
+    public void Tick() => Ticked?.Invoke();
 }
 
-/// The game's box (16:9, centred), the swap chain in it and the HUD's web view on top.
+/// The game's box (16:9, centred) and the swap chain in it (the HUD's web view is a window over it: HudWindow.cs).
 public sealed class PlayerView : Grid
 {
     /// The stage every page lays out on, as on Android: 960×540 logical pixels.
@@ -43,7 +59,6 @@ public sealed class PlayerView : Grid
 
     public readonly SwapChainPanel Panel = new();
     readonly Canvas canvas = new() { Background = new SolidColorBrush(Colors.Transparent) };
-    WebView2? hud;
     IntPtr surface;
     public event Action? Layout;
 
@@ -94,18 +109,6 @@ public sealed class PlayerView : Grid
         Arrange();
     }
 
-    public WebView2? Hud
-    {
-        get => hud;
-        set
-        {
-            if (hud != null) Children.Remove(hud);
-            hud = value;
-            if (hud != null) Children.Add(hud);
-            Arrange();
-        }
-    }
-
     void Arrange()
     {
         if (ActualWidth < 1 || ActualHeight < 1) return;
@@ -118,14 +121,6 @@ public sealed class PlayerView : Grid
             Panel.RenderTransform = new ScaleTransform { ScaleX = box.Width / Drawable.Width, ScaleY = box.Height / Drawable.Height };
             Canvas.SetLeft(Panel, box.X);
             Canvas.SetTop(Panel, box.Y);
-        }
-        if (hud != null)
-        {
-            hud.HorizontalAlignment = HorizontalAlignment.Left;
-            hud.VerticalAlignment = VerticalAlignment.Top;
-            hud.Margin = new Thickness(box.X, box.Y, 0, 0);
-            hud.Width = box.Width;
-            hud.Height = box.Height;
         }
         Layout?.Invoke();
     }
@@ -168,6 +163,8 @@ public sealed class Page
     readonly Native.Sink sink;
     DispatcherQueue? ui;
     DispatcherQueueTimer? progress;
+    /// The last time loading moved: a stage, a file read, bytes from the network (Watch).
+    DateTime moved;
     long receivedAtStart;
     int frames, shown;
     bool storageDirty;
@@ -209,6 +206,7 @@ public sealed class Page
         hudReady = false;
         drawable = (0, 0);
         State.Stage = "Opening";
+        State.Since = moved = DateTime.UtcNow;
         State.Presented = false;
         State.Failure = null;
         State.Locked = false;
@@ -224,18 +222,24 @@ public sealed class Page
         pending = 0;
         frames = shown = 0;
         receivedAtStart = Http.Received;
+        opened = DateTime.UtcNow;
+        var tick = 0;
         progress = ui.CreateTimer();
         progress.Interval = TimeSpan.FromMilliseconds(250);
         progress.Tick += (_, _) =>
         {
             var now = Http.Received - receivedAtStart;
-            if (State.Received != now) { State.Received = now; State.Notify(); }
+            if (State.Received != now) { State.Received = now; moved = DateTime.UtcNow; State.Notify(); }
+            else if (++tick % 4 == 0 && !State.Drawn && State.Failure == null) State.Tick();
+            Watch();
         };
         progress.Start();
         resources = new Resources(launch.Scope, launch.Pins);
         Native.SetThreadExecutionState(Native.EsContinuous | Native.EsSystemRequired);
         var view = new PlayerView();
         view.Layout += LayoutChanged;
+        // The box can move in the window without changing size (the bar in full screen): the HUD's window follows.
+        view.LayoutUpdated += FollowLayout;
         view.PointerPressed += (_, e) => Contact("down", e);
         view.PointerMoved += (_, e) => { if (e.Pointer.IsInContact) Contact("move", e); };
         view.PointerReleased += (_, e) => Contact("up", e);
@@ -262,15 +266,20 @@ public sealed class Page
         progress?.Stop();
         progress = null;
         SaveStorage();
-        if (started) Native.threert_stop();
+        if (started)
+        {
+            Native.threert_stop();
+            Log.Write("stopped");
+        }
         started = false;
         inbox.Clear();
         resources?.Close();
         resources = null;
+        hud?.Dispose();
+        hud = null;
         if (View is { } v)
         {
-            if (v.Hud is { } hud) hud.Close();
-            v.Hud = null;
+            v.LayoutUpdated -= FollowLayout;
             v.ReleaseSurface();
         }
         View = null;
@@ -282,6 +291,7 @@ public sealed class Page
 
     void LayoutChanged()
     {
+        PlaceHud();
         if (View is not { } view || Launch is not { } launch || failed) return;
         var box = view.Box;
         if (box.Width < 16) return;
@@ -384,7 +394,9 @@ public sealed class Page
             State.Drawn = true;
             State.Stage = "Playing";
             View?.Drawn();
-            Log.Write($"first frame {Launch?.Id}");
+            progress?.Stop();
+            progress = null;
+            Log.Write($"first frame {Launch?.Id} after {(DateTime.UtcNow - opened).TotalSeconds:0.0} s");
             // Revealed by the HUD's first layout, the page may have answered before it made its renderer: ask again.
             if (State.Presented) AskRayTracing();
             State.Notify();
@@ -406,7 +418,6 @@ public sealed class Page
     {
         if (State.Presented) return;
         State.Presented = true;
-        progress?.Stop();
         Log.Write($"presented {Launch?.Id}");
         AskRayTracing();
         State.Notify();
@@ -424,9 +435,25 @@ public sealed class Page
 
     public event Action? Presented;
 
+    /// How long loading may stand still (no stage, file or byte) before the player says it failed, rather than
+    /// leaving its spinner up: a page that never draws, a fetch that never answers. A first frame that holds the UI
+    /// thread (Building) does not count: this runs on that thread, after it.
+    public static readonly TimeSpan Stuck = TimeSpan.FromMinutes(3);
+    DateTime opened;
+
+    void Watch()
+    {
+        if (State.Drawn || failed || !started || Launch is not { } launch) return;
+        if (DateTime.UtcNow - moved < Stuck) return;
+        var what = State.Reading ? $"waiting for its files ({Format.Bytes(State.Served)} of {Format.Bytes(State.Expected)} read)" : State.Stage.ToLowerInvariant();
+        Fail($"{launch.Title} has not drawn a first frame: it has been {what} for {Stuck.TotalMinutes:0} minutes. "
+            + $"Try again, or turn ray tracing off or lower the resolution in Settings. The log is in {Log.Dir}.");
+    }
+
     /// The loading line while the page waits on files (Building says when it works with what it has).
     void Reading(int change)
     {
+        moved = DateTime.UtcNow;
         pending = Math.Max(0, pending + change);
         if (State.Drawn || Launch is not { } launch || pending == 0 || State.Reading) return;
         State.Reading = true;
@@ -441,6 +468,7 @@ public sealed class Page
         if (State.Drawn || !State.Reading || pending > 0 || Launch is not { } launch) return false;
         State.Reading = false;
         State.Stage = launch.Renderer == "hybrid" ? "Building the scene: shaders and ray tracing structures" : "Building the scene: shaders";
+        moved = DateTime.UtcNow;
         State.Notify();
         return true;
     }
@@ -459,6 +487,7 @@ public sealed class Page
     {
         if (failed) return;
         failed = true;
+        PlaceHud();
         Log.Write("failed: " + reason);
         var traced = State.RayTracing != false;
         Release(false);
@@ -564,6 +593,7 @@ public sealed class Page
                 if (J.S(m["message"]) is { Length: > 0 } s && !State.Reading && servedUrls.Count == 0)
                 {
                     State.Stage = s.Split('·').Last().Trim();
+                    moved = DateTime.UtcNow;
                     State.Notify();
                 }
                 break;
@@ -620,33 +650,72 @@ public sealed class Page
 
     static CoreWebView2Environment? environment;
     string? hudHtml;
+    HudWindow? hud;
+    bool hudMaking;
+    readonly HashSet<string> hudCovers = [];
+
+    /// Hides the HUD's window while something of the app's is over the game (Settings, a notice): a window is above
+    /// all XAML, and would take its clicks.
+    public void CoverHud(string by, bool covered)
+    {
+        if (covered) hudCovers.Add(by); else hudCovers.Remove(by);
+        PlaceHud();
+    }
+
+    /// The app's loading line while it shows over the game: the HUD's window stops above it.
+    FrameworkElement? hudFloor;
+
+    public void HudFloor(FrameworkElement? strip)
+    {
+        hudFloor = strip;
+        PlaceHud();
+    }
+
+    /// The HUD's window over the game's box, shown while the game is (not failed or covered).
+    void PlaceHud()
+    {
+        if (hud == null || View is not { } view) return;
+        var box = view.Box;
+        Windows.Foundation.Point at = default;
+        var shown = !failed && hudCovers.Count == 0 && box.Width >= 16 && view.XamlRoot != null;
+        if (shown)
+            try { at = view.TransformToVisual(null).TransformPoint(new(box.X, box.Y)); }
+            catch { shown = false; } // not in the window's tree (closing)
+        if (!shown) { hud.Place(0, 0, 1, 1, 1, false); return; }
+        var k = view.RasterScale;
+        var height = (int)Math.Round(box.Height * k);
+        var clip = height;
+        if (hudFloor is { XamlRoot: not null, ActualHeight: > 0 } floor)
+            try { clip = (int)Math.Round((floor.TransformToVisual(null).TransformPoint(default).Y - at.Y) * k); } catch { }
+        hud.Place((int)Math.Round(at.X * k), (int)Math.Round(at.Y * k), (int)Math.Round(box.Width * k), height, clip, true);
+    }
+
+    void FollowLayout(object? sender, object e) => PlaceHud();
+
+    /// The HUD's window for the test hooks' state file.
+    public JsonObject? HudInfo => hud?.Info();
 
     async void Overlay(string raw)
     {
         if (View is not { } view || Launch is not { } launch || failed) return;
-        if (view.Hud == null)
+        if (hud == null)
         {
+            if (hudMaking || Window is not { } window) return;
             var script = Asset("hud.js");
             if (script == null) return;
-            var web = new WebView2
-            {
-                DefaultBackgroundColor = Colors.Transparent,
-                IsTabStop = false,
-                AllowFocusOnInteraction = false,
-            };
-            // Keys belong to the page (as on macOS, where the app takes them before the web view): never keep focus here.
-            web.GotFocus += (_, _) => View?.Focus(FocusState.Programmatic);
-            view.Hud = web;
-            hudZoom = 0;
+            hudMaking = true;
+            hudZoom = default;
             var nonce = Guid.NewGuid().ToString("N");
             hudHtml = "<html><head><meta name='viewport' content='width=960,user-scalable=no'>"
                 + $"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https: data: blob:; style-src 'unsafe-inline' https:; font-src https: data:; script-src 'nonce-{nonce}'; base-uri 'none'\">"
                 + "<style>html,body{margin:0;background:transparent}</style>"
                 + $"</head><body><script nonce='{nonce}'>{script}</script></body></html>";
+            HudWindow made;
+            var making = Stopwatch.StartNew();
             try
             {
                 environment ??= await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(Paths.Support, "WebView2"), new CoreWebView2EnvironmentOptions());
-                await web.EnsureCoreWebView2Async(environment);
+                made = await HudWindow.Create(window.Hwnd, environment);
             }
             catch (Exception e)
             {
@@ -654,8 +723,22 @@ public sealed class Page
                 Log.Write("HUD: " + e.Message);
                 return;
             }
-            if (View != view || view.Hud != web) return;
-            var core = web.CoreWebView2;
+            finally { hudMaking = false; }
+            if (View != view || failed) { made.Dispose(); return; }
+            Log.Write($"HUD window in {making.ElapsedMilliseconds} ms");
+            hud = made;
+            if (grabbed) hud.Enabled = false;
+            PlaceHud();
+            var controller = made.Controller!;
+            // Keys belong to the page (as on macOS, where the app takes them before the web view): never keep focus here.
+            controller.GotFocus += (_, _) => ui?.TryEnqueue(() =>
+            {
+                if (hud != made) return;
+                made.ReturnFocus();
+                View?.Focus(FocusState.Programmatic);
+            });
+            controller.RasterizationScaleChanged += (_, _) => { hudZoom = default; ZoomHud(); };
+            var core = controller.CoreWebView2;
             var s = core.Settings;
             s.AreDefaultContextMenusEnabled = false;
             s.AreDevToolsEnabled = diagnostic;
@@ -679,8 +762,8 @@ public sealed class Page
             core.NavigationStarting += (_, e) => { if (hudReady || e.Uri != launch.Url.AbsoluteUri) e.Cancel = true; };
             core.NavigationCompleted += (_, e) =>
             {
-                if (View != view || !started) return;
-                if (!e.IsSuccess) Log.Write($"HUD navigation: {e.WebErrorStatus}");
+                if (View != view || hud != made || !started) return;
+                Log.Write(e.IsSuccess ? "HUD ready" : $"HUD navigation: {e.WebErrorStatus}");
                 hudReady = true;
                 ZoomHud();
                 Send(new JsonObject { ["type"] = "hud-ready" });
@@ -692,7 +775,7 @@ public sealed class Page
             core.Navigate(launch.Url.AbsoluteUri);
             return;
         }
-        if (!hudReady || view.Hud?.CoreWebView2 is not { } c) return;
+        if (!hudReady || hud.Core is not { } c) return;
         try { await c.ExecuteScriptAsync($"window.applyHUD({raw})"); } catch { }
     }
 
@@ -728,22 +811,24 @@ public sealed class Page
         if (type == "layout") Reveal();
     }
 
-    double hudZoom;
+    (double Dsf, double Scale) hudZoom;
 
-    /// The HUD's document is 960 CSS pixels wide whatever the box (WKWebView's pageZoom on macOS): Chromium's device
-    /// metrics, as DevTools' device mode sets them.
+    /// The HUD's document is 960×540 CSS pixels whatever the box (WKWebView's pageZoom on macOS): Chromium's device
+    /// metrics, as DevTools' device mode sets them, drawn at the box's pixels (deviceScaleFactor) and scaled to fit it
+    /// (scale: without it the 960 emulated pixels show as 960 of the window's, 71% of a 1347-wide box at 250%).
     async void ZoomHud()
     {
-        if (View is not { } view || view.Hud?.CoreWebView2 is not { } core) return;
+        if (View is not { } view || hud?.Controller is not { } controller || controller.CoreWebView2 is not { } core) return;
         var box = view.Box;
         if (box.Width < 16) return;
         var dsf = box.Width * view.RasterScale / PlayerView.StageWidth;
-        if (Math.Abs(dsf - hudZoom) < 1e-4) return;
-        hudZoom = dsf;
+        var zoom = (dsf, dsf / Math.Max(0.1, controller.RasterizationScale));
+        if (Math.Abs(zoom.Item1 - hudZoom.Dsf) < 1e-4 && Math.Abs(zoom.Item2 - hudZoom.Scale) < 1e-4) return;
+        hudZoom = zoom;
         var metrics = new JsonObject
         {
             ["width"] = (int)PlayerView.StageWidth, ["height"] = (int)PlayerView.StageHeight,
-            ["deviceScaleFactor"] = dsf, ["mobile"] = false,
+            ["deviceScaleFactor"] = zoom.Item1, ["scale"] = zoom.Item2, ["mobile"] = false,
         };
         try { await core.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride", metrics.ToJsonString()); }
         catch (Exception e) { Log.Write("HUD zoom: " + e.Message); }
@@ -825,7 +910,7 @@ public sealed class Page
             }
             grabbed = true;
             while (Native.ShowCursor(false) >= 0) { }
-            if (view.Hud != null) view.Hud.IsHitTestVisible = false;
+            if (hud != null) hud.Enabled = false;
         }
         State.Locked = true;
         State.Notify();
@@ -838,7 +923,7 @@ public sealed class Page
         grabbed = false;
         raw?.Grab(false);
         while (Native.ShowCursor(true) < 0) { }
-        if (View?.Hud is { } hud) hud.IsHitTestVisible = true;
+        if (hud != null) hud.Enabled = true;
         State.Locked = false;
         State.Notify();
         if (notify) Send(new JsonObject { ["type"] = "pointerLock", ["active"] = false });
