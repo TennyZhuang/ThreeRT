@@ -329,9 +329,7 @@ public sealed class Library
 
     static async Task<JsonObject> FetchManifest(string repo)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://raw.githubusercontent.com/{repo}/HEAD/threert.json");
-        request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-        using var response = await Http.Client.SendAsync(request);
+        using var response = await Http.Manifest(new Uri($"https://raw.githubusercontent.com/{repo}/HEAD/threert.json"));
         var status = (int)response.StatusCode;
         if (status == 404) throw new Failure($"github.com/{repo} has no threert.json at its root");
         if (status != 200) throw new Failure($"GitHub answered HTTP {status} for {repo}");
@@ -401,9 +399,7 @@ public sealed class Library
         Notify();
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
-            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-            using var response = await Http.Client.SendAsync(request);
+            using var response = await Http.Manifest(filesUrl);
             if ((int)response.StatusCode != 200) throw new Failure($"No package at {filesUrl.AbsoluteUri}");
             var data = await response.Content.ReadAsByteArrayAsync();
             var files = PackageFiles.Parse(data);

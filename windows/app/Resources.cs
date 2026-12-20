@@ -172,6 +172,20 @@ public static class Http
     /// How long a download may go without a byte before it fails (Client's own timeout is an hour: a package is large).
     public static readonly TimeSpan Stall = TimeSpan.FromSeconds(45);
 
+    /// These small manifests are read before the player starts, outside its first-frame watchdog.
+    /// Bound the whole response, including a server that sends headers and then stops.
+    public static async Task<HttpResponseMessage> Manifest(Uri url)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+        using var limit = new CancellationTokenSource(Stall);
+        try { return await Client.SendAsync(request, HttpCompletionOption.ResponseContentRead, limit.Token); }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            throw new Failure($"Could not read {Path.GetFileName(url.AbsolutePath)} within {Stall.TotalSeconds:0} seconds. Check the connection and try again.");
+        }
+    }
+
     /// Downloads `url` to a file of its own (for Blobs.Adopt); `progress` gets the bytes as they arrive (decoded: more
     /// than travel when the server compresses the file). A connection that stops sending fails after Stall, with a
     /// reason, rather than leaving the progress bar where it was.
