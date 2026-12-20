@@ -1506,6 +1506,8 @@ fn finish_bundle(c: Ctx, a: &[Value]) -> NativeResult {
         with(|st| {
             let encoder = st.bundle_encoders.remove(&id).ok_or("invalid or finished bundle encoder")?;
             st.slab.remove(id);
+            #[cfg(feature = "ray-query")]
+            let started = st.stats.bridge.is_some().then(Instant::now);
             let bundle = if bytes.as_ptr() as usize % 4 == 0 {
                 let words = command_words(bytes, n)?;
                 crate::cmd::bundle(encoder, &st.slab, words, Some(&label))?
@@ -1514,6 +1516,14 @@ fn finish_bundle(c: Ctx, a: &[Value]) -> NativeResult {
                 copy_words_into(bytes, n, &mut words)?;
                 crate::cmd::bundle(encoder, &st.slab, &words, Some(&label))?
             };
+            // Bundle recording includes native validation and encoding. Do
+            // not charge that CPU work to command buffer argument ingestion.
+            #[cfg(feature = "ray-query")]
+            if let (Some(start), Some(stats)) = (started, &mut st.stats.bridge) {
+                stats.bundle_work_ns += start.elapsed().as_nanos() as u64;
+                stats.bundle_bytes += n as u64 * 4;
+                stats.command_bytes += n as u64 * 4;
+            }
             Ok::<_, String>(st.slab.insert(Res::RenderBundle(bundle)))
         })
     })

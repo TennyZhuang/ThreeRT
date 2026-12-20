@@ -492,12 +492,14 @@ export class MotionTable {
     this.rows.set(batch.offset + instance, a);
   }
 
+  prepassOffset(object: THREE.Object3D, material?: THREE.Material) {
+    const source = motionSource(object);
+    const batch = material ? this.groups.get(source)?.get(material) : this.objects.get(source);
+    return batch && batch.span > 1 ? MAX_ROWS + batch.offset * batch.span : batch?.offset ?? 0;
+  }
+
   pack(n: THREE.Node<"vec3">, material?: THREE.Material) {
-    const offset = uniform(0).onObjectUpdate(({ object }) => {
-      const source = motionSource(object!);
-      const batch = material ? this.groups.get(source)?.get(material) : this.objects.get(source);
-      return batch && batch.span > 1 ? MAX_ROWS + batch.offset * batch.span : batch?.offset ?? 0;
-    });
+    const offset = uniform(0).onObjectUpdate(({ object }) => this.prepassOffset(object!, material));
     const index = offset.add(instanceIndex.toFloat());
     const oct = packNormal(n);
     // Binary16 represents every integer from -2048 through 2048 exactly.

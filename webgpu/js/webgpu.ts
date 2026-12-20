@@ -239,6 +239,7 @@ class GPURayScene extends GPUObjectBase {
       index?._id ?? 0, indices, indexSize, indexVersion, mask, world3x4, offset, sections, deforming && !!N.rayRefit);
   }
 
+  readonly prepassBundles = N.raster === 1 && !!N.finishBundle;
   readonly world = sceneWorld(this._id, this.updates);
 
   build(): number {

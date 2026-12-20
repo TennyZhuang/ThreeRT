@@ -10,6 +10,7 @@ import { checkScriptOutput, entryRoot, viteProject, withViteEntry, type EntryBun
 
 export interface HybridBuildDefaults {
   prewarm?: boolean;
+  retainedPrepass?: boolean;
   effects?: string;
   radianceCache?: boolean;
   diffuseBounces?: number;
