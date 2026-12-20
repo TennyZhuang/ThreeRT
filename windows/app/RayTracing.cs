@@ -221,13 +221,21 @@ public sealed partial class PlayerState
         });
     }
 
+    /// Timers held until they fire: one nothing refers to can be collected before it does.
+    static readonly HashSet<DispatcherQueueTimer> timers = [];
+
     static void After(double seconds, Action action)
     {
         if (DispatcherQueue.GetForCurrentThread() is not { } queue) return;
         var timer = queue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(seconds);
         timer.IsRepeating = false;
-        timer.Tick += (_, _) => action();
+        timers.Add(timer);
+        timer.Tick += (t, _) =>
+        {
+            timers.Remove(t);
+            action();
+        };
         timer.Start();
     }
 }
@@ -444,7 +452,6 @@ public sealed class RayPill
             CornerRadius = new CornerRadius(Ink.Radius.Inset),
             BorderThickness = new Thickness(1),
             BackgroundTransition = new BrushTransition { Duration = TimeSpan.FromMilliseconds(300) },
-            OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(300) },
         };
         Root = new Button
         {
@@ -472,6 +479,9 @@ public sealed class RayPill
         };
     }
 
+    /// What the pill says, for the test hooks' state file.
+    public string? Text => Root.Visibility == Visibility.Visible ? label.Text : null;
+
     /// The switch now; null hides the pill (not a hybrid project).
     public void Show(RaySwitch? s)
     {
@@ -484,6 +494,9 @@ public sealed class RayPill
         lamp.Set(lit, now.Pulsing());
         info.Visibility = now == RaySwitch.NoHardware ? Visibility.Visible : Visibility.Collapsed;
         padlock.Visibility = now == RaySwitch.LockedOn ? Visibility.Visible : Visibility.Collapsed;
+        // Set afresh on every change: on the hosted runner (WARP) the label kept from the waiting state was drawn with
+        // the loading line's words ("606 M") once that line went; a label whose text changed was always right.
+        label.Text = "";
         label.Text = now.Compact();
         label.FontWeight = lit ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
         face.Opacity = now.Dimmed() ? 0.55 : 1;

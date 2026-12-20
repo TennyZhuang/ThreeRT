@@ -54,6 +54,8 @@ public sealed class MainWindow : Window
     /// The player bar's pieces that follow the page: the mouse line and the ray tracing pill.
     TextBlock? escCaption;
     RayPill? rayPill;
+    /// What the pill says (test hooks).
+    public string? RayPillText => rayPill?.Text;
     readonly List<FrameworkElement> interactive = [];
     bool closing;
 

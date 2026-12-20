@@ -21,6 +21,9 @@ namespace ThreeRT;
 public static class Hooks
 {
     static MainWindow? window;
+    /// The hooks' timers, held: a DispatcherQueueTimer nothing refers to can be collected and stop (the state file
+    /// stopped mid-run on the hosted runner).
+    static readonly List<Microsoft.UI.Dispatching.DispatcherQueueTimer> timers = [];
 
     public static async void Start(MainWindow w)
     {
@@ -31,6 +34,7 @@ public static class Hooks
             var timer = w.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(1);
             timer.Tick += (_, _) => Write(path);
+            timers.Add(timer);
             timer.Start();
         }
         if (string.IsNullOrEmpty(open)) return;
@@ -82,6 +86,7 @@ public static class Hooks
                         default: Page.Shared.Send((JsonObject)e.DeepClone()); break;
                     }
                 };
+                timers.Add(timer);
                 timer.Start();
             }
         }
@@ -91,6 +96,7 @@ public static class Hooks
             timer.Interval = TimeSpan.FromSeconds(seconds);
             timer.IsRepeating = false;
             timer.Tick += (_, _) => w.Close();
+            timers.Add(timer);
             timer.Start();
         }
     }
@@ -115,6 +121,7 @@ public static class Hooks
             ["screen"] = screen, ["stage"] = s.Stage, ["presented"] = s.Presented, ["failure"] = s.Failure,
             ["rayTracing"] = s.RayTracing, ["rayTracingAvailable"] = s.RayTracingAvailable,
             ["ray"] = s.Switch(Preferences.Shared.RayTracing)?.Name(), ["rayNotice"] = s.Notice?.Text(), ["rayReason"] = s.RayReason,
+            ["rayPill"] = w.RayPillText,
             ["rayTracingPreference"] = Preferences.Shared.RayTracing,
             ["gpu"] = new JsonObject { ["name"] = RayDevice.Gpu, ["traces"] = RayDevice.Traces },
             ["locked"] = s.Locked, ["received"] = s.Received, ["notice"] = w.NoticeText,
