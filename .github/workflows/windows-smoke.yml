@@ -1,0 +1,100 @@
+name: windows smoke
+
+# Starts a published ThreeRT for Windows on a hosted runner (no GPU: WARP) and keeps what it shows: the shell's
+# state file, its logs, the Application event log and screenshots. Three starts: the portable zip, the installer's
+# copy, and the installer's copy opening EdinburghRT (THREERT_OPEN).
+
+on:
+  push:
+    branches: [ci/windows-smoke]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The published version to start
+        default: 0.6.6
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version || '0.6.6' }}
+    steps:
+      - name: Download
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\smoke | Out-Null
+          $base = "https://threert.dev/releases"
+          Invoke-WebRequest "$base/ThreeRT-$env:VERSION-windows-x64.zip" -OutFile C:\smoke\app.zip
+          Invoke-WebRequest "$base/ThreeRT-$env:VERSION-windows-x64-setup.exe" -OutFile C:\smoke\setup.exe
+          Get-FileHash C:\smoke\app.zip, C:\smoke\setup.exe | Format-Table Hash, Path
+          Expand-Archive C:\smoke\app.zip C:\smoke\zip
+          Get-ChildItem C:\smoke\zip | Format-Table Name
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
+          [System.Environment]::OSVersion | Format-List
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Format-List pv
+      - name: Starts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $out = 'C:\smoke\out'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $since = Get-Date
+          function Shot($name) {
+            try {
+              $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+              $bmp.Save("$out\$name.png")
+              $g.Dispose(); $bmp.Dispose()
+            } catch { Write-Host "screenshot $name failed: $_" }
+          }
+          function Run($name, $exe, $seconds, $open) {
+            Write-Host "=== $name: $exe"
+            $logs = Join-Path $env:LOCALAPPDATA 'ThreeRT\Logs'
+            if (Test-Path $logs) { Remove-Item -Recurse -Force $logs }
+            $env:THREERT_STATE = "$out\$name-state.json"
+            if ($open) { $env:THREERT_OPEN = $open } else { Remove-Item Env:THREERT_OPEN -ErrorAction SilentlyContinue }
+            $p = Start-Process -FilePath $exe -PassThru
+            $deadline = (Get-Date).AddSeconds($seconds)
+            while ((Get-Date) -lt $deadline -and -not $p.HasExited) { Start-Sleep 2 }
+            if ($p.HasExited) {
+              Write-Host "$name EXITED with code $($p.ExitCode) after $([int]((Get-Date) - $p.StartTime).TotalSeconds) s"
+            } else {
+              Write-Host "$name still running after $seconds s"
+            }
+            Shot $name
+            if (Test-Path "$out\$name-state.json") { Get-Content "$out\$name-state.json" } else { Write-Host "no state file" }
+            if (Test-Path $logs) {
+              Copy-Item -Recurse $logs "$out\$name-logs"
+              Get-ChildItem $logs | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 80 }
+            } else { Write-Host "no logs folder" }
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Start-Sleep 2 }
+            Get-Process ThreeRT -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+          Run 'zip' 'C:\smoke\zip\ThreeRT\ThreeRT.exe' 40 $null
+          $setup = Start-Process C:\smoke\setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=C:\smoke\out\setup.log' -PassThru -Wait
+          Write-Host "setup exit $($setup.ExitCode)"
+          Get-Process ThreeRT -ErrorAction SilentlyContinue | Stop-Process -Force
+          $installed = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Filter ThreeRT.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "installed: $($installed.FullName)"
+          if ($installed) {
+            Run 'installed' $installed.FullName 40 $null
+            Run 'edinburgh' $installed.FullName 240 'github.com/threert/EdinburghRT'
+          }
+          Write-Host '=== Application event log (errors and warnings since the first start)'
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = $since } -ErrorAction SilentlyContinue |
+            Format-List TimeCreated, ProviderName, Id, Message | Out-String -Width 400 | Tee-Object "$out\events.txt"
+          Get-ChildItem C:\ProgramData\Microsoft\Windows\WER\ReportArchive, C:\ProgramData\Microsoft\Windows\WER\ReportQueue -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item -Recurse $_.FullName "$out\wer-$($_.Name)" -ErrorAction SilentlyContinue }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-smoke-${{ env.VERSION }}
+          path: C:\smoke\out
+          retention-days: 5
