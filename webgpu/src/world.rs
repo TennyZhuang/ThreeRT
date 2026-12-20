@@ -1067,7 +1067,8 @@ impl RetainedWorld {
         for i in 0..desc.instance_count {
             let slot = (offset + i) as usize;
             // A metadata update must not re-enable a zero-scale instance.
-            if self.prims.shadow[idx].valid[i as usize] && self.instances.records[slot].meta != meta {
+            if self.prims.shadow[idx].valid[i as usize] && self.instances.records[slot].meta != meta
+            {
                 self.instances.records[slot].meta = meta;
                 self.instances.mark_dirty(offset + i);
             }
@@ -1118,7 +1119,11 @@ impl RetainedWorld {
         local_matrices: Option<&[u32]>,
         local_colors: Option<&[u32]>,
     ) -> Option<SyncOutcome> {
-        let flags = if world_ver_unchanged { SYNC_WORLD_UNCHANGED } else { 0 };
+        let flags = if world_ver_unchanged {
+            SYNC_WORLD_UNCHANGED
+        } else {
+            0
+        };
         self.sync_transforms(
             id,
             flags,
@@ -1289,7 +1294,9 @@ impl RetainedWorld {
                 if let Some(inv_curr) = invert_mat4(&curr_world) {
                     rec.world_3x4 = col_major_to_row_major_3x4(&curr_world);
                     rec.meta = meta;
-                    moved = shadow.has_prev[i] && shadow.valid[i] && shadow.prev_worlds[i] != curr_world;
+                    moved = shadow.has_prev[i]
+                        && shadow.valid[i]
+                        && shadow.prev_worlds[i] != curr_world;
                     if moved {
                         let delta = mul_mat4(&shadow.prev_worlds[i], &inv_curr);
                         rec.motion_3x4 = col_major_to_row_major_3x4(&delta);
@@ -1334,7 +1341,14 @@ impl RetainedWorld {
                 if transform_dirty || force_all {
                     dirty |= DIRTY_TRANSFORM;
                 }
-                write_entry(out, emitted, i as u32, dirty, &rec.world_3x4, &rec.motion_3x4);
+                write_entry(
+                    out,
+                    emitted,
+                    i as u32,
+                    dirty,
+                    &rec.world_3x4,
+                    &rec.motion_3x4,
+                );
                 emitted += 1;
             }
             if changed {
@@ -1944,7 +1958,12 @@ mod tests {
             parent[12] = 1_000_000.0 + offset;
             assert_eq!(parent[12] as f32, 1_000_000.0);
             let n = world.sync_primitive_transforms_packed(
-                prim, 0, &parent, Some(&local), None, &mut out,
+                prim,
+                0,
+                &parent,
+                Some(&local),
+                None,
+                &mut out,
             );
             assert_eq!(n, Some(1));
             assert_eq!(f32::from_bits(out[5]), offset as f32);
@@ -1971,7 +1990,12 @@ mod tests {
         assert_eq!(world.instance_records()[0].meta, [0; 4]);
         world.begin_frame();
         let emitted = world.sync_primitive_transforms_packed(
-            prim, SYNC_FORCE_ALL, &IDENTITY_4X4.map(f64::from), Some(&singular), None, &mut out,
+            prim,
+            SYNC_FORCE_ALL,
+            &IDENTITY_4X4.map(f64::from),
+            Some(&singular),
+            None,
+            &mut out,
         );
         assert_eq!(emitted, Some(1));
         assert_eq!(out[1], DIRTY_TRANSFORM);
@@ -2013,14 +2037,30 @@ mod tests {
         let mut out = vec![0u32; 4 * WORLD_SYNC_STRIDE];
 
         // Capacity check rejects too-small output buffer.
-        assert!(world
-            .sync_primitive_transforms_packed(prim, SYNC_FORCE_ALL, &parent, Some(&local), None, &mut out[..10])
-            .is_none());
+        assert!(
+            world
+                .sync_primitive_transforms_packed(
+                    prim,
+                    SYNC_FORCE_ALL,
+                    &parent,
+                    Some(&local),
+                    None,
+                    &mut out[..10]
+                )
+                .is_none()
+        );
 
         // Frame 1: initial sync emits all 4 valid instances.
         world.begin_frame();
         let n1 = world
-            .sync_primitive_transforms_packed(prim, SYNC_FORCE_ALL, &parent, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(
+                prim,
+                SYNC_FORCE_ALL,
+                &parent,
+                Some(&local),
+                Some(&colors),
+                &mut out,
+            )
             .unwrap();
         assert_eq!(n1, 4);
         for k in 0..4 {
@@ -2033,7 +2073,14 @@ mod tests {
         // Frame 2: steady frame emits 0 dirty instances.
         world.begin_frame();
         let n2 = world
-            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(
+                prim,
+                0,
+                &parent,
+                Some(&local),
+                Some(&colors),
+                &mut out,
+            )
             .unwrap();
         assert_eq!(n2, 0);
 
@@ -2048,7 +2095,14 @@ mod tests {
         }
         world.begin_frame();
         let n3 = world
-            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(
+                prim,
+                0,
+                &parent,
+                Some(&local),
+                Some(&colors),
+                &mut out,
+            )
             .unwrap();
         assert_eq!(n3, 3);
         // Entry 0: instance 1 moved by +10 on X -> motion_3x4 tx = -10.
@@ -2068,7 +2122,14 @@ mod tests {
         // Frame 4: nothing changes -> only instance 1 emits DIRTY_STOPPED to reset motion.
         world.begin_frame();
         let n4 = world
-            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(
+                prim,
+                0,
+                &parent,
+                Some(&local),
+                Some(&colors),
+                &mut out,
+            )
             .unwrap();
         assert_eq!(n4, 1);
         assert_eq!(out[0], 1);
@@ -2100,7 +2161,14 @@ mod tests {
         out.resize(5 * WORLD_SYNC_STRIDE, 0);
         world.begin_frame();
         let n5 = world
-            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(
+                prim,
+                0,
+                &parent,
+                Some(&local),
+                Some(&colors),
+                &mut out,
+            )
             .unwrap();
         assert_eq!(n5, 1);
         assert_eq!(out[0], 4);

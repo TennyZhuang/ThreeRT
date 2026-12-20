@@ -292,7 +292,11 @@ pub fn install(c: Ctx, native: Value) {
         ("worldRemovePrimitive", world_remove_primitive),
         ("stats", stats),
     ];
-    o.set(c, "worldParentMatrixBytes", c.num(WORLD_PARENT_BYTES as f64));
+    o.set(
+        c,
+        "worldParentMatrixBytes",
+        c.num(WORLD_PARENT_BYTES as f64),
+    );
     let trace = rt::call_trace();
     let bind = |name: &'static str, f: F| {
         let value = if let Some(trace) = trace {
@@ -326,8 +330,16 @@ pub fn install(c: Ctx, native: Value) {
         bind_fast("submitOne", submit_one, fast::SUBMIT_ONE);
         bind_fast("canvasTexture", canvas_texture, fast::CANVAS_TEXTURE);
         bind_fast("createDefaultView", create_default_view, fast::CREATE_DEFAULT_VIEW);
-        bind_fast("worldBeginFrame", world_begin_frame, fast::WORLD_BEGIN_FRAME);
-        bind_fast("worldSyncInstanced", world_sync_instanced, fast::WORLD_SYNC_INSTANCED);
+        bind_fast(
+            "worldBeginFrame",
+            world_begin_frame,
+            fast::WORLD_BEGIN_FRAME,
+        );
+        bind_fast(
+            "worldSyncInstanced",
+            world_sync_instanced,
+            fast::WORLD_SYNC_INSTANCED,
+        );
     }
     #[cfg(not(feature = "v8"))]
     {
@@ -2322,7 +2334,10 @@ fn world_upsert_primitive(c: Ctx, a: &[Value]) -> NativeResult {
     let out = with(|st| {
         if id == 0 {
             st.world.insert_primitive(desc).map_or(0, |p| p.0)
-        } else if st.world.update_primitive(crate::world::PrimitiveId(id), desc) {
+        } else if st
+            .world
+            .update_primitive(crate::world::PrimitiveId(id), desc)
+        {
             id
         } else {
             0
@@ -2440,7 +2455,8 @@ fn world_sync_instanced(c: Ctx, a: &[Value]) -> NativeResult {
 
     // Resolve the mutable output buffer FIRST (before borrowing read-only views)
     // so any backing-store materialization on V8 completes before input pointers are read.
-    let Some((out_ptr, out_len)) = args::view(c, arg(a, 6)).map(|b| (b.as_mut_ptr(), b.len())) else {
+    let Some((out_ptr, out_len)) = args::view(c, arg(a, 6)).map(|b| (b.as_mut_ptr(), b.len()))
+    else {
         return Ok(id_val(c, u32::MAX));
     };
 
@@ -2448,11 +2464,24 @@ fn world_sync_instanced(c: Ctx, a: &[Value]) -> NativeResult {
         args::with_view_bytes(c, arg(a, 3), |lb| {
             if has_cols {
                 args::with_view_bytes(c, arg(a, 4), |cb| unsafe {
-                    world_sync_instanced_raw(prim_id, sync_flags, wb, lb, Some(cb), count, out_ptr, out_len)
+                    world_sync_instanced_raw(
+                        prim_id,
+                        sync_flags,
+                        wb,
+                        lb,
+                        Some(cb),
+                        count,
+                        out_ptr,
+                        out_len,
+                    )
                 })
                 .unwrap_or(u32::MAX)
             } else {
-                unsafe { world_sync_instanced_raw(prim_id, sync_flags, wb, lb, None, count, out_ptr, out_len) }
+                unsafe {
+                    world_sync_instanced_raw(
+                        prim_id, sync_flags, wb, lb, None, count, out_ptr, out_len,
+                    )
+                }
             }
         })
         .unwrap_or(u32::MAX)
