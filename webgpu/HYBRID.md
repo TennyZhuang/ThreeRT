@@ -324,6 +324,13 @@ At low speed, diffuse light and rough reflections use a wider neighborhood to bo
 
 Feedback uses the existing velocity and diffuse history alpha channels. The reprojection dispatch runs before tracing. No per-pixel data goes back to JS in production. `stats.raySampling` is the effective mode, or `null` for a raster draw. Adaptive requests use `sobol` when the built-in lighting accumulation is off, including spatial filtering, OIDN and joint reconstruction such as active DLSS Ray Reconstruction. With no time accumulation or motion history, a still view keeps a stable pattern. Separate super-resolution can run after the built-in filter. Call `resetHistory()` on explicit cuts.
 
+### Sampling and history ownership
+
+- [Window settings](entry/lighting.ts) resolve launch and build preferences once, before input handling. Scene content never selects a preset.
+- [Sampling options](../packages/three/src/hybrid-options.ts) determine resource requirements when a pass is created. Motion guides can be required even without local lighting accumulation. Velocity is shared by feedback and reflection reuse.
+- [Reconstruction](../packages/three/src/hybrid-reconstruction.ts) can take over accumulation for a single view. The [temporal filter](../packages/three/src/hybrid-temporal.ts) reports who owns lighting history for that draw. Pipeline selection and its feedback bindings use the effective sampling mode.
+- On the GPU, a geometry match is only the first check. A local lighting reset sets history age to one. Both blending and adaptive sampling reject the old estimate there, while unaffected receivers keep their history. For a glossy reflection, motion of at least one ray cell restores the full reflection budget unless the lobe is broad and weak. Motion excludes camera jitter. The [sampling mask](../packages/three/src/hybrid-sampling.ts) travels in the existing velocity texture.
+
 ### World-space diffuse cache
 
 `radianceCache: true` or `--radiance-cache` opts into a per-view GPU irradiance table. It needs diffuse samples, the built-in temporal filter, the shared shader library and a spare storage binding. The table uses 6 MiB per active view. `stats.radianceCache` indicates availability, including on cold frames. When a requested cache cannot run, `stats.radianceCacheReason` reports `no-diffuse`, `temporal-required`, `native-library` or `storage-limit`. The regular uncached pass remains available.
