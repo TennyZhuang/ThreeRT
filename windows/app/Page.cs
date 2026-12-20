@@ -1,6 +1,7 @@
 // One running title: the Android host's page (android/native, the src/ios.rs C ABI) presenting into a XAML
 // SwapChainPanel on DirectX 12. The library opens one page at a time; the Rust side keeps it on the UI thread, where
 // CompositionTarget.Rendering ticks it. macos/ThreeRT/Page.swift is the same on macOS.
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Microsoft.UI;
@@ -14,8 +15,8 @@ using VirtualKey = Windows.System.VirtualKey;
 
 namespace ThreeRT;
 
-/// What the player shows around the game.
-public sealed class PlayerState
+/// What the player shows around the game (its ray tracing: RayTracing.cs).
+public sealed partial class PlayerState
 {
     public string Stage = "Opening";
     /// Something to show: the first frame, or the HUD's first layout (a page may show its CSS menu before it draws).
@@ -29,9 +30,6 @@ public sealed class PlayerState
     public bool Reading;
     public string? Failure;
     public bool Locked;
-    /// A hybrid project's ray tracing: null until the page reports, then whether it is on.
-    public bool? RayTracing;
-    public bool RayTracingAvailable;
     public long Received;
     public event Action? Changed;
     public void Notify() => Changed?.Invoke();
@@ -173,6 +171,12 @@ public sealed class Page
     long receivedAtStart;
     int frames, shown;
     bool storageDirty;
+    /// The page answered the ray tracing switch: the next frame on screen has the change.
+    bool rayFramePending;
+    long rayReportAt;
+    /// No frames for a moment after the switch: the pill's switching state reaches the screen before the frame that
+    /// rebuilds the pipelines holds the UI thread.
+    long holdUntil;
     /// Package files the page has read (each counted once), and the page's fetches still open.
     readonly HashSet<string> servedUrls = [];
     int pending;
@@ -208,8 +212,9 @@ public sealed class Page
         State.Presented = false;
         State.Failure = null;
         State.Locked = false;
-        State.RayTracing = null;
-        State.RayTracingAvailable = false;
+        State.RayOpen(launch.Renderer == "hybrid", RayLocks.Locked(launch.Id, RayDevice.Gpu));
+        rayFramePending = false;
+        holdUntil = 0;
         State.Received = 0;
         State.Drawn = false;
         State.Served = 0;
@@ -351,6 +356,8 @@ public sealed class Page
         catch (Exception e) { Fail("The game view could not get a DirectX surface: " + e.Message); return; }
         Log.Write($"start {launch.Id} {drawable.Item1}x{drawable.Item2} renderer {launch.Renderer}");
         if (!Check(Native.threert_start(layer, drawable.Item1, drawable.Item2, (float)(drawable.Item2 / PlayerView.StageHeight), boot.ToJsonString(), runtime))) return;
+        // What the page's GPU is and whether it traces (Settings' capability line, the lock's adapter).
+        if (!Check(Native.threert_eval(RayDevice.Probe, "gpu-probe.js"))) return;
         if (three != null && (hybrid || launch.Renderer == "webgl") && !Check(Native.threert_eval(three, hybrid ? "three-hybrid.js" : "three.js"))) return;
         if (!Check(Native.threert_eval(pad, "pad.js"))) return;
         if (!Check(Native.threert_eval(player, "player.js"))) return;
@@ -364,6 +371,7 @@ public sealed class Page
         PollHover();
         // A new loading line reaches the screen before a frame that may hold the UI thread for seconds.
         if (Building()) return;
+        if (Stopwatch.GetTimestamp() < holdUntil) return;
         byte presented = 0;
         unsafe
         {
@@ -377,7 +385,15 @@ public sealed class Page
             State.Stage = "Playing";
             View?.Drawn();
             Log.Write($"first frame {Launch?.Id}");
+            // Revealed by the HUD's first layout, the page may have answered before it made its renderer: ask again.
+            if (State.Presented) AskRayTracing();
             State.Notify();
+        }
+        if (presented != 0 && rayFramePending)
+        {
+            rayFramePending = false;
+            Log.Write($"ray tracing: a frame on screen {Stopwatch.GetElapsedTime(rayReportAt).TotalMilliseconds:0} ms after the report");
+            ui?.TryEnqueue(State.RayFrame);
         }
         if (diagnostic && frames % 120 == 0) Log.Write($"frames {frames} presented {shown}");
         if (frames % 120 == 0) SaveStorage();
@@ -392,9 +408,18 @@ public sealed class Page
         State.Presented = true;
         progress?.Stop();
         Log.Write($"presented {Launch?.Id}");
-        if (Launch?.Renderer == "hybrid") Send(new JsonObject { ["type"] = "rayTracing", ["enabled"] = Preferences.Shared.RayTracing });
+        AskRayTracing();
         State.Notify();
         Presented?.Invoke();
+    }
+
+    /// Tells a hybrid project's page the setting (traced when its lock holds); it answers with its report.
+    void AskRayTracing()
+    {
+        if (Launch?.Renderer != "hybrid") return;
+        var on = State.RayLocked || Preferences.Shared.RayTracing;
+        Log.Write($"ray tracing: asking the page ({(on ? "on" : "off")})");
+        Send(new JsonObject { ["type"] = "rayTracing", ["enabled"] = on });
     }
 
     public event Action? Presented;
@@ -435,13 +460,34 @@ public sealed class Page
         if (failed) return;
         failed = true;
         Log.Write("failed: " + reason);
+        var traced = State.RayTracing != false;
         Release(false);
         resources?.Close();
         if (started) Native.threert_stop();
         started = false;
         inbox.Clear();
+        if (!traced && LockAndReopen(reason)) return;
         State.Failure = reason;
         State.Notify();
+    }
+
+    /// The lock: a hybrid project that failed in a way drawing raster causes, with tracing off on a GPU that traces, is
+    /// recorded for this GPU and opens again traced (docs/RAY-TRACING-SWITCH.md § Rules). Once: a traced failure shows as
+    /// any other.
+    bool LockAndReopen(string reason)
+    {
+        if (Launch is not { } launch || !State.Hybrid || State.RayLocked || !State.RayReported || !State.RayTracingAvailable || !RayLocks.RasterFault(reason)) return false;
+        var gpu = RayDevice.Gpu;
+        if (gpu.Length == 0 || ui == null) return false;
+        RayLocks.Record(launch.Id, gpu);
+        Log.Write($"{launch.Id} failed raster on {gpu}; reopening it traced");
+        var id = launch.Id;
+        ui.TryEnqueue(() =>
+        {
+            Window?.Play(id);
+            if (State.RayLocked) State.RayAnnounceLock = true;
+        });
+        return true;
     }
 
     /// Opens the same title again (after a failure, or Restart).
@@ -531,9 +577,14 @@ public sealed class Page
             case "rayTracing":
                 var on = J.B(m["enabled"]);
                 var available = J.B(m["available"]);
-                State.RayTracingAvailable = available;
-                State.RayTracing = available ? on : null;
-                ui?.TryEnqueue(State.Notify);
+                var why = J.S(m["reason"]);
+                Log.Write($"ray tracing report: {(available ? "available" : "unavailable")}, {(on ? "on" : "off")}{(why != null ? $" ({why})" : "")}");
+                rayFramePending = true;
+                rayReportAt = Stopwatch.GetTimestamp();
+                ui?.TryEnqueue(() => { if (Launch == page) State.RayReport(on, available, why); });
+                break;
+            case "gpu":
+                RayDevice.Report(J.S(m["name"]) ?? "", J.B(m["rayQueries"]));
                 break;
             case "diagnostic":
                 if (diagnostic) Log.Write("diagnostic: " + text);
@@ -548,11 +599,21 @@ public sealed class Page
         Preferences.Shared.Save();
     }
 
+    /// The switch (the pill, Ctrl+Shift+T, Settings): one preference for every hybrid project; a running one follows it.
     public void SetRayTracing(bool on)
     {
-        Preferences.Shared.RayTracing = on;
-        Preferences.Shared.Save();
+        var prefs = Preferences.Shared;
+        if (prefs.RayTracing != on) { prefs.RayTracing = on; prefs.Save(); }
+        if (!started || failed || !State.Hybrid || State.RayLocked) { State.Notify(); return; }
+        // Before the first report the page opens with the preference; without ray queries there is nothing to switch.
+        if (State.RayReported && State.RayTracingAvailable && State.RayTracing != on)
+        {
+            State.RayAsk(on);
+            holdUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 8 / 100;
+        }
+        Log.Write($"ray tracing: switched {(on ? "on" : "off")}");
         Send(new JsonObject { ["type"] = "rayTracing", ["enabled"] = on });
+        State.Notify();
     }
 
     // ---- HUD: the page's CSS overlay, drawn by WebView2 (android/runtime/hud.ts) --------

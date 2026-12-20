@@ -10,8 +10,15 @@ public sealed class Preferences
 
     /// The most pixels (height) a page draws: 720, 1080, 1440, or 0 for the display's own.
     public int ResolutionCap { get; set; } = 1080;
-    /// Ray tracing in hybrid projects, where the GPU has ray queries.
+    /// Ray tracing in hybrid projects, where the GPU has ray queries: Settings › Graphics › Ray tracing and the player's
+    /// pill, one preference for every hybrid project (docs/RAY-TRACING-SWITCH.md).
     public bool RayTracing { get; set; } = true;
+    /// The GPU the last page opened (its WebGPU adapter's name) and whether it had ray queries: Settings' capability
+    /// line (RayDevice).
+    public string? Gpu { get; set; }
+    public bool? GpuRayQueries { get; set; }
+    /// Hybrid projects that failed raster on a GPU: they open traced, their switch locked on (RayLocks).
+    public RasterBroken? RasterBroken { get; set; }
     /// The Meshy Land section of the library (three.js games from meshy.land that the Android catalog checked). Off by
     /// default: the library shows the featured project and the GitHub projects a person adds, and the Meshy Land games
     /// appear only after they turn this on (the Android handheld client shows them by default; this app does not).

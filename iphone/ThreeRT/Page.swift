@@ -65,6 +65,8 @@ private final class Engine: NSObject {
     private var reading = false
     private var pending = 0
     private var frames = 0, shown = 0
+    /// The page answered the ray tracing switch: the next frame on screen has the change.
+    private var rayFramePending = false
     private var stamp = CACurrentMediaTime(), busy: CFTimeInterval = 0
     private let lock = NSLock()
     private var _closed = false
@@ -135,6 +137,10 @@ private final class Engine: NSObject {
         if presented, !drawn {
             drawn = true
             main { $0.firstFrame() }
+        }
+        if presented, rayFramePending {
+            rayFramePending = false
+            main { $0.state.rayFrame() }
         }
         if diagnostic {
             let now = CACurrentMediaTime()
@@ -226,9 +232,15 @@ private final class Engine: NSObject {
             }
         case "rayTracing":
             let on = (m["enabled"] as? Bool) ?? false, available = (m["available"] as? Bool) ?? false
+            let reason = m["reason"] as? String
             NSLog("ThreeRT ray tracing: %@, %@", available ? "available" : "unavailable", on ? "on" : "off")
-            RunLog.line("ray tracing: \(available ? "available" : "unavailable"), \(on ? "on" : "off")")
-            main { $0.rayTracing(on: on, available: available) }
+            RunLog.line("ray tracing: \(available ? "available" : "unavailable"), \(on ? "on" : "off")\(reason.map { " (\($0))" } ?? "")")
+            rayFramePending = true
+            main { $0.state.rayReport(enabled: on, available: available, reason: reason) }
+        case "gpu":
+            let name = (m["name"] as? String) ?? "", rays = (m["rayQueries"] as? Bool) ?? false
+            RunLog.line("gpu \(name) · ray queries \(rays ? "yes" : "no")")
+            main { _ in RayDevice.shared.report(gpu: name, rayQueries: rays) }
         case "diagnostic":
             guard diagnostic else { return }
             NSLog("ThreeRT diagnostic: %@", text)
@@ -367,8 +379,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         servedURLs = []
         state.failure = nil
         state.locked = false
-        state.rayTracing = nil
-        state.rayTracingAvailable = false
+        state.rayOpen(hybrid: launch.renderer == "hybrid", locked: RayLocks.locked(launch.id, gpu: RayDevice.shared.gpu))
         state.diagnostics = []
         diagnosticReport = []
         diagnosticRate = ""
@@ -482,7 +493,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "input": ["capabilities": device.capabilities.sorted(), "mode": device.mode.rawValue, "scheme": scheme.rawValue],
         ]
         if diagnostic { boot["diagnostic"] = true }
-        var scripts: [(code: String, url: String)] = []
+        // First, what the page's GPU is and whether it traces (Settings' capability line).
+        var scripts: [(code: String, url: String)] = [(RayDevice.probe, "gpu-probe.js")]
         if let three, hybrid || launch.renderer == "webgl" { scripts.append((three, hybrid ? "three-hybrid.js" : "three.js")) }
         scripts += [(pad, "pad.js"), (player, "player.js")]
         let engine = Engine(page: self, layer: view.game.metal, size: drawable, paused: background, diagnostic: diagnostic, storageKey: storageKey)
@@ -498,6 +510,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         state.stage = "Playing"
         view?.drawn()
         RunLog.line("first frame drawn · \(RunLog.memory())")
+        // Revealed by the HUD's first layout, the page may have answered before it made its renderer: ask again.
+        if state.presented { askRayTracing() }
         reveal()
     }
 
@@ -509,8 +523,14 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         RunLog.line("first frame · \(RunLog.memory())")
         progress?.invalidate()
         progress = nil
-        if launch?.renderer == "hybrid" { send(["type": "rayTracing", "enabled": Preferences.shared.rayTracing]) }
+        askRayTracing()
         NotificationCenter.default.post(name: .pagePresented, object: nil)
+    }
+
+    /// Tells a hybrid project's page the setting (traced when its lock holds); it answers with its report.
+    private func askRayTracing() {
+        guard launch?.renderer == "hybrid" else { return }
+        send(["type": "rayTracing", "enabled": state.rayLocked || Preferences.shared.rayTracing])
     }
 
     func fail(_ reason: String) {
@@ -518,9 +538,30 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         failed = true
         NSLog("ThreeRT: %@", reason)
         RunLog.line("failure: \(reason)")
+        let traced = state.rayTracing != false
         stopEngine()
         resources?.close()
+        if !traced, lockAndReopen(reason) { return }
         state.failure = reason
+    }
+
+    /// The lock: a hybrid project that failed in a way drawing raster causes, with tracing off on a GPU that traces,
+    /// is recorded for this GPU and opens again traced (docs/RAY-TRACING-SWITCH.md § Rules). Once: a traced failure
+    /// shows as any other.
+    private func lockAndReopen(_ reason: String) -> Bool {
+        guard let launch, state.hybrid, !state.rayLocked, state.rayReported, state.rayTracingAvailable, RayLocks.rasterFault(reason) else { return false }
+        let gpu = RayDevice.shared.gpu
+        guard !gpu.isEmpty else { return false }
+        RayLocks.record(launch.id, gpu: gpu)
+        RunLog.line("\(launch.id) failed raster on \(gpu); reopening it traced")
+        let id = launch.id
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                AppState.shared.play(id)
+                if Page.shared.state.rayLocked { Page.shared.state.rayAnnounceLock = true }
+            }
+        }
+        return true
     }
 
     /// Opens the same title again after a failure.
@@ -554,11 +595,6 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     fileprivate func status(_ line: String) {
         if !state.reading, servedURLs.isEmpty { state.stage = line }
-    }
-
-    fileprivate func rayTracing(on: Bool, available: Bool) {
-        state.rayTracingAvailable = available
-        state.rayTracing = available ? on : nil
     }
 
     fileprivate func diagnostic(_ m: [String: Any]) {
@@ -619,8 +655,12 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         RunLog.line("read \(servedURLs.count) files, \(bytes(state.served)) · building · \(RunLog.memory())")
     }
 
+    /// The switch (the pill, Settings): one preference for every hybrid project; a running one follows it.
     func setRayTracing(_ on: Bool) {
-        Preferences.shared.rayTracing = on
+        if Preferences.shared.rayTracing != on { Preferences.shared.rayTracing = on }
+        guard engine != nil, !failed, state.hybrid, !state.rayLocked else { return }
+        // Before the first report the page opens with the preference; without ray queries there is nothing to switch.
+        if state.rayReported, state.rayTracingAvailable, state.rayTracing != on { state.rayAsk(on) }
         send(["type": "rayTracing", "enabled": on])
     }
 

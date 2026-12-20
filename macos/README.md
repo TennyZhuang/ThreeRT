@@ -11,8 +11,13 @@ and indirect light. The HUD of a title is a WKWebView over the game, as the Andr
   Meshy Land titles that the Android catalog checked (`android/catalog`, with their module plans) show only when
   **Settings › Meshy Land games** is on (off by default).
 - **Player.** 960 × 540 stage scaled to the window, keyboard and mouse with pointer lock (click to look, Esc to
-  release), game controllers for Meshy Land titles, a ray tracing switch for hybrid projects (⌘T), Restart (⌘R),
-  Back (⌘[).
+  release), game controllers for Meshy Land titles, Restart (⌘R), Back (⌘[).
+- **Ray tracing.** [docs/RAY-TRACING-SWITCH.md](../docs/RAY-TRACING-SWITCH.md), in
+  [RayTracing.swift](ThreeRT/RayTracing.swift) (shared with iPhone): **Settings › Graphics › Ray tracing** with this
+  GPU's capability line, and while a hybrid project plays a pill at the bar's right end (`RT On` / `RT Off` /
+  `Raster` ⓘ / locked on; ⌘T and Game › Turn Ray Tracing Off; hover explains it), its lamp breathing until the
+  switched frame is on screen, then a notice over the picture. A project that fails raster on this GPU opens traced
+  with its switch locked on (`rasterBroken`, cleared by a new build).
 - **Downloads.** Meshy Land titles stream from meshy.land through a 2 GiB cache; packages download once into a
   content-addressed store (`~/Library/Application Support/ThreeRT`), checked against their SHA-256, and update when
   their `files.json` changes. A package's size is what it moves and what it keeps: a HEAD per file with the encodings
@@ -50,14 +55,16 @@ cd macos && xcodebuild -project ThreeRT.xcodeproj -scheme ThreeRT -configuration
 | Variable | |
 | --- | --- |
 | `THREERT_OPEN` | A title (`lockdown`) or a project (`github.com/threert/EdinburghRT`, downloaded if needed) |
-| `THREERT_DRIVE` | `[[ms, event], …]` from the first frame: page events (`key`, `touch`, `motion`, `pointerLock`, …), `{"type":"rayTracing","enabled":false}`, `{"type":"back"}`, `{"type":"open","id":"…"}` |
-| `THREERT_STATE` | A JSON file written every second: screen, stage, presented, drawn, failure, ray tracing, window number, package sizes, bytes over the network |
+| `THREERT_DRIVE` | `[[ms, event], …]` from the first frame: page events (`key`, `touch`, `motion`, `pointerLock`, …), `{"type":"rayTracing","enabled":false}` (the switch), `{"type":"back"}`, `{"type":"open","id":"…"}`, `{"type":"settings"}`, `{"type":"click","x":…,"y":…,"window":"…"}` (a click in window points, negative from the right), `{"type":"fail","message":"…"}` (the page fails, as for the lock), `{"type":"report","enabled":…,"available":…,"reason":"hardware"}` (a ray tracing report as the page's) |
+| `THREERT_STATE` | A JSON file written every second: screen, stage, presented, drawn, failure, ray tracing (`ray`: the switch's case, `rayNotice`, `rayReason`, `gpu`), window numbers by title, package sizes, bytes over the network |
+| `THREERT_RAY_STATE` | Holds the switch in one case for screenshots: `on`, `off`, `switching-on`, `switching-off`, `no-hardware`, `locked-on`, `waiting-on`, `waiting-off`, with `+notice` or `+explainer` |
 | `THREERT_QUIT` | Quit this many seconds after the first frame |
 | `THREERT_DIAGNOSTIC=1` | Frame counts, frame rate and time per frame in the log |
 | `THREERT_NO_UPDATES=1` | No Sparkle checks |
-| `THREERT_DATA` | A folder for the app's files and caches instead of the user's (a fresh install) |
+| `THREERT_DATA` | A folder for the app's files and caches instead of the user's (a fresh install); settings changed during the run aren't saved |
 
-Settings can be set for one run without saving them: `open -n … --args -rayTracing NO -meshyLand YES`.
+Settings can be set for one run without saving them: `open -n … --args -rayTracing NO -meshyLand YES`. Keys for
+the app (⌘T) need a real keystroke (System Events) with the app in front: a test hook can't validate SwiftUI's menus.
 
 Launch with `open -n macos/build/ThreeRT.app --env …` rather than from an agent's shell: a child of a background
 shell runs at background priority, with throttled I/O and GPU time. Capture the window with

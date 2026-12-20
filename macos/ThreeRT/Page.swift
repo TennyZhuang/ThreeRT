@@ -120,6 +120,12 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var progress: Timer?
     private var startedAt = Date()
     private var frames = 0, shown = 0
+    /// The page answered the ray tracing switch: the next frame on screen has the change.
+    private var rayFramePending = false, rayReportAt: CFTimeInterval = 0
+    /// No frames after the switch until the pill shows it switching (RayPill tells: raySwitchShown), 250 ms at most:
+    /// the frame that rebuilds the pipelines holds the main thread (up to a second on an M3 Max), and SwiftUI doesn't
+    /// always update the bar within a tick.
+    private var holdUntil: CFTimeInterval = 0
     /// Package files the page has read (each counted once), and the page's fetches still open.
     private var servedURLs: Set<String> = []
     private var pending = 0
@@ -147,8 +153,9 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         pending = 0
         state.failure = nil
         state.locked = false
-        state.rayTracing = nil
-        state.rayTracingAvailable = false
+        state.rayOpen(hybrid: launch.renderer == "hybrid", locked: RayLocks.locked(launch.id, gpu: RayDevice.shared.gpu))
+        rayFramePending = false
+        holdUntil = 0
         startedAt = Date()
         let start = HTTP.shared.received
         progress = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -256,6 +263,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         trace("start \(Int(drawable.width))x\(Int(drawable.height))")
         guard check(threert_start(layer, Int32(drawable.width), Int32(drawable.height), Float(drawable.height / StageHeight), json(boot), runtime)) else { return }
         trace("runtime started")
+        // What the page's GPU is and whether it traces (Settings' capability line).
+        guard check(threert_eval(RayDevice.probe, "gpu-probe.js")) else { return }
         if let three, hybrid || launch.renderer == "webgl" {
             guard check(threert_eval(three, hybrid ? "three-hybrid.js" : "three.js")) else { return }
         }
@@ -272,6 +281,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard started, !failed else { return }
         // A new loading line reaches the screen before a frame that may hold the main thread for seconds.
         if building() { return }
+        if CACurrentMediaTime() < holdUntil { return }
         var presented = false
         let begin = CACurrentMediaTime()
         guard check(threert_frame(&presented)) else { return }
@@ -281,6 +291,13 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             state.drawn = true
             state.stage = "Playing"
             view?.drawn()
+            // Revealed by the HUD's first layout, the page may have answered before it made its renderer: ask again.
+            if state.presented { askRayTracing() }
+        }
+        if presented, rayFramePending {
+            rayFramePending = false
+            trace(String(format: "ray tracing: a frame on screen %.0f ms after the report", (CACurrentMediaTime() - rayReportAt) * 1000))
+            DispatchQueue.main.async { self.state.rayFrame() }
         }
         if diagnostic {
             let now = CACurrentMediaTime()
@@ -303,8 +320,15 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         state.presented = true
         progress?.invalidate()
         progress = nil
-        if launch?.renderer == "hybrid" { send(["type": "rayTracing", "enabled": Preferences.shared.rayTracing]) }
+        askRayTracing()
         NotificationCenter.default.post(name: .pagePresented, object: nil)
+    }
+
+    /// Tells a hybrid project's page the setting (traced when its lock holds); it answers with its report.
+    private func askRayTracing() {
+        guard launch?.renderer == "hybrid" else { return }
+        trace("ray tracing: asking the page (\(state.rayLocked || Preferences.shared.rayTracing ? "on" : "off"))")
+        send(["type": "rayTracing", "enabled": state.rayLocked || Preferences.shared.rayTracing])
     }
 
     @discardableResult
@@ -320,12 +344,14 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard !failed else { return }
         failed = true
         NSLog("ThreeRT: %@", reason)
+        let traced = state.rayTracing != false
         release()
         link?.invalidate()
         link = nil
         resources?.close()
         if started { threert_stop() }
         started = false
+        if !traced, lockAndReopen(reason) { return }
         state.failure = reason
     }
 
@@ -399,10 +425,14 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             DispatchQueue.main.async { grab ? self.grab() : self.release(notify: true) }
         case "rayTracing":
             let on = (m["enabled"] as? Bool) ?? false, available = (m["available"] as? Bool) ?? false
-            DispatchQueue.main.async {
-                self.state.rayTracingAvailable = available
-                self.state.rayTracing = available ? on : nil
-            }
+            let reason = m["reason"] as? String
+            trace("ray tracing report: \(available ? "available" : "unavailable"), \(on ? "on" : "off")\(reason.map { " (\($0))" } ?? "")")
+            rayFramePending = true
+            rayReportAt = CACurrentMediaTime()
+            DispatchQueue.main.async { self.state.rayReport(enabled: on, available: available, reason: reason) }
+        case "gpu":
+            let name = (m["name"] as? String) ?? "", rays = (m["rayQueries"] as? Bool) ?? false
+            DispatchQueue.main.async { RayDevice.shared.report(gpu: name, rayQueries: rays) }
         case "diagnostic":
             if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { NSLog("ThreeRT diagnostic: %@", text) }
         default:
@@ -427,9 +457,42 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         return true
     }
 
+    /// The switch (the pill, ⌘T, Settings): one preference for every hybrid project; a running one follows it.
     func setRayTracing(_ on: Bool) {
-        Preferences.shared.rayTracing = on
+        if Preferences.shared.rayTracing != on { Preferences.shared.rayTracing = on }
+        guard started, !failed, state.hybrid, !state.rayLocked else { return }
+        // Before the first report the page opens with the preference; without ray queries there is nothing to switch.
+        if state.rayReported, state.rayTracingAvailable, state.rayTracing != on {
+            state.rayAsk(on)
+            holdUntil = CACurrentMediaTime() + 0.25
+        }
+        trace("ray tracing: switched \(on ? "on" : "off")")
         send(["type": "rayTracing", "enabled": on])
+    }
+
+    /// The pill shows the switch: frames again after two more display refreshes (SwiftUI's commit, then the screen).
+    func raySwitchShown() {
+        let soon = CACurrentMediaTime() + 0.034
+        if holdUntil > soon { holdUntil = soon }
+    }
+
+    /// The lock: a hybrid project that failed in a way drawing raster causes, with tracing off on a GPU that traces,
+    /// is recorded for this GPU and opens again traced (docs/RAY-TRACING-SWITCH.md § Rules). Once: a traced failure
+    /// shows as any other.
+    private func lockAndReopen(_ reason: String) -> Bool {
+        guard let launch, state.hybrid, !state.rayLocked, state.rayReported, state.rayTracingAvailable, RayLocks.rasterFault(reason) else { return false }
+        let gpu = RayDevice.shared.gpu
+        guard !gpu.isEmpty else { return false }
+        RayLocks.record(launch.id, gpu: gpu)
+        NSLog("ThreeRT: %@ failed raster on %@; reopening it traced", launch.id, gpu)
+        let id = launch.id
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                AppState.shared.play(id)
+                if Page.shared.state.rayLocked { Page.shared.state.rayAnnounceLock = true }
+            }
+        }
+        return true
     }
 
     // ---- HUD: the page's CSS overlay, drawn by WebKit (android/runtime/hud.ts) ----------

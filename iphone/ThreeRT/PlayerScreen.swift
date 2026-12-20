@@ -1,12 +1,14 @@
 // The player, held sideways: the page's view (16:9, full height), a back button and the ray tracing switch in the
-// bars beside it, the loading card until the first frame (behind the page's view, which stays clear until then, so a
-// HUD the page lays out early shows over it), and a card when it stops.
+// bars beside it (over the picture's top corners when there are none), the loading card until the first frame (behind
+// the page's view, which stays clear until then, so a HUD the page lays out early shows over it), and a card when it
+// stops. The switch follows docs/RAY-TRACING-SWITCH.md (macos/ThreeRT/RayTracing.swift).
 import SwiftUI
 import UIKit
 
 struct PlayerScreen: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @EnvironmentObject var settings: Preferences
     @ObservedObject private var state = Page.shared.state
 
     var body: some View {
@@ -21,6 +23,7 @@ struct PlayerScreen: View {
                 if let failure = state.failure { stopped(failure) }
                 controls(bar: bar, size: size)
                 if Preferences.shared.diagnostics, !state.diagnostics.isEmpty { diagnostics(bar: bar) }
+                rays(bar: bar)
             }
         }
         .ignoresSafeArea()
@@ -49,22 +52,43 @@ struct PlayerScreen: View {
     private var id: String { if case .player(let id) = app.screen { return id } else { return "" } }
     private var name: String { library.titles.first { $0.id == id }?.name ?? library.project(id)?.name ?? "" }
 
-    /// Back, and the ray tracing switch: in the bars beside the picture when they are wide enough (a phone held
-    /// sideways), else over the picture's top corners.
+    /// Bars at least this wide hold the controls (iPhones held sideways: 75–87 pt); narrower, they go over the picture.
+    private static let barWidth: CGFloat = 66
+
+    /// Back, and the ray tracing pill for a hybrid project (shown the whole time it plays): in the bars beside the
+    /// picture when they are wide enough, else over the picture's top corners.
     @ViewBuilder private func controls(bar: CGFloat, size: CGSize) -> some View {
-        let inBars = bar >= 52
+        let inBars = bar >= Self.barWidth
         let x = inBars ? bar / 2 : 34
         let y: CGFloat = inBars ? 64 : 34
         RoundButton(symbol: "chevron.left", label: "Back to Library") { app.stop() }
             .position(x: x, y: y)
-        if let on = state.rayTracing {
-            RoundButton(symbol: on ? "light.max" : "light.min", label: on ? "Ray tracing on" : "Ray tracing off", lit: on) { Page.shared.setRayTracing(!on) }
-                .position(x: size.width - x, y: y)
-        } else if library.project(id)?.renderer == "hybrid", state.presented, !state.rayTracingAvailable {
-            Image(systemName: "light.min").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.warnText)
-                .frame(width: 40, height: 40)
-                .accessibilityLabel("Raster: this device has no hardware ray tracing")
-                .position(x: size.width - x, y: y)
+        if let rays = state.raySwitch(preference: settings.rayTracing) {
+            if inBars {
+                PhoneRayPill(state: rays, layout: .sideBar).position(x: size.width - x, y: y)
+            } else {
+                PhoneRayPill(state: rays, layout: .overPicture)
+                    .padding(.trailing, 8).padding(.top, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+        }
+    }
+
+    /// The switch's notice (the picture's top centre, after a change) and its explainer (a long press on the pill, or a
+    /// tap where it can't switch), beside the pill.
+    @ViewBuilder private func rays(bar: CGFloat) -> some View {
+        if let notice = state.rayNotice {
+            RayNoticeView(notice: notice).padding(.top, 12).padding(.horizontal, bar + 60)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .transition(.opacity.combined(with: .offset(y: -6)))
+        }
+        if state.rayExplainer, state.failure == nil, let rays = state.raySwitch(preference: settings.rayTracing) {
+            let inBars = bar >= Self.barWidth
+            RayExplainer(state: rays)
+                .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { state.rayExplainer = false } }
+                .padding(.trailing, inBars ? bar + 8 : 8).padding(.top, inBars ? 40 : 56)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
         }
     }
 
@@ -102,6 +126,48 @@ struct RoundButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+/// The ray tracing pill on a phone: a tap switches; a long press (or a tap where it can't switch) brings up the
+/// explainer, which a tap on it or six seconds put away. Its hit target is at least 44 pt.
+struct PhoneRayPill: View {
+    let state: RaySwitch
+    let layout: RayPillFace.Layout
+    @ObservedObject private var player = Page.shared.state
+    @State private var hide: DispatchWorkItem?
+
+    var body: some View {
+        RayPillFace(state: state, layout: layout)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if state.toggles {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    player.rayExplainer = false
+                    Page.shared.setRayTracing(!state.lit)
+                } else {
+                    explain(!player.rayExplainer)
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.4) {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                explain(true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(state.spoken)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(state.toggles ? "Turns ray tracing \(state.lit ? "off" : "on")" : state.reason ?? "")
+            .accessibilityAction(named: "Explain") { explain(true) }
+    }
+
+    private func explain(_ on: Bool) {
+        hide?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) { player.rayExplainer = on }
+        guard on else { return }
+        let later = DispatchWorkItem { withAnimation(.easeIn(duration: 0.2)) { player.rayExplainer = false } }
+        hide = later
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: later)
     }
 }
 

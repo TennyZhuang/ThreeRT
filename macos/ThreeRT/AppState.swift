@@ -16,6 +16,8 @@ final class AppState: ObservableObject {
     /// Where the player came from, to go back to.
     @Published var returnTo: Screen = .library
     @Published var adding = false
+    /// ThreeRT for iPhone's Settings sheet (the Mac has a Settings window).
+    @Published var settingsShown = false
     @Published var notice: String?
     @Published var playerView: PlayerView?
 
@@ -88,6 +90,7 @@ final class AppState: ObservableObject {
 /// What was played last, newest first.
 enum Recents {
     static func played(_ id: String) {
+        guard Preferences.saves else { return }
         var list = UserDefaults.standard.stringArray(forKey: "recents") ?? []
         list.removeAll { $0 == id }
         list.insert(id, at: 0)

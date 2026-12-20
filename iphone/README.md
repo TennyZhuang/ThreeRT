@@ -17,7 +17,12 @@ ray-traced shadows, reflections and indirect light. The HUD of a title is a WKWe
   shows that scheme's controls itself: in touch mode the page is told the pointer is coarse and draws its own touch
   controls. Touches reach the page as pointer events (one id per finger). The app draws no controls for a title; one
   the phone cannot play is dimmed in the library with its badge ("Needs controller"). With a controller connected,
-  **Settings › Controls** picks Controller (the default) or Touch. The round buttons at the top are Back and, for hybrid projects, the ray tracing switch.
+  **Settings › Controls** picks Controller (the default) or Touch. The round button at the top is Back.
+- **Ray tracing.** [docs/RAY-TRACING-SWITCH.md](../docs/RAY-TRACING-SWITCH.md), from
+  [RayTracing.swift](../macos/ThreeRT/RayTracing.swift) (shared with the Mac): **Settings › Graphics › Ray tracing**
+  with this GPU's capability line, and for a hybrid project a pill (`RT On` / `RT Off` / `Raster` ⓘ / locked on) in the
+  side bar beside the picture, or at the top-right corner when there is no bar. A tap toggles it (44 pt target),
+  a long press shows the explainer, and a notice says when the switched frame is on screen.
 - **Downloads.** As on the Mac: Meshy Land titles through a cache, packages once into a content-addressed store,
   updated when their `files.json` changes, sized by what they move and keep (EdinburghRT ≈206 MB download, 643 MB
   on the phone). Settings shows the size and clears it. Until the first frame the player shows the title's poster and
@@ -48,8 +53,8 @@ games themselves only run on a device.
 
 ## Test hooks
 
-[Hooks.swift](../macos/ThreeRT/Hooks.swift) reads `THREERT_OPEN`, `THREERT_DRIVE`, `THREERT_STATE`, `THREERT_QUIT`
-and `THREERT_DIAGNOSTIC`, as on the Mac. Pass them with `SIMCTL_CHILD_THREERT_OPEN=lockdown xcrun simctl launch …` in
+[Hooks.swift](../macos/ThreeRT/Hooks.swift) reads `THREERT_OPEN`, `THREERT_DRIVE`, `THREERT_STATE`, `THREERT_QUIT`,
+`THREERT_RAY_STATE` and `THREERT_DIAGNOSTIC`, as on the Mac (`{"type":"settings"}` opens Settings). Pass them with `SIMCTL_CHILD_THREERT_OPEN=lockdown xcrun simctl launch …` in
 the simulator, or `xcrun devicectl device process launch --environment-variables '{"THREERT_OPEN":"lockdown"}' …` on a
 device. On a phone someone is using, ask before launching anything: the app takes over the screen.
 

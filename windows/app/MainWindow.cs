@@ -42,6 +42,20 @@ public sealed class MainWindow : Window
     /// The title's poster under the page's view until its first frame (the view is clear until then).
     readonly Grid backdrop = new() { IsHitTestVisible = false };
     readonly Grid noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 560, Margin = new Thickness(20) };
+    /// The ray tracing notice over the picture's top centre after a change (RayTracing.cs).
+    readonly Border rayNotice = new()
+    {
+        VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(20, 14, 20, 0), MinHeight = 34, MaxWidth = 520, Padding = new Thickness(14, 6, 14, 6),
+        CornerRadius = new CornerRadius(17), BorderThickness = new Thickness(1), Background = new SolidColorBrush(Ink.C(0x060709, 0.82)),
+        IsHitTestVisible = false, Opacity = 0, OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(220) },
+    };
+    RayNotice? noticeShown;
+    /// The player bar's pieces that follow the page: the mouse line and the ray tracing pill.
+    TextBlock? escCaption;
+    RayPill? rayPill;
+    /// What the pill says (test hooks).
+    public string? RayPillText => rayPill?.Text;
     readonly List<FrameworkElement> interactive = [];
     bool closing;
 
@@ -74,8 +88,9 @@ public sealed class MainWindow : Window
         Page.Shared.State.Changed += () =>
         {
             if (!Playing) return;
-            RebuildBar();
+            UpdateBar();
             RebuildOverlay();
+            UpdateNotice();
         };
         root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, e) => Key(e, true)), true);
         root.AddHandler(UIElement.PreviewKeyUpEvent, new KeyEventHandler((_, e) => Key(e, false)), true);
@@ -193,17 +208,22 @@ public sealed class MainWindow : Window
         var right = UI.H(8);
         left.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Center;
         var lib = Library.Shared;
+        escCaption = null;
+        rayPill = null;
         switch (Screen)
         {
             case ScreenKind.Player:
                 left.Children.Add(Live(UI.Button("Library", Glyph.Back, Kind.Ghost, Stop, inset: true).Tip("Back to the library (Alt+Left)")));
                 left.Children.Add(UI.Title(lib.Titles.FirstOrDefault(t => t.Id == ScreenId)?.Name ?? lib.Project(ScreenId)?.Name ?? ""));
-                var state = Page.Shared.State;
-                if (state.Locked) left.Children.Add(UI.Caption("Esc releases the mouse"));
-                if (state.RayTracing is { } on) right.Children.Add(Live(RayToggle(on)));
-                else if (lib.Project(ScreenId)?.Renderer == "hybrid" && state.Presented && !state.RayTracingAvailable)
-                    right.Children.Add(UI.Badge("Raster · no ray queries", Tone.Warn));
+                escCaption = UI.Caption("Esc releases the mouse");
+                escCaption.VerticalAlignment = VerticalAlignment.Center;
+                left.Children.Add(escCaption);
+                // The pill stays the whole time a hybrid project plays (docs/RAY-TRACING-SWITCH.md): it is updated in
+                // place, not rebuilt, so its lamp eases and breathes.
+                rayPill = new RayPill();
+                right.Children.Add(Live(rayPill.Root));
                 right.Children.Add(Live(UI.IconButton(Glyph.FullScreen, "Full screen (F11)", ToggleFullScreen)));
+                UpdateBar();
                 break;
             case ScreenKind.Detail:
                 left.Children.Add(Live(UI.Button("Library", Glyph.Back, Kind.Ghost, Back, inset: true).Tip("Back (Alt+Left)")));
@@ -231,27 +251,25 @@ public sealed class MainWindow : Window
         return inset > 0 ? inset / Math.Max(1, Scale) : 138;
     }
 
-    /// The player's ray tracing switch: tungsten when the light is traced.
-    FrameworkElement RayToggle(bool on)
+    /// The player bar's pieces that follow the page, in place.
+    void UpdateBar()
     {
-        var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = on ? Ink.Tungsten : Ink.Faint, VerticalAlignment = VerticalAlignment.Center };
-        var label = UI.Text(on ? "Ray tracing on" : "Ray tracing off", 13, on, on ? new SolidColorBrush(Ink.C(0xffebc4)) : Ink.Bone2);
-        var b = new Button
+        var state = Page.Shared.State;
+        if (escCaption != null) escCaption.Visibility = state.Locked ? Visibility.Visible : Visibility.Collapsed;
+        rayPill?.Show(state.Switch(Preferences.Shared.RayTracing));
+    }
+
+    /// The ray tracing notice: fades in over the picture after a change, and out after its 1.5 s.
+    void UpdateNotice()
+    {
+        var notice = Page.Shared.State.Notice;
+        if (notice is { } n && n != noticeShown)
         {
-            Content = UI.H(7, dot, label),
-            Height = 28,
-            Padding = new Thickness(12, 0, 12, 0),
-            CornerRadius = new CornerRadius(Ink.Radius.Inset),
-            BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var wash = on ? new SolidColorBrush(Ink.C(0xffb454, 0.1)) : Ink.BoneA(0.04);
-        var over = on ? new SolidColorBrush(Ink.C(0xffb454, 0.16)) : Ink.BoneA(0.08);
-        foreach (var (k, v) in new[] { ("ButtonBackground", wash), ("ButtonBackgroundPointerOver", over), ("ButtonBackgroundPressed", over) }) b.Resources[k] = v;
-        var edge = on ? new SolidColorBrush(Ink.C(0xffb454, 0.35)) : Ink.Line;
-        foreach (var k in new[] { "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed" }) b.Resources[k] = edge;
-        b.Click += (_, _) => Page.Shared.SetRayTracing(!on);
-        return b.Tip("Ctrl+Shift+T");
+            rayNotice.Child = RayPieces.NoticeFace(n);
+            rayNotice.BorderBrush = n.Lit() ? new SolidColorBrush(Ink.C(0xffb454, 0.3)) : Ink.Line;
+        }
+        noticeShown = notice;
+        rayNotice.Opacity = notice == null ? 0 : 1;
     }
 
     // -------------------------------------------------------------------------------------------- screens
@@ -306,6 +324,9 @@ public sealed class MainWindow : Window
             playerHost.Children.Add(backdrop);
             playerHost.Children.Add(view);
             playerHost.Children.Add(overlay);
+            noticeShown = null;
+            rayNotice.Opacity = 0;
+            playerHost.Children.Add(rayNotice);
             Go(ScreenKind.Player, id);
             RebuildOverlay();
             view.Focus(FocusState.Programmatic);
@@ -454,7 +475,13 @@ public sealed class MainWindow : Window
             if (e.Key == VirtualKey.F11) { ToggleFullScreen(); e.Handled = true; return; }
             if (alt && e.Key == VirtualKey.Left && Screen != ScreenKind.Library) { Back(); e.Handled = true; return; }
             if (ctrl && shift && e.Key == VirtualKey.R && Playing) { Page.Shared.Retry(); e.Handled = true; return; }
-            if (ctrl && shift && e.Key == VirtualKey.T && Playing && Page.Shared.State.RayTracing is { } on) { Page.Shared.SetRayTracing(!on); e.Handled = true; return; }
+            if (ctrl && shift && e.Key == VirtualKey.T && Playing && Page.Shared.State.Switch(Preferences.Shared.RayTracing) is { } rays)
+            {
+                // Switching, without ray queries or locked on, it says why instead.
+                if (rays.Toggles()) Page.Shared.SetRayTracing(!rays.Lit()); else rayPill?.Explain();
+                e.Handled = true;
+                return;
+            }
             if (ctrl && e.Key == VirtualKey.O && !Playing) { AddProject(); e.Handled = true; return; }
             if (e.Key == VirtualKey.Escape && FullScreen && !Page.Shared.State.Locked && !Playing) { ToggleFullScreen(); e.Handled = true; return; }
         }
@@ -526,7 +553,16 @@ public sealed class MainWindow : Window
             if (resolution.SelectedIndex >= 0) { prefs.ResolutionCap = Preferences.Caps[resolution.SelectedIndex].Item1; prefs.Save(); }
         };
         var rays = new ToggleSwitch { IsOn = prefs.RayTracing, OnContent = "On", OffContent = "Off" };
-        rays.Toggled += (_, _) => { prefs.RayTracing = rays.IsOn; prefs.Save(); };
+        // Tungsten where light is traced (the design language), the knob dark on it.
+        rays.Resources["ToggleSwitchFillOn"] = Ink.Tungsten;
+        rays.Resources["ToggleSwitchFillOnPointerOver"] = new SolidColorBrush(Ink.C(0xffc574));
+        rays.Resources["ToggleSwitchFillOnPressed"] = new SolidColorBrush(Ink.C(0xe89d3e));
+        rays.Resources["ToggleSwitchKnobFillOn"] = Ink.PrimaryText;
+        rays.Resources["ToggleSwitchKnobFillOnPointerOver"] = Ink.PrimaryText;
+        rays.Resources["ToggleSwitchKnobFillOnPressed"] = Ink.PrimaryText;
+        // The default for every hybrid project; one playing follows it.
+        rays.Toggled += (_, _) => Page.Shared.SetRayTracing(rays.IsOn);
+        var raysNote = UI.Caption(RayWords.Setting, null, 4);
         var meshy = new ToggleSwitch { IsOn = prefs.MeshyLand, OnContent = "On", OffContent = "Off" };
         meshy.Toggled += (_, _) =>
         {
@@ -536,7 +572,7 @@ public sealed class MainWindow : Window
         };
         var meshyNote = UI.Caption("Shows a Meshy Land section in the library: three.js games published on meshy.land that ThreeRT has checked. They play from meshy.land. Off, the library has EdinburghRT and the GitHub projects you add.", null, 4);
         meshyNote.TextWrapping = TextWrapping.Wrap;
-        var note = UI.Caption("The most pixels a game draws at (its height); the window scales the picture to fit. Ray tracing needs a DirectX 12 GPU with ray queries (NVIDIA RTX, AMD RX 6000 or later, Intel Arc); elsewhere hybrid projects draw raster.", null, 5);
+        var note = UI.Caption("The most pixels a game draws at (its height); the window scales the picture to fit.", null, 3);
         note.TextWrapping = TextWrapping.Wrap;
         var size = UI.Caption(Format.Bytes(Library.Shared.CacheSize()), Ink.Bone2);
         var clear = UI.Button("Clear Downloads", null, Kind.Secondary, () =>
@@ -557,7 +593,7 @@ public sealed class MainWindow : Window
             return g;
         }
         var content = UI.V(14,
-            UI.Label("Graphics"), Line("Resolution", resolution), Line("Ray tracing in hybrid projects", rays), note,
+            UI.Label("Graphics"), Line(RayWords.Name, rays), raysNote, RayPieces.Capability(), Line("Resolution", resolution), note,
             UI.Label("Library"), Line("Meshy Land games", meshy), meshyNote,
             UI.Label("Downloads"), Line("Packages and game files", size), clear,
             UI.Caption($"ThreeRT {Program.Version} for Windows · logs in {Log.Dir}", Ink.Faint, 2));
