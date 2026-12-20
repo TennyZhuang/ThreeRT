@@ -320,7 +320,11 @@ public final class MainActivity extends Activity implements Menu.Host {
         // renderer with ray tracing on it (three-hybrid.ts), untouched by the handheld pipeline, as on the Mac.
         boolean pkg=game.has("package");
         boolean hybrid=pkg&&"hybrid".equals(game.optString("renderer"));
-        rayTracingOff=false;
+        // The ray tracing switch (docs/RAY-TRACING-SWITCH.md): the device's preference, unless this GPU failed to draw
+        // the project raster before (the lock).
+        boolean rayLocked=hybrid&&menu.rays.locked(selected);
+        boolean rayOn=!hybrid||rayTracingWanted(rayLocked);
+        rayRaster=hybrid&&!rayOn;
         if(hybrid){tune="stock";game=HybridProfile.apply(game,deviceProfile,development()?getIntent():null);}
         if(game.has("entry")&&!pkg){
             JSONObject revision=parse(text(this,"plans/"+game.optString("entrySha256")+".json"));
@@ -393,6 +397,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             "presentation",debug,
             "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"),
             "companion",true,"input",json("capabilities",Capabilities.json(caps),"mode",inputMode,"scheme",admission.scheme));
+        if(hybrid){put(boot,"rayTracing",rayOn);put(boot,"rayLocked",rayLocked);}
         if(appMode&&devServer!=null)put(boot,"devServer",devServer);
         menu.session(boot);
         if(code!=null)menu.source("project.js",code);
@@ -432,9 +437,15 @@ public final class MainActivity extends Activity implements Menu.Host {
     void problem(String problem) {
         if(stopped||terminal())return;
         Log.e(TAG,"Page error "+problem);
-        // EdinburghRT's raster shaders fail to build on the Adreno 740 (VK_ERROR_UNKNOWN); reopening traces again.
-        if(rayTracingOff&&problem.contains("device lost"))
-            problem="This GPU cannot draw the scene without ray tracing: its driver failed to build the raster shaders. Reopen it to play it traced.";
+        // The lock (docs/RAY-TRACING-SWITCH.md): a hybrid project that loses the device while drawn raster is reopened
+        // traced, and stays traced on this GPU until another build of the app.
+        if(rayRaster&&lastGame!=null&&problem.contains("device lost")){
+            Log.e(TAG,"Raster failed on "+menu.rays.adapter()+": "+selected+" stays ray traced");
+            menu.rays.lock(selected,rayAdapter);
+            launch(lastGame,lastBench,lastCode);
+            menu.rayLockedNotice();
+            return;
+        }
         menu.ended("Session error",problem,true);
         JSONObject game=find(selected);
         end(SessionNotice.failure(this,game==null?"ThreeRT":game.optString("title"),problem));
@@ -442,9 +453,8 @@ public final class MainActivity extends Activity implements Menu.Host {
     void drew() {
         if(notice==null||terminal())return;
         if(!library)menu.started();
-        // A hybrid project: the person's ray tracing choice (on unless they turned it off), as the Mac does on reveal.
-        if(!library&&boot!=null&&"hybrid".equals(boot.optJSONObject("game").optString("renderer"))&&boot.optJSONObject("game").has("package"))
-            input(json("type","rayTracing","enabled",rayTracingWanted()));
+        // A hybrid project: the state it started in, once more after the first frame, so the page reports (dom.ts).
+        if(!library&&boot!=null&&boot.has("rayTracing"))input(json("type","rayTracing","enabled",!rayRaster));
         root.removeView(notice);
         notice=null;
     }
@@ -489,7 +499,11 @@ public final class MainActivity extends Activity implements Menu.Host {
             }
             web.overlay(msg);
         } else if(type.equals("rayTracing")) {
-            menu.rayTracing(msg.optBoolean("enabled"),msg.optBoolean("available"));
+            boolean available=msg.optBoolean("available");
+            if(!msg.optString("adapter").isEmpty())rayAdapter=msg.optString("adapter");
+            // Raster by choice: the case the lock watches. A GPU without ray queries draws raster whatever is chosen.
+            rayRaster=available&&!msg.optBoolean("enabled");
+            menu.rayTracing(msg.optBoolean("enabled"),available,msg.optString("reason"),msg.optString("adapter"));
         } else if(type.equals("status")) {
             trace("Status "+msg.optString("message"));
             if(notice!=null)notice.stage(msg.optString("message"));
@@ -618,21 +632,25 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
         if(runtime!=null)runtime.deliver(event,null);
     }
-    /** The ray tracing switch lasts one session: a project whose raster path the GPU cannot draw (EdinburghRT's on
-     *  the Adreno 740 loses the device) must not stay off on the next launch. */
-    private boolean rayTracingOff;
-    private boolean rayTracingWanted(){
+    /** Whether the running hybrid project is drawn raster by choice (asked or reported), and the GPU it reported. */
+    private boolean rayRaster;
+    private String rayAdapter="";
+    /** A development launch can force it: --es rayTracing on|off. */
+    private boolean rayTracingWanted(boolean locked){
         String forced=development()?getIntent().getStringExtra("rayTracing"):null;
-        return forced!=null?!"off".equals(forced):!rayTracingOff;
+        return forced!=null?!"off".equals(forced):locked||menu.rays.preferred();
     }
     @Override public void command(String action){
         if(stopped)return;
         switch(action){
             case "rayTracing:on","rayTracing:off"->{
+                // The menu wrote the preference. Raster (or not) from now: pipelines rebuild before the page reports.
                 boolean on=action.endsWith(":on");
-                rayTracingOff=!on;
                 getIntent().removeExtra("rayTracing");
-                if(!library&&runtime!=null)runtime.deliver(json("type","rayTracing","enabled",on),null);
+                if(!library&&runtime!=null){
+                    rayRaster=!on;
+                    runtime.deliver(json("type","rayTracing","enabled",on),null);
+                }
             }
             case "library"->leave();
             case "input"->refreshInput();

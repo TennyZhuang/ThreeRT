@@ -13,9 +13,10 @@ them.
 
 ## One state, six cases
 
-The page reports `{type:"rayTracing", enabled, available, reason?}` (android/runtime/dom.ts) after every change and
-once after the first frame. The shell adds what only it knows (a GPU that cannot draw the project raster). Every
-client shows the same six cases:
+The page reports `{type:"rayTracing", enabled, available, reason?, adapter?}` (android/runtime/dom.ts) after every
+change and once after the first frame. `reason` comes only with `available: false`: `"hardware"` when the GPU has no
+ray queries, `"unavailable"` when it has them but the traced passes did not start. `adapter` is the GPU's name. The
+shell adds what only it knows (a GPU that cannot draw the project raster). Every client shows the same six cases:
 
 | Case | When | The pill | The switch |
 | --- | --- | --- | --- |

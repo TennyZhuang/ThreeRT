@@ -47,7 +47,7 @@ The second screen in the library has three pages.
 
 - **Library** filters by source and lists titles under their source. The list scrolls and flings like an Android list, and only visible rows are drawn, so a source can list many titles. The current source's heading stays at the top. The bar below shows the selected title with **Play**, **Benchmark** and the launch settings.
 - **Sources** lists the sources. See below.
-- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)), offers the same three graphics preferences as the main screen (Auto, Quality and Performance), and turns on **Diagnostics** for ray-traced projects (shown on the Stats page from the next title).
+- **Settings** chooses **Controller** or **Touch** mode on a device that has both (see [Input capabilities](INPUT.md)), offers the same three graphics preferences as the main screen (Auto, Quality and Performance), sets **Ray tracing** for every ray-traced project (on by default; it says whether this GPU traces rays), and turns on **Diagnostics** for ray-traced projects (shown on the Stats page from the next title).
 
 If the second screen goes away, the main screen returns to the grid. If it comes back, the main screen shows the selected title again.
 
@@ -89,10 +89,12 @@ Each feed row shows a 2:1 cover beside the title. Each source card shows a fan o
 | Page | Contents |
 |---|---|
 | Touchpad (second screen) | A laptop-style touchpad that fills the page, with **Click**, **Right click** and the keyboard key below it. The keyboard key opens a full keyboard over the top half of the second screen, with the touchpad below it. |
-| Keys (sheet) | Keycaps for the keys found in the game's source, in a grid. Touch to hold a key. With the controller, **A** taps the focused key. |
-| Controls | Each controller button and its action. How to start a title is on the main screen in the library, not repeated here |
-| Stats | Frame rate, frame time, script CPU, GPU, render height, graphics preference and thermal state, with a 10-second frame time chart. Hitch markers use the recent median frame time. A hybrid GitHub project (EdinburghRT) adds the **Ray tracing** switch above them where the GPU traces (it lasts the session: each launch starts traced); with **Settings › Diagnostics** on, the page's report (GPU, ray queries, whether the view is traced and if not why, trace size, denoiser) follows it. |
+| Keys (sheet) | For a ray-traced project, the **Ray tracing** row first. Then keycaps for the keys found in the game's source, in a grid. Touch to hold a key. With the controller, **A** taps the focused key. |
+| Controls | For a ray-traced project, the **Ray tracing** row first. Then each controller button and its action. How to start a title is on the main screen in the library, not repeated here |
+| Stats | Frame rate, frame time, script CPU, GPU, render height, graphics preference and thermal state, with a 10-second frame time chart. Hitch markers use the recent median frame time. With **Settings › Diagnostics** on, the page's report (GPU, ray queries, whether the view is traced and if not why, trace size, denoiser) follows it. |
 | Console | The page's `console` output with timestamps. Filter by warnings or errors, or clear it. A dot on the rail marks new warnings or errors. |
+
+A ray-traced (hybrid) project also gets the ray tracing pill of [the switch design](../docs/RAY-TRACING-SWITCH.md): in the menu's header, beside the title (always visible on the second screen), and on a phone over the picture beside the menu button. Tap it or press **A** on it to switch; the project swaps its traced passes in place and a notice says which way it went. Long-press it, or the row's ⓘ, for what ray tracing does and, when the switch is disabled, why: the GPU has no ray queries, or it could not draw this project with tracing off (the project is then reopened traced and stays locked on until the next client version). The row and the pill write the same preference as **Settings › Ray tracing**.
 
 The menu remembers the last page for each title, separately for the second screen and the sheet. While a title loads, the menu shows Controls.
 

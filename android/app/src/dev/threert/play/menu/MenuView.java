@@ -66,9 +66,10 @@ final class MenuView extends FrameLayout {
     private boolean typingOpen;
     private Legend legend;
     private PerfView perf;
-    private LinearLayout rayRow;
-    private TextView rayLabel, diagText;
-    private Widgets.Toggle rayToggle;
+    private TextView diagText;
+    // The ray tracing switch (docs/RAY-TRACING-SWITCH.md): a pill in the header and the first row of the first page.
+    private final RayPill rayPill;
+    private RayRow controlsRay, keysRay;
     private TextView consoleText;
     private Widgets.ScrollPane consoleScroll;
     private Widgets.Segmented consoleFilter;
@@ -105,6 +106,8 @@ final class MenuView extends FrameLayout {
         header.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
         chips = new Widgets.Chips(c);
         header.addView(chips, spaced(c, -2));
+        rayPill = new RayPill(c, menu, false);
+        header.addView(rayPill, spaced(c, -2));
         pause = new Widgets.IconButton(c, "pause", "Pause", () -> menu.host.command(menu.paused ? "resume" : "pause"));
         header.addView(pause, spaced(c, -2));
         restart = new Widgets.IconButton(c, "restart", "Restart", () -> menu.host.command("restart"));
@@ -172,6 +175,8 @@ final class MenuView extends FrameLayout {
             Widgets.ScrollPane keys = new Widgets.ScrollPane(ctx);
             LinearLayout list = new LinearLayout(ctx);
             list.setOrientation(LinearLayout.VERTICAL);
+            keysRay = new RayRow(ctx, menu);
+            list.addView(keysRay, rayParams());
             list.addView(new Widgets.Caption(ctx, "Keys this game reads"));
             keyGrid = new KeyDeck(ctx, 4, this::key);
             list.addView(keyGrid, new LinearLayout.LayoutParams(-1, -2));
@@ -186,6 +191,8 @@ final class MenuView extends FrameLayout {
         Widgets.ScrollPane controls = new Widgets.ScrollPane(ctx);
         LinearLayout bindings = new LinearLayout(ctx);
         bindings.setOrientation(LinearLayout.VERTICAL);
+        controlsRay = new RayRow(ctx, menu);
+        bindings.addView(controlsRay, rayParams());
         shortcuts = new KeyDeck(ctx, 4, (index, down) ->
             menu.sendGuest("op", "deck", "index", Integer.parseInt(index), "down", down));
         bindings.addView(shortcuts, new LinearLayout.LayoutParams(-1, -2));
@@ -195,20 +202,9 @@ final class MenuView extends FrameLayout {
         page("controls", controls);
 
         perf = new PerfView(ctx, menu.stats);
-        // A hybrid project's ray tracing switch and, with Settings → Diagnostics, the page's report above the readings.
+        // With Settings → Diagnostics, the page's report above the readings.
         LinearLayout stats = new LinearLayout(ctx);
         stats.setOrientation(LinearLayout.VERTICAL);
-        rayRow = new LinearLayout(ctx);
-        rayRow.setOrientation(LinearLayout.HORIZONTAL);
-        rayRow.setGravity(Gravity.CENTER_VERTICAL);
-        rayLabel = Widgets.text(ctx, "Ray tracing", 15, Theme.MEDIUM, Theme.IVORY);
-        rayRow.addView(rayLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        rayToggle = new Widgets.Toggle(ctx, "Ray tracing");
-        rayToggle.onChange = menu::setRayTracing;
-        rayRow.addView(rayToggle, new LinearLayout.LayoutParams(-2, -2));
-        rayRow.setPadding(Theme.px(ctx, 4), 0, Theme.px(ctx, 4), Theme.px(ctx, 8));
-        rayRow.setVisibility(GONE);
-        stats.addView(rayRow, new LinearLayout.LayoutParams(-1, -2));
         diagText = Widgets.text(ctx, "", 12, Theme.REGULAR, Theme.MUTED);
         diagText.setTypeface(Theme.MONO);
         diagText.setPadding(Theme.px(ctx, 4), 0, Theme.px(ctx, 4), Theme.px(ctx, 8));
@@ -245,6 +241,15 @@ final class MenuView extends FrameLayout {
         console.addView(consoleScroll, sp);
         page("console", console);
     }
+
+    private LinearLayout.LayoutParams rayParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = Theme.px(ctx, 12);
+        return lp;
+    }
+
+    /** The explainer, at the top right of this menu, under its header. */
+    void explain() { RayCard.show(this, menu, 60); }
 
     private void key(String code, boolean down) { menu.sendGuest("op", "key", "code", code, "down", down); }
 
@@ -471,6 +476,7 @@ final class MenuView extends FrameLayout {
             stage();
             actions();
             if (menu.mode == Menu.Mode.ENDED && docked) showEnd();
+            removeCallbacks(tick);
             tick();
         }
         nav.validate();
@@ -503,14 +509,16 @@ final class MenuView extends FrameLayout {
         chips.setVisibility(docked ? VISIBLE : GONE);
     }
 
-    /** A controller came or went, or the input mode changed: badges and Settings follow. */
-    /** The page reported its ray tracing state: the switch shows where the GPU can trace. */
+    /** The switch changed (a report, the person, the session): the pill and the rows follow. */
     void rayTracingChanged() {
-        boolean shown = gameMode && menu.rayAvailable;
-        rayRow.setVisibility(shown ? VISIBLE : GONE);
-        if (shown) rayToggle.set(Boolean.TRUE.equals(menu.rayTracing), true, true);
+        rayPill.sync();
+        if (controlsRay != null) controlsRay.sync();
+        if (keysRay != null) keysRay.sync();
+        if (gameMode && menu.mode == Menu.Mode.PLAYING) { removeCallbacks(tick); tick(); }
         if (nav != null) nav.validate();
     }
+
+    /** A controller came or went, or the input mode changed: badges and Settings follow. */
 
     void diagnosticChanged() {
         boolean shown = gameMode && !menu.diagnostics.isEmpty();
@@ -548,6 +556,7 @@ final class MenuView extends FrameLayout {
         }
         restoreTyping();
         actions();
+        removeCallbacks(tick);
         tick();
     }
 
@@ -637,7 +646,8 @@ final class MenuView extends FrameLayout {
             float[] s = menu.stats.summary();
             int fps = Math.round(s[0]);
             int h = menu.stats.height;
-            chips.set(new String[]{menu.paused ? "Paused" : fps > 0 ? fps + " fps" : "—", h > 0 ? h + "p" : null},
+            boolean room = rayPill.getVisibility() != VISIBLE;
+            chips.set(new String[]{menu.paused ? "Paused" : fps > 0 ? fps + " fps" : "—", h > 0 && room ? h + "p" : null},
                 new int[]{menu.paused ? Theme.MUTED : Theme.ACCENT, 0});
             if (pages.get("performance").getVisibility() == VISIBLE) perf.invalidate();
         }
