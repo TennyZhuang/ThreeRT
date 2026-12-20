@@ -207,6 +207,7 @@ class GPURayScene extends GPUObjectBase {
   }
 
   readonly world = N.worldSyncInstanced ? {
+    parentMatrixBytes: N.worldParentMatrixBytes,
     beginFrame: (): number => N.worldBeginFrame(),
     upsertMesh: (id: number, pos: GPUBuffer, posRev: number, verts: number, idx: GPUBuffer | null, idxRev: number, idxCount: number, idxWidth: number): number =>
       N.worldUpsertMesh(id, pos._id, posRev, verts, idx?._id ?? 0, idxRev, idxCount, idxWidth),
@@ -217,7 +218,7 @@ class GPURayScene extends GPUObjectBase {
     upsertPrimitive: (id: number, objectId: number, flags: number, layers: number, rtMask: number, meshId: number, matId: number, count: number): number =>
       N.worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count),
     removePrimitive: (id: number): void => { N.worldRemovePrimitive(id); },
-    syncInstanced: (primId: number, syncFlags: number, worldMat: Float32Array, localMats: Float32Array, localCols: Float32Array | null, count: number, outWords: Uint32Array): number =>
+    syncInstanced: (primId: number, syncFlags: number, worldMat: Float64Array, localMats: Float32Array, localCols: Float32Array | null, count: number, outWords: Uint32Array): number =>
       N.worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords),
   } : undefined;
 

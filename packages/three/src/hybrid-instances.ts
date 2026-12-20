@@ -18,8 +18,16 @@ type NativeHandle = {
   primId: number;
   meshId: number;
   matId: number;
-  alive: boolean;
+  count: number;
+  layers: number;
 };
+
+function releaseNative(handles: Set<NativeHandle>, h: NativeHandle) {
+  if (!handles.delete(h)) return;
+  if (h.primId) h.world.removePrimitive(h.primId);
+  if (h.meshId) h.world.removeMesh(h.meshId);
+  if (h.matId) h.world.removeMaterial(h.matId);
+}
 
 // Only ordinary CPU-backed Three instances can be compared by their arrays.
 // A custom getter may synthesize a different pose or color on every call.
@@ -48,8 +56,8 @@ class Batch {
   private colorView?: Uint32Array;
   private readonly world = new THREE.Matrix4();
   native?: NativeHandle;
-  nativeCount = 0;
   private bindings?: {
+    world?: NativeWorld;
     mask: number; geometry: THREE.BufferGeometry; sections?: Uint32Array;
     positions: GPUBuffer; position: THREE.BufferAttribute; pv: number; vertices: number;
     indices: GPUBuffer | null; index: THREE.BufferAttribute | null; iv?: number; elements?: number; width?: number;
@@ -68,7 +76,10 @@ class Batch {
 
   ensureCapacity(minCount: number, maxCount: number, instanced: boolean, useNative: boolean) {
     if (this.slots.length >= minCount) {
-      if (instanced && !useNative && !this.local) this.local = new Uint32Array(this.slots.length * 16);
+      if (instanced && !useNative && (!this.local || this.local.length < this.slots.length * 16)) {
+        this.local = new Uint32Array(this.slots.length * 16);
+        this.colors = undefined;
+      }
       return;
     }
     const grown = Math.max(minCount, Math.min(maxCount, this.slots.length * 2));
@@ -161,7 +172,7 @@ class Batch {
     const b = this.bindings;
     // Do not rebuild a dependency list for a moving object. Attribute or
     // buffer replacement must invalidate even at the same revision.
-    const bound = !!b && b.mask === mask && b.geometry === geometry && b.sections === sections &&
+    const bound = !!b && !b.world && b.mask === mask && b.geometry === geometry && b.sections === sections &&
       b.positions === positions && b.position === p && b.pv === p.version && b.vertices === p.count &&
       b.indices === indices && b.index === idx && b.iv === idx?.version && b.elements === idx?.count &&
       b.width === idx?.array.BYTES_PER_ELEMENT && b.material === material && b.version === version &&
@@ -201,7 +212,7 @@ class Batch {
     world: NativeWorld,
     handles: Set<NativeHandle>,
     registry: FinalizationRegistry<NativeHandle> | null,
-    worldMatF32: Float32Array,
+    worldMatF64: Float64Array,
     outU32: Uint32Array,
     history?: object,
     sections?: Uint32Array,
@@ -212,15 +223,15 @@ class Batch {
     const material = mesh.material;
     const version = Array.isArray(material) ? undefined : material.version;
     const b = this.bindings;
-    const meshSame = !!b && b.geometry === geometry && b.positions === positions && b.position === p &&
+    const meshSame = !!b && b.world === world && b.geometry === geometry && b.positions === positions && b.position === p &&
       b.pv === p.version && b.vertices === p.count && b.indices === indices && b.index === idx &&
       b.iv === idx?.version && b.elements === idx?.count && b.width === idx?.array.BYTES_PER_ELEMENT;
-    const matSame = !!b && b.material === material && b.version === version;
+    const matSame = !!b && b.world === world && b.material === material && b.version === version;
     const bound = meshSame && matSame && b!.mask === mask && b!.sections === sections &&
       b!.history === history && b!.matrix === mesh.instanceMatrix && b!.color === mesh.instanceColor;
     if (!bound) {
       this.bindings = {
-        mask, geometry, sections, positions, position: p, pv: p.version, vertices: p.count,
+        world, mask, geometry, sections, positions, position: p, pv: p.version, vertices: p.count,
         indices, index: idx, iv: idx?.version, elements: idx?.count, width: idx?.array.BYTES_PER_ELEMENT,
         material, version, history, matrix: mesh.instanceMatrix, color: mesh.instanceColor,
       };
@@ -230,8 +241,12 @@ class Batch {
     const reuse = groupsSame && continuous && bound;
 
     let h = this.native;
-    if (!h || !h.alive || h.world !== world) {
-      h = { world, primId: 0, meshId: 0, matId: 0, alive: true };
+    if (!h || h.world !== world) {
+      if (h) {
+        registry?.unregister(h);
+        releaseNative(handles, h);
+      }
+      h = { world, primId: 0, meshId: 0, matId: 0, count: 0, layers: 0 };
       this.native = h;
       handles.add(h);
       registry?.register(this, h, h);
@@ -244,16 +259,18 @@ class Batch {
       h.matId = world.upsertMaterial(h.matId, 1, version ?? 0, 0);
       if (!h.matId) return 0xffff_ffff;
     }
-    if (!h.primId || !bound || this.nativeCount !== mesh.count) {
-      h.primId = world.upsertPrimitive(h.primId, mesh.id, 1, mesh.layers.mask >>> 0, mask, h.meshId, h.matId, mesh.count);
+    const layers = mesh.layers.mask >>> 0;
+    if (!h.primId || !bound || h.count !== mesh.count || h.layers !== layers) {
+      h.primId = world.upsertPrimitive(h.primId, mesh.id, 1, layers, mask, h.meshId, h.matId, mesh.count);
       if (!h.primId) return 0xffff_ffff;
-      this.nativeCount = mesh.count;
+      h.count = mesh.count;
+      h.layers = layers;
     }
 
     const worldSame = reuse && this.world.equals(mesh.matrixWorld);
     if (!worldSame) this.world.copy(mesh.matrixWorld);
     const elems = mesh.matrixWorld.elements;
-    for (let k = 0; k < 16; k++) worldMatF32[k] = elems[k];
+    for (let k = 0; k < 16; k++) worldMatF64[k] = elems[k];
 
     if (!reuse) {
       this.slots.fill(CHANGED, 0, mesh.count);
@@ -276,7 +293,7 @@ class Batch {
     const dirty = world.syncInstanced(
       h.primId,
       syncFlags,
-      worldMatF32,
+      worldMatF64,
       mesh.instanceMatrix.array as Float32Array,
       colAttr ? (colAttr.array as Float32Array) : null,
       mesh.count,
@@ -305,6 +322,7 @@ class Batch {
 }
 
 export interface NativeSyncResult {
+  world: NativeWorld;
   batch: Batch;
   dirty: number;
   outU32: Uint32Array;
@@ -317,16 +335,9 @@ export class InstanceTracker {
   private batches = new WeakMap<THREE.Mesh, Batch>();
   private readonly nativeHandles = new Set<NativeHandle>();
   private readonly registry = typeof FinalizationRegistry === "function"
-    ? new FinalizationRegistry<NativeHandle>(h => {
-        if (!h.alive) return;
-        h.alive = false;
-        this.nativeHandles.delete(h);
-        if (h.primId) h.world.removePrimitive(h.primId);
-        if (h.meshId) h.world.removeMesh(h.meshId);
-        if (h.matId) h.world.removeMaterial(h.matId);
-      })
+    ? new FinalizationRegistry<NativeHandle>(h => releaseNative(this.nativeHandles, h))
     : null;
-  private readonly worldMatF32 = new Float32Array(new ArrayBuffer(64));
+  private readonly worldMatF64 = new Float64Array(new ArrayBuffer(16 * Float64Array.BYTES_PER_ELEMENT));
   private outCap = 0;
   private outU32 = new Uint32Array(0);
   private outF32 = new Float32Array(0);
@@ -377,6 +388,7 @@ export class InstanceTracker {
     sections?: Uint32Array,
     groups?: ReadonlyMap<THREE.Material, object>
   ): NativeSyncResult | undefined {
+    if (world.parentMatrixBytes !== this.worldMatF64.byteLength) return;
     if (!comparable(mesh) || mesh.morphTexture) return;
     const p = geometry.getAttribute("position") as THREE.BufferAttribute;
     const idx = geometry.index;
@@ -402,7 +414,7 @@ export class InstanceTracker {
       world,
       this.nativeHandles,
       this.registry,
-      this.worldMatF32,
+      this.worldMatF64,
       this.outU32,
       history,
       sections,
@@ -410,20 +422,15 @@ export class InstanceTracker {
     );
     if (dirty === 0xffff_ffff) return;
     batch.frame = frame;
-    return { batch, dirty, outU32: this.outU32, outF32: this.outF32 };
+    return { world, batch, dirty, outU32: this.outU32, outF32: this.outF32 };
   }
 
   commit(frame: number) { this.committed = frame; }
   clear() {
     for (const h of this.nativeHandles) {
-      if (!h.alive) continue;
-      h.alive = false;
       this.registry?.unregister(h);
-      if (h.primId) h.world.removePrimitive(h.primId);
-      if (h.meshId) h.world.removeMesh(h.meshId);
-      if (h.matId) h.world.removeMaterial(h.matId);
+      releaseNative(this.nativeHandles, h);
     }
-    this.nativeHandles.clear();
     this.batches = new WeakMap();
     this.committed = -1;
   }

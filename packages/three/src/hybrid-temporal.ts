@@ -10,11 +10,12 @@ import { LightHistory } from "./hybrid-light-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
 import { packNormal, receiverRoughness, zeroReflection } from "./hybrid-receiver.ts";
 import { Rows } from "./hybrid-surface.ts";
+import type { NativeWorld } from "./three-compat.ts";
 
 type Previous = {
-  matrix: THREE.Matrix4;
+  matrix?: THREE.Matrix4;
   moved: boolean;
-  precomputed?: boolean;
+  nativeWorld?: NativeWorld;
   id: number;
   tint?: THREE.Color;
   colorWeights?: Float32Array;
@@ -307,7 +308,7 @@ export class MotionTable {
     const revision = positionVersion ?? p.version;
     let old = batch.instances[instance];
     const previous = old ? Math.abs(batch.frames ? batch.frames[instance] : batch.frame) : -1;
-    let valid = old && !old.precomputed && !batch.recolored && previous === this.frame - 1 && old.geometry === g && old.material === m &&
+    let valid = old && !old.nativeWorld && !batch.recolored && previous === this.frame - 1 && old.geometry === g && old.material === m &&
       old.materialVersion === m.version && old.positions === p && old.indices === g.index &&
       old.position === revision && old.index === idx && p.usage !== THREE.DynamicDrawUsage &&
       g.index?.usage !== THREE.DynamicDrawUsage;
@@ -315,10 +316,10 @@ export class MotionTable {
       old = batch.instances[instance] = { id: 0, matrix: new THREE.Matrix4(), moved: false,
         material: m, materialVersion: m.version, geometry: g, positions: p, indices: g.index,
         position: revision, index: idx };
-    } else if (old.precomputed) {
-      old.precomputed = false;
-      if (!old.matrix) old.matrix = new THREE.Matrix4();
+    } else if (old.nativeWorld) {
+      old.nativeWorld = undefined;
     }
+    const matrix = old.matrix ??= new THREE.Matrix4();
     if (this.validateColor && mesh instanceof THREE.InstancedMesh) {
       // A morph texture can update many rows in one upload. Invalidate
       // only the instances whose color weights actually changed.
@@ -350,12 +351,12 @@ export class MotionTable {
       }
     }
     const stopped = old.moved;
-    old.moved = !!valid && !old.matrix.equals(world);
+    old.moved = !!valid && !matrix.equals(world);
     if (old.moved) {
       this.moving += batch.copies;
-      if (batch.copies === 1) this.bounds.moved(g,old.matrix,world);
+      if (batch.copies === 1) this.bounds.moved(g, matrix, world);
       else this.bounds.incomplete = true;
-      this.transform.copy(world).invert().premultiply(old.matrix);
+      this.transform.copy(world).invert().premultiply(matrix);
     } else this.transform.identity();
     // Invalidate the identity across a missing frame or vertex edit. A
     // reused TLAS slot must never inherit another object's history.
@@ -379,7 +380,7 @@ export class MotionTable {
     old.indices = g.index;
     old.position = revision;
     old.index = idx;
-    old.matrix.copy(world);
+    matrix.copy(world);
   }
 
   /** Fast path consuming precomputed row-major 3×4 world & motion transforms
@@ -388,6 +389,7 @@ export class MotionTable {
     mesh: THREE.Mesh,
     batch: MotionBatch,
     instance: number,
+    nativeWorld: NativeWorld,
     world3x4: Float32Array,
     worldOff: number,
     motion3x4: Float32Array,
@@ -411,19 +413,19 @@ export class MotionTable {
       if (prevWorlds) next.set(prevWorlds);
       prevWorlds = batch.prevWorlds = next;
     }
-    const valid = !!old && !!old.precomputed && !batch.recolored && !(this.validateColor && colorChanged) &&
+    const valid = old?.nativeWorld === nativeWorld && !batch.recolored && !(this.validateColor && colorChanged) &&
       previous === this.frame - 1 && old.geometry === g && old.material === m &&
       old.materialVersion === m.version && old.positions === p && old.indices === g.index &&
       old.position === revision && old.index === idx && p.usage !== THREE.DynamicDrawUsage &&
       g.index?.usage !== THREE.DynamicDrawUsage;
     if (!old) {
       old = batch.instances[instance] = {
-        id: 0, matrix: undefined as unknown as THREE.Matrix4, moved: false, precomputed: true,
+        id: 0, moved: false, nativeWorld,
         material: m, materialVersion: m.version, geometry: g, positions: p, indices: g.index,
         position: revision, index: idx,
       };
-    } else if (!old.precomputed) {
-      old.precomputed = true;
+    } else {
+      old.nativeWorld = nativeWorld;
     }
     const prevOff = instance * 12;
     const stopped = old.moved;

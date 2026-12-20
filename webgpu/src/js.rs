@@ -292,6 +292,7 @@ pub fn install(c: Ctx, native: Value) {
         ("worldRemovePrimitive", world_remove_primitive),
         ("stats", stats),
     ];
+    o.set(c, "worldParentMatrixBytes", c.num(WORLD_PARENT_BYTES as f64));
     let trace = rt::call_trace();
     let bind = |name: &'static str, f: F| {
         let value = if let Some(trace) = trace {
@@ -2350,6 +2351,8 @@ fn byte_ranges_overlap(a_ptr: *const u8, a_len: usize, b_ptr: *const u8, b_len: 
     a0 < b1 && b0 < a1
 }
 
+const WORLD_PARENT_BYTES: usize = std::mem::size_of::<[f64; 16]>();
+
 /// Shared zero-copy implementation for both slow and V8 Fast API `worldSyncInstanced`.
 ///
 /// # Safety
@@ -2366,7 +2369,7 @@ unsafe fn world_sync_instanced_raw(
     out_ptr: *mut u8,
     out_len: usize,
 ) -> u32 {
-    if world_bytes.len() < 64 {
+    if world_bytes.len() != WORLD_PARENT_BYTES {
         return u32::MAX;
     }
     let Some(local_need) = count.checked_mul(64) else {
@@ -2381,8 +2384,8 @@ unsafe fn world_sync_instanced_raw(
     if out_len < out_need || out_ptr.is_null() || (out_ptr as usize) % 4 != 0 {
         return u32::MAX;
     }
-    if byte_ranges_overlap(out_ptr, out_need, world_bytes.as_ptr(), 64)
-        || byte_ranges_overlap(out_ptr, out_need, local_bytes.as_ptr(), local_need)
+    if byte_ranges_overlap(out_ptr, out_len, world_bytes.as_ptr(), world_bytes.len())
+        || byte_ranges_overlap(out_ptr, out_len, local_bytes.as_ptr(), local_bytes.len())
     {
         return u32::MAX;
     }
@@ -2392,7 +2395,7 @@ unsafe fn world_sync_instanced_raw(
         };
         if cb.len() < col_need
             || (cb.as_ptr() as usize) % 4 != 0
-            || byte_ranges_overlap(out_ptr, out_need, cb.as_ptr(), col_need)
+            || byte_ranges_overlap(out_ptr, out_len, cb.as_ptr(), cb.len())
         {
             return u32::MAX;
         }
@@ -2401,15 +2404,10 @@ unsafe fn world_sync_instanced_raw(
         None
     };
 
-    let mut world_mat = [0.0f32; 16];
-    for (k, dst) in world_mat.iter_mut().enumerate() {
-        *dst = f32::from_le_bytes([
-            world_bytes[k * 4],
-            world_bytes[k * 4 + 1],
-            world_bytes[k * 4 + 2],
-            world_bytes[k * 4 + 3],
-        ]);
-    }
+    // Matrix4 elements are JS numbers. Narrow only after composing with each local matrix.
+    let world_mat = std::array::from_fn(|i| {
+        f64::from_ne_bytes(world_bytes[i * 8..i * 8 + 8].try_into().unwrap())
+    });
     let local_slice =
         unsafe { std::slice::from_raw_parts(local_bytes.as_ptr().cast::<u32>(), count * 16) };
     let out_slice = unsafe {
@@ -2520,4 +2518,49 @@ extern "C" fn world_sync_instanced_fast(
             out_len,
         )
     }
+}
+
+#[test]
+fn world_bridge_preserves_parent_precision_and_rejects_incompatible_views() {
+    // Exercise the actual JS bindings without a device or any GPU allocations.
+    let cx = jsc::Context::new("world-bridge");
+    let c = cx.ctx();
+    rt::begin_page(c);
+    let native = c.object();
+    c.global().set(c, "__native", native);
+    crate::install(c, native);
+    let result = c.eval(
+        r#"
+        const g = __native.gpu;
+        const mesh = g.worldUpsertMesh(0, 1, 0, 3, 0, 0, 0, 0);
+        const mat = g.worldUpsertMaterial(0, 1, 0, 0);
+        const id = g.worldUpsertPrimitive(0, 1, 1, 1, 7, mesh, mat, 1);
+        const buffer = new ArrayBuffer(128 + 104);
+        const parent = new Float64Array(buffer, 0, 16);
+        const local = new Float32Array(new ArrayBuffer(68), 4, 16);
+        const out = new Uint32Array(buffer, 128, 26);
+        const values = new Float32Array(buffer, 128, 26);
+        parent[0] = parent[5] = parent[10] = parent[15] = 1;
+        local.set(parent);
+        parent[12] = 1000000.025;
+        local[12] = -1000000;
+        const sync = (p, o) => g.worldSyncInstanced(id, 0, p, local, null, 1, o);
+        if (g.worldParentMatrixBytes !== parent.byteLength) throw Error("parent format");
+        g.worldBeginFrame();
+        if (sync(new Float32Array(16), out) !== 0xffffffff) throw Error("old format");
+        if (sync(parent, new Uint32Array(buffer, 112, 26)) !== 0xffffffff) throw Error("overlap");
+        if (sync(parent, out.subarray(1)) !== 0xffffffff) throw Error("short output");
+        if (sync(parent, out) !== 1 || out[0] !== 0 || values[5] !== Math.fround(0.025))
+            throw Error("initial translation");
+        g.worldBeginFrame();
+        if (sync(parent, out) !== 0) throw Error("static instance");
+        parent[12] = 1000000.0125;
+        if (sync(parent, out) !== 1 || values[17] !== Math.fround(0.0125)) throw Error("motion");
+        g.worldRemovePrimitive(id);
+        if (sync(parent, out) !== 0xffffffff) throw Error("removed primitive");
+        "#,
+        "world-bridge.js",
+    );
+    rt::reset_page();
+    result.unwrap();
 }

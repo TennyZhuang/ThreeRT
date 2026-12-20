@@ -342,29 +342,49 @@ pub fn invert_mat4(m: &[f32; 16]) -> Option<[f32; 16]> {
     }
 }
 
+/// Preserve the precision of Three's Matrix4 until the parent and local
+/// translation have been combined. Local attributes and GPU records remain f32.
+#[inline]
+fn compose_instance(parent: &[f64; 16], local: &[u32]) -> [f32; 16] {
+    let mut out = [0.0; 16];
+    for col in (0..16).step_by(4) {
+        let x = f64::from(f32::from_bits(local[col]));
+        let y = f64::from(f32::from_bits(local[col + 1]));
+        let z = f64::from(f32::from_bits(local[col + 2]));
+        let w = f64::from(f32::from_bits(local[col + 3]));
+        for row in 0..4 {
+            out[col + row] = (parent[row] * x
+                + parent[row + 4] * y
+                + parent[row + 8] * z
+                + parent[row + 12] * w) as f32;
+        }
+    }
+    out
+}
+
 /// Transform a 3D point by a column-major 4×4 matrix into 4D homogeneous f64 coordinates,
 /// matching `raster/src/world.rs::transform`.
 #[inline]
-fn transform_point_f64(m: &[f32; 16], p: [f32; 3]) -> [f64; 4] {
+fn transform_point_f64(m: &[f64; 16], p: [f32; 3]) -> [f64; 4] {
     let (x, y, z) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
     [
-        f64::from(m[0]) * x + f64::from(m[4]) * y + f64::from(m[8]) * z + f64::from(m[12]),
-        f64::from(m[1]) * x + f64::from(m[5]) * y + f64::from(m[9]) * z + f64::from(m[13]),
-        f64::from(m[2]) * x + f64::from(m[6]) * y + f64::from(m[10]) * z + f64::from(m[14]),
-        f64::from(m[3]) * x + f64::from(m[7]) * y + f64::from(m[11]) * z + f64::from(m[15]),
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+        m[3] * x + m[7] * y + m[11] * z + m[15],
     ]
 }
 
 /// Transform a local bounding sphere `[cx, cy, cz, r]` into world space (f64),
 /// matching `THREE.Sphere.applyMatrix4` and `raster/src/world.rs`.
 #[inline]
-fn transform_sphere_f64(m: &[f32; 16], local: [f32; 4]) -> [f64; 4] {
+fn transform_sphere_f64(m: &[f64; 16], local: [f32; 4]) -> [f64; 4] {
     let p = transform_point_f64(m, [local[0], local[1], local[2]]);
     let w = if p[3] != 0.0 { 1.0 / p[3] } else { 0.0 };
     let col_len2 = |c: usize| {
-        let a = f64::from(m[c]);
-        let b = f64::from(m[c + 1]);
-        let d = f64::from(m[c + 2]);
+        let a = m[c];
+        let b = m[c + 1];
+        let d = m[c + 2];
         a * a + b * b + d * d
     };
     let scale = col_len2(0).max(col_len2(4)).max(col_len2(8)).sqrt();
@@ -380,8 +400,6 @@ fn transform_sphere_f64(m: &[f32; 16], local: [f32; 4]) -> [f64; 4] {
 /// history and clean moving->static resets).
 #[derive(Default)]
 struct InstanceShadow {
-    /// Raw bit snapshot of parent `matrixWorld` (`[u32; 16]`).
-    world_bits: [u32; 16],
     has_world: bool,
     /// Raw bit snapshot of `instanceMatrix` (`16 * count` words) when instanced.
     local_bits: Vec<u32>,
@@ -693,7 +711,7 @@ struct PrimitiveSoA {
     ordinal: Vec<u64>,
     has_custom_cull_sphere: Vec<bool>,
     local_cull_sphere: Vec<[f32; 4]>,
-    world_matrix: Vec<[f32; 16]>,
+    world_matrix: Vec<[f64; 16]>,
     world_sphere: Vec<[f64; 4]>,
     depth_point: Vec<[f64; 4]>,
     instance_offset: Vec<u32>,
@@ -719,7 +737,7 @@ impl PrimitiveSoA {
             ordinal: vec![0],
             has_custom_cull_sphere: vec![false],
             local_cull_sphere: vec![[0.0; 4]],
-            world_matrix: vec![IDENTITY_4X4],
+            world_matrix: vec![IDENTITY_4X4.map(f64::from)],
             world_sphere: vec![[0.0; 4]],
             depth_point: vec![[0.0, 0.0, 0.0, 1.0]],
             instance_offset: vec![0],
@@ -924,6 +942,7 @@ impl RetainedWorld {
         let local_sphere = desc.local_cull_sphere.unwrap_or(mesh.local_sphere);
         let depth_center = mesh.depth_center;
 
+        let identity = IDENTITY_4X4.map(f64::from);
         let count = desc.instance_count;
         let offset = self.instances.alloc(count);
         let mut shadow = InstanceShadow::default();
@@ -944,9 +963,9 @@ impl RetainedWorld {
             self.prims.ordinal[free_idx] = ordinal;
             self.prims.has_custom_cull_sphere[free_idx] = has_custom_cull;
             self.prims.local_cull_sphere[free_idx] = local_sphere;
-            self.prims.world_matrix[free_idx] = IDENTITY_4X4;
-            self.prims.world_sphere[free_idx] = transform_sphere_f64(&IDENTITY_4X4, local_sphere);
-            self.prims.depth_point[free_idx] = transform_point_f64(&IDENTITY_4X4, depth_center);
+            self.prims.world_matrix[free_idx] = identity;
+            self.prims.world_sphere[free_idx] = transform_sphere_f64(&identity, local_sphere);
+            self.prims.depth_point[free_idx] = transform_point_f64(&identity, depth_center);
             self.prims.instance_offset[free_idx] = offset;
             self.prims.instance_count[free_idx] = count;
             self.prims.shadow[free_idx] = shadow;
@@ -971,13 +990,13 @@ impl RetainedWorld {
             self.prims.ordinal.push(ordinal);
             self.prims.has_custom_cull_sphere.push(has_custom_cull);
             self.prims.local_cull_sphere.push(local_sphere);
-            self.prims.world_matrix.push(IDENTITY_4X4);
+            self.prims.world_matrix.push(identity);
             self.prims
                 .world_sphere
-                .push(transform_sphere_f64(&IDENTITY_4X4, local_sphere));
+                .push(transform_sphere_f64(&identity, local_sphere));
             self.prims
                 .depth_point
-                .push(transform_point_f64(&IDENTITY_4X4, depth_center));
+                .push(transform_point_f64(&identity, depth_center));
             self.prims.instance_offset.push(offset);
             self.prims.instance_count.push(count);
             self.prims.shadow.push(shadow);
@@ -1047,7 +1066,8 @@ impl RetainedWorld {
         let meta = [desc.material.0, desc.mesh.0, desc.flags.0, id.0];
         for i in 0..desc.instance_count {
             let slot = (offset + i) as usize;
-            if self.instances.records[slot].meta != meta {
+            // A metadata update must not re-enable a zero-scale instance.
+            if self.prims.shadow[idx].valid[i as usize] && self.instances.records[slot].meta != meta {
                 self.instances.records[slot].meta = meta;
                 self.instances.mark_dirty(offset + i);
             }
@@ -1098,186 +1118,16 @@ impl RetainedWorld {
         local_matrices: Option<&[u32]>,
         local_colors: Option<&[u32]>,
     ) -> Option<SyncOutcome> {
-        let idx = self.prims.resolve(id)?;
-        let count = self.prims.instance_count[idx] as usize;
-        let base_offset = self.prims.instance_offset[idx];
-        let mesh_id = self.prims.mesh[idx];
-        let mat_id = self.prims.material[idx];
-        let flags = self.prims.flags[idx];
-        let local_sphere = self.prims.local_cull_sphere[idx];
-        let depth_center = self.meshes.get(mesh_id.0)?.depth_center;
-
-        let is_instanced = local_matrices.is_some();
-        if let Some(lm) = local_matrices {
-            if lm.len() < count * 16 {
-                return None;
-            }
-        }
-        if let Some(lc) = local_colors {
-            if lc.len() < count * 3 {
-                return None;
-            }
-        }
-
-        let shadow = &mut self.prims.shadow[idx];
-        let was_instanced = !shadow.local_bits.is_empty();
-        let had_color = !shadow.color_bits.is_empty();
-        let has_color = local_colors.is_some();
-        let instanced_changed = was_instanced != is_instanced;
-        if shadow.prev_worlds.len() != count
-            || (is_instanced && shadow.local_bits.len() != count * 16)
-            || (!is_instanced && was_instanced)
-            || (has_color && shadow.color_bits.len() != count * 3)
-            || (!has_color && had_color)
-        {
-            shadow.resize(count, is_instanced, has_color);
-        }
-
-        let world_bits: [u32; 16] = std::array::from_fn(|i| world_matrix[i].to_bits());
-        let parent_changed = !shadow.has_world
-            || (!world_ver_unchanged && shadow.world_bits != world_bits);
-        if parent_changed {
-            shadow.world_bits = world_bits;
-            shadow.has_world = true;
-            self.prims.world_matrix[idx] = *world_matrix;
-            self.prims.world_sphere[idx] = transform_sphere_f64(world_matrix, local_sphere);
-            self.prims.depth_point[idx] = transform_point_f64(world_matrix, depth_center);
-        }
-
-        let meta = [mat_id.0, mesh_id.0, flags.0, id.0];
-        let mut outcome = SyncOutcome::default();
-
-        // Fast path for non-instanced rigid mesh with unchanged parent matrix.
-        if !is_instanced
-            && !was_instanced
-            && count == 1
-            && !parent_changed
-            && !has_color
-            && !had_color
-        {
-            let slot = base_offset as usize;
-            if shadow.was_moving[0] {
-                self.instances.records[slot].motion_3x4 = IDENTITY_3X4;
-                shadow.was_moving[0] = false;
-                self.instances.mark_dirty(base_offset);
-                self.dirty_instances.push(base_offset);
-                self.prims.dirty_epoch[idx] = self.epoch;
-                outcome.updated = 1;
-                outcome.motion_changed = true;
-            }
-            outcome.valid = u32::from(shadow.valid[0]);
-            return Some(outcome);
-        }
-
-        for i in 0..count {
-            let slot = base_offset + i as u32;
-            let rec = &mut self.instances.records[slot as usize];
-
-            // 1. Word-diff per-instance local matrix if instanced.
-            let mut local_changed = false;
-            if let Some(lm) = local_matrices {
-                let src = &lm[i * 16..(i + 1) * 16];
-                let dst = &mut shadow.local_bits[i * 16..(i + 1) * 16];
-                if !shadow.has_prev[i] || dst != src {
-                    dst.copy_from_slice(src);
-                    local_changed = true;
-                }
-            }
-
-            // 2. Word-diff per-instance RGB color if present.
-            let mut color_changed = false;
-            if let Some(lc) = local_colors {
-                let src = &lc[i * 3..(i + 1) * 3];
-                let dst = &mut shadow.color_bits[i * 3..(i + 1) * 3];
-                if !had_color || !shadow.has_prev[i] || dst != src {
-                    dst.copy_from_slice(src);
-                    rec.tint = [
-                        f32::from_bits(src[0]),
-                        f32::from_bits(src[1]),
-                        f32::from_bits(src[2]),
-                        1.0,
-                    ];
-                    color_changed = true;
-                }
-            } else if had_color {
-                rec.tint = [1.0, 1.0, 1.0, 1.0];
-                color_changed = true;
-            }
-
-            let transform_dirty =
-                !shadow.has_prev[i] || parent_changed || local_changed || instanced_changed;
-            if !transform_dirty {
-                let mut touched = color_changed;
-                if shadow.was_moving[i] {
-                    rec.motion_3x4 = IDENTITY_3X4;
-                    shadow.was_moving[i] = false;
-                    outcome.motion_changed = true;
-                    touched = true;
-                }
-                if touched {
-                    self.instances.mark_dirty(slot);
-                    self.dirty_instances.push(slot);
-                    outcome.updated += 1;
-                }
-                if shadow.valid[i] {
-                    outcome.valid += 1;
-                }
-                continue;
-            }
-
-            // 3. Recompute full world transform and motion delta (`prev * inv(curr)`).
-            let curr_world = if let Some(lm) = local_matrices {
-                let src = &lm[i * 16..(i + 1) * 16];
-                let local: [f32; 16] = std::array::from_fn(|k| f32::from_bits(src[k]));
-                mul_mat4(world_matrix, &local)
-            } else {
-                *world_matrix
-            };
-
-            if let Some(inv_curr) = invert_mat4(&curr_world) {
-                rec.world_3x4 = col_major_to_row_major_3x4(&curr_world);
-                rec.meta = meta;
-                if shadow.has_prev[i] && shadow.valid[i] && shadow.prev_worlds[i] != curr_world {
-                    let delta = mul_mat4(&shadow.prev_worlds[i], &inv_curr);
-                    rec.motion_3x4 = col_major_to_row_major_3x4(&delta);
-                    shadow.was_moving[i] = true;
-                    outcome.motion_changed = true;
-                } else {
-                    if shadow.was_moving[i] {
-                        outcome.motion_changed = true;
-                    }
-                    rec.motion_3x4 = IDENTITY_3X4;
-                    shadow.was_moving[i] = false;
-                }
-                shadow.prev_worlds[i] = curr_world;
-                shadow.has_prev[i] = true;
-                shadow.valid[i] = true;
-                outcome.valid += 1;
-            } else {
-                // Singular or non-finite transform: zero out the transform so
-                // GPU instanced draws collapse degenerate vertices to invisible
-                // instead of rendering full size at the origin, and mark invalid
-                // so TLAS / `project_visible` skip it.
-                rec.world_3x4 = [0.0; 12];
-                rec.motion_3x4 = IDENTITY_3X4;
-                rec.meta = [0; 4];
-                if shadow.was_moving[i] {
-                    outcome.motion_changed = true;
-                }
-                shadow.has_prev[i] = true;
-                shadow.was_moving[i] = false;
-                shadow.valid[i] = false;
-            }
-
-            self.instances.mark_dirty(slot);
-            self.dirty_instances.push(slot);
-            outcome.updated += 1;
-        }
-
-        if outcome.updated > 0 {
-            self.prims.dirty_epoch[idx] = self.epoch;
-        }
-        Some(outcome)
+        let flags = if world_ver_unchanged { SYNC_WORLD_UNCHANGED } else { 0 };
+        self.sync_transforms(
+            id,
+            flags,
+            &world_matrix.map(f64::from),
+            local_matrices,
+            local_colors,
+            None,
+        )
+        .map(|(outcome, _)| outcome)
     }
 
     /// Synchronize transforms and optional per-instance colors for one primitive
@@ -1291,11 +1141,32 @@ impl RetainedWorld {
         &mut self,
         id: PrimitiveId,
         sync_flags: u32,
-        world_matrix: &[f32; 16],
+        world_matrix: &[f64; 16],
         local_matrices: Option<&[u32]>,
         local_colors: Option<&[u32]>,
         out_words: &mut [u32],
     ) -> Option<u32> {
+        self.sync_transforms(
+            id,
+            sync_flags,
+            world_matrix,
+            local_matrices,
+            local_colors,
+            Some(out_words),
+        )
+        .map(|(_, emitted)| emitted)
+    }
+
+    // Both entry points share the same history. A forced export is not itself a GPU change.
+    fn sync_transforms(
+        &mut self,
+        id: PrimitiveId,
+        sync_flags: u32,
+        world_matrix: &[f64; 16],
+        local_matrices: Option<&[u32]>,
+        local_colors: Option<&[u32]>,
+        mut output: Option<&mut [u32]>,
+    ) -> Option<(SyncOutcome, u32)> {
         let idx = self.prims.resolve(id)?;
         let count = self.prims.instance_count[idx] as usize;
         let base_offset = self.prims.instance_offset[idx];
@@ -1316,8 +1187,10 @@ impl RetainedWorld {
                 return None;
             }
         }
-        if out_words.len() < count.checked_mul(WORLD_SYNC_STRIDE)? {
-            return None;
+        if let Some(out) = &output {
+            if out.len() < count.checked_mul(WORLD_SYNC_STRIDE)? {
+                return None;
+            }
         }
 
         let shadow = &mut self.prims.shadow[idx];
@@ -1339,11 +1212,10 @@ impl RetainedWorld {
             shadow.reset_history();
         }
 
-        let world_bits: [u32; 16] = std::array::from_fn(|i| world_matrix[i].to_bits());
         let world_unchanged = (sync_flags & SYNC_WORLD_UNCHANGED) != 0;
-        let parent_changed = !shadow.has_world || (!world_unchanged && shadow.world_bits != world_bits);
+        let parent_changed = !shadow.has_world
+            || (!world_unchanged && self.prims.world_matrix[idx] != *world_matrix);
         if parent_changed {
-            shadow.world_bits = world_bits;
             shadow.has_world = true;
             self.prims.world_matrix[idx] = *world_matrix;
             self.prims.world_sphere[idx] = transform_sphere_f64(world_matrix, local_sphere);
@@ -1352,7 +1224,7 @@ impl RetainedWorld {
 
         let meta = [mat_id.0, mesh_id.0, flags.0, id.0];
         let mut emitted: usize = 0;
-        let mut gpu_dirty = false;
+        let mut outcome = SyncOutcome::default();
 
         #[inline(always)]
         fn write_entry(
@@ -1407,105 +1279,75 @@ impl RetainedWorld {
 
             let transform_dirty =
                 !shadow.has_prev[i] || parent_changed || local_changed || instanced_changed;
-            if !transform_dirty {
-                let stopped = shadow.was_moving[i];
-                if stopped {
+            let was_moving = shadow.was_moving[i];
+            let mut moved = false;
+            if transform_dirty {
+                let curr_world = match local_matrices {
+                    Some(lm) => compose_instance(world_matrix, &lm[i * 16..(i + 1) * 16]),
+                    None => world_matrix.map(|x| x as f32),
+                };
+                if let Some(inv_curr) = invert_mat4(&curr_world) {
+                    rec.world_3x4 = col_major_to_row_major_3x4(&curr_world);
+                    rec.meta = meta;
+                    moved = shadow.has_prev[i] && shadow.valid[i] && shadow.prev_worlds[i] != curr_world;
+                    if moved {
+                        let delta = mul_mat4(&shadow.prev_worlds[i], &inv_curr);
+                        rec.motion_3x4 = col_major_to_row_major_3x4(&delta);
+                    }
+                    shadow.prev_worlds[i] = curr_world;
+                    shadow.valid[i] = true;
+                } else {
+                    // Singular instances have neither an active GPU record nor motion history.
+                    rec.world_3x4 = [0.0; 12];
+                    rec.meta = [0; 4];
+                    shadow.valid[i] = false;
+                }
+                shadow.has_prev[i] = true;
+            }
+            let stopped = was_moving && !moved;
+            outcome.valid += u32::from(shadow.valid[i]);
+            if transform_dirty || stopped {
+                if !moved {
                     rec.motion_3x4 = IDENTITY_3X4;
-                    shadow.was_moving[i] = false;
                 }
-                if force_all || color_changed || stopped {
-                    let mut df = 0u32;
-                    if shadow.valid[i] {
-                        df |= DIRTY_VALID;
-                    }
-                    if stopped {
-                        df |= DIRTY_STOPPED;
-                    }
-                    if color_changed {
-                        df |= DIRTY_COLOR;
-                    }
-                    if force_all {
-                        df |= DIRTY_TRANSFORM;
-                    }
-                    write_entry(
-                        out_words,
-                        emitted,
-                        i as u32,
-                        df,
-                        &rec.world_3x4,
-                        &rec.motion_3x4,
-                    );
-                    emitted += 1;
-                }
-                if color_changed || stopped {
-                    self.instances.mark_dirty(slot);
-                    self.dirty_instances.push(slot);
-                    gpu_dirty = true;
-                }
+                shadow.was_moving[i] = moved;
+                outcome.motion_changed |= moved || stopped;
+            }
+            let changed = transform_dirty || color_changed || stopped;
+            if !changed && !force_all {
                 continue;
             }
-
-            let curr_world = if let Some(lm) = local_matrices {
-                let src = &lm[i * 16..(i + 1) * 16];
-                let local: [f32; 16] = std::array::from_fn(|k| f32::from_bits(src[k]));
-                mul_mat4(world_matrix, &local)
-            } else {
-                *world_matrix
-            };
-
-            let mut df = DIRTY_TRANSFORM;
-            if color_changed {
-                df |= DIRTY_COLOR;
-            }
-            if let Some(inv_curr) = invert_mat4(&curr_world) {
-                rec.world_3x4 = col_major_to_row_major_3x4(&curr_world);
-                rec.meta = meta;
-                df |= DIRTY_VALID;
-                if shadow.has_prev[i] && shadow.valid[i] && shadow.prev_worlds[i] != curr_world {
-                    let delta = mul_mat4(&shadow.prev_worlds[i], &inv_curr);
-                    rec.motion_3x4 = col_major_to_row_major_3x4(&delta);
-                    shadow.was_moving[i] = true;
-                    df |= DIRTY_MOVED;
-                } else {
-                    if shadow.was_moving[i] {
-                        df |= DIRTY_STOPPED;
-                    }
-                    rec.motion_3x4 = IDENTITY_3X4;
-                    shadow.was_moving[i] = false;
+            if let Some(out) = output.as_deref_mut() {
+                let mut dirty = 0;
+                if shadow.valid[i] {
+                    dirty |= DIRTY_VALID;
                 }
-                shadow.prev_worlds[i] = curr_world;
-                shadow.has_prev[i] = true;
-                shadow.valid[i] = true;
-            } else {
-                rec.world_3x4 = [0.0; 12];
-                rec.motion_3x4 = IDENTITY_3X4;
-                rec.meta = [0; 4];
-                if shadow.was_moving[i] {
-                    df |= DIRTY_STOPPED;
+                if moved {
+                    dirty |= DIRTY_MOVED;
                 }
-                shadow.has_prev[i] = true;
-                shadow.was_moving[i] = false;
-                shadow.valid[i] = false;
+                if stopped {
+                    dirty |= DIRTY_STOPPED;
+                }
+                if color_changed {
+                    dirty |= DIRTY_COLOR;
+                }
+                if transform_dirty || force_all {
+                    dirty |= DIRTY_TRANSFORM;
+                }
+                write_entry(out, emitted, i as u32, dirty, &rec.world_3x4, &rec.motion_3x4);
+                emitted += 1;
             }
-
-            write_entry(
-                out_words,
-                emitted,
-                i as u32,
-                df,
-                &rec.world_3x4,
-                &rec.motion_3x4,
-            );
-            emitted += 1;
-            self.instances.mark_dirty(slot);
-            self.dirty_instances.push(slot);
-            gpu_dirty = true;
+            if changed {
+                self.instances.mark_dirty(slot);
+                self.dirty_instances.push(slot);
+                outcome.updated += 1;
+            }
         }
 
-        if gpu_dirty {
+        if outcome.updated > 0 {
             self.prims.dirty_epoch[idx] = self.epoch;
         }
-        Some(emitted as u32)
+        Some((outcome, emitted as u32))
     }
 
     // -- Frustum culling & deterministic r187 painter sort --------------------
@@ -1940,12 +1782,17 @@ mod tests {
             assert!(st.writes.ops.iter().any(|&(id, off, _, len)| id == gpu_id && off == 0 && len == 256));
         });
 
-        // Clean up thread-local state so other tests stay isolated.
-        world.release_gpu();
         assert!(crate::raster::release(sid));
         assert!(crate::raster::release(iid));
+
+        // The page owns both the world and the slab containing its GPU buffer.
+        crate::STATE.with(|s| s.borrow_mut().world = world);
+        crate::reset_page(false);
         crate::STATE.with(|s| {
-            *s.borrow_mut() = crate::State::default();
+            let st = s.borrow();
+            assert!(st.world.gpu_instances_buffer().is_none());
+            assert!(st.world.instance_records().is_empty());
+            assert!(st.slab.raster_access(gpu_id).is_none());
         });
     }
 
@@ -2074,7 +1921,66 @@ mod tests {
     }
 
     #[test]
+    fn packed_sync_composes_before_narrowing_and_tracks_sub_float_parent_changes() {
+        let mut world = RetainedWorld::new();
+        let desc = PrimitiveDesc {
+            object_id: 1,
+            flags: PrimFlags::VISIBLE,
+            layers: 1,
+            rt_mask: 1,
+            mesh: world.insert_mesh(unit_mesh()).unwrap(),
+            material: world.insert_material(std_material()).unwrap(),
+            group_order: 0.0,
+            render_order: 0.0,
+            instance_count: 1,
+            local_cull_sphere: None,
+        };
+        let prim = world.insert_primitive(desc.clone()).unwrap();
+        let mut parent = IDENTITY_4X4.map(f64::from);
+        let local = translate(-1_000_000.0, 0.0, 0.0).map(f32::to_bits);
+        let mut out = [0; WORLD_SYNC_STRIDE];
+        for (step, offset) in [0.025, 0.0125].into_iter().enumerate() {
+            world.begin_frame();
+            parent[12] = 1_000_000.0 + offset;
+            assert_eq!(parent[12] as f32, 1_000_000.0);
+            let n = world.sync_primitive_transforms_packed(
+                prim, 0, &parent, Some(&local), None, &mut out,
+            );
+            assert_eq!(n, Some(1));
+            assert_eq!(f32::from_bits(out[5]), offset as f32);
+            assert_eq!(out[1] & DIRTY_MOVED != 0, step != 0);
+            if step != 0 {
+                assert_eq!(f32::from_bits(out[17]), 0.0125);
+            }
+        }
+
+        // Both APIs operate on the same history, including stopped and invalid records.
+        world.begin_frame();
+        let still = world
+            .sync_primitive_transforms(prim, &IDENTITY_4X4, true, Some(&local), None)
+            .unwrap();
+        assert!(still.motion_changed);
+        assert_eq!(world.instance_records()[0].motion_3x4, IDENTITY_3X4);
+        assert_eq!(world.instance_records()[0].world_3x4[3], 0.0125);
+        let singular = [0; 16];
+        let invalid = world
+            .sync_primitive_transforms(prim, &IDENTITY_4X4, false, Some(&singular), None)
+            .unwrap();
+        assert_eq!(invalid.valid, 0);
+        assert!(world.update_primitive(prim, desc));
+        assert_eq!(world.instance_records()[0].meta, [0; 4]);
+        world.begin_frame();
+        let emitted = world.sync_primitive_transforms_packed(
+            prim, SYNC_FORCE_ALL, &IDENTITY_4X4.map(f64::from), Some(&singular), None, &mut out,
+        );
+        assert_eq!(emitted, Some(1));
+        assert_eq!(out[1], DIRTY_TRANSFORM);
+        assert!(world.dirty_instances().is_empty());
+    }
+
+    #[test]
     fn packed_instanced_sync_streams_only_dirty_and_preserves_resize_prefix() {
+        let parent = IDENTITY_4X4.map(f64::from);
         let mut world = RetainedWorld::new();
         let mesh = world.insert_mesh(unit_mesh()).unwrap();
         let mat = world.insert_material(std_material()).unwrap();
@@ -2108,13 +2014,13 @@ mod tests {
 
         // Capacity check rejects too-small output buffer.
         assert!(world
-            .sync_primitive_transforms_packed(prim, SYNC_FORCE_ALL, &IDENTITY_4X4, Some(&local), None, &mut out[..10])
+            .sync_primitive_transforms_packed(prim, SYNC_FORCE_ALL, &parent, Some(&local), None, &mut out[..10])
             .is_none());
 
         // Frame 1: initial sync emits all 4 valid instances.
         world.begin_frame();
         let n1 = world
-            .sync_primitive_transforms_packed(prim, SYNC_FORCE_ALL, &IDENTITY_4X4, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(prim, SYNC_FORCE_ALL, &parent, Some(&local), Some(&colors), &mut out)
             .unwrap();
         assert_eq!(n1, 4);
         for k in 0..4 {
@@ -2127,7 +2033,7 @@ mod tests {
         // Frame 2: steady frame emits 0 dirty instances.
         world.begin_frame();
         let n2 = world
-            .sync_primitive_transforms_packed(prim, 0, &IDENTITY_4X4, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
             .unwrap();
         assert_eq!(n2, 0);
 
@@ -2142,7 +2048,7 @@ mod tests {
         }
         world.begin_frame();
         let n3 = world
-            .sync_primitive_transforms_packed(prim, 0, &IDENTITY_4X4, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
             .unwrap();
         assert_eq!(n3, 3);
         // Entry 0: instance 1 moved by +10 on X -> motion_3x4 tx = -10.
@@ -2162,7 +2068,7 @@ mod tests {
         // Frame 4: nothing changes -> only instance 1 emits DIRTY_STOPPED to reset motion.
         world.begin_frame();
         let n4 = world
-            .sync_primitive_transforms_packed(prim, 0, &IDENTITY_4X4, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
             .unwrap();
         assert_eq!(n4, 1);
         assert_eq!(out[0], 1);
@@ -2194,7 +2100,7 @@ mod tests {
         out.resize(5 * WORLD_SYNC_STRIDE, 0);
         world.begin_frame();
         let n5 = world
-            .sync_primitive_transforms_packed(prim, 0, &IDENTITY_4X4, Some(&local), Some(&colors), &mut out)
+            .sync_primitive_transforms_packed(prim, 0, &parent, Some(&local), Some(&colors), &mut out)
             .unwrap();
         assert_eq!(n5, 1);
         assert_eq!(out[0], 4);

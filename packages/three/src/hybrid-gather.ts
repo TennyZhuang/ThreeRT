@@ -55,6 +55,10 @@ type Part = DrawSection & {
 };
 
 interface CachedOpaquePlan {
+  shadows: boolean;
+  bounce: boolean;
+  occlusion: boolean;
+  traceReflections?: boolean;
   geometry: THREE.BufferGeometry;
   material: Surface;
   pos: THREE.BufferAttribute;
@@ -566,8 +570,14 @@ export class SceneDraws {
     const g = o.geometry;
     const m = o.material as Surface;
     if (g !== c.geometry || m !== c.material) return false;
+    const { shadows, bounce, occlusion, traceReflections } = this.input;
     if (
-      g.indirect ||
+      c.shadows !== shadows ||
+      c.bounce !== bounce ||
+      c.occlusion !== occlusion ||
+      c.traceReflections !== traceReflections
+    ) return false;
+    if (
       g.drawRange.start !== c.drStart ||
       g.drawRange.count !== c.drCount ||
       g.getAttribute("position") !== c.pos ||
@@ -575,11 +585,20 @@ export class SceneDraws {
       c.pos.count !== c.posCount ||
       g.index !== c.index ||
       (c.index && (c.index.version !== c.idxVer || c.index.count !== c.idxCount || c.index.usage === THREE.DynamicDrawUsage)) ||
-      g.morphAttributes.position?.length
+      g.morphAttributes.position?.length ||
+      geometryIssue(o)
     )
       return false;
     if (
       m.version !== c.matVer ||
+      m.isNodeMaterial ||
+      materialIssue(m, bounce) ||
+      rayCutout(m) ||
+      transmits(m) ||
+      m.colorNode ||
+      m.fragmentNode ||
+      m.opacityNode ||
+      m.castShadowPositionNode ||
       !m.visible ||
       m.transparent ||
       !m.depthWrite ||
@@ -588,13 +607,7 @@ export class SceneDraws {
       m.stencilWrite ||
       m.polygonOffset ||
       m.blending !== THREE.NormalBlending ||
-      m.alphaTest > 0 ||
-      m.alphaHash ||
-      m.alphaToCoverage ||
-      m.wireframe ||
-      m.transmission > 0 ||
       m.side !== c.side ||
-      m.displacementMap ||
       m.alphaMap ||
       m.roughness !== c.roughness ||
       m.metalness !== c.metalness ||
@@ -624,7 +637,7 @@ export class SceneDraws {
       c.untracedEnvironment !== !!view.untracedEnvironment
     )
       return false;
-    const copies = o instanceof THREE.InstancedMesh ? drawInstances(o) : 1;
+    const copies = drawInstances(o);
     if (!copies) return true;
     if (o.receiveShadow && this.input.shadows && c.usesShadowMask) view.params[59] = 1;
     this.receivers.set(o, m);
@@ -931,6 +944,10 @@ export class SceneDraws {
           discards: false,
         };
         this.opaqueCache.set(o, {
+          shadows: this.input.shadows,
+          bounce: this.input.bounce,
+          occlusion: this.input.occlusion,
+          traceReflections: this.input.traceReflections,
           geometry: o.geometry,
           material: m,
           pos,
@@ -1048,7 +1065,7 @@ export class SceneDraws {
       // world matrix in the motion table. While it keeps moving the full
       // update is mandatory, so avoid maintaining a second snapshot.
       const prior = !instances && !deformed && history?.instances[0];
-      const moving = prior && prior.moved && !prior.matrix.equals(o.matrixWorld);
+      const moving = prior && prior.moved && prior.matrix && !prior.matrix.equals(o.matrixWorld);
       const reuse = this.input.reflections?.mode === "hit-reuse";
       const start = stats.instances;
       // Object3D.id is independent of traversal order. Reserve 20 bits for the instance.
@@ -1158,56 +1175,42 @@ export class SceneDraws {
           const moved = (df & DIRTY_MOVED) !== 0;
           let slot = slots[i];
           const transformChanged = (df & DIRTY_TRANSFORM) !== 0 || slot < 0;
-          if (!transformChanged) {
-            rays.retain!(slot);
-            if (colorChanged) {
-              if (tracks) {
-                for (const [material, track] of tracks)
-                  motion!.addPrecomputed(o, track, i, outF32, off + 2, outF32, off + 14, false, true, geometry, material);
-              } else if (history) {
-                motion!.addPrecomputed(o, history, i, outF32, off + 2, outF32, off + 14, false, true, geometry);
+          if (transformChanged || colorChanged) {
+            if (tracks) {
+              for (const [material, track] of tracks) {
+                motion!.addPrecomputed(
+                  o, track, i, native.world, outF32, off + 2, outF32, off + 14, moved, colorChanged, geometry, material
+                );
               }
-            } else {
-              if (tracks) {
-                for (const track of tracks.values()) motion!.retain(track, i);
-              } else if (history) motion!.retain(history, i);
+            } else if (history) {
+              motion!.addPrecomputed(
+                o, history, i, native.world, outF32, off + 2, outF32, off + 14, moved, colorChanged, geometry
+              );
             }
-            if (first.hit) {
-              if (!surface) {
-                hits.startGroup(slot);
-                for (const part of parts) {
-                  const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer);
-                  hits.add(data, slot, tint ?? undefined, i, reuse ? part.history?.instances[i]?.id : undefined, true);
-                }
-              } else if (sameSurface && !colorChanged) hits.retain(slot);
-              else hits.add(surface, slot, tint ?? undefined, i, reuse ? history?.instances[i]?.id : undefined);
-            }
+          } else if (tracks) {
+            for (const track of tracks.values()) motion!.retain(track, i);
+          } else if (history) motion!.retain(history, i);
+          if (transformChanged) {
+            slot = rays.addRowMajor!(
+              base + i,
+              positions!,
+              p.count,
+              pv,
+              indices,
+              idx?.count ?? 0,
+              idx?.array.BYTES_PER_ELEMENT ?? 0,
+              iv,
+              mask,
+              outF32,
+              off + 2,
+              sections,
+              deforming
+            );
+            batch.setSlot(i, slot);
+          } else {
+            rays.retain!(slot);
             stats.reusedInstances++;
-            stats.instances++;
-            continue;
           }
-          if (tracks) {
-            for (const [material, track] of tracks)
-              motion!.addPrecomputed(o, track, i, outF32, off + 2, outF32, off + 14, moved, colorChanged, geometry, material);
-          } else if (history) {
-            motion!.addPrecomputed(o, history, i, outF32, off + 2, outF32, off + 14, moved, colorChanged, geometry);
-          }
-          slot = rays.addRowMajor!(
-            base + i,
-            positions!,
-            p.count,
-            pv,
-            indices,
-            idx?.count ?? 0,
-            idx?.array.BYTES_PER_ELEMENT ?? 0,
-            iv,
-            mask,
-            outF32,
-            off + 2,
-            sections,
-            deforming
-          );
-          batch.setSlot(i, slot);
           if (first.hit) {
             if (!surface) {
               hits.startGroup(slot);
@@ -1215,7 +1218,8 @@ export class SceneDraws {
                 const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer);
                 hits.add(data, slot, tint ?? undefined, i, reuse ? part.history?.instances[i]?.id : undefined, true);
               }
-            } else hits.add(surface, slot, tint ?? undefined, i, reuse ? history?.instances[i]?.id : undefined);
+            } else if (!transformChanged && !colorChanged && sameSurface) hits.retain(slot);
+            else hits.add(surface, slot, tint ?? undefined, i, reuse ? history?.instances[i]?.id : undefined);
           }
           stats.instances++;
         }

@@ -43,6 +43,8 @@ export function invalidatePassSamples(renderer: T.WebGPURenderer, pass: T.PassNo
 }
 
 export interface NativeWorld {
+  /** Older hosts take f32 parents and cannot preserve the precision of Matrix4.elements. */
+  readonly parentMatrixBytes?: number;
   beginFrame(): number;
   upsertMesh(
     id: number,
@@ -71,7 +73,7 @@ export interface NativeWorld {
   syncInstanced(
     primId: number,
     syncFlags: number,
-    worldMat: Float32Array,
+    worldMat: Float64Array,
     localMats: Float32Array,
     localCols: Float32Array | null,
     count: number,

@@ -85,6 +85,23 @@ export class RayUpdates {
   add(key: number, position: number, vertices: number, positionVersion: number,
       index: number, indices: number, indexSize: number, indexVersion: number,
       mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming = false): number {
+    return this.append(key, position, vertices, positionVersion, index, indices, indexSize, indexVersion,
+      mask, world, undefined, sections, deforming);
+  }
+
+  /** Fast path when the caller already has a row-major 3×4 transform in `world3x4[offset..offset+12]`. */
+  addRowMajor(key: number, position: number, vertices: number, positionVersion: number,
+      index: number, indices: number, indexSize: number, indexVersion: number,
+      mask: number, world3x4: Float32Array, offset: number, sections?: Uint32Array, deforming = false): number {
+    return this.append(key, position, vertices, positionVersion, index, indices, indexSize, indexVersion,
+      mask, world3x4, offset, sections, deforming);
+  }
+
+  // Both matrix layouts must share slot allocation, section diffs and transaction handling.
+  private append(key: number, position: number, vertices: number, positionVersion: number,
+      index: number, indices: number, indexSize: number, indexVersion: number,
+      mask: number, world: ArrayLike<number>, rowOffset: number | undefined,
+      sections: Uint32Array | undefined, deforming: boolean): number {
     let slot = this.slots.get(key);
     if (slot === undefined) {
       if (this.high >= MAX && !this.free.length) throw new RangeError("Ray scene too large");
@@ -107,52 +124,13 @@ export class RayUpdates {
     w[i + 1] = position; w[i + 2] = vertices; w[i + 3] = positionVersion;
     w[i + 4] = index; w[i + 5] = indices; w[i + 6] = indexSize; w[i + 7] = indexVersion;
     w[i + 8] = mask;
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 4; col++) this.floats[i + 9 + row * 4 + col] = world[col * 4 + row];
-    }
-    const base = slot * RAY_STRIDE;
-    const layout = sections?.length ? sections : undefined;
-    const old = this.layouts.size ? this.layouts.get(slot) : undefined;
-    let dirty = this.previous[base] !== w[i] || old !== layout && (!old || !layout || old.length !== layout.length ||
-      old.some((word, j) => word !== layout[j]));
-    for (let j = 1; !dirty && j < RAY_STRIDE; j++) dirty = this.previous[base + j] !== w[i + j];
-    if (dirty) {
-      if (layout) {
-        if (layout.length % 3) throw new Error("Expected complete ray sections");
-        this.changed.set(slot, layout.slice());
+    if (rowOffset === undefined) {
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 4; col++) this.floats[i + 9 + row * 4 + col] = world[col * 4 + row];
       }
-      this.count += RAY_STRIDE;
+    } else {
+      for (let k = 0; k < 12; k++) this.floats[i + 9 + k] = world[rowOffset + k];
     }
-    return slot;
-  }
-
-  /** Fast path when the caller already has a row-major 3×4 transform in `world3x4[offset..offset+12]`. */
-  addRowMajor(key: number, position: number, vertices: number, positionVersion: number,
-      index: number, indices: number, indexSize: number, indexVersion: number,
-      mask: number, world3x4: Float32Array, offset: number, sections?: Uint32Array, deforming = false): number {
-    let slot = this.slots.get(key);
-    if (slot === undefined) {
-      if (this.high >= MAX && !this.free.length) throw new RangeError("Ray scene too large");
-      slot = this.free.pop() ?? this.high++;
-      this.slots.set(key, slot);
-      if (slot === this.seen.length) {
-        const prior = new Uint32Array(this.previous.length * 2);
-        prior.set(this.previous);
-        this.previous = prior;
-        const seen = new Uint32Array(this.seen.length * 2);
-        seen.set(this.seen);
-        this.seen = seen;
-      }
-    }
-    this.visit(slot);
-
-    this.reserve();
-    const i = this.count, w = this.words, f = this.floats;
-    w[i] = deforming ? slot | DEFORMING : slot;
-    w[i + 1] = position; w[i + 2] = vertices; w[i + 3] = positionVersion;
-    w[i + 4] = index; w[i + 5] = indices; w[i + 6] = indexSize; w[i + 7] = indexVersion;
-    w[i + 8] = mask;
-    for (let k = 0; k < 12; k++) f[i + 9 + k] = world3x4[offset + k];
     const base = slot * RAY_STRIDE;
     const layout = sections?.length ? sections : undefined;
     const old = this.layouts.size ? this.layouts.get(slot) : undefined;

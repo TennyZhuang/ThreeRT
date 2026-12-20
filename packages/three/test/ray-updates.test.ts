@@ -4,6 +4,39 @@ import { RayUpdates, RAY_STRIDE, RAY_REBOUND } from "../../../webgpu/js/ray-upda
 
 const matrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 
+test("row-major and column-major transforms share slots, layouts and retry semantics", () => {
+  const updates = new RayUpdates();
+  const world = [1,2,3,0, 4,5,6,0, 7,8,10,0, 11,12,13,1];
+  const packed = new Float32Array([99,99, 1,4,7,11, 2,5,8,12, 3,6,10,13]);
+  const sections = new Uint32Array([0, 3, 1]);
+  const addPacked = () => updates.addRowMajor(7, 3, 3, 0, 0, 0, 0, 0, 7, packed, 2, sections, true);
+  const add = () => updates.add(7, 3, 3, 0, 0, 0, 0, 0, 7, world, sections, true);
+  updates.begin();
+  const slot = add();
+  updates.build(() => 1);
+  updates.begin();
+  assert.equal(addPacked(), slot);
+  assert.throws(add, /Duplicate/);
+  assert.equal(updates.build(() => assert.fail("layout conversion changed a record")), -1);
+  sections[2] = 2;
+  packed[5] = 42;
+  updates.begin();
+  addPacked();
+  assert.throws(() => updates.build(() => { throw Error("retry"); }), /retry/);
+  updates.begin();
+  assert.equal(addPacked(), slot);
+  updates.build((data, length, layout) => {
+    assert.equal(length, RAY_STRIDE);
+    assert.equal(new Float32Array(data.buffer, data.byteOffset)[12], 42);
+    assert.deepEqual(layout, new Uint32Array([slot, 1, 0, 3, 2]));
+    return 0;
+  });
+  updates.begin();
+  world[12] = 42;
+  assert.equal(add(), slot);
+  assert.equal(updates.build(() => assert.fail("unexpected retry")), -1);
+});
+
 test("retained slots participate in removals, duplicate checks and failed transactions", () => {
   const u = new RayUpdates();
   const add = (key: number) => u.add(key, 3, 3, 0, 0, 0, 0, 0, 1, matrix);
