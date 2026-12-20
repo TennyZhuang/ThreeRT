@@ -60,12 +60,16 @@ export class RayUpdates {
   retainRange(slots: Int32Array, start: number, end: number) {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > slots.length)
       throw new RangeError("Invalid ray instance range");
+    const prev = this.previous, seen = this.seen, frame = this.frame;
     let highest = -1;
     for (let i = start; i < end; i++) {
       const slot = slots[i];
-      this.retain(slot);
-      highest = Math.max(highest, slot);
+      if (!prev[slot * RAY_STRIDE + 1]) throw new Error("Uncommitted ray instance");
+      if (seen[slot] === frame) throw new Error("Duplicate ray instance");
+      seen[slot] = frame;
+      if (slot > highest) highest = slot;
     }
+    this.visited += end - start;
     return highest;
   }
 
@@ -81,6 +85,23 @@ export class RayUpdates {
   add(key: number, position: number, vertices: number, positionVersion: number,
       index: number, indices: number, indexSize: number, indexVersion: number,
       mask: number, world: ArrayLike<number>, sections?: Uint32Array, deforming = false): number {
+    return this.append(key, position, vertices, positionVersion, index, indices, indexSize, indexVersion,
+      mask, world, undefined, sections, deforming);
+  }
+
+  /** Fast path when the caller already has a row-major 3×4 transform in `world3x4[offset..offset+12]`. */
+  addRowMajor(key: number, position: number, vertices: number, positionVersion: number,
+      index: number, indices: number, indexSize: number, indexVersion: number,
+      mask: number, world3x4: Float32Array, offset: number, sections?: Uint32Array, deforming = false): number {
+    return this.append(key, position, vertices, positionVersion, index, indices, indexSize, indexVersion,
+      mask, world3x4, offset, sections, deforming);
+  }
+
+  // Both matrix layouts must share slot allocation, section diffs and transaction handling.
+  private append(key: number, position: number, vertices: number, positionVersion: number,
+      index: number, indices: number, indexSize: number, indexVersion: number,
+      mask: number, world: ArrayLike<number>, rowOffset: number | undefined,
+      sections: Uint32Array | undefined, deforming: boolean): number {
     let slot = this.slots.get(key);
     if (slot === undefined) {
       if (this.high >= MAX && !this.free.length) throw new RangeError("Ray scene too large");
@@ -103,8 +124,12 @@ export class RayUpdates {
     w[i + 1] = position; w[i + 2] = vertices; w[i + 3] = positionVersion;
     w[i + 4] = index; w[i + 5] = indices; w[i + 6] = indexSize; w[i + 7] = indexVersion;
     w[i + 8] = mask;
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 4; col++) this.floats[i + 9 + row * 4 + col] = world[col * 4 + row];
+    if (rowOffset === undefined) {
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 4; col++) this.floats[i + 9 + row * 4 + col] = world[col * 4 + row];
+      }
+    } else {
+      for (let k = 0; k < 12; k++) this.floats[i + 9 + k] = world[rowOffset + k];
     }
     const base = slot * RAY_STRIDE;
     const layout = sections?.length ? sections : undefined;

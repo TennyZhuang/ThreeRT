@@ -252,7 +252,7 @@ fn raster_jsc_pixels_and_validation() {
     use wgpu::BufferUsages as U;
     let uniform = make(U::COPY_DST | U::UNIFORM);
     let no_copy = make(U::VERTEX);
-    let wrong_usage = make(U::COPY_DST | U::INDEX);
+    let wrong_usage = make(U::COPY_DST);
     let layout = STATE.with(|s| {
         s.borrow()
             .slab

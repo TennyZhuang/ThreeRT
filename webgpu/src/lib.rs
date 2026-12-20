@@ -308,6 +308,8 @@ pub(crate) struct State {
     pub pipeline_cache: Option<wgpu::PipelineCache>,
     pub compiler: Option<pipelines::Compiler>,
     pub timer: Option<timing::Timer>,
+    /// Per-page transform history for batches synchronized by the hybrid gather pass.
+    pub world: world::RetainedWorld,
     /// the encoder a submit replays into (writes queued before it, then its command buffers)
     pub frame: Option<wgpu::CommandEncoder>,
     /// command buffers finished since the last flush, each replayed into its own encoder (an
@@ -339,6 +341,8 @@ pub(crate) fn token() -> f64 {
 
 fn reset_page(reuse_upload_pool: bool) {
     completions::reset();
+    // The world's buffer handle belongs to this page's slab. Drop both together:
+    // raster::release would try to borrow STATE again during teardown.
     let mut old = STATE.with(|s| s.take());
     drop(std::mem::take(&mut old.replay));
     if reuse_upload_pool {

@@ -29,7 +29,15 @@ import {
 } from "./hybrid-sections.ts";
 import { compositeOnly, problem, type HybridInspector, type HybridDraw } from "./hybrid-diagnostics.ts";
 import { RayGeometry } from "./hybrid-geometry.ts";
-import { CHANGED, InstanceTracker } from "./hybrid-instances.ts";
+import {
+  CHANGED,
+  DIRTY_COLOR,
+  DIRTY_MOVED,
+  DIRTY_TRANSFORM,
+  DIRTY_VALID,
+  InstanceTracker,
+  WORLD_SYNC_STRIDE,
+} from "./hybrid-instances.ts";
 import { ShadowSet } from "./hybrid-shadow-set.ts";
 import { isDirectLight, type DirectLight as Light } from "./hybrid-lights.ts";
 import { reflectionInput, untracedEnvironment, usesShadowMask } from "./hybrid-receiver.ts";
@@ -45,6 +53,44 @@ type Part = DrawSection & {
   vertex?: NonNullable<ReturnType<DeformationPass["displacement"]>>;
   history?: ReturnType<TemporalFilter["motion"]["register"]>;
 };
+
+interface CachedOpaquePlan {
+  shadows: boolean;
+  bounce: boolean;
+  occlusion: boolean;
+  traceReflections?: boolean;
+  geometry: THREE.BufferGeometry;
+  material: Surface;
+  pos: THREE.BufferAttribute;
+  posCount: number;
+  index: THREE.BufferAttribute | null;
+  idxVer: number;
+  idxCount: number;
+  drStart: number;
+  drCount: number;
+  matVer: number;
+  side: THREE.Side;
+  roughness: number;
+  metalness: number;
+  clearcoat: number;
+  map: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
+  metalnessMap: THREE.Texture | null;
+  normalMap: THREE.Texture | null;
+  bumpMap: THREE.Texture | null;
+  envMap: THREE.Texture | null;
+  specularIntensityMap: THREE.Texture | null;
+  specularColorMap: THREE.Texture | null;
+  vertexColors: boolean;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  untracedEnvironment: boolean;
+  usesShadowMask: boolean;
+  reflectionSurface: boolean;
+  mask: number;
+  triangles: number;
+  parts: [Part];
+}
 
 interface SceneInput {
   renderer: THREE.WebGPURenderer;
@@ -138,6 +184,7 @@ export class SceneDraws {
   private readonly geometry = new RayGeometry();
   private readonly instances = new InstanceTracker();
   private readonly sections = new WeakMap<object, Uint32Array>();
+  private opaqueCache = new WeakMap<THREE.Mesh, CachedOpaquePlan>();
   private currentFrame = 0;
   get frame() {
     return this.currentFrame;
@@ -167,6 +214,7 @@ export class SceneDraws {
       motion?.begin();
       this.geometry.begin();
       rays.begin();
+      rays.world?.beginFrame();
       this.currentFrame++;
     }
     const clock = rendererTime(renderer);
@@ -184,6 +232,10 @@ export class SceneDraws {
     params.fill(0, 52, 64);
     if (!preview && scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
     const addMesh = (o: THREE.Mesh, shadowOnly = false) => {
+      if (!preview && !inspector && !shadowOnly && !Array.isArray(o.material)) {
+        const cached = this.opaqueCache.get(o);
+        if (cached && this.tryCachedOpaque(view, o, cached)) return;
+      }
       const groups = this.positionGroups.split(o);
       if (!groups) this.addGroup(view, o, undefined, undefined, undefined, shadowOnly);
       else {
@@ -511,6 +563,96 @@ export class SceneDraws {
     return s;
   }
 
+  /** Fast steady-frame path for rigid single-material standard opaque meshes.
+   *  Validates every mutable geometry, material, flag and userData dependency
+   *  before reusing the cached classification plan (fail-closed on any edit). */
+  private tryCachedOpaque(view: View, o: THREE.Mesh, c: CachedOpaquePlan): boolean {
+    const g = o.geometry;
+    const m = o.material as Surface;
+    if (g !== c.geometry || m !== c.material) return false;
+    const { shadows, bounce, occlusion, traceReflections } = this.input;
+    if (
+      c.shadows !== shadows ||
+      c.bounce !== bounce ||
+      c.occlusion !== occlusion ||
+      c.traceReflections !== traceReflections
+    ) return false;
+    if (
+      g.drawRange.start !== c.drStart ||
+      g.drawRange.count !== c.drCount ||
+      g.getAttribute("position") !== c.pos ||
+      !(c.pos.array instanceof Float32Array) ||
+      c.pos.count !== c.posCount ||
+      g.index !== c.index ||
+      (c.index && (c.index.version !== c.idxVer || c.index.count !== c.idxCount || c.index.usage === THREE.DynamicDrawUsage)) ||
+      g.morphAttributes.position?.length ||
+      geometryIssue(o)
+    )
+      return false;
+    if (
+      m.version !== c.matVer ||
+      m.isNodeMaterial ||
+      materialIssue(m, bounce) ||
+      rayCutout(m) ||
+      transmits(m) ||
+      m.colorNode ||
+      m.fragmentNode ||
+      m.opacityNode ||
+      m.castShadowPositionNode ||
+      !m.visible ||
+      m.transparent ||
+      !m.depthWrite ||
+      !m.depthTest ||
+      !m.colorWrite ||
+      m.stencilWrite ||
+      m.polygonOffset ||
+      m.blending !== THREE.NormalBlending ||
+      m.side !== c.side ||
+      m.alphaMap ||
+      m.roughness !== c.roughness ||
+      m.metalness !== c.metalness ||
+      m.clearcoat !== c.clearcoat ||
+      m.map !== c.map ||
+      m.roughnessMap !== c.roughnessMap ||
+      m.metalnessMap !== c.metalnessMap ||
+      m.normalMap !== c.normalMap ||
+      m.bumpMap !== c.bumpMap ||
+      m.envMap !== c.envMap ||
+      m.specularIntensityMap !== c.specularIntensityMap ||
+      m.specularColorMap !== c.specularColorMap ||
+      m.vertexColors !== c.vertexColors ||
+      m.userData.threeRTComposite === true ||
+      m.userData.threeRTDecal ||
+      m.onBeforeRender !== THREE.Material.prototype.onBeforeRender
+    )
+      return false;
+    if (
+      o.castShadow !== c.castShadow ||
+      o.receiveShadow !== c.receiveShadow ||
+      o.userData.threeRTComposite === true ||
+      o.userData.threeRTDecal ||
+      o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender ||
+      o.morphTargetInfluences?.length ||
+      (o instanceof THREE.InstancedMesh && o.morphTexture) ||
+      c.untracedEnvironment !== !!view.untracedEnvironment
+    )
+      return false;
+    const copies = drawInstances(o);
+    if (!copies) return true;
+    if (o.receiveShadow && this.input.shadows && c.usesShadowMask) view.params[59] = 1;
+    this.receivers.set(o, m);
+    if (!c.mask && !this.input.motion) return true;
+    const part = c.parts[0];
+    part.hit = c.mask && this.input.bounce ? view.hits.reserve(m, g, o, part, undefined, undefined, false, g) : undefined;
+    part.history = undefined;
+    if (c.reflectionSurface) {
+      view.stats.reflectionGuide = true;
+      this.reflectionSurfaces.add(m);
+    }
+    this.visible.push({ o, owner: o, geometry: g, mask: c.mask, parts: c.parts, triangles: c.triangles });
+    return true;
+  }
+
   private addGroup(
     view: View,
     o: THREE.Mesh,
@@ -718,6 +860,7 @@ export class SceneDraws {
     }
     // A compiled Fn can reveal camera callbacks hidden by a closure.
     // Decide once per draw and use the same selection for the prepass.
+    let reflectionSurface = false;
     if (this.input.traceReflections && opaque && !shadowOnly) {
       for (const part of parts) {
         if (part.layer || part.decal || transmits(part.material)) continue;
@@ -726,6 +869,7 @@ export class SceneDraws {
         if (part.diagnostic) part.diagnostic.reflectionInput = input;
         if (input === "surface") {
           stats.reflectionGuide = true;
+          reflectionSurface = true;
           if (!preview) this.reflectionSurfaces.add(part.material);
         }
       }
@@ -752,6 +896,92 @@ export class SceneDraws {
     if (effect) stats.effectInstances += batch?.count ?? (o as THREE.InstancedMesh).count;
     if (batch) stats.particleBatches++;
     visible.push({ o, owner, geometry, mask, parts, sections, triangles, deformed, batch, shadowOnly });
+    if (
+      !inspector &&
+      !effect &&
+      !batch &&
+      !split &&
+      !shadowOnly &&
+      !Array.isArray(o.material) &&
+      !(o instanceof THREE.SkinnedMesh) &&
+      !(o as THREE.BatchedMesh).isBatchedMesh &&
+      !o.morphTargetInfluences?.length &&
+      !(o instanceof THREE.InstancedMesh && o.morphTexture) &&
+      o.onBeforeRender === THREE.Object3D.prototype.onBeforeRender &&
+      parts.length === 1 &&
+      opaque &&
+      !layers &&
+      !glass &&
+      !decals &&
+      !masked &&
+      !tinted &&
+      !parts[0].vertex &&
+      !hasCastShadowPos &&
+      !sections &&
+      source === o.geometry &&
+      geometry === o.geometry
+    ) {
+      const m = parts[0].material as Surface;
+      const pos = o.geometry.getAttribute("position");
+      const idx = o.geometry.index;
+      if (
+        !m.isNodeMaterial &&
+        m.onBeforeRender === THREE.Material.prototype.onBeforeRender &&
+        !m.displacementMap &&
+        !m.alphaMap &&
+        pos instanceof THREE.BufferAttribute &&
+        pos.array instanceof Float32Array &&
+        !(pos instanceof THREE.StorageBufferAttribute) &&
+        !(pos instanceof THREE.InstancedBufferAttribute) &&
+        (!idx || idx.usage !== THREE.DynamicDrawUsage)
+      ) {
+        const cachedPart: Part = {
+          material: parts[0].material,
+          group: parts[0].group,
+          start: parts[0].start,
+          count: parts[0].count,
+          side: parts[0].side,
+          discards: false,
+        };
+        this.opaqueCache.set(o, {
+          shadows: this.input.shadows,
+          bounce: this.input.bounce,
+          occlusion: this.input.occlusion,
+          traceReflections: this.input.traceReflections,
+          geometry: o.geometry,
+          material: m,
+          pos,
+          posCount: pos.count,
+          index: idx,
+          idxVer: idx?.version ?? 0,
+          idxCount: idx?.count ?? 0,
+          drStart: o.geometry.drawRange.start,
+          drCount: o.geometry.drawRange.count,
+          matVer: m.version,
+          side: m.side,
+          roughness: m.roughness,
+          metalness: m.metalness,
+          clearcoat: m.clearcoat,
+          map: m.map,
+          roughnessMap: m.roughnessMap,
+          metalnessMap: m.metalnessMap,
+          normalMap: m.normalMap,
+          bumpMap: m.bumpMap,
+          envMap: m.envMap,
+          specularIntensityMap: m.specularIntensityMap,
+          specularColorMap: m.specularColorMap,
+          vertexColors: m.vertexColors,
+          castShadow: o.castShadow,
+          receiveShadow: o.receiveShadow,
+          untracedEnvironment: !!view.untracedEnvironment,
+          usesShadowMask: o.receiveShadow && this.input.shadows ? usesShadowMask(m, o) : false,
+          reflectionSurface,
+          mask,
+          triangles,
+          parts: [cachedPart],
+        });
+      }
+    }
   }
 
   // Estimate the full scene before excluding pending materials. Submission
@@ -835,17 +1065,172 @@ export class SceneDraws {
       // world matrix in the motion table. While it keeps moving the full
       // update is mandatory, so avoid maintaining a second snapshot.
       const prior = !instances && !deformed && history?.instances[0];
-      const moving = prior && prior.moved && !prior.matrix.equals(o.matrixWorld);
-      const batch =
-        !moving && !deformed && !particle && owner === o && o.count === count && positions && rays.retain
-          ? this.instances.begin(o, this.frame, geometry, positions, indices, mask, history, sections, tracks)
-          : undefined;
+      const moving = prior && prior.moved && prior.matrix && !prior.matrix.equals(o.matrixWorld);
       const reuse = this.input.reflections?.mode === "hit-reuse";
       const start = stats.instances;
       // Object3D.id is independent of traversal order. Reserve 20 bits for the instance.
       // A separate projection gets the last key in this object's range,
       // leaving the low keys available for ordinary instanced placement.
       const base = owner.id * 0x100000 + (shadowOnly && o.layers.test(camera.layers) ? 0xfffff : 0);
+      // Native RetainedWorld instanced fast path: one zero-copy Rust word-diff +
+      // transform + motion pass streams only dirty instances back to JS.
+      const native =
+        !moving &&
+        !deformed &&
+        !particle &&
+        instances &&
+        owner === o &&
+        o.count === count &&
+        positions &&
+        rays.retain &&
+        rays.addRowMajor &&
+        rays.world &&
+        !instances.morphTexture
+          ? this.instances.syncNative(
+              instances,
+              this.frame,
+              geometry,
+              positions,
+              indices,
+              mask,
+              pv,
+              iv,
+              rays.world,
+              history,
+              sections,
+              tracks
+            )
+          : undefined;
+      if (native) {
+        const { batch, dirty, outU32, outF32 } = native;
+        const slots = batch.slots;
+        const surface =
+          first.hit && parts.length === 1
+            ? hits.surface(first.hit, first.start / 3, first.decal, first.side, first.layer)
+            : undefined;
+        const sameSurface = surface && batch.sameSurface(surface) && !(history?.recolored && reuse);
+        const fastRuns = !tracks && (!first.hit || sameSurface) && !!rays.retainRange;
+        const retainRun = (runStart: number, runEnd: number) => {
+          const len = runEnd - runStart;
+          if (len <= 0) return;
+          if (fastRuns && batch.singularCount === 0) {
+            if (len === 1) {
+              const s = slots[runStart];
+              rays.retain!(s);
+              if (history) motion!.retain(history, runStart);
+              if (first.hit) hits.retain(s);
+            } else {
+              const highest = rays.retainRange!(slots, runStart, runEnd);
+              if (history) motion!.retainRange(history, runStart, runEnd);
+              if (first.hit) hits.retain(highest);
+            }
+            stats.reusedInstances += len;
+            stats.instances += len;
+            return;
+          }
+          for (let j = runStart; j < runEnd; j++) {
+            const s = slots[j];
+            if (s < 0) continue;
+            if (fastRuns && j + 1 < runEnd && slots[j + 1] >= 0) {
+              let e = j + 2;
+              while (e < runEnd && slots[e] >= 0) e++;
+              const highest = rays.retainRange!(slots, j, e);
+              if (history) motion!.retainRange(history, j, e);
+              if (first.hit) hits.retain(highest);
+              stats.reusedInstances += e - j;
+              stats.instances += e - j;
+              j = e - 1;
+              continue;
+            }
+            rays.retain!(s);
+            if (tracks) {
+              for (const track of tracks.values()) motion!.retain(track, j);
+            } else if (history) motion!.retain(history, j);
+            if (first.hit) {
+              if (!surface) {
+                hits.startGroup(s);
+                for (const part of parts) {
+                  const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer);
+                  hits.add(data, s, tint ?? undefined, j, reuse ? part.history?.instances[j]?.id : undefined, true);
+                }
+              } else if (sameSurface) hits.retain(s);
+              else hits.add(surface, s, tint ?? undefined, j, reuse ? history?.instances[j]?.id : undefined);
+            }
+            stats.reusedInstances++;
+            stats.instances++;
+          }
+        };
+        let cursor = 0;
+        for (let k = 0; k < dirty; k++) {
+          const off = k * WORLD_SYNC_STRIDE;
+          const i = outU32[off];
+          const df = outU32[off + 1];
+          if (i > cursor) retainRun(cursor, i);
+          cursor = i + 1;
+          if ((df & DIRTY_VALID) === 0) {
+            batch.setSlot(i, -1);
+            continue;
+          }
+          const colorChanged = (df & DIRTY_COLOR) !== 0;
+          const moved = (df & DIRTY_MOVED) !== 0;
+          let slot = slots[i];
+          const transformChanged = (df & DIRTY_TRANSFORM) !== 0 || slot < 0;
+          if (transformChanged || colorChanged) {
+            if (tracks) {
+              for (const [material, track] of tracks) {
+                motion!.addPrecomputed(
+                  o, track, i, native.world, outF32, off + 2, outF32, off + 14, moved, colorChanged, geometry, material
+                );
+              }
+            } else if (history) {
+              motion!.addPrecomputed(
+                o, history, i, native.world, outF32, off + 2, outF32, off + 14, moved, colorChanged, geometry
+              );
+            }
+          } else if (tracks) {
+            for (const track of tracks.values()) motion!.retain(track, i);
+          } else if (history) motion!.retain(history, i);
+          if (transformChanged) {
+            slot = rays.addRowMajor!(
+              base + i,
+              positions!,
+              p.count,
+              pv,
+              indices,
+              idx?.count ?? 0,
+              idx?.array.BYTES_PER_ELEMENT ?? 0,
+              iv,
+              mask,
+              outF32,
+              off + 2,
+              sections,
+              deforming
+            );
+            batch.setSlot(i, slot);
+          } else {
+            rays.retain!(slot);
+            stats.reusedInstances++;
+          }
+          if (first.hit) {
+            if (!surface) {
+              hits.startGroup(slot);
+              for (const part of parts) {
+                const data = hits.surface(part.hit!, part.start / 3, part.decal, part.side, part.layer);
+                hits.add(data, slot, tint ?? undefined, i, reuse ? part.history?.instances[i]?.id : undefined, true);
+              }
+            } else if (!transformChanged && !colorChanged && sameSurface) hits.retain(slot);
+            else hits.add(surface, slot, tint ?? undefined, i, reuse ? history?.instances[i]?.id : undefined);
+          }
+          stats.instances++;
+        }
+        if (cursor < count) retainRun(cursor, count);
+        stats.triangles += triangles * (stats.instances - start);
+        continue;
+      }
+      const batch =
+        !moving && !deformed && !particle && owner === o && o.count === count && positions && rays.retain
+          ? this.instances.begin(o, this.frame, geometry, positions, indices, mask, history, sections, tracks)
+          : undefined;
       if (placed) {
         // The compute pass already applied the instance matrices. A shared
         // BLAS can use a single section for consecutive complete copies.
@@ -986,6 +1371,7 @@ export class SceneDraws {
   }
   dispose() {
     this.instances.clear();
+    this.opaqueCache = new WeakMap();
     this.geometry.dispose();
     this.receivers.clear();
     this.reflectionSurfaces.clear();
