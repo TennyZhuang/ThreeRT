@@ -841,6 +841,8 @@ pub struct RayBinding {
 #[derive(Default)]
 pub struct RayChanges {
     pub epoch: u64,
+    /// Replace the consumer's entire retained mapping with the additions.
+    pub snapshot: bool,
     pub removed: Vec<RayBinding>,
     pub added: Vec<RayBinding>,
 }
@@ -878,7 +880,7 @@ pub struct RetainedWorld {
     dirty_instances: Vec<u32>,
     epoch: u64,
     next_ordinal: u64,
-    ray_changes: RayChanges,
+    ray_changes: Option<RayChanges>,
     #[cfg(feature = "native-raster")]
     gpu_instances: GpuSceneBuffer,
 }
@@ -900,7 +902,7 @@ impl RetainedWorld {
             dirty_instances: Vec::new(),
             epoch: 0,
             next_ordinal: 1,
-            ray_changes: RayChanges::default(),
+            ray_changes: None,
             #[cfg(feature = "native-raster")]
             gpu_instances: GpuSceneBuffer::default(),
         }
@@ -921,13 +923,27 @@ impl RetainedWorld {
     /// Called only once the corresponding TLAS build has succeeded. A new
     /// gather can overwrite transform scratch but never the published bindings.
     pub fn commit_ray_frame(&mut self) {
-        self.ray_changes.epoch = self.epoch;
-        self.ray_changes.removed.clear();
-        self.ray_changes.added.clear();
+        let snapshot = self.ray_changes.is_none();
+        let changes = self.ray_changes.get_or_insert_with(RayChanges::default);
+        changes.epoch = self.epoch;
+        changes.snapshot = snapshot;
+        changes.removed.clear();
+        changes.added.clear();
     }
 
-    pub fn ray_changes(&self) -> &RayChanges {
-        &self.ray_changes
+    /// A rejected binding can leave a mixture of old and new slots after
+    /// a successful build. Drop the whole mapping, preserving the live TLAS.
+    /// The next successful gather must rebind every retained batch.
+    pub fn discard_ray_bindings(&mut self) {
+        self.ray_changes = None;
+        for slots in &mut self.prims.ray_slots {
+            slots.clear();
+        }
+    }
+
+    /// None means there is no complete publication to consume.
+    pub fn ray_changes(&self) -> Option<&RayChanges> {
+        self.ray_changes.as_ref()
     }
 
     pub fn ray_slot(&self, id: PrimitiveId, instance: usize) -> Option<u32> {
@@ -944,9 +960,12 @@ impl RetainedWorld {
         let Some(idx) = self.prims.resolve(id) else {
             return false;
         };
+        let Some(changes) = self.ray_changes.as_mut() else {
+            return false;
+        };
         let valid = &self.prims.shadow[idx].valid;
         if self.epoch == 0
-            || self.ray_changes.epoch != self.epoch
+            || changes.epoch != self.epoch
             || slots.len() != self.prims.instance_count[idx] as usize
             || slots.len() != valid.len()
             || slots
@@ -957,7 +976,7 @@ impl RetainedWorld {
             return false;
         }
         let previous = &mut self.prims.ray_slots[idx];
-        self.ray_changes.replace(id, previous, &slots);
+        changes.replace(id, previous, &slots);
         *previous = slots;
         true
     }
@@ -1171,8 +1190,9 @@ impl RetainedWorld {
         let Some(idx) = self.prims.resolve(id) else {
             return false;
         };
-        self.ray_changes
-            .replace(id, &self.prims.ray_slots[idx], &[]);
+        if let Some(changes) = self.ray_changes.as_mut() {
+            changes.replace(id, &self.prims.ray_slots[idx], &[]);
+        }
         self.prims.ray_slots[idx] = Vec::new();
         self.prims.alive[idx] = false;
         let off = self.prims.instance_offset[idx];
@@ -2063,7 +2083,10 @@ mod tests {
         world.commit_ray_frame();
         assert!(!world.bind_ray_slots(id, vec![8, 1, 6]));
         assert!(world.bind_ray_slots(id, vec![8, u32::MAX, 6]));
-        assert_eq!(world.ray_changes().added, [binding(0, 8), binding(2, 6)]);
+        assert_eq!(
+            world.ray_changes().unwrap().added,
+            [binding(0, 8), binding(2, 6)]
+        );
         assert_eq!(world.ray_slot(id, 1), None);
 
         // Shrink the scratch pool, then abandon the build. The committed
@@ -2074,29 +2097,32 @@ mod tests {
         sync(&mut world, id, 1, None);
         assert!(!world.bind_ray_slots(id, vec![8]));
         assert_eq!(world.ray_slot(id, 2), Some(6));
-        assert_eq!(world.ray_changes().epoch, epoch);
+        assert_eq!(world.ray_changes().unwrap().epoch, epoch);
         world.begin_frame();
         desc.instance_count = 4;
         assert!(world.update_primitive(id, desc.clone()));
         sync(&mut world, id, 4, Some(2));
         world.commit_ray_frame();
         assert!(world.bind_ray_slots(id, vec![8, 2, u32::MAX, 3]));
-        assert_eq!(world.ray_changes().added, [binding(1, 2), binding(3, 3)]);
-        assert_eq!(world.ray_changes().removed, [binding(2, 6)]);
+        assert_eq!(
+            world.ray_changes().unwrap().added,
+            [binding(1, 2), binding(3, 3)]
+        );
+        assert_eq!(world.ray_changes().unwrap().removed, [binding(2, 6)]);
         assert_eq!(world.ray_slot(id, 0), Some(8));
 
         world.begin_frame();
         sync(&mut world, id, 4, Some(2));
         world.commit_ray_frame();
-        assert!(world.ray_changes().added.is_empty());
-        assert!(world.ray_changes().removed.is_empty());
+        assert!(world.ray_changes().unwrap().added.is_empty());
+        assert!(world.ray_changes().unwrap().removed.is_empty());
         assert_eq!(world.ray_slot(id, 3), Some(3));
 
         world.begin_frame();
         world.commit_ray_frame();
         assert!(world.remove_primitive(id));
         assert_eq!(
-            world.ray_changes().removed,
+            world.ray_changes().unwrap().removed,
             [binding(0, 8), binding(1, 2), binding(3, 3)]
         );
         let next = world.insert_primitive(desc).unwrap();
@@ -2104,6 +2130,75 @@ mod tests {
         assert_eq!(world.ray_slot(next, 0), None);
         assert_eq!(world.ray_slot(id, 0), None);
         assert!(!world.bind_ray_slots(id, vec![8]));
+    }
+
+    #[test]
+    fn rejected_rebind_discards_the_whole_delta_and_requires_a_snapshot() {
+        let mut world = RetainedWorld::new();
+        let desc = PrimitiveDesc {
+            object_id: 1,
+            flags: PrimFlags::VISIBLE,
+            layers: 1,
+            rt_mask: 7,
+            mesh: world.insert_mesh(unit_mesh()).unwrap(),
+            material: world.insert_material(std_material()).unwrap(),
+            group_order: 0.0,
+            render_order: 0.0,
+            instance_count: 1,
+            local_cull_sphere: None,
+        };
+        let a = world.insert_primitive(desc.clone()).unwrap();
+        let b = world
+            .insert_primitive(PrimitiveDesc {
+                object_id: 2,
+                ..desc
+            })
+            .unwrap();
+        world.begin_frame();
+        for id in [a, b] {
+            world
+                .sync_primitive_transforms(id, &IDENTITY_4X4, false, None, None)
+                .unwrap();
+        }
+        world.commit_ray_frame();
+        assert!(world.bind_ray_slots(a, vec![0]));
+        assert!(world.bind_ray_slots(b, vec![3]));
+        assert!(world.ray_changes().unwrap().snapshot);
+
+        // The new TLAS has slots 2 and 3. Batch A has already published
+        // its move when B rejects a bad slot and loses its registration.
+        world.begin_frame();
+        world.commit_ray_frame();
+        assert!(!world.ray_changes().unwrap().snapshot);
+        assert!(world.bind_ray_slots(a, vec![2]));
+        assert!(!world.bind_ray_slots(b, vec![u32::MAX]));
+        world.discard_ray_bindings();
+        assert!(world.remove_primitive(b));
+        assert!(world.ray_changes().is_none());
+        assert_eq!(world.ray_slot(a, 0), None);
+        assert!(!world.bind_ray_slots(a, vec![2]));
+
+        world.begin_frame(); // An abandoned gather cannot consume the reset.
+        world.begin_frame();
+        world.commit_ray_frame();
+        assert!(world.bind_ray_slots(a, vec![2]));
+        let snapshot = world.ray_changes().unwrap();
+        assert!(snapshot.snapshot);
+        assert!(snapshot.removed.is_empty());
+        assert_eq!(
+            snapshot.added,
+            [RayBinding {
+                primitive: a,
+                instance: 0,
+                slot: 2
+            }]
+        );
+
+        world.begin_frame();
+        world.commit_ray_frame();
+        let delta = world.ray_changes().unwrap();
+        assert!(!delta.snapshot);
+        assert!(delta.added.is_empty() && delta.removed.is_empty());
     }
 
     #[test]

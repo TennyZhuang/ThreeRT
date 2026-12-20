@@ -1177,3 +1177,50 @@ test("aborted additions and rejected native handles leave no orphaned registrati
   inst.geometry.dispose();
   (inst.material as T.Material).dispose();
 });
+
+test("a failed rebind cannot publish removals for live slots or a partial delta", () => {
+  const f = nativeFixture();
+  const a = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 3);
+  const b = new T.InstancedMesh(a.geometry, a.material, 2);
+  f.scene.add(a, b);
+  const bindings = new Map<number, number[]>();
+  const retired: number[] = [];
+  const remove = f.world.removePrimitive;
+  let reject = false, discards = 0;
+  f.world.bindSlots = (id, slots, count) => {
+    if (reject && count === 1) return false;
+    bindings.set(id, [...slots.subarray(0, count)]);
+    return true;
+  };
+  f.world.discardBindings = () => {
+    discards++;
+    bindings.clear();
+  };
+  f.world.removePrimitive = id => {
+    retired.push(...(bindings.get(id) ?? []));
+    bindings.delete(id);
+    remove(id);
+  };
+
+  assert.equal(f.frame().instances, 5);
+  assert.deepEqual([...bindings.values()], [[0, 1, 2], [3, 4]]);
+  // The first batch has already rebound when the second fails. The
+  // surviving copy at slot 3 is still in the successfully built TLAS.
+  a.count = 2;
+  b.count = 1;
+  reject = true;
+  assert.equal(f.frame().instances, 3);
+  assert.deepEqual(retired, []);
+  assert.equal(discards, 1);
+  assert.equal(bindings.size, 0);
+  assert.equal(f.prims.size, 1);
+  reject = false;
+  assert.equal(f.frame().reusedInstances, 0);
+  assert.equal(f.updates.changes, 0, "the live TLAS already contains both batches");
+  assert.deepEqual([...bindings.values()], [[0, 1], [3]]);
+  assert.equal(f.frame().reusedInstances, 3);
+  assert.equal(discards, 1);
+  f.draws.dispose();
+  a.geometry.dispose();
+  (a.material as T.Material).dispose();
+});

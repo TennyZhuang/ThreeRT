@@ -287,6 +287,8 @@ pub fn install(c: Ctx, native: Value) {
         #[cfg(feature = "ray-query")]
         ("worldCommitFrame", world_commit_frame),
         #[cfg(feature = "ray-query")]
+        ("worldDiscardBindings", world_discard_bindings),
+        #[cfg(feature = "ray-query")]
         ("worldBindSlots", world_bind_slots),
         ("worldUpsertMesh", world_upsert_mesh),
         ("worldRemoveMesh", world_remove_mesh),
@@ -2280,6 +2282,12 @@ fn world_commit_frame(c: Ctx, a: &[Value]) -> NativeResult {
 }
 
 #[cfg(feature = "ray-query")]
+fn world_discard_bindings(c: Ctx, a: &[Value]) -> NativeResult {
+    with_world(u(c, a, 0), (), |world| world.discard_ray_bindings());
+    Ok(args::undef(c))
+}
+
+#[cfg(feature = "ray-query")]
 fn world_bind_slots(c: Ctx, a: &[Value]) -> NativeResult {
     let scene = u(c, a, 0);
     let id = crate::world::PrimitiveId(u(c, a, 1));
@@ -2640,12 +2648,19 @@ fn retained_world_is_scoped_to_the_live_ray_scene() {
         if (!ia || ia !== ib || sync(a, ia, 5) !== 1 || sync(b, ib, 8) !== 1) throw Error("first sync");
         if (sync(stale, ia, 3) !== 0xffffffff) throw Error("stale sync");
         if (g.worldBeginFrame(a) !== 2 || sync(a, ia, 5) !== 0) throw Error("pose A");
+        g.worldCommitFrame(a);
+        g.worldCommitFrame(b);
+        g.worldDiscardBindings(a);
+        g.worldDiscardBindings(stale);
         g.worldRemovePrimitive(ia, a);
         if (sync(a, ia, 5) !== 0xffffffff || sync(b, ib, 8) !== 0) throw Error("released wrong owner");
         "#,
         "world-views.js",
     );
+    let discarded = with_world(a, false, |world| world.ray_changes().is_none());
+    let other = with_world(b, false, |world| world.ray_changes().is_some());
     rt::reset_page();
+    assert!(discarded && other);
     result.unwrap();
 }
 

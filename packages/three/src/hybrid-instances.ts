@@ -439,12 +439,21 @@ export class InstanceTracker {
         releaseNative(this.nativeHandles, h);
         continue;
       }
-      if (h.pendingSlots && h.world.bindSlots && !h.world.bindSlots(h.primId, h.pendingSlots, h.count)) {
-        // The TLAS is already live. Drop this cache entry and rebuild
-        // from Three on the next gather without rolling back that TLAS.
-        releaseNative(this.nativeHandles, h);
-        this.invalidate();
-        continue;
+      if (h.pendingSlots && this.committed === frame && h.world.bindSlots) {
+        let bound = false;
+        try {
+          bound = h.world.bindSlots(h.primId, h.pendingSlots, h.count);
+        } finally {
+          if (!bound) {
+            // The TLAS is live. Discard the entire delta before releasing
+            // this handle so its surviving slots cannot appear as removals.
+            // The next gather republishes every batch, including unchanged ones.
+            this.invalidate();
+            h.world.discardBindings?.();
+            releaseNative(this.nativeHandles, h);
+          }
+        }
+        if (!bound) continue;
       }
       h.pendingSlots = undefined;
       h.committed = true;

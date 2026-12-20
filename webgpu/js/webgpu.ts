@@ -151,7 +151,8 @@ function sceneWorld(scene: number) {
     parentMatrixBytes: N.worldParentMatrixBytes,
     beginFrame: (): number => N.worldBeginFrame(scene),
     commitFrame: N.worldCommitFrame ? () => { N.worldCommitFrame(scene); } : undefined,
-    bindSlots: N.worldBindSlots ? (id: number, slots: Int32Array, count: number) =>
+    discardBindings: N.worldDiscardBindings ? () => { N.worldDiscardBindings(scene); } : undefined,
+    bindSlots: N.worldBindSlots && N.worldDiscardBindings && N.worldCommitFrame ? (id: number, slots: Int32Array, count: number) =>
       !!N.worldBindSlots(scene, id, slots, count) : undefined,
     upsertMesh: (id: number, pos: GPUBuffer, posRev: number, verts: number, idx: GPUBuffer | null, idxRev: number, idxCount: number, idxWidth: number): number =>
       N.worldUpsertMesh(id, pos._id, posRev, verts, idx?._id ?? 0, idxRev, idxCount, idxWidth, scene),

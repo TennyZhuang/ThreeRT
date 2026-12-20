@@ -50,6 +50,8 @@ export interface NativeWorld {
   commitFrame?(): void;
   /** Physical instance-buffer offsets can move independently of ray slots. */
   bindSlots?(id: number, slots: Int32Array, count: number): boolean;
+  /** Discard incomplete membership without changing the already built ray scene. */
+  discardBindings?(): void;
   upsertMesh(
     id: number,
     pos: GPUBuffer,
