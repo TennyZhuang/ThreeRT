@@ -14,6 +14,7 @@ import { Rows } from "./hybrid-surface.ts";
 type Previous = {
   matrix: THREE.Matrix4;
   moved: boolean;
+  precomputed?: boolean;
   id: number;
   tint?: THREE.Color;
   colorWeights?: Float32Array;
@@ -28,6 +29,7 @@ type Previous = {
 
 type MotionBatch = {
   instances: Previous[];
+  prevWorlds?: Float32Array;
   frame: number;
   frames?: Float64Array;
   copies: number;
@@ -305,7 +307,7 @@ export class MotionTable {
     const revision = positionVersion ?? p.version;
     let old = batch.instances[instance];
     const previous = old ? Math.abs(batch.frames ? batch.frames[instance] : batch.frame) : -1;
-    let valid = old && !batch.recolored && previous === this.frame - 1 && old.geometry === g && old.material === m &&
+    let valid = old && !old.precomputed && !batch.recolored && previous === this.frame - 1 && old.geometry === g && old.material === m &&
       old.materialVersion === m.version && old.positions === p && old.indices === g.index &&
       old.position === revision && old.index === idx && p.usage !== THREE.DynamicDrawUsage &&
       g.index?.usage !== THREE.DynamicDrawUsage;
@@ -313,6 +315,9 @@ export class MotionTable {
       old = batch.instances[instance] = { id: 0, matrix: new THREE.Matrix4(), moved: false,
         material: m, materialVersion: m.version, geometry: g, positions: p, indices: g.index,
         position: revision, index: idx };
+    } else if (old.precomputed) {
+      old.precomputed = false;
+      if (!old.matrix) old.matrix = new THREE.Matrix4();
     }
     if (this.validateColor && mesh instanceof THREE.InstancedMesh) {
       // A morph texture can update many rows in one upload. Invalidate
@@ -375,6 +380,98 @@ export class MotionTable {
     old.position = revision;
     old.index = idx;
     old.matrix.copy(world);
+  }
+
+  /** Fast path consuming precomputed row-major 3×4 world & motion transforms
+   *  streamed from native `RetainedWorld.syncInstanced` (no JS matrix invert/mul). */
+  addPrecomputed(
+    mesh: THREE.Mesh,
+    batch: MotionBatch,
+    instance: number,
+    world3x4: Float32Array,
+    worldOff: number,
+    motion3x4: Float32Array,
+    motionOff: number,
+    movedHint: boolean,
+    colorChanged: boolean,
+    g = mesh.geometry,
+    material?: THREE.Material,
+    positionVersion?: number
+  ) {
+    const m = (material ?? mesh.material) as THREE.MeshStandardMaterial;
+    const p = g.getAttribute("position") as THREE.BufferAttribute;
+    const idx = g.index?.version ?? 0;
+    const revision = positionVersion ?? p.version;
+    let old = batch.instances[instance];
+    const previous = old ? Math.abs(batch.frames ? batch.frames[instance] : batch.frame) : -1;
+    let prevWorlds = batch.prevWorlds;
+    const need = batch.instances.length * 12;
+    if (!prevWorlds || prevWorlds.length < need) {
+      const next = new Float32Array(Math.max(need, (prevWorlds?.length ?? 0) * 2));
+      if (prevWorlds) next.set(prevWorlds);
+      prevWorlds = batch.prevWorlds = next;
+    }
+    const valid = !!old && !!old.precomputed && !batch.recolored && !(this.validateColor && colorChanged) &&
+      previous === this.frame - 1 && old.geometry === g && old.material === m &&
+      old.materialVersion === m.version && old.positions === p && old.indices === g.index &&
+      old.position === revision && old.index === idx && p.usage !== THREE.DynamicDrawUsage &&
+      g.index?.usage !== THREE.DynamicDrawUsage;
+    if (!old) {
+      old = batch.instances[instance] = {
+        id: 0, matrix: undefined as unknown as THREE.Matrix4, moved: false, precomputed: true,
+        material: m, materialVersion: m.version, geometry: g, positions: p, indices: g.index,
+        position: revision, index: idx,
+      };
+    } else if (!old.precomputed) {
+      old.precomputed = true;
+    }
+    const prevOff = instance * 12;
+    const stopped = old.moved;
+    old.moved = valid && movedHint;
+    if (old.moved) {
+      this.moving += batch.copies;
+      if (batch.copies === 1) this.bounds.moved3x4(g, prevWorlds, prevOff, world3x4, worldOff);
+      else this.bounds.incomplete = true;
+    }
+    if (!valid && previous !== this.frame) {
+      old.id = this.next + 1;
+      this.next += batch.copies;
+    }
+    if (batch.copies === 1) {
+      this.write3x4(batch, instance, old.id, old.moved ? motion3x4 : undefined, motionOff);
+    } else if (valid && !old.moved && !stopped && !batch.rewrite) {
+      this.rows.retain(batch.offset + Math.ceil(batch.copies / batch.span) - 1);
+    } else {
+      const src = old.moved ? motion3x4 : undefined;
+      for (let i = 0; i < batch.copies; i += batch.span) this.write3x4(batch, i / batch.span, old.id + i, src, motionOff);
+    }
+    const stamp = old.moved ? -this.frame : this.frame;
+    if (batch.frames) batch.frames[instance] = stamp;
+    else batch.frame = stamp;
+    old.material = m;
+    old.materialVersion = m.version;
+    old.geometry = g;
+    old.positions = p;
+    old.indices = g.index;
+    old.position = revision;
+    old.index = idx;
+    for (let k = 0; k < 12; k++) prevWorlds[prevOff + k] = world3x4[worldOff + k];
+  }
+
+  private write3x4(batch: MotionBatch, instance: number, id: number, motion3x4: Float32Array | undefined, off: number) {
+    const a = this.values;
+    if (motion3x4) {
+      for (let k = 0; k < 12; k++) a[k] = motion3x4[off + k];
+    } else {
+      a[0] = 1; a[1] = 0; a[2] = 0; a[3] = 0;
+      a[4] = 0; a[5] = 1; a[6] = 0; a[7] = 0;
+      a[8] = 0; a[9] = 0; a[10] = 1; a[11] = 0;
+    }
+    a[12] = batch.skipReflection ? -id : id;
+    a[13] = batch.roughness;
+    a[14] = batch.color;
+    a[15] = batch.metalness;
+    this.rows.set(batch.offset + instance, a);
   }
 
   private write(batch: MotionBatch, instance: number, id: number) {

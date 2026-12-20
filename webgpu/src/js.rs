@@ -284,6 +284,12 @@ pub fn install(c: Ctx, native: Value) {
         ("canvasUnconfigure", canvas_unconfigure),
         ("canvasRead", canvas_read),
         ("canvasRelease", canvas_release),
+        ("worldUpsertMesh", world_upsert_mesh),
+        ("worldRemoveMesh", world_remove_mesh),
+        ("worldUpsertMaterial", world_upsert_material),
+        ("worldRemoveMaterial", world_remove_material),
+        ("worldUpsertPrimitive", world_upsert_primitive),
+        ("worldRemovePrimitive", world_remove_primitive),
         ("stats", stats),
     ];
     let trace = rt::call_trace();
@@ -319,6 +325,8 @@ pub fn install(c: Ctx, native: Value) {
         bind_fast("submitOne", submit_one, fast::SUBMIT_ONE);
         bind_fast("canvasTexture", canvas_texture, fast::CANVAS_TEXTURE);
         bind_fast("createDefaultView", create_default_view, fast::CREATE_DEFAULT_VIEW);
+        bind_fast("worldBeginFrame", world_begin_frame, fast::WORLD_BEGIN_FRAME);
+        bind_fast("worldSyncInstanced", world_sync_instanced, fast::WORLD_SYNC_INSTANCED);
     }
     #[cfg(not(feature = "v8"))]
     {
@@ -329,6 +337,8 @@ pub fn install(c: Ctx, native: Value) {
         bind("submitOne", submit_one);
         bind("canvasTexture", canvas_texture);
         bind("createDefaultView", create_default_view);
+        bind("worldBeginFrame", world_begin_frame);
+        bind("worldSyncInstanced", world_sync_instanced);
     }
 }
 
@@ -420,6 +430,33 @@ mod fast {
         &CFunctionInfo::new(
             Type::Uint32.as_info(),
             &[Type::V8Value.as_info(), Type::Uint32.as_info()],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const WORLD_BEGIN_FRAME: &[CFunction] = &[CFunction::new(
+        world_begin_frame_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[Type::V8Value.as_info()],
+            Int64Representation::Number,
+        ),
+    )];
+
+    pub const WORLD_SYNC_INSTANCED: &[CFunction] = &[CFunction::new(
+        world_sync_instanced_fast as _,
+        &CFunctionInfo::new(
+            Type::Uint32.as_info(),
+            &[
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::Uint32.as_info(),
+                Type::V8Value.as_info(),
+                Type::V8Value.as_info(),
+                Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
+                Type::V8Value.as_info(),
+            ],
             Int64Representation::Number,
         ),
     )];
@@ -2182,4 +2219,305 @@ fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
         j
     };
     Ok(c.str(&j.to_string()))
+}
+
+// ------------------------------------------------------------------------------------- retained world
+
+fn world_begin_frame_core() -> u32 {
+    with(|st| st.world.begin_frame() as u32)
+}
+
+fn world_begin_frame(c: Ctx, _a: &[Value]) -> NativeResult {
+    Ok(id_val(c, world_begin_frame_core()))
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn world_begin_frame_fast(_recv: jsc::v8::Local<jsc::v8::Object>) -> u32 {
+    world_begin_frame_core()
+}
+
+/// worldUpsertMesh(id, posBuf, posRev, verts, idxBuf, idxRev, idxCount, idxWidth) -> MeshId
+fn world_upsert_mesh(c: Ctx, a: &[Value]) -> NativeResult {
+    let id = u(c, a, 0);
+    let rec = crate::world::MeshRecord {
+        pos_buf: u(c, a, 1),
+        pos_rev: u(c, a, 2),
+        vertex_count: u(c, a, 3),
+        idx_buf: u(c, a, 4),
+        idx_rev: u(c, a, 5),
+        idx_count: u(c, a, 6),
+        idx_width: u(c, a, 7).min(u8::MAX as u32) as u8,
+        normal_buf: 0,
+        uv_buf: 0,
+        sections: None,
+        rt_proxy: None,
+        local_sphere: [0.0, 0.0, 0.0, 0.0],
+        depth_center: [0.0, 0.0, 0.0],
+    };
+    let out = with(|st| {
+        if id == 0 {
+            st.world.insert_mesh(rec).map_or(0, |m| m.0)
+        } else if st.world.update_mesh(crate::world::MeshId(id), rec) {
+            id
+        } else {
+            0
+        }
+    });
+    Ok(id_val(c, out))
+}
+
+fn world_remove_mesh(c: Ctx, a: &[Value]) -> NativeResult {
+    let id = u(c, a, 0);
+    with(|st| {
+        st.world.remove_mesh(crate::world::MeshId(id));
+    });
+    Ok(args::undef(c))
+}
+
+/// worldUpsertMaterial(id, flags, version, tableRow) -> MaterialId
+fn world_upsert_material(c: Ctx, a: &[Value]) -> NativeResult {
+    let id = u(c, a, 0);
+    let rec = crate::world::MaterialRecord {
+        flags: crate::world::PrimFlags(u(c, a, 1)),
+        version: u(c, a, 2),
+        table_row: u(c, a, 3),
+        surface_hash: 0,
+    };
+    let out = with(|st| {
+        if id == 0 {
+            st.world.insert_material(rec).map_or(0, |m| m.0)
+        } else if st.world.update_material(crate::world::MaterialId(id), rec) {
+            id
+        } else {
+            0
+        }
+    });
+    Ok(id_val(c, out))
+}
+
+fn world_remove_material(c: Ctx, a: &[Value]) -> NativeResult {
+    let id = u(c, a, 0);
+    with(|st| {
+        st.world.remove_material(crate::world::MaterialId(id));
+    });
+    Ok(args::undef(c))
+}
+
+/// worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count) -> PrimitiveId
+fn world_upsert_primitive(c: Ctx, a: &[Value]) -> NativeResult {
+    let id = u(c, a, 0);
+    let desc = crate::world::PrimitiveDesc {
+        object_id: u64a(c, a, 1),
+        flags: crate::world::PrimFlags(u(c, a, 2)),
+        layers: u(c, a, 3),
+        rt_mask: u(c, a, 4).min(u8::MAX as u32) as u8,
+        mesh: crate::world::MeshId(u(c, a, 5)),
+        material: crate::world::MaterialId(u(c, a, 6)),
+        group_order: 0.0,
+        render_order: 0.0,
+        instance_count: u(c, a, 7),
+        local_cull_sphere: None,
+    };
+    let out = with(|st| {
+        if id == 0 {
+            st.world.insert_primitive(desc).map_or(0, |p| p.0)
+        } else if st.world.update_primitive(crate::world::PrimitiveId(id), desc) {
+            id
+        } else {
+            0
+        }
+    });
+    Ok(id_val(c, out))
+}
+
+fn world_remove_primitive(c: Ctx, a: &[Value]) -> NativeResult {
+    let id = u(c, a, 0);
+    with(|st| {
+        st.world.remove_primitive(crate::world::PrimitiveId(id));
+    });
+    Ok(args::undef(c))
+}
+
+#[inline]
+fn byte_ranges_overlap(a_ptr: *const u8, a_len: usize, b_ptr: *const u8, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let a0 = a_ptr as usize;
+    let a1 = a0.saturating_add(a_len);
+    let b0 = b_ptr as usize;
+    let b1 = b0.saturating_add(b_len);
+    a0 < b1 && b0 < a1
+}
+
+/// Shared zero-copy implementation for both slow and V8 Fast API `worldSyncInstanced`.
+///
+/// # Safety
+/// `world_bytes`, `local_bytes`, `col_bytes`, and `(out_ptr, out_len)` must point to
+/// valid live memory for the duration of this call. Overlap between `out` and inputs
+/// is explicitly checked before constructing `&mut [u32]`.
+unsafe fn world_sync_instanced_raw(
+    prim_id: u32,
+    sync_flags: u32,
+    world_bytes: &[u8],
+    local_bytes: &[u8],
+    col_bytes: Option<&[u8]>,
+    count: usize,
+    out_ptr: *mut u8,
+    out_len: usize,
+) -> u32 {
+    if world_bytes.len() < 64 {
+        return u32::MAX;
+    }
+    let Some(local_need) = count.checked_mul(64) else {
+        return u32::MAX;
+    };
+    let Some(out_need) = count.checked_mul(crate::world::WORLD_SYNC_STRIDE * 4) else {
+        return u32::MAX;
+    };
+    if local_bytes.len() < local_need || (local_bytes.as_ptr() as usize) % 4 != 0 {
+        return u32::MAX;
+    }
+    if out_len < out_need || out_ptr.is_null() || (out_ptr as usize) % 4 != 0 {
+        return u32::MAX;
+    }
+    if byte_ranges_overlap(out_ptr, out_need, world_bytes.as_ptr(), 64)
+        || byte_ranges_overlap(out_ptr, out_need, local_bytes.as_ptr(), local_need)
+    {
+        return u32::MAX;
+    }
+    let col_slice = if let Some(cb) = col_bytes {
+        let Some(col_need) = count.checked_mul(12) else {
+            return u32::MAX;
+        };
+        if cb.len() < col_need
+            || (cb.as_ptr() as usize) % 4 != 0
+            || byte_ranges_overlap(out_ptr, out_need, cb.as_ptr(), col_need)
+        {
+            return u32::MAX;
+        }
+        Some(unsafe { std::slice::from_raw_parts(cb.as_ptr().cast::<u32>(), count * 3) })
+    } else {
+        None
+    };
+
+    let mut world_mat = [0.0f32; 16];
+    for (k, dst) in world_mat.iter_mut().enumerate() {
+        *dst = f32::from_le_bytes([
+            world_bytes[k * 4],
+            world_bytes[k * 4 + 1],
+            world_bytes[k * 4 + 2],
+            world_bytes[k * 4 + 3],
+        ]);
+    }
+    let local_slice =
+        unsafe { std::slice::from_raw_parts(local_bytes.as_ptr().cast::<u32>(), count * 16) };
+    let out_slice = unsafe {
+        std::slice::from_raw_parts_mut(
+            out_ptr.cast::<u32>(),
+            count * crate::world::WORLD_SYNC_STRIDE,
+        )
+    };
+
+    with(|st| {
+        st.world
+            .sync_primitive_transforms_packed(
+                crate::world::PrimitiveId(prim_id),
+                sync_flags,
+                &world_mat,
+                Some(local_slice),
+                col_slice,
+                out_slice,
+            )
+            .unwrap_or(u32::MAX)
+    })
+}
+
+/// worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords) -> dirtyCount | 0xffffffff
+fn world_sync_instanced(c: Ctx, a: &[Value]) -> NativeResult {
+    let prim_id = u(c, a, 0);
+    let sync_flags = u(c, a, 1);
+    let count = u(c, a, 5) as usize;
+    let has_cols = (sync_flags & crate::world::SYNC_HAS_COLORS) != 0;
+
+    // Resolve the mutable output buffer FIRST (before borrowing read-only views)
+    // so any backing-store materialization on V8 completes before input pointers are read.
+    let Some((out_ptr, out_len)) = args::view(c, arg(a, 6)).map(|b| (b.as_mut_ptr(), b.len())) else {
+        return Ok(id_val(c, u32::MAX));
+    };
+
+    let res = args::with_view_bytes(c, arg(a, 2), |wb| {
+        args::with_view_bytes(c, arg(a, 3), |lb| {
+            if has_cols {
+                args::with_view_bytes(c, arg(a, 4), |cb| unsafe {
+                    world_sync_instanced_raw(prim_id, sync_flags, wb, lb, Some(cb), count, out_ptr, out_len)
+                })
+                .unwrap_or(u32::MAX)
+            } else {
+                unsafe { world_sync_instanced_raw(prim_id, sync_flags, wb, lb, None, count, out_ptr, out_len) }
+            }
+        })
+        .unwrap_or(u32::MAX)
+    })
+    .unwrap_or(u32::MAX);
+    Ok(id_val(c, res))
+}
+
+#[cfg(feature = "v8")]
+extern "C" fn world_sync_instanced_fast(
+    _recv: jsc::v8::Local<jsc::v8::Object>,
+    prim_id: u32,
+    sync_flags: u32,
+    world_mat: jsc::v8::Local<jsc::v8::Value>,
+    local_mats: jsc::v8::Local<jsc::v8::Value>,
+    local_cols: jsc::v8::Local<jsc::v8::Value>,
+    count: u32,
+    out_words: jsc::v8::Local<jsc::v8::Value>,
+) -> u32 {
+    if !out_words.is_array_buffer_view() {
+        return u32::MAX;
+    }
+    let out_view = unsafe { jsc::v8::Local::<jsc::v8::ArrayBufferView>::cast_unchecked(out_words) };
+    // Never materialize an ArrayBuffer inside a no_alloc V8 Fast API callback.
+    if !out_view.has_buffer() {
+        return u32::MAX;
+    }
+    let out_len = out_view.byte_length();
+    let out_ptr = if out_len == 0 {
+        std::ptr::null_mut()
+    } else {
+        out_view.data() as *mut u8
+    };
+
+    let mut w_stack = AlignedViewStack([0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP]);
+    let mut l_stack = AlignedViewStack([0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP]);
+    let mut c_stack = AlignedViewStack([0u8; jsc::v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP]);
+    let Some(wb) = jsc::view_bytes_stack(world_mat, &mut w_stack.0) else {
+        return u32::MAX;
+    };
+    let Some(lb) = jsc::view_bytes_stack(local_mats, &mut l_stack.0) else {
+        return u32::MAX;
+    };
+    let has_cols = (sync_flags & crate::world::SYNC_HAS_COLORS) != 0;
+    let cb = if has_cols {
+        match jsc::view_bytes_stack(local_cols, &mut c_stack.0) {
+            Some(b) => Some(b),
+            None => return u32::MAX,
+        }
+    } else {
+        None
+    };
+
+    unsafe {
+        world_sync_instanced_raw(
+            prim_id,
+            sync_flags,
+            wb,
+            lb,
+            cb,
+            count as usize,
+            out_ptr,
+            out_len,
+        )
+    }
 }

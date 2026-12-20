@@ -308,6 +308,8 @@ pub(crate) struct State {
     pub pipeline_cache: Option<wgpu::PipelineCache>,
     pub compiler: Option<pipelines::Compiler>,
     pub timer: Option<timing::Timer>,
+    /// Authoritative retained scene world shared across native raster and HWRT.
+    pub world: world::RetainedWorld,
     /// the encoder a submit replays into (writes queued before it, then its command buffers)
     pub frame: Option<wgpu::CommandEncoder>,
     /// command buffers finished since the last flush, each replayed into its own encoder (an
@@ -339,6 +341,8 @@ pub(crate) fn token() -> f64 {
 
 fn reset_page(reuse_upload_pool: bool) {
     completions::reset();
+    #[cfg(feature = "native-raster")]
+    STATE.with(|s| s.borrow_mut().world.release_gpu());
     let mut old = STATE.with(|s| s.take());
     drop(std::mem::take(&mut old.replay));
     if reuse_upload_pool {

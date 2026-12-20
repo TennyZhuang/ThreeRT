@@ -42,10 +42,48 @@ export function invalidatePassSamples(renderer: T.WebGPURenderer, pass: T.PassNo
   if (frame && cache?.get(pass)?.frameId === frame.frameId) cache.delete(pass);
 }
 
+export interface NativeWorld {
+  beginFrame(): number;
+  upsertMesh(
+    id: number,
+    pos: GPUBuffer,
+    posRev: number,
+    verts: number,
+    idx: GPUBuffer | null,
+    idxRev: number,
+    idxCount: number,
+    idxWidth: number
+  ): number;
+  removeMesh(id: number): void;
+  upsertMaterial(id: number, flags: number, version: number, tableRow: number): number;
+  removeMaterial(id: number): void;
+  upsertPrimitive(
+    id: number,
+    objectId: number,
+    flags: number,
+    layers: number,
+    rtMask: number,
+    meshId: number,
+    matId: number,
+    count: number
+  ): number;
+  removePrimitive(id: number): void;
+  syncInstanced(
+    primId: number,
+    syncFlags: number,
+    worldMat: Float32Array,
+    localMats: Float32Array,
+    localCols: Float32Array | null,
+    count: number,
+    outWords: Uint32Array
+  ): number;
+}
+
 export interface RayScene extends ReconstructionAPI {
   readonly library: string;
   readonly radianceLibrary?: string;
   readonly version: number;
+  readonly world?: NativeWorld;
   begin(): void;
   readonly changes: number;
   readonly blasCount?: number;
@@ -71,6 +109,21 @@ export interface RayScene extends ReconstructionAPI {
     indexVersion: number,
     mask: number,
     world: ArrayLike<number>,
+    sections?: Uint32Array,
+    deforming?: boolean
+  ): number;
+  addRowMajor?(
+    key: number,
+    position: GPUBuffer,
+    vertices: number,
+    positionVersion: number,
+    index: GPUBuffer | null,
+    indices: number,
+    indexSize: number,
+    indexVersion: number,
+    mask: number,
+    world3x4: Float32Array,
+    offset: number,
     sections?: Uint32Array,
     deforming?: boolean
   ): number;
