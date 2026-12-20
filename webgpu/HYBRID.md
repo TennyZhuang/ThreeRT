@@ -324,6 +324,20 @@ At low speed, diffuse light and rough reflections use a wider neighborhood to bo
 
 Feedback uses the existing velocity and diffuse history alpha channels. The reprojection dispatch runs before tracing. No per-pixel data goes back to JS in production. `stats.raySampling` is the effective mode, or `null` for a raster draw. Adaptive requests use `sobol` when the built-in lighting accumulation is off, including spatial filtering, OIDN and joint reconstruction such as active DLSS Ray Reconstruction. With no time accumulation or motion history, a still view keeps a stable pattern. Separate super-resolution can run after the built-in filter. Call `resetHistory()` on explicit cuts.
 
+### Independent ray resolutions
+
+Each effect inherits `rayScale` unless its own scale is set. The CLI accepts the same values at build time and launch. This example keeps mirror detail while reducing the number of shadow, AO and diffuse receivers.
+
+```sh
+--shadow-ray-scale 0.5 --diffuse-ray-scale 0.5 --reflection-ray-scale 1
+```
+
+A scale of 0.5 traces one receiver per 2×2 block, including partial blocks at the right and bottom edges. Scales are relative to the primary render size after `renderScale`. Thin reflections follow the reflection grid and fog scattering follows the shadow grid. The primary raster and output dimensions stay unchanged.
+
+`stats.rayWidth` and `stats.rayHeight` give the finest active dispatch extent. Inspect `shadowRayWidth` and `shadowRayHeight`, `diffuseRayWidth` and `diffuseRayHeight`, or `reflectionRayWidth` and `reflectionRayHeight` for individual grids. Disabled signals do not raise the dispatch resolution. Counters measure scheduled samples on eligible surfaces and include optional coverage repair.
+
+Uniform grids share one spatial filter. Mixed grids keep full-size scratch textures and use a separate neighbourhood for each resolution. The extra filtering and divergent ray workloads can outweigh the savings in a light scene. Compare GPU timestamps at the same render size, sample limits and camera path before changing a quality profile.
+
 ### Sampling and history ownership
 
 - [Window settings](entry/lighting.ts) resolve launch and build preferences once, before input handling. Scene content never selects a preset.
@@ -433,6 +447,7 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 | `reflectionMode`, `reflectionCounters` | First specular segment strategy and optional GPU counters. Defaults are `hardware` and `false` |
 | `normalBias`, `shadowDistance` | Surface offset 0.002 and maximum distance 1000 in world units |
 | `rayScale`, `historyLength` | Ray dimensions of 1 or 0.5 relative to the primary input. History cap of 2–32 frames, default 12 |
+| `shadowRayScale`, `diffuseRayScale`, `reflectionRayScale` | Optional [per-effect overrides](#independent-ray-resolutions) of 1 or 0.5. Shadows and AO share a grid. |
 | `denoiser` | `off`, `spatial`, `temporal`, `auto`, `dlss-rr`, `metalfx-denoised` or `oidn`. Auto uses temporal filtering. A half grid still needs a spatial resolve |
 | `upscaler`, `renderScale` | `off` by default, or `auto`, `fsr`, `dlss`, `metalfx`. Scale is ⅓–1 when reconstruction is active. DLSS at native size requests DLAA. Joint methods choose the reconstruction provider themselves |
 

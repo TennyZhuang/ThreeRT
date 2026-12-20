@@ -26,6 +26,9 @@ export interface HybridBuildDefaults {
   upscaler?: string;
   denoiser?: string;
   renderScale?: number;
+  shadowRayScale?: 0.5 | 1;
+  diffuseRayScale?: 0.5 | 1;
+  reflectionRayScale?: 0.5 | 1;
 }
 
 interface EntryOptions {

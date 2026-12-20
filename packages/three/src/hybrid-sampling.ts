@@ -20,8 +20,23 @@ fn interleavedPhase(cell: vec2i, phase: i32) -> i32 {
 }
 `;
 
+// Group the four phases of a 16×16 tile into separate 8×8 workgroups.
+// Only the first group traces the coarse signals. XOR permutes each 2×2
+// block around its selected pixel, preserving the exact ray coordinates.
+// Leave partial tiles in raster order so padding never displaces a pixel.
+export const groupedPhasesWGSL = /* wgsl */ `
+fn groupRayPhases(thread: vec3u, size: vec2u) -> vec3u {
+  let base = thread.xy / 16u * 16u;
+  if (any(base + 16u > size)) { return thread; }
+  let cell = vec2i(base / 2u + thread.xy % 8u);
+  let selected = vec2u(gridPixel(cell, size, 2));
+  let phase = thread.xy / 8u % 2u;
+  return vec3u(selected ^ phase, 0u);
+}
+`;
+
 // Keep probe atomics out of all production shaders, including adaptive.
-export function samplingWGSL(mode: RaySampling, probe: boolean) {
+export function samplingWGSL(mode: RaySampling, probe: boolean, mixed = false) {
   const adaptive = mode === "adaptive";
   const record = (name: keyof SamplingCounters, value: string) =>
     probe ? count(name, value) : "";
@@ -29,7 +44,8 @@ export function samplingWGSL(mode: RaySampling, probe: boolean) {
     adaptive,
     declarations: (mode === "fixed" ? fixedSequence : progressiveSequence) + (adaptive ? adaptiveWGSL : ""),
     budgets: `
-    let limits = vec3u(u32(params.sampling.z), u32(params.bounce.x), u32(params.bounce.y));
+    let ceilings = vec3u(u32(params.sampling.z), u32(params.bounce.x), u32(params.bounce.y));
+    let limits = ${mixed ? "select(vec3u(0), ceilings, vec3<bool>(traceShadow, traceDiffuse, traceReflection))" : "ceilings"};
     ${adaptive ? `let motion = textureLoad(velocity,pixel,0);
     let flags = u32(motion.w);
     var counts = sampleCountsFor(limits, flags);` : "var counts = limits;"}

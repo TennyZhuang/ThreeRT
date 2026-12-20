@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { planRayGrid, planSampling, rayTracingOptions } from "../src/hybrid-options.ts";
+import { visibilityWGSL } from "../src/hybrid-visibility.ts";
+
+test("per-effect grids inherit the profile and reject unsupported scales", () => {
+  for (const key of ["shadowRayScale", "diffuseRayScale", "reflectionRayScale"] as const) {
+    for (const value of [null, 0, 0.25, 0.75, 2, NaN, "1"]) {
+      assert.throws(() => rayTracingOptions({ [key]: value }), new RegExp(key));
+    }
+  }
+  const base = rayTracingOptions({ rayScale: 0.5, diffuseSamples: 1, reflectionSamples: 1 });
+  assert.deepEqual(planRayGrid(base), { shadow: 2, diffuse: 2, reflection: 2, dispatch: 2, hasHalf: true, mixed: false });
+  assert.deepEqual(planRayGrid({ ...base, reflectionRayScale: 1 }),
+    { shadow: 2, diffuse: 2, reflection: 1, dispatch: 1, hasHalf: true, mixed: true });
+});
+
+test("inactive lobes cannot enlarge the dispatch or enable an extra resolve", () => {
+  const off = rayTracingOptions({ denoiser: "off", rayScale: 0.5, reflections: false, globalIllumination: false,
+    reflectionRayScale: 1, diffuseRayScale: 1 });
+  assert.equal(planRayGrid(off).dispatch, 2);
+  assert.equal(planRayGrid(off).mixed, false);
+  const onlyMirror = { ...off, shadows: false, aoRadius: 0, reflectionSamples: 1 };
+  assert.equal(planSampling(onlyMirror).resolve, false);
+  assert.equal(planSampling({ ...onlyMirror, aoRadius: 1, aoSamples: 1 }).resolve, true);
+  assert.equal(planRayGrid({ ...onlyMirror, aoSamples: 0, shadowRayScale: 0.5 }).mixed, false);
+});
+
+test("uniform overrides compile the same sampling and filter programs as rayScale", () => {
+  for (const scale of [0.5, 1] as const) {
+    const settings = { diffuseSamples: 1, reflectionSamples: 1 };
+    const grid = planRayGrid({ ...settings, rayScale: scale });
+    const explicit = planRayGrid({ ...settings, shadowRayScale: scale, diffuseRayScale: scale, reflectionRayScale: scale });
+    const code = (grid: typeof explicit) => visibilityWGSL("", { grid, bounce: "bounce", temporal: true, sampling: "adaptive" });
+    assert.equal(code(explicit), code(grid));
+    assert.equal(code(grid).match(/for \(var y = -radius/g)?.length, 1);
+  }
+});

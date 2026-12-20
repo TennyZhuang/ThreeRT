@@ -114,7 +114,7 @@ fn shadeHits(@builtin(global_invocation_id) id: vec3u) {
   let index = r.address / cellStride();
   let cell = rayTile.xy + vec2u(index % rayTile.z, index / rayTile.z);
   let sampleIndex = r.address % cellStride() - 1u;
-  diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (sampleIndex * 0x9e3779b9u));` : ""}
+  diffuseSeed = pathSeed(cell, sampleIndex, mirror);` : ""}
   rayValues[r.address] = incoming(origin,ray.xyz,select(${diffuseBounces || 1}u,u32(params.bounce.z),mirror),mirror);
 }
 `;

@@ -179,8 +179,11 @@ fn resolveIrradiance(@builtin(global_invocation_id) gid: vec3u) {
 export function irradianceTrace(adaptive: boolean, probe: boolean) {
   return {
     budget: /* wgsl */ `
-    let row = movementAt(textureLoad(normals,pixel,0));
-    let slot = irradianceSlot(world, normal, u32(row.info.x));
+    var slot = NO_CELL;
+    if (traceDiffuse) {
+      let row = movementAt(textureLoad(normals,pixel,0));
+      slot = irradianceSlot(world, normal, u32(row.info.x));
+    }
     let guide = ${adaptive ? "motion" : "textureLoad(velocity,pixel,0)"};
     var prior = vec4f(0);
     var age = 0u;
@@ -197,14 +200,15 @@ export function irradianceTrace(adaptive: boolean, probe: boolean) {
       // Refresh two of every three columns. Shift each row independently
       // so sudden lighting changes have fresh neighbours in every tile.
       // Three phases avoid locking onto the four half-resolution subpixels.
-      let refresh = (u32(params.radii.w) + id.x + pcg(id.y) % 3u) % 3u != 2u;
+      let diffuseCell = id.xy / u32(diffuseStride / stride);
+      let refresh = (u32(params.radii.w) + diffuseCell.x + pcg(diffuseCell.y) % 3u) % 3u != 2u;
       counts.y = select(0u, counts.y, refresh || age >= 2u || guide.z < 3.0 || length(guide.xy) > 3.0);
     }
     ${
       probe
         ? `${record("cacheHits", "u32(trusted)")}
-    ${record("cacheReuses", "u32(counts.y == 0u)")}
-    ${record("cacheMisses", "u32(!trusted)")}`
+    ${record("cacheReuses", "u32(traceDiffuse && counts.y == 0u)")}
+    ${record("cacheMisses", "u32(traceDiffuse && !trusted)")}`
         : ""
     }`,
     finish: /* wgsl */ `

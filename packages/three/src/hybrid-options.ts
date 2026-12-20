@@ -65,6 +65,10 @@ export interface HybridOptions {
   /** Trace at full or half width and height. The primary view stays full size.
    * Half resolution always uses the depth/normal-aware resolve. */
   rayScale?: 1 | 0.5;
+  /** Overrides relative to the primary view. Shadows and AO share one visibility mask. */
+  shadowRayScale?: 1 | 0.5;
+  diffuseRayScale?: 1 | 0.5;
+  reflectionRayScale?: 1 | 0.5;
   /** Re-trace missing half-resolution receivers using a GPU work list. */
   coverageRepair?: boolean;
   /** Diffuse samples per receiver. Defaults to zero in the low-level pass. */
@@ -240,8 +244,15 @@ export interface HybridStats {
   coverageRepairBytes: number;
   movingInstances: number;
   motionUploadBytes: number;
+  /** Shared dispatch size, followed by the effective sampling extents. */
   rayWidth: number;
   rayHeight: number;
+  shadowRayWidth: number;
+  shadowRayHeight: number;
+  diffuseRayWidth: number;
+  diffuseRayHeight: number;
+  reflectionRayWidth: number;
+  reflectionRayHeight: number;
 }
 
 export function clamp(v: number, lo: number, hi: number) {
@@ -332,6 +343,12 @@ export const emptyStats = (): HybridStats => ({
   normalUploadBytes: 0,
   rayWidth: 0,
   rayHeight: 0,
+  shadowRayWidth: 0,
+  shadowRayHeight: 0,
+  diffuseRayWidth: 0,
+  diffuseRayHeight: 0,
+  reflectionRayWidth: 0,
+  reflectionRayHeight: 0,
 });
 
 export type RayTracingQuality = "performance" | "balanced" | "quality" | "ultra";
@@ -357,6 +374,11 @@ export function checkHybridOptions(options: HybridOptions) {
     throw new TypeError("irradianceProbes must be a boolean");
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
+  for (const key of ["shadowRayScale", "diffuseRayScale", "reflectionRayScale"] as const) {
+    const value = options[key];
+    if (value !== undefined && value !== 1 && value !== 0.5)
+      throw new RangeError(key + " must be 0.5 or 1");
+  }
   for (const name of ["radianceCache", "reflectionGuide", "materialBinning", "retainedPrepass"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
@@ -374,6 +396,28 @@ export function checkHybridOptions(options: HybridOptions) {
   }
 }
 
+// All effects share a dispatch. An inactive signal inherits the finest active
+// grid so that overriding a disabled effect cannot increase the cost.
+export function planRayGrid(options: HybridOptions) {
+  const stride = (scale = options.rayScale) => scale === 0.5 ? 2 : 1;
+  const visible = options.shadows !== false || ((options.aoSamples ?? 8) >= 1 && (options.aoRadius ?? 1) > 0);
+  const shadow = visible ? stride(options.shadowRayScale) : undefined;
+  const diffuse = (options.diffuseSamples ?? 0) >= 1 ? stride(options.diffuseRayScale) : undefined;
+  const reflection = (options.reflectionSamples ?? 0) >= 1 ? stride(options.reflectionRayScale) : undefined;
+  const active = [shadow, diffuse, reflection];
+  const dispatch = active.includes(1) ? 1 : active.includes(2) ? 2 : stride();
+  return {
+    dispatch,
+    shadow: shadow ?? dispatch,
+    diffuse: diffuse ?? dispatch,
+    reflection: reflection ?? dispatch,
+    hasHalf: dispatch === 2 || active.includes(2),
+    mixed: dispatch === 1 && active.includes(2),
+  } as const;
+}
+
+export type RayGrid = ReturnType<typeof planRayGrid>;
+
 // Resolve pass-lifetime resource requirements once. A joint reconstruction
 // provider can fall back to our temporal filter on any given view, so keep
 // the fallback resources even when it handles the current frame.
@@ -390,13 +434,13 @@ export function planSampling(options: HybridOptions) {
   const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
   const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
   const upscale = options.upscaler ?? "off";
-  const half = options.rayScale === 0.5;
+  const grid = planRayGrid(options);
   const adaptive = requested === "adaptive" && accumulate;
   const feedback = adaptive || (cache && accumulate);
   return {
-    half,
+    grid,
     filter: accumulate ? "temporal" : denoiser === "off" ? "off" : "spatial",
-    resolve: half || denoiser !== "off",
+    resolve: grid.hasHalf || denoiser !== "off",
     reconstruct: reuse || upscale !== "off" || denoiser === "oidn" || joint,
     motion: reuse || accumulate || (upscale !== "off" && upscale !== "fsr"),
     validateColor: reuse || feedback,
