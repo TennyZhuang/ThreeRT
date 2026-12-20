@@ -819,12 +819,25 @@ fn create_bind_group(c: Ctx, a: &[Value]) -> NativeResult {
     }
 }
 
+/// A pipeline the driver could not build is an internal error (wgpu-hal reports the Adreno 740's VK_ERROR_UNKNOWN as
+/// a linkage failure). three.js watches only validation scopes around createRenderPipeline and keeps drawing with a
+/// pipeline it did not see fail, which fails every later command buffer: report it as a validation error, so three.js
+/// marks the pipeline failed and skips that material's draws.
+fn driver_failure_as_validation<T>(device: &wgpu::Device, f: impl FnOnce() -> T) -> T {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let r = f();
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        gpu::validation(e.to_string());
+    }
+    r
+}
+
 fn render_pipeline(c: Ctx, a: &[Value]) -> Result<Result<u32, String>, String> {
     let g = gpu()?;
     let begin = Instant::now();
     let spec = desc::render_pipeline(&json(c, a, 0)?)?;
     Ok(with(|st| -> Result<u32, String> {
-        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref().or_else(|| g.cache()))?;
+        let p = driver_failure_as_validation(&g.device, || spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref().or_else(|| g.cache())))?;
         st.stats.pipelines += 1;
         st.stats.pipeline_ns += begin.elapsed().as_nanos() as u64;
         Ok(st.slab.insert(Res::RenderPipeline(p)))
@@ -836,7 +849,7 @@ fn compute_pipeline(c: Ctx, a: &[Value]) -> Result<Result<u32, String>, String> 
     let begin = Instant::now();
     let spec = desc::compute_pipeline(&json(c, a, 0)?)?;
     Ok(with(|st| -> Result<u32, String> {
-        let p = spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref().or_else(|| g.cache()))?;
+        let p = driver_failure_as_validation(&g.device, || spec.create_cached(&g.device, &st.slab, st.pipeline_cache.as_ref().or_else(|| g.cache())))?;
         st.stats.pipelines += 1;
         st.stats.pipeline_ns += begin.elapsed().as_nanos() as u64;
         Ok(st.slab.insert(Res::ComputePipeline(crate::res::ComputeRes { pipeline: p, label: spec.label })))

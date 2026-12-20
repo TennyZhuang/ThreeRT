@@ -26,6 +26,9 @@ final class Sheet {
     private final View scrim, handle;
     private final FrameLayout panel;
     private final Hint hint;
+    /** A phone's ray tracing pill: over the picture, left of the menu button (docs/RAY-TRACING-SWITCH.md). */
+    private final RayPill pill;
+    private final boolean phone;
     boolean open;
     private final Runnable fadeHandle = () -> fadeHandle(.38f);
 
@@ -69,6 +72,10 @@ final class Sheet {
         handle.setVisibility(View.GONE);
         layer.addView(handle, hp);
 
+        phone = !dev.threert.play.Capabilities.handheld(c);
+        pill = new RayPill(c, menu, true);
+        layer.addView(pill, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+
         hint = new Hint(c);
         FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         tp.topMargin = Theme.px(c, 16);
@@ -104,7 +111,29 @@ final class Sheet {
             handle.removeCallbacks(fadeHandle);
             fadeHandle(1);
         } else if (!want) handle.setVisibility(View.GONE);
+        // The pill never hides while the game plays (only behind the open sheet, whose header has it). A phone, or a
+        // handheld played by touch, has it over the picture; a handheld's controller finds it in the menu.
+        boolean pillWanted = want && (phone || touch) && menu.ray() != Menu.Ray.NONE;
+        FrameLayout.LayoutParams pp = (FrameLayout.LayoutParams) pill.getLayoutParams();
+        int m = Theme.px(layer.getContext(), 10), top = hp.topMargin + (size - Theme.px(layer.getContext(), 36)) / 2;
+        if (pp.rightMargin != hp.rightMargin + size + m || pp.topMargin != top) {
+            pp.rightMargin = hp.rightMargin + size + m;
+            pp.topMargin = top;
+            pill.setLayoutParams(pp);
+        }
+        if (pillWanted) pill.sync(); else pill.setVisibility(View.GONE);
         if (open && (!available() || menu.docked())) close(false);
+    }
+
+    void rayTracingChanged() {
+        view.rayTracingChanged();
+        sync();
+    }
+
+    /** The explainer: in the sheet when asked from it, else under the pill over the picture. */
+    void explain(View from) {
+        if (open && from != null && from != pill) { view.explain(); return; }
+        RayCard.show(layer, menu, 58);
     }
 
     private void fadeHandle(float to) { handle.animate().alpha(to).setDuration(400).start(); }
@@ -144,14 +173,18 @@ final class Sheet {
     }
 
     /** A short note at the top of the main screen. */
-    void toast(String text) {
+    void toast(String text) { toast(text, 2600); }
+
+    void toast(String text, int ms) {
         hint.text = text;
         hint.requestLayout();
         hint.invalidate();
         hint.animate().cancel();
+        // Centred over what the sheet leaves of the picture, not under the sheet.
+        hint.setTranslationX(open ? -panel.getWidth() / 2f : 0);
         hint.setTranslationY(-Theme.dp(layer.getContext(), 8));
         hint.animate().alpha(1).translationY(0).setStartDelay(0).setDuration(180).withEndAction(() ->
-            hint.animate().alpha(0).setStartDelay(2600).setDuration(300).start()).start();
+            hint.animate().alpha(0).setStartDelay(ms).setDuration(300).start()).start();
     }
 
     /** The corner handle: the mark on a dark disc, faded once the game is under way. */

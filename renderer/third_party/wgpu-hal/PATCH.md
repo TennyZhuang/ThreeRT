@@ -34,3 +34,13 @@ presentation timestamp:
   to `false` and forward `present_after` to `present`, allowing callers to fall back cleanly to queue/timer pacing.
 
 `present_after` takes the damage rectangles `present` takes since 31, and passes them on.
+
+## Pipelines a driver cannot build
+
+`vkCreateGraphicsPipelines` and `vkCreateComputePipelines` map `VK_ERROR_UNKNOWN` to `PipelineError::Linkage`
+(`src/vulkan/mod.rs` `map_pipeline_build_err`, used in `src/vulkan/device.rs`) instead of `DeviceError::Unexpected`,
+which wgpu-core answers by losing the device. The Adreno 740 (AYN Thor, driver 0676.53) logs "Failed to link shaders"
+and answers `VK_ERROR_UNKNOWN` for a three.js physical material with clearcoat and about 20 or more unrolled point
+lights (EdinburghRT's avatar with ray tracing off). With the change, the page gets an internal error for that one
+pipeline (`webgpu/src/js.rs` reports it as a validation error, the scope three.js watches) and everything else keeps
+drawing. Other results of pipeline creation still map as upstream.

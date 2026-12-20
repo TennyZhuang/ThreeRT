@@ -1,7 +1,7 @@
 # wgpu 31.0.1 and wgpu-core 31.0.1, patched for ThreeRT
 
 These are wgpu 31.0.1 (`third_party/wgpu`), wgpu-core 31.0.1 (this directory) and wgpu-hal 31.0.1 (`third_party/wgpu-hal`)
-from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes four changes.
+from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes five changes.
 1. **a TLAS build writes only the instances that changed since the last one** (below);
 2. **display-compositor timed presentation** (`src/present.rs` `Surface::present_after`, `Queue::present_after` and
    `Surface::supports_timed_present`, see `../wgpu-hal/PATCH.md`).
@@ -9,6 +9,8 @@ from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes four
    `src/present.rs`. Errors on a valid device still reach the normal error handler.
    wgpu-core 31 already defers destruction of resources until the queue is idle.
 4. Per-command BLAS and TLAS updates, including validation in submission order.
+5. A Vulkan driver that answers `VK_ERROR_UNKNOWN` when it creates a pipeline fails that pipeline, not the device
+   (`../wgpu-hal/src/vulkan/mod.rs` `map_pipeline_build_err`, see `../wgpu-hal/PATCH.md`).
 
 The renderer and native host workspaces select the same patches through `[patch.crates-io]`.
 
