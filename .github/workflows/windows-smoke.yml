@@ -52,10 +52,10 @@ jobs:
               $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
               $bmp.Save("$out\$name.png")
               $g.Dispose(); $bmp.Dispose()
-            } catch { Write-Host "screenshot $name failed: $_" }
+            } catch { Write-Host "screenshot ${name} failed: $_" }
           }
           function Run($name, $exe, $seconds, $open) {
-            Write-Host "=== $name: $exe"
+            Write-Host "=== ${name}: $exe"
             $logs = Join-Path $env:LOCALAPPDATA 'ThreeRT\Logs'
             if (Test-Path $logs) { Remove-Item -Recurse -Force $logs }
             $env:THREERT_STATE = "$out\$name-state.json"
@@ -64,9 +64,9 @@ jobs:
             $deadline = (Get-Date).AddSeconds($seconds)
             while ((Get-Date) -lt $deadline -and -not $p.HasExited) { Start-Sleep 2 }
             if ($p.HasExited) {
-              Write-Host "$name EXITED with code $($p.ExitCode) after $([int]((Get-Date) - $p.StartTime).TotalSeconds) s"
+              Write-Host "${name} EXITED with code $($p.ExitCode) after $([int]((Get-Date) - $p.StartTime).TotalSeconds) s"
             } else {
-              Write-Host "$name still running after $seconds s"
+              Write-Host "${name} still running after $seconds s"
             }
             Shot $name
             if (Test-Path "$out\$name-state.json") { Get-Content "$out\$name-state.json" } else { Write-Host "no state file" }
