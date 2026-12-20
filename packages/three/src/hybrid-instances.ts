@@ -7,6 +7,10 @@ export const SYNC_FORCE_ALL = 1 << 0;
 export const SYNC_RESET_HISTORY = 1 << 1;
 export const SYNC_WORLD_UNCHANGED = 1 << 2;
 export const SYNC_HAS_COLORS = 1 << 3;
+// Paired with world.rs. Only opt-in hosts return flags alongside the count.
+export const SYNC_RAY_BATCH = 1 << 4;
+export const RAY_BATCH_READY = 1 << 29;
+export const RAY_BATCH_MOVED = 1 << 30;
 export const DIRTY_VALID = 1 << 0;
 export const DIRTY_MOVED = 1 << 1;
 export const DIRTY_STOPPED = 1 << 2;
@@ -68,6 +72,7 @@ class Batch {
     matrix?: THREE.InstancedBufferAttribute; color?: THREE.InstancedBufferAttribute | null;
   };
   private groups?: { material: THREE.Material; version: number; track: object }[];
+  rayHighest?: number;
   private surface?: Float32Array;
   frame = -1;
 
@@ -297,6 +302,8 @@ class Batch {
     if (worldSame) syncFlags |= SYNC_WORLD_UNCHANGED;
     const colAttr = mesh.instanceColor;
     if (colAttr) syncFlags |= SYNC_HAS_COLORS;
+    this.rayHighest = undefined;
+    if (reuse && h.committed && !h.pendingSlots && world.retainBatch) syncFlags |= SYNC_RAY_BATCH;
     const dirty = world.syncInstanced(
       h.primId,
       syncFlags,
@@ -309,7 +316,14 @@ class Batch {
     if (dirty === 0xffff_ffff) {
       this.bindings = undefined;
       this.count = 0;
-    } else h.seen = frame;
+      return dirty;
+    }
+    h.seen = frame;
+    if ((syncFlags & SYNC_RAY_BATCH) && (dirty & RAY_BATCH_READY)) {
+      this.rayHighest = world.retainBatch!(h.primId, this.slots, mesh.count, (dirty & RAY_BATCH_MOVED) !== 0);
+      if (this.rayHighest === undefined) h.pendingSlots = this.slots;
+      return dirty & ~(RAY_BATCH_READY | RAY_BATCH_MOVED);
+    }
     return dirty;
   }
 

@@ -186,6 +186,7 @@ pub fn install(c: Ctx, native: Value) {
         o.set(c, "rayRadianceLibrary", c.str(crate::ray::RADIANCE_LIBRARY));
         o.set(c, "raySections", c.num(1.0));
         o.set(c, "rayRefit", c.num(1.0));
+        o.set(c, "rayWorldBatches", c.num(1.0));
         if threert_rt_scene::UpdatePolicy::for_device(&g.device)
             != threert_rt_scene::UpdatePolicy::Rebuild
         {
@@ -195,48 +196,96 @@ pub fn install(c: Ctx, native: Value) {
         }
         install_reconstruction(c, o);
         install_hit_records(c, o);
-        o.set(c, "createRayScene", c.function(|c, _, _| {
-            let scene = crate::ray::Scene::new(&gpu()?.device);
-            Ok(id_val(c, with(|st| st.slab.insert(Res::RayScene(Box::new(scene))))))
-        }));
-        o.set(c, "buildRayScene", c.function(|c, _, a| {
-            let start = STATE.with(|s| s.borrow().stats.bridge.is_some().then(Instant::now));
-            let g = gpu()?;
-            let id = u(c, a, 0);
-            let n = u(c, a, 2) as usize;
-            crate::ray::validate_len(n)?;
-            let words = ids(c, arg(a, 1), n);
-            if words.len() != n {
-                return Err("buildRayScene: truncated instance data".into());
-            }
-            let len = u(c, a, 4) as usize;
-            if len > (1 << 24) { return Err("buildRayScene: section data too large".into()); }
-            let sections = if len != 0 { ids(c, arg(a, 3), len) } else { Vec::new() };
-            if sections.len() != len {
-                return Err("buildRayScene: truncated section data".into());
-            }
-            let built = with(|st| {
-                let Some(start) = start else { return crate::ray::build(g, st, id, words, sections) };
-                let read = start.elapsed().as_nanos() as u64;
-                let writes = st.stats.write_ns;
-                let result = crate::ray::build(g, st, id, words, sections);
-                if let Some(b) = &mut st.stats.bridge {
-                    b.ray_bytes += (n + len) as u64 * 4;
-                    b.ray_section_bytes += len as u64 * 4;
-                    b.ray_read_ns += read;
-                    b.ray_work_ns += start.elapsed().as_nanos() as u64 - read;
-                    b.ray_staging_ns += st.stats.write_ns - writes;
+        o.set(
+            c,
+            "createRayScene",
+            c.function(|c, _, _| {
+                let scene = crate::ray::Scene::new(&gpu()?.device);
+                Ok(id_val(
+                    c,
+                    with(|st| st.slab.insert(Res::RayScene(Box::new(scene)))),
+                ))
+            }),
+        );
+        o.set(
+            c,
+            "buildRayScene",
+            c.function(|c, _, a| {
+                let start = STATE.with(|s| s.borrow().stats.bridge.is_some().then(Instant::now));
+                let g = gpu()?;
+                let id = u(c, a, 0);
+                let n = u(c, a, 2) as usize;
+                let count = u(c, a, 7) as usize;
+                if count > crate::ray::MAX_INSTANCES {
+                    return Err("buildRayScene: too many retained batches".into());
                 }
-                result
-            })?;
-            let commands = c.num(built.commands as f64);
-            Ok(if u(c, a, 5) != 0 {
-                c.array(&[
-                    commands, c.num(built.refits as f64), c.num(built.live as f64), c.bool(built.top_refit),
-                    c.num(built.quality_rebuilds as f64), c.num(built.sampled as f64),
-                ])
-            } else { commands })
-        }));
+                if n != 0 || count == 0 {
+                    crate::ray::validate_len(n)?;
+                }
+                let batches = if count != 0 {
+                    ids(c, arg(a, 6), count)
+                } else {
+                    Vec::new()
+                };
+                if batches.len() != count {
+                    return Err("buildRayScene: truncated retained batches".into());
+                }
+                let words = if n != 0 {
+                    ids(c, arg(a, 1), n)
+                } else {
+                    Vec::new()
+                };
+                if words.len() != n {
+                    return Err("buildRayScene: truncated instance data".into());
+                }
+                let len = u(c, a, 4) as usize;
+                if len > (1 << 24) {
+                    return Err("buildRayScene: section data too large".into());
+                }
+                let sections = if len != 0 {
+                    ids(c, arg(a, 3), len)
+                } else {
+                    Vec::new()
+                };
+                if sections.len() != len {
+                    return Err("buildRayScene: truncated section data".into());
+                }
+                let built = with(|st| {
+                    let Some(start) = start else {
+                        return crate::ray::build(g, st, id, words, sections, batches);
+                    };
+                    let read = start.elapsed().as_nanos() as u64;
+                    let writes = st.stats.write_ns;
+                    let result = crate::ray::build(g, st, id, words, sections, batches);
+                    if let Some(b) = &mut st.stats.bridge {
+                        b.ray_bytes += (n + len + count) as u64 * 4;
+                        b.ray_batch_bytes += count as u64 * 4;
+                        if let Ok(stats) = &result {
+                            b.ray_retained_updates += stats.retained_updates as u64;
+                        }
+                        b.ray_section_bytes += len as u64 * 4;
+                        b.ray_read_ns += read;
+                        b.ray_work_ns += start.elapsed().as_nanos() as u64 - read;
+                        b.ray_staging_ns += st.stats.write_ns - writes;
+                    }
+                    result
+                })?;
+                let commands = c.num(built.commands as f64);
+                Ok(if u(c, a, 5) != 0 {
+                    c.array(&[
+                        commands,
+                        c.num(built.refits as f64),
+                        c.num(built.live as f64),
+                        c.bool(built.top_refit),
+                        c.num(built.quality_rebuilds as f64),
+                        c.num(built.sampled as f64),
+                        c.num(built.retained_updates as f64),
+                    ])
+                } else {
+                    commands
+                })
+            }),
+        );
     }
     let fns: &[(&str, F)] = &[
         ("info", info),
