@@ -589,7 +589,9 @@ export class VisibilityPass {
     if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion || this.guide !== guide)) {
       // Adding or removing a deforming mesh changes only a prepass
       // attachment. Preserve static receivers' independent guide textures.
-      if (this.origins !== origins || this.guide !== guide) this.resetHistory();
+      // This gather already owns the current poses. Replacing the old
+      // attachments must not invalidate the next frame's new history.
+      if (this.origins !== origins || this.guide !== guide) this.resetAccumulation();
       this.guide = guide;
       this.vertexMotion = vertexMotion;
       this.origins = origins;
@@ -1148,6 +1150,14 @@ export class VisibilityPass {
   }
 
   render(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats): RasterReason | null {
+    try {
+      return this.renderFrame(scene, camera, stats);
+    } finally {
+      this.draws.abort();
+    }
+  }
+
+  private renderFrame(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats): RasterReason | null {
     const { background, pending } = this.gather(scene, camera, stats);
     if (this.hits.shadowLayers.overflow) return "shadow-layers";
     if (!stats.instances) {
@@ -1155,7 +1165,7 @@ export class VisibilityPass {
         this.queue?.dispose();
         this.staged?.clear();
       }
-      this.rays.build(); // release slots when the last eligible object disappears
+      this.draws.build(); // release slots when the last eligible object disappears
       stats.instanceUpdates = this.rays.changes;
       return pending ? "pipeline-compiling" : "no-geometry";
     }
@@ -1203,7 +1213,7 @@ export class VisibilityPass {
     this.deformations.dispatch();
     stats.deformedVertices = this.deformations.dispatched;
     stats.deformationUploadBytes = this.deformations.bytes;
-    const builds = this.rays.build();
+    const builds = this.draws.build();
     stats.blasBuilds = Math.max(0, builds);
     stats.blasRefits = this.rays.blasRefits ?? 0;
     stats.blasQualityRebuilds = this.rays.blasQualityRebuilds ?? 0;
@@ -1227,7 +1237,6 @@ export class VisibilityPass {
     } else {
       draw();
     }
-    this.draws.commit();
     return null;
   }
 
@@ -1304,9 +1313,14 @@ export class VisibilityPass {
     }
   }
 
-  resetHistory() {
+  private resetAccumulation() {
     this.temporal?.reset();
     this.reconstruction?.reset();
+  }
+
+  resetHistory() {
+    this.draws.invalidateHistory();
+    this.resetAccumulation();
   }
 
   dispose() {
@@ -1328,11 +1342,11 @@ export class VisibilityPass {
     this.paneNormals.dispose();
     this.chroma.dispose();
     this.chromaRaw?.destroy();
-    this.rays.destroy();
     this.deformations.dispose();
     this.effects.dispose();
     this.particles.dispose();
     this.draws.dispose();
+    this.rays.destroy();
     this.gbuffer.dispose();
     this.normals.dispose();
     for (const t of this.outputs) t.dispose();

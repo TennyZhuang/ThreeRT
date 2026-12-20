@@ -30,7 +30,7 @@ pub(crate) const RADIANCE_LIBRARY: &str = include_str!("../../gpu/shaders/radian
 // RayUpdates in webgpu/js/ray-updates.ts. The two attribute versions invalidate a BLAS
 // even when the application writes new geometry into an existing allocation.
 const STRIDE: usize = 21;
-const MAX_INSTANCES: usize = 1 << 20;
+pub(crate) const MAX_INSTANCES: usize = 1 << 20;
 type Buffers = [u32; 7];
 type Section = [u32; 3]; // first element, count, non-opaque flag
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -66,6 +66,8 @@ pub struct Scene {
     monitor: Option<quality::Monitor>,
     split_timings: bool,
     reported_sizes: bool,
+    // The scene handle is the ownership boundary for both transforms and TLAS slots.
+    pub(crate) world: crate::world::RetainedWorld,
     slots: Vec<Option<Geometry>>,
     geometries: HashMap<Geometry, GeometryEntry>,
     tlas: Option<RayScene>,
@@ -84,6 +86,19 @@ impl Scene {
                 && device.adapter_info().backend == wgpu::Backend::Vulkan,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn bind_world_slots(
+        &mut self,
+        id: crate::world::PrimitiveId,
+        slots: Vec<u32>,
+    ) -> bool {
+        if slots.iter().any(|&slot| {
+            slot != u32::MAX && !matches!(self.slots.get(slot as usize), Some(Some(_)))
+        }) {
+            return false;
+        }
+        self.world.bind_ray_slots(id, slots)
     }
 
     pub(crate) fn binding(&self) -> Result<wgpu::BindingResource<'_>, String> {

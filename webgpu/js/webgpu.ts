@@ -144,6 +144,30 @@ function toJSON(d: any, refs?: GPUObjectBase[]) {
   });
 }
 
+// Capture the generational handle. A late call after destroy must keep
+// addressing that retired generation, never the legacy unscoped world.
+function sceneWorld(scene: number) {
+  return scene && N.worldSyncInstanced ? {
+    parentMatrixBytes: N.worldParentMatrixBytes,
+    beginFrame: (): number => N.worldBeginFrame(scene),
+    commitFrame: N.worldCommitFrame ? () => { N.worldCommitFrame(scene); } : undefined,
+    discardBindings: N.worldDiscardBindings ? () => { N.worldDiscardBindings(scene); } : undefined,
+    bindSlots: N.worldBindSlots && N.worldDiscardBindings && N.worldCommitFrame ? (id: number, slots: Int32Array, count: number) =>
+      !!N.worldBindSlots(scene, id, slots, count) : undefined,
+    upsertMesh: (id: number, pos: GPUBuffer, posRev: number, verts: number, idx: GPUBuffer | null, idxRev: number, idxCount: number, idxWidth: number): number =>
+      N.worldUpsertMesh(id, pos._id, posRev, verts, idx?._id ?? 0, idxRev, idxCount, idxWidth, scene),
+    removeMesh: (id: number): void => { N.worldRemoveMesh(id, scene); },
+    upsertMaterial: (id: number, flags: number, version: number, tableRow: number): number =>
+      N.worldUpsertMaterial(id, flags, version, tableRow, scene),
+    removeMaterial: (id: number): void => { N.worldRemoveMaterial(id, scene); },
+    upsertPrimitive: (id: number, objectId: number, flags: number, layers: number, rtMask: number, meshId: number, matId: number, count: number): number =>
+      N.worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count, scene),
+    removePrimitive: (id: number): void => { N.worldRemovePrimitive(id, scene); },
+    syncInstanced: (primId: number, syncFlags: number, worldMat: Float64Array, localMats: Float32Array, localCols: Float32Array | null, count: number, outWords: Uint32Array): number =>
+      N.worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords, scene),
+  } : undefined;
+}
+
 /** Native extension. Each geometry borrows the page actual draw buffers. */
 class GPURayScene extends GPUObjectBase {
   private updates = new RayUpdates();
@@ -186,6 +210,11 @@ class GPURayScene extends GPUObjectBase {
     this.updates.begin();
   }
 
+  abort() {
+    this.updates.abort();
+    N.profileScene?.(false);
+  }
+
   get supportsSections(): boolean { return !!N.raySections; }
   retain(slot: number) { this.updates.retain(slot); }
   retainRange(slots: Int32Array, start: number, end: number) {
@@ -206,21 +235,7 @@ class GPURayScene extends GPUObjectBase {
       index?._id ?? 0, indices, indexSize, indexVersion, mask, world3x4, offset, sections, deforming && !!N.rayRefit);
   }
 
-  readonly world = N.worldSyncInstanced ? {
-    parentMatrixBytes: N.worldParentMatrixBytes,
-    beginFrame: (): number => N.worldBeginFrame(),
-    upsertMesh: (id: number, pos: GPUBuffer, posRev: number, verts: number, idx: GPUBuffer | null, idxRev: number, idxCount: number, idxWidth: number): number =>
-      N.worldUpsertMesh(id, pos._id, posRev, verts, idx?._id ?? 0, idxRev, idxCount, idxWidth),
-    removeMesh: (id: number): void => { N.worldRemoveMesh(id); },
-    upsertMaterial: (id: number, flags: number, version: number, tableRow: number): number =>
-      N.worldUpsertMaterial(id, flags, version, tableRow),
-    removeMaterial: (id: number): void => { N.worldRemoveMaterial(id); },
-    upsertPrimitive: (id: number, objectId: number, flags: number, layers: number, rtMask: number, meshId: number, matId: number, count: number): number =>
-      N.worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count),
-    removePrimitive: (id: number): void => { N.worldRemovePrimitive(id); },
-    syncInstanced: (primId: number, syncFlags: number, worldMat: Float64Array, localMats: Float32Array, localCols: Float32Array | null, count: number, outWords: Uint32Array): number =>
-      N.worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords),
-  } : undefined;
+  readonly world = sceneWorld(this._id);
 
   build(): number {
     if (wbOps) flushWriteBatch();

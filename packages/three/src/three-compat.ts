@@ -46,6 +46,12 @@ export interface NativeWorld {
   /** Older hosts take f32 parents and cannot preserve the precision of Matrix4.elements. */
   readonly parentMatrixBytes?: number;
   beginFrame(): number;
+  /** Publish after a successful ray build, including empty and unchanged frames. */
+  commitFrame?(): void;
+  /** Physical instance-buffer offsets can move independently of ray slots. */
+  bindSlots?(id: number, slots: Int32Array, count: number): boolean;
+  /** Discard incomplete membership without changing the already built ray scene. */
+  discardBindings?(): void;
   upsertMesh(
     id: number,
     pos: GPUBuffer,
@@ -87,6 +93,7 @@ export interface RayScene extends ReconstructionAPI {
   readonly version: number;
   readonly world?: NativeWorld;
   begin(): void;
+  abort?(): void;
   readonly changes: number;
   readonly blasCount?: number;
   readonly blasRefits?: number;

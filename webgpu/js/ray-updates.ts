@@ -14,6 +14,9 @@ const MAX = 1 << 20;
 export class RayUpdates {
   private readonly slots = new Map<number, number>();
   private readonly free: number[] = [];
+  // New keys are provisional until the native scene accepts this build.
+  private readonly added: number[] = [];
+  private committedHigh = 0;
   private previous = new Uint32Array(32 * RAY_STRIDE);
   private seen = new Uint32Array(32);
   private words = new Uint32Array(32 * RAY_STRIDE);
@@ -35,7 +38,23 @@ export class RayUpdates {
   live = 0;
   topRefit = false;
 
+  abort() {
+    // Rewind both allocation sources in reverse order, including slots
+    // recycled from a previous build. Existing keys never moved.
+    for (let i = this.added.length - 1; i >= 0; i--) {
+      const key = this.added[i];
+      const slot = this.slots.get(key)!;
+      this.slots.delete(key);
+      if (slot < this.committedHigh) this.free.push(slot);
+    }
+    this.high = this.committedHigh;
+    this.added.length = 0;
+    this.count = this.visited = 0;
+    this.changed.clear();
+  }
+
   begin() {
+    if (this.added.length) this.abort();
     this.count = this.visited = 0;
     this.changed.clear();
     if (++this.frame === 0xffff_ffff) { this.seen.fill(0); this.frame = 1; }
@@ -107,6 +126,7 @@ export class RayUpdates {
       if (this.high >= MAX && !this.free.length) throw new RangeError("Ray scene too large");
       slot = this.free.pop() ?? this.high++;
       this.slots.set(key, slot);
+      this.added.push(key);
       if (slot === this.seen.length) {
         const prior = new Uint32Array(this.previous.length * 2);
         prior.set(this.previous);
@@ -170,6 +190,7 @@ export class RayUpdates {
   build(send: (data: Uint32Array, length: number, sections?: Uint32Array) => BuildResult): number {
     // Publish changes only when the native build succeeds. An abandoned
     // gather or a rejected transaction must be retried in full next frame.
+    const writes = this.count;
     const removed: number[] = [];
     if (this.visited < this.slots.size) for (const [key, slot] of this.slots) {
       if (this.seen[slot] === this.frame) continue;
@@ -180,8 +201,18 @@ export class RayUpdates {
       this.words[this.count] = slot | REMOVE;
       this.count += RAY_STRIDE;
     }
+    let report: BuildResult;
+    try {
+      report = this.count ? send(this.words, this.count, this.sections()) : 0;
+    } catch (error) {
+      // A direct retry regenerates removal records. A fresh begin instead
+      // rolls the new keys back and recollects the whole scene.
+      this.count = writes;
+      throw error;
+    }
+    this.committedHigh = this.high;
+    this.added.length = 0;
     this.changes = this.count / RAY_STRIDE;
-    const report = this.count ? send(this.words, this.count, this.sections()) : 0;
     const result = typeof report === "number" ? report : report[0];
     this.refits = typeof report === "number" ? 0 : report[1];
     this.qualityRebuilds = typeof report === "number" ? 0 : report[4] ?? 0;

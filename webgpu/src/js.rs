@@ -284,6 +284,12 @@ pub fn install(c: Ctx, native: Value) {
         ("canvasUnconfigure", canvas_unconfigure),
         ("canvasRead", canvas_read),
         ("canvasRelease", canvas_release),
+        #[cfg(feature = "ray-query")]
+        ("worldCommitFrame", world_commit_frame),
+        #[cfg(feature = "ray-query")]
+        ("worldDiscardBindings", world_discard_bindings),
+        #[cfg(feature = "ray-query")]
+        ("worldBindSlots", world_bind_slots),
         ("worldUpsertMesh", world_upsert_mesh),
         ("worldRemoveMesh", world_remove_mesh),
         ("worldUpsertMaterial", world_upsert_material),
@@ -451,7 +457,7 @@ mod fast {
         world_begin_frame_fast as _,
         &CFunctionInfo::new(
             Type::Uint32.as_info(),
-            &[Type::V8Value.as_info()],
+            &[Type::V8Value.as_info(), Type::Uint32.as_info()],
             Int64Representation::Number,
         ),
     )];
@@ -469,6 +475,7 @@ mod fast {
                 Type::V8Value.as_info(),
                 Type::Uint32.as_info(),
                 Type::V8Value.as_info(),
+                Type::Uint32.as_info(),
             ],
             Int64Representation::Number,
         ),
@@ -2236,20 +2243,70 @@ fn stats(c: Ctx, _a: &[Value]) -> NativeResult {
 
 // ------------------------------------------------------------------------------------- retained world
 
-fn world_begin_frame_core() -> u32 {
-    with(|st| st.world.begin_frame() as u32)
+// The trailing scene handle keeps the unscoped ABI usable by older bundles.
+// A released or recycled handle must never fall through to another world.
+fn with_world<R>(
+    scene: u32,
+    missing: R,
+    f: impl FnOnce(&mut crate::world::RetainedWorld) -> R,
+) -> R {
+    with(|st| {
+        if scene == 0 {
+            return f(&mut st.world);
+        }
+        #[cfg(feature = "ray-query")]
+        if let Some(Res::RayScene(ray)) = st.slab.get_mut(scene) {
+            return f(&mut ray.world);
+        }
+        missing
+    })
 }
 
-fn world_begin_frame(c: Ctx, _a: &[Value]) -> NativeResult {
-    Ok(id_val(c, world_begin_frame_core()))
+fn world_begin_frame_core(scene: u32) -> u32 {
+    with_world(scene, 0, |world| world.begin_frame() as u32)
+}
+
+fn world_begin_frame(c: Ctx, a: &[Value]) -> NativeResult {
+    Ok(id_val(c, world_begin_frame_core(u(c, a, 0))))
 }
 
 #[cfg(feature = "v8")]
-extern "C" fn world_begin_frame_fast(_recv: jsc::v8::Local<jsc::v8::Object>) -> u32 {
-    world_begin_frame_core()
+extern "C" fn world_begin_frame_fast(_recv: jsc::v8::Local<jsc::v8::Object>, scene: u32) -> u32 {
+    world_begin_frame_core(scene)
 }
 
-/// worldUpsertMesh(id, posBuf, posRev, verts, idxBuf, idxRev, idxCount, idxWidth) -> MeshId
+#[cfg(feature = "ray-query")]
+fn world_commit_frame(c: Ctx, a: &[Value]) -> NativeResult {
+    with_world(u(c, a, 0), (), |world| world.commit_ray_frame());
+    Ok(args::undef(c))
+}
+
+#[cfg(feature = "ray-query")]
+fn world_discard_bindings(c: Ctx, a: &[Value]) -> NativeResult {
+    with_world(u(c, a, 0), (), |world| world.discard_ray_bindings());
+    Ok(args::undef(c))
+}
+
+#[cfg(feature = "ray-query")]
+fn world_bind_slots(c: Ctx, a: &[Value]) -> NativeResult {
+    let scene = u(c, a, 0);
+    let id = crate::world::PrimitiveId(u(c, a, 1));
+    let count = u(c, a, 3) as usize;
+    if count > crate::ray::MAX_INSTANCES {
+        return Ok(c.bool(false));
+    }
+    let slots = ids(c, arg(a, 2), count);
+    let bound = slots.len() == count
+        && with(|st| {
+            let Some(Res::RayScene(ray)) = st.slab.get_mut(scene) else {
+                return false;
+            };
+            ray.bind_world_slots(id, slots)
+        });
+    Ok(c.bool(bound))
+}
+
+/// worldUpsertMesh(id, posBuf, posRev, verts, idxBuf, idxRev, idxCount, idxWidth[, scene]) -> MeshId
 fn world_upsert_mesh(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     let rec = crate::world::MeshRecord {
@@ -2267,10 +2324,10 @@ fn world_upsert_mesh(c: Ctx, a: &[Value]) -> NativeResult {
         local_sphere: [0.0, 0.0, 0.0, 0.0],
         depth_center: [0.0, 0.0, 0.0],
     };
-    let out = with(|st| {
+    let out = with_world(u(c, a, 8), 0, |world| {
         if id == 0 {
-            st.world.insert_mesh(rec).map_or(0, |m| m.0)
-        } else if st.world.update_mesh(crate::world::MeshId(id), rec) {
+            world.insert_mesh(rec).map_or(0, |m| m.0)
+        } else if world.update_mesh(crate::world::MeshId(id), rec) {
             id
         } else {
             0
@@ -2281,13 +2338,13 @@ fn world_upsert_mesh(c: Ctx, a: &[Value]) -> NativeResult {
 
 fn world_remove_mesh(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
-    with(|st| {
-        st.world.remove_mesh(crate::world::MeshId(id));
+    with_world(u(c, a, 1), (), |world| {
+        world.remove_mesh(crate::world::MeshId(id));
     });
     Ok(args::undef(c))
 }
 
-/// worldUpsertMaterial(id, flags, version, tableRow) -> MaterialId
+/// worldUpsertMaterial(id, flags, version, tableRow[, scene]) -> MaterialId
 fn world_upsert_material(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     let rec = crate::world::MaterialRecord {
@@ -2296,10 +2353,10 @@ fn world_upsert_material(c: Ctx, a: &[Value]) -> NativeResult {
         table_row: u(c, a, 3),
         surface_hash: 0,
     };
-    let out = with(|st| {
+    let out = with_world(u(c, a, 4), 0, |world| {
         if id == 0 {
-            st.world.insert_material(rec).map_or(0, |m| m.0)
-        } else if st.world.update_material(crate::world::MaterialId(id), rec) {
+            world.insert_material(rec).map_or(0, |m| m.0)
+        } else if world.update_material(crate::world::MaterialId(id), rec) {
             id
         } else {
             0
@@ -2310,13 +2367,13 @@ fn world_upsert_material(c: Ctx, a: &[Value]) -> NativeResult {
 
 fn world_remove_material(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
-    with(|st| {
-        st.world.remove_material(crate::world::MaterialId(id));
+    with_world(u(c, a, 1), (), |world| {
+        world.remove_material(crate::world::MaterialId(id));
     });
     Ok(args::undef(c))
 }
 
-/// worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count) -> PrimitiveId
+/// worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count[, scene]) -> PrimitiveId
 fn world_upsert_primitive(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
     let desc = crate::world::PrimitiveDesc {
@@ -2331,13 +2388,10 @@ fn world_upsert_primitive(c: Ctx, a: &[Value]) -> NativeResult {
         instance_count: u(c, a, 7),
         local_cull_sphere: None,
     };
-    let out = with(|st| {
+    let out = with_world(u(c, a, 8), 0, |world| {
         if id == 0 {
-            st.world.insert_primitive(desc).map_or(0, |p| p.0)
-        } else if st
-            .world
-            .update_primitive(crate::world::PrimitiveId(id), desc)
-        {
+            world.insert_primitive(desc).map_or(0, |p| p.0)
+        } else if world.update_primitive(crate::world::PrimitiveId(id), desc) {
             id
         } else {
             0
@@ -2348,8 +2402,8 @@ fn world_upsert_primitive(c: Ctx, a: &[Value]) -> NativeResult {
 
 fn world_remove_primitive(c: Ctx, a: &[Value]) -> NativeResult {
     let id = u(c, a, 0);
-    with(|st| {
-        st.world.remove_primitive(crate::world::PrimitiveId(id));
+    with_world(u(c, a, 1), (), |world| {
+        world.remove_primitive(crate::world::PrimitiveId(id));
     });
     Ok(args::undef(c))
 }
@@ -2375,6 +2429,7 @@ const WORLD_PARENT_BYTES: usize = std::mem::size_of::<[f64; 16]>();
 /// valid live memory for the duration of this call. Overlap between `out` and inputs
 /// is explicitly checked before constructing `&mut [u32]`.
 unsafe fn world_sync_instanced_raw(
+    scene: u32,
     prim_id: u32,
     sync_flags: u32,
     world_bytes: &[u8],
@@ -2432,8 +2487,8 @@ unsafe fn world_sync_instanced_raw(
         )
     };
 
-    with(|st| {
-        st.world
+    with_world(scene, u32::MAX, |world| {
+        world
             .sync_primitive_transforms_packed(
                 crate::world::PrimitiveId(prim_id),
                 sync_flags,
@@ -2446,11 +2501,12 @@ unsafe fn world_sync_instanced_raw(
     })
 }
 
-/// worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords) -> dirtyCount | 0xffffffff
+/// worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords[, scene]) -> dirtyCount | 0xffffffff
 fn world_sync_instanced(c: Ctx, a: &[Value]) -> NativeResult {
     let prim_id = u(c, a, 0);
     let sync_flags = u(c, a, 1);
     let count = u(c, a, 5) as usize;
+    let scene = u(c, a, 7);
     let has_cols = (sync_flags & crate::world::SYNC_HAS_COLORS) != 0;
 
     // Resolve the mutable output buffer FIRST (before borrowing read-only views)
@@ -2465,6 +2521,7 @@ fn world_sync_instanced(c: Ctx, a: &[Value]) -> NativeResult {
             if has_cols {
                 args::with_view_bytes(c, arg(a, 4), |cb| unsafe {
                     world_sync_instanced_raw(
+                        scene,
                         prim_id,
                         sync_flags,
                         wb,
@@ -2479,7 +2536,7 @@ fn world_sync_instanced(c: Ctx, a: &[Value]) -> NativeResult {
             } else {
                 unsafe {
                     world_sync_instanced_raw(
-                        prim_id, sync_flags, wb, lb, None, count, out_ptr, out_len,
+                        scene, prim_id, sync_flags, wb, lb, None, count, out_ptr, out_len,
                     )
                 }
             }
@@ -2500,6 +2557,7 @@ extern "C" fn world_sync_instanced_fast(
     local_cols: jsc::v8::Local<jsc::v8::Value>,
     count: u32,
     out_words: jsc::v8::Local<jsc::v8::Value>,
+    scene: u32,
 ) -> u32 {
     if !out_words.is_array_buffer_view() {
         return u32::MAX;
@@ -2537,6 +2595,7 @@ extern "C" fn world_sync_instanced_fast(
 
     unsafe {
         world_sync_instanced_raw(
+            scene,
             prim_id,
             sync_flags,
             wb,
@@ -2547,6 +2606,62 @@ extern "C" fn world_sync_instanced_fast(
             out_len,
         )
     }
+}
+
+#[cfg(all(test, feature = "ray-query"))]
+#[test]
+fn retained_world_is_scoped_to_the_live_ray_scene() {
+    let cx = jsc::Context::new("world-views");
+    let c = cx.ctx();
+    rt::begin_page(c);
+    let native = c.object();
+    c.global().set(c, "__native", native);
+    crate::install(c, native);
+    let (stale, a, b) = with(|st| {
+        let scene = || Res::RayScene(Box::default());
+        let stale = st.slab.insert(scene());
+        st.slab.remove(stale);
+        (stale, st.slab.insert(scene()), st.slab.insert(scene()))
+    });
+    for (name, id) in [("stale", stale), ("a", a), ("b", b)] {
+        c.global().set(c, name, id_val(c, id));
+    }
+    let result = c.eval(
+        r#"
+        const g = __native.gpu;
+        const insert = scene => {
+            const mesh = g.worldUpsertMesh(0, 1, 0, 3, 0, 0, 0, 0, scene);
+            const mat = g.worldUpsertMaterial(0, 1, 0, 0, scene);
+            return g.worldUpsertPrimitive(0, 15, 1, 1, 7, mesh, mat, 1, scene);
+        };
+        if (g.worldBeginFrame(a) !== 1 || g.worldBeginFrame(b) !== 1) throw Error("shared epoch");
+        if (g.worldBeginFrame(stale) || insert(stale)) throw Error("stale scene");
+        const ia = insert(a), ib = insert(b);
+        const parent = new Float64Array(new ArrayBuffer(128));
+        parent[0] = parent[5] = parent[10] = parent[15] = 1;
+        const local = new Float32Array(parent);
+        const out = new Uint32Array(new ArrayBuffer(104));
+        const sync = (scene, id, x) => {
+            local[12] = x;
+            return g.worldSyncInstanced(id, 0, parent, local, null, 1, out, scene);
+        };
+        if (!ia || ia !== ib || sync(a, ia, 5) !== 1 || sync(b, ib, 8) !== 1) throw Error("first sync");
+        if (sync(stale, ia, 3) !== 0xffffffff) throw Error("stale sync");
+        if (g.worldBeginFrame(a) !== 2 || sync(a, ia, 5) !== 0) throw Error("pose A");
+        g.worldCommitFrame(a);
+        g.worldCommitFrame(b);
+        g.worldDiscardBindings(a);
+        g.worldDiscardBindings(stale);
+        g.worldRemovePrimitive(ia, a);
+        if (sync(a, ia, 5) !== 0xffffffff || sync(b, ib, 8) !== 0) throw Error("released wrong owner");
+        "#,
+        "world-views.js",
+    );
+    let discarded = with_world(a, false, |world| world.ray_changes().is_none());
+    let other = with_world(b, false, |world| world.ray_changes().is_some());
+    rt::reset_page();
+    assert!(discarded && other);
+    result.unwrap();
 }
 
 #[test]

@@ -308,7 +308,7 @@ pub(crate) struct State {
     pub pipeline_cache: Option<wgpu::PipelineCache>,
     pub compiler: Option<pipelines::Compiler>,
     pub timer: Option<timing::Timer>,
-    /// Per-page transform history for batches synchronized by the hybrid gather pass.
+    /// Compatibility for unscoped callers. Hybrid scenes own their own transform histories.
     pub world: world::RetainedWorld,
     /// the encoder a submit replays into (writes queued before it, then its command buffers)
     pub frame: Option<wgpu::CommandEncoder>,

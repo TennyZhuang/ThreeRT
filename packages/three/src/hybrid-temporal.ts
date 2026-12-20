@@ -191,7 +191,7 @@ export class MotionTable {
     this.packCopies = packCopies;
   }
 
-  begin() {
+  begin(discontinuous = false) {
     // Stable IDs cross the shader interface as float32. Always reserve room
     // for a full frame of fresh IDs before assigning any, including after a
     // long run of dynamic geometry where every pose uses a new identity.
@@ -204,7 +204,9 @@ export class MotionTable {
     this.count = this.records = this.moving = 0;
     this.bounds.begin();
     this.rows.begin();
-    this.frame++;
+    // Leave a gap so neither scalar nor packed copies can use a pose
+    // from a failed submission or from a different view.
+    this.frame += discontinuous ? 2 : 1;
   }
 
   register(mesh: THREE.Mesh, count: number, material?: THREE.Material, placed = false) {
