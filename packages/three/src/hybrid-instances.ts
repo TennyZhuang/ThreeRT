@@ -20,6 +20,9 @@ type NativeHandle = {
   matId: number;
   count: number;
   layers: number;
+  seen: number;
+  committed: boolean;
+  pendingSlots?: Int32Array;
 };
 
 function releaseNative(handles: Set<NativeHandle>, h: NativeHandle) {
@@ -101,6 +104,7 @@ class Batch {
 
   setSlot(index: number, value: number) {
     const prev = this.slots[index];
+    if (value !== prev) this.native!.pendingSlots = this.slots;
     if (prev === -1 && value !== -1) this.singularCount--;
     else if (prev !== -1 && value === -1) this.singularCount++;
     this.slots[index] = value;
@@ -211,7 +215,7 @@ class Batch {
     iv: number,
     world: NativeWorld,
     handles: Set<NativeHandle>,
-    registry: FinalizationRegistry<NativeHandle> | null,
+    frame: number,
     worldMatF64: Float64Array,
     outU32: Uint32Array,
     history?: object,
@@ -241,28 +245,28 @@ class Batch {
     const reuse = groupsSame && continuous && bound;
 
     let h = this.native;
-    if (!h || h.world !== world) {
-      if (h) {
-        registry?.unregister(h);
-        releaseNative(handles, h);
-      }
-      h = { world, primId: 0, meshId: 0, matId: 0, count: 0, layers: 0 };
+    if (!h || h.world !== world || !handles.has(h)) {
+      // An owner change is speculative too. Keep the old handle alive
+      // until the build succeeds, even if this new sync falls back to TS.
+      h = { world, primId: 0, meshId: 0, matId: 0, count: 0, layers: 0, seen: -1, committed: false };
       this.native = h;
       handles.add(h);
-      registry?.register(this, h, h);
     }
     if (!h.meshId || !meshSame) {
-      h.meshId = world.upsertMesh(h.meshId, positions, pv, p.count, indices, iv, idx?.count ?? 0, idx?.array.BYTES_PER_ELEMENT ?? 0);
-      if (!h.meshId) return 0xffff_ffff;
+      const id = world.upsertMesh(h.meshId, positions, pv, p.count, indices, iv, idx?.count ?? 0, idx?.array.BYTES_PER_ELEMENT ?? 0);
+      if (!id) return 0xffff_ffff;
+      h.meshId = id;
     }
     if (!h.matId || !matSame) {
-      h.matId = world.upsertMaterial(h.matId, 1, version ?? 0, 0);
-      if (!h.matId) return 0xffff_ffff;
+      const id = world.upsertMaterial(h.matId, 1, version ?? 0, 0);
+      if (!id) return 0xffff_ffff;
+      h.matId = id;
     }
     const layers = mesh.layers.mask >>> 0;
     if (!h.primId || !bound || h.count !== mesh.count || h.layers !== layers) {
-      h.primId = world.upsertPrimitive(h.primId, mesh.id, 1, layers, mask, h.meshId, h.matId, mesh.count);
-      if (!h.primId) return 0xffff_ffff;
+      const id = world.upsertPrimitive(h.primId, mesh.id, 1, layers, mask, h.meshId, h.matId, mesh.count);
+      if (!id) return 0xffff_ffff;
+      h.primId = id;
       h.count = mesh.count;
       h.layers = layers;
     }
@@ -272,6 +276,9 @@ class Batch {
     const elems = mesh.matrixWorld.elements;
     for (let k = 0; k < 16; k++) worldMatF64[k] = elems[k];
 
+    // No slot transfer on ordinary movement, stops or tint changes. Keep
+    // the array local until the matching build actually succeeds.
+    if (!reuse || mesh.count !== this.count) h.pendingSlots = this.slots;
     if (!reuse) {
       this.slots.fill(CHANGED, 0, mesh.count);
       this.singularCount = 0;
@@ -302,7 +309,7 @@ class Batch {
     if (dirty === 0xffff_ffff) {
       this.bindings = undefined;
       this.count = 0;
-    }
+    } else h.seen = frame;
     return dirty;
   }
 
@@ -334,9 +341,6 @@ export interface NativeSyncResult {
 export class InstanceTracker {
   private batches = new WeakMap<THREE.Mesh, Batch>();
   private readonly nativeHandles = new Set<NativeHandle>();
-  private readonly registry = typeof FinalizationRegistry === "function"
-    ? new FinalizationRegistry<NativeHandle>(h => releaseNative(this.nativeHandles, h))
-    : null;
   private readonly worldMatF64 = new Float64Array(new ArrayBuffer(16 * Float64Array.BYTES_PER_ELEMENT));
   private outCap = 0;
   private outU32 = new Uint32Array(0);
@@ -413,7 +417,7 @@ export class InstanceTracker {
       iv,
       world,
       this.nativeHandles,
-      this.registry,
+      frame,
       this.worldMatF64,
       this.outU32,
       history,
@@ -425,12 +429,50 @@ export class InstanceTracker {
     return { world, batch, dirty, outU32: this.outU32, outF32: this.outF32 };
   }
 
-  commit(frame: number) { this.committed = frame; }
-  clear() {
+  // The TLAS is authoritative. Only successfully synchronized batches
+  // belong to its retained subset, regardless of JS reachability.
+  commit(frame: number, world?: NativeWorld) {
+    world?.commitFrame?.();
+    this.committed = frame;
     for (const h of this.nativeHandles) {
-      this.registry?.unregister(h);
-      releaseNative(this.nativeHandles, h);
+      if (h.seen !== frame) {
+        releaseNative(this.nativeHandles, h);
+        continue;
+      }
+      if (h.pendingSlots && this.committed === frame && h.world.bindSlots) {
+        let bound = false;
+        try {
+          bound = h.world.bindSlots(h.primId, h.pendingSlots, h.count);
+        } finally {
+          if (!bound) {
+            // The TLAS is live. Discard the entire delta before releasing
+            // this handle so its surviving slots cannot appear as removals.
+            // The next gather republishes every batch, including unchanged ones.
+            this.invalidate();
+            h.world.discardBindings?.();
+            releaseNative(this.nativeHandles, h);
+          }
+        }
+        if (!bound) continue;
+      }
+      h.pendingSlots = undefined;
+      h.committed = true;
     }
+    return this.committed === frame;
+  }
+
+  invalidate() { this.committed = -1; }
+
+  abort() {
+    this.invalidate();
+    for (const h of this.nativeHandles) {
+      h.pendingSlots = undefined;
+      if (!h.committed) releaseNative(this.nativeHandles, h);
+    }
+  }
+
+  clear() {
+    for (const h of this.nativeHandles) releaseNative(this.nativeHandles, h);
     this.batches = new WeakMap();
     this.committed = -1;
   }

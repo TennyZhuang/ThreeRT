@@ -16,6 +16,11 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 30);
 camera.position.set(1.5, 3, 5);
 camera.lookAt(0, 0.4, 0);
+const alternate = camera.clone();
+alternate.position.x = -1.5;
+alternate.lookAt(0, 0.4, 0);
+alternate.layers.enable(3);
+let view = camera;
 const sun = new THREE.DirectionalLight(0xffefdd, 3);
 sun.position.set(-2, 4, 1);
 sun.castShadow = true;
@@ -71,6 +76,14 @@ renderer.setAnimationLoop(() => {
     case 19: parent.visible = false; break;
     case 20: parent.visible = true; cubes.castShadow = true; break;
     case 21: camera.position.x += 0.05; break;
+    case 23: cubes.count = 0; break;
+    case 24: cubes.count = copies; break;
+    case 25: scene.remove(parent); break;
+    case 26: scene.add(parent); break;
+    case 27: cubes.castShadow = false; cubes.layers.set(3); break;
+    case 28: view = alternate; break;
+    case 29: view = camera; break;
+    case 30: cubes.layers.set(0); cubes.castShadow = true; break;
   }
-  renderer.render(scene, camera);
+  renderer.render(scene, view);
 });

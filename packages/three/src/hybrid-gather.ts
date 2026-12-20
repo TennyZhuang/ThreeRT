@@ -186,6 +186,10 @@ export class SceneDraws {
   private readonly sections = new WeakMap<object, Uint32Array>();
   private opaqueCache = new WeakMap<THREE.Mesh, CachedOpaquePlan>();
   private currentFrame = 0;
+  private pending = false;
+  private lastScene = -1;
+  private lastCamera = -1;
+  private lastTarget?: THREE.RenderTarget | null;
   get frame() {
     return this.currentFrame;
   }
@@ -205,20 +209,27 @@ export class SceneDraws {
   collect(scene: THREE.Scene, camera: THREE.Camera, view: View) {
     const { renderer, rays, motion } = this.input;
     const { hits, effects, particles, lights, params, inspector, stats, preview } = view;
+    const target = renderer.getRenderTarget();
     if (!preview) {
+      this.abort();
+      const cut = this.lastScene !== scene.id || this.lastCamera !== camera.id || this.lastTarget !== target;
+      this.lastScene = scene.id;
+      this.lastCamera = camera.id;
+      this.lastTarget = target;
+      this.pending = true;
       lights.length = 0;
       this.receivers.clear();
       this.reflectionSurfaces.clear();
       this.panes.clear();
       this.visible.length = 0;
-      motion?.begin();
+      motion?.begin(cut);
+      if (cut || motion?.renewed) this.instances.invalidate();
       this.geometry.begin();
       rays.begin();
       rays.world?.beginFrame();
       this.currentFrame++;
     }
     const clock = rendererTime(renderer);
-    const target = renderer.getRenderTarget();
     const size = target ?? renderer.getDrawingBufferSize(this.size);
     effects.begin(camera, size.height);
     particles.begin(scene, camera, clock, size.width, size.height);
@@ -1366,10 +1377,30 @@ export class SceneDraws {
     stats.preparedVertexBytes = this.geometry.preparedBytes;
   }
 
-  commit() {
-    this.instances.commit(this.frame);
+  // Publish on the same boundary as the native TLAS, including empty
+  // scenes and builds with no writes. Drawing can still fail afterwards.
+  build() {
+    const result = this.input.rays.build();
+    this.pending = false;
+    if (!this.instances.commit(this.frame, this.input.rays.world)) this.invalidateHistory();
+    return result;
   }
+
+  invalidateHistory() {
+    this.lastCamera = -1;
+  }
+
+  abort() {
+    if (!this.pending) return;
+    this.pending = false;
+    this.invalidateHistory();
+    this.instances.abort();
+    this.input.rays.abort?.();
+  }
+
   dispose() {
+    this.abort();
+    this.lastTarget = undefined;
     this.instances.clear();
     this.opaqueCache = new WeakMap();
     this.geometry.dispose();
