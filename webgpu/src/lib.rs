@@ -770,6 +770,12 @@ pub fn wait_present() {
     STATE.with(|s| replay::wait_present(&mut s.borrow_mut()));
 }
 
+/// Wait up to the given duration for the last asynchronous present.
+/// On timeout, keep the current draw pending and retry before acquiring an image.
+pub fn wait_present_for(budget: std::time::Duration) -> bool {
+    STATE.with(|s| replay::wait_present_for(&mut s.borrow_mut(), Some(budget)))
+}
+
 /// If the window canvas handed out a deferred texture id this frame, acquire the
 /// host surface image now (outside any `STATE` borrow) and replace the deferred
 /// slab slots in-place with real `wgpu::Texture` and `wgpu::TextureView` handles.
