@@ -37,6 +37,7 @@ pub fn sample(c: Ctx, sys: Value, frame: u32, callback: Duration, turn: Duration
         "asyncSubmits": stats.async_submits, "replayNs": stats.replay_ns, "replayWaitNs": stats.replay_wait_ns,
         "replayStageNs": stats.replay_stage_ns, "replayQueueNs": stats.replay_queue_ns,
         "raySectionBytes": b.ray_section_bytes,
+        "rayBatchBytes": b.ray_batch_bytes, "rayRetainedUpdates": b.ray_retained_updates,
         "rayReadNs": b.ray_read_ns, "rayWorkNs": b.ray_work_ns, "rayStagingNs": b.ray_staging_ns,
     });
     eprintln!("[cpu-profile] {point}");

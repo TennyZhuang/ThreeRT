@@ -1115,6 +1115,10 @@ export class SceneDraws {
       if (native) {
         const { batch, dirty, outU32, outF32 } = native;
         const slots = batch.slots;
+        // Rust already has these transforms and slot IDs. Hit surfaces and
+        // motion still use the same dirty stream as individual submission.
+        const highestBatch = batch.rayHighest;
+        const direct = highestBatch !== undefined;
         const surface =
           first.hit && parts.length === 1
             ? hits.surface(first.hit, first.start / 3, first.decal, first.side, first.layer)
@@ -1127,11 +1131,11 @@ export class SceneDraws {
           if (fastRuns && batch.singularCount === 0) {
             if (len === 1) {
               const s = slots[runStart];
-              rays.retain!(s);
+              if (!direct) rays.retain!(s);
               if (history) motion!.retain(history, runStart);
               if (first.hit) hits.retain(s);
             } else {
-              const highest = rays.retainRange!(slots, runStart, runEnd);
+              const highest = highestBatch ?? rays.retainRange!(slots, runStart, runEnd);
               if (history) motion!.retainRange(history, runStart, runEnd);
               if (first.hit) hits.retain(highest);
             }
@@ -1145,7 +1149,7 @@ export class SceneDraws {
             if (fastRuns && j + 1 < runEnd && slots[j + 1] >= 0) {
               let e = j + 2;
               while (e < runEnd && slots[e] >= 0) e++;
-              const highest = rays.retainRange!(slots, j, e);
+              const highest = highestBatch ?? rays.retainRange!(slots, j, e);
               if (history) motion!.retainRange(history, j, e);
               if (first.hit) hits.retain(highest);
               stats.reusedInstances += e - j;
@@ -1153,7 +1157,7 @@ export class SceneDraws {
               j = e - 1;
               continue;
             }
-            rays.retain!(s);
+            if (!direct) rays.retain!(s);
             if (tracks) {
               for (const track of tracks.values()) motion!.retain(track, j);
             } else if (history) motion!.retain(history, j);
@@ -1201,7 +1205,7 @@ export class SceneDraws {
           } else if (tracks) {
             for (const track of tracks.values()) motion!.retain(track, i);
           } else if (history) motion!.retain(history, i);
-          if (transformChanged) {
+          if (transformChanged && !direct) {
             slot = rays.addRowMajor!(
               base + i,
               positions!,
@@ -1218,8 +1222,8 @@ export class SceneDraws {
               deforming
             );
             batch.setSlot(i, slot);
-          } else {
-            rays.retain!(slot);
+          } else if (!transformChanged) {
+            if (!direct) rays.retain!(slot);
             stats.reusedInstances++;
           }
           if (first.hit) {

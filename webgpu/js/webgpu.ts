@@ -146,14 +146,18 @@ function toJSON(d: any, refs?: GPUObjectBase[]) {
 
 // Capture the generational handle. A late call after destroy must keep
 // addressing that retired generation, never the legacy unscoped world.
-function sceneWorld(scene: number) {
+function sceneWorld(scene: number, updates: RayUpdates) {
+  const bindings = N.worldBindSlots && N.worldDiscardBindings && N.worldCommitFrame;
+  const direct = bindings && N.rayWorldBatches === 1;
   return scene && N.worldSyncInstanced ? {
     parentMatrixBytes: N.worldParentMatrixBytes,
     beginFrame: (): number => N.worldBeginFrame(scene),
     commitFrame: N.worldCommitFrame ? () => { N.worldCommitFrame(scene); } : undefined,
     discardBindings: N.worldDiscardBindings ? () => { N.worldDiscardBindings(scene); } : undefined,
-    bindSlots: N.worldBindSlots && N.worldDiscardBindings && N.worldCommitFrame ? (id: number, slots: Int32Array, count: number) =>
-      !!N.worldBindSlots(scene, id, slots, count) : undefined,
+    bindSlots: bindings ? (id: number, slots: Int32Array, count: number) =>
+      !!N.worldBindSlots(scene, id, slots, count) && (!direct || updates.bindBatch(id, slots, count)) : undefined,
+    retainBatch: direct ? (id: number, slots: Int32Array, count: number, moved: boolean) =>
+      updates.retainBatch(id, slots, count, moved) : undefined,
     upsertMesh: (id: number, pos: GPUBuffer, posRev: number, verts: number, idx: GPUBuffer | null, idxRev: number, idxCount: number, idxWidth: number): number =>
       N.worldUpsertMesh(id, pos._id, posRev, verts, idx?._id ?? 0, idxRev, idxCount, idxWidth, scene),
     removeMesh: (id: number): void => { N.worldRemoveMesh(id, scene); },
@@ -235,12 +239,12 @@ class GPURayScene extends GPUObjectBase {
       index?._id ?? 0, indices, indexSize, indexVersion, mask, world3x4, offset, sections, deforming && !!N.rayRefit);
   }
 
-  readonly world = sceneWorld(this._id);
+  readonly world = sceneWorld(this._id, this.updates);
 
   build(): number {
     if (wbOps) flushWriteBatch();
-    const result = this.updates.build((words, used, sections) =>
-      N.buildRayScene(this._id, words, used, sections, sections?.length ?? 0, N.rayRefit));
+    const result = this.updates.build((words, used, sections, batches) =>
+      N.buildRayScene(this._id, words, used, sections, sections?.length ?? 0, N.rayRefit, batches, batches?.length ?? 0));
     N.profileScene?.(false);
     return result;
   }

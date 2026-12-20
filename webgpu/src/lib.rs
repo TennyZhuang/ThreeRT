@@ -272,6 +272,8 @@ pub struct BridgeStats {
     pub submit_work_ns: u64,
     pub ray_bytes: u64,
     pub ray_section_bytes: u64,
+    pub ray_batch_bytes: u64,
+    pub ray_retained_updates: u64,
     pub ray_read_ns: u64,
     pub ray_work_ns: u64,
     pub ray_staging_ns: u64,

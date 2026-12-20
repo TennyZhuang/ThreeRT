@@ -1267,6 +1267,13 @@ if (!log.includes("hardware ray queries: true")) {
     }
   }
   console.log("[hybrid] Retained and recomputed instance images match for", frames, "frames");
+  // The images would also match if every frame silently fell back. A single
+  // copy moves in frame 2, then the parent moves all 36 copies in frame 4.
+  const motionLog = run(["--script", join(out, "test", "tracked.js"), "--frames", "6", "--cpu-profile"], true);
+  const movement = [...motionLog.matchAll(/\[cpu-profile\] (\{[^\n]+\})/g)].map(m => JSON.parse(m[1]));
+  assert.deepEqual(movement.map(f => f.rayRetainedUpdates), [0, 0, 1, 0, 36, 0]);
+  assert.deepEqual(movement.map(f => f.rayBatchBytes), [0, 0, 4, 0, 4, 0]);
+  assert.equal(movement[4].rayBytes, 4, "parent motion resent per-copy ray packets");
   assert.match(run(["--script", adapted, "--frames", "4", "--shot", file("auto")], true), /entry .*"active":true/);
   compare("original", "auto");
   run(["--script", script], false);

@@ -275,3 +275,89 @@ test("deforming is an instance hint, preserves masks and commits only after succ
   u.build((data) => { assert.equal(data[0], 0); return 1; });
   assert.equal(u.changes, 1);
 });
+
+test("a retained batch visits non-contiguous live slots once and sends one ID only on movement", () => {
+  const u = new RayUpdates();
+  const add = (key: number) => u.add(key, 3, 3, 0, 0, 0, 0, 0, 1, matrix);
+  u.begin();
+  const a = add(1), other = add(2), b = add(3);
+  const slots = new Int32Array([b, -1, a]);
+  u.build(() => 1);
+  assert.ok(u.bindBatch(8, slots, 3));
+  u.begin();
+  assert.equal(u.retainBatch(9, slots, 3, true), undefined);
+  assert.equal(u.retainBatch(8, slots, 2, true), undefined);
+  assert.equal(u.retainBatch(8, slots, 3, false), b);
+  assert.throws(() => u.retain(a), /Duplicate/);
+  assert.throws(() => u.retainRange(slots, 0, 1), /Duplicate/);
+  assert.throws(() => u.retainBatch(8, slots, 3, true), /Duplicate/);
+  u.retain(other);
+  assert.equal(u.build(() => assert.fail("static group submitted a packet")), -1);
+  u.begin();
+  u.retainRange(slots, 2, 3);
+  assert.throws(() => u.retainBatch(8, slots, 3, false), /Duplicate/);
+
+  u.begin();
+  assert.equal(u.retainBatch(8, slots, 3, true), b);
+  assert.throws(() => u.build(() => { throw Error("retry"); }), /retry/);
+  u.build((words, count, sections, ids) => {
+    assert.equal(count, RAY_STRIDE);
+    assert.equal(words[0], 0x8000_0000 + other);
+    assert.equal(sections, undefined);
+    assert.deepEqual(ids, new Uint32Array([8]));
+    return [0, 0, 2, true, 0, 0, 2];
+  });
+  assert.equal(u.changes, 3);
+  u.begin();
+  u.retainBatch(8, slots, 3, true);
+  assert.equal(u.build((_, count, sections, ids) => {
+    assert.equal(count, 0);
+    assert.equal(sections, undefined);
+    assert.deepEqual(ids, new Uint32Array([8]));
+    return [RAY_REBOUND, 0, 2, true, 0, 0, 1];
+  }), 0);
+  assert.equal(u.version, 1);
+  assert.equal(u.changes, 1);
+
+  // Return to the pre-move pose via the old path. Comparing only to
+  // the last JS packet would suppress the necessary update.
+  u.begin();
+  assert.equal(add(1), a);
+  u.retain(b);
+  u.build((words, count, _, ids) => {
+    assert.equal(count, RAY_STRIDE);
+    assert.equal(words[0], a);
+    assert.equal(ids, undefined);
+    return 0;
+  });
+  u.begin();
+  assert.equal(u.retainBatch(8, slots, 3, true), undefined);
+  assert.equal(add(1), a);
+  assert.equal(add(3), b);
+  u.build((words, count) => {
+    assert.equal(count, RAY_STRIDE);
+    assert.equal(words[0], b);
+    return 0;
+  });
+});
+
+test("aborted retained moves leave the JS shadow intact and slot reuse retires the old owner", () => {
+  const u = new RayUpdates();
+  const add = (key: number) => u.add(key, 3, 3, 0, 0, 0, 0, 0, 1, matrix);
+  u.begin();
+  const slots = new Int32Array([add(1)]);
+  u.build(() => 1);
+  assert.ok(u.bindBatch(2, slots, 1));
+  u.begin();
+  u.retainBatch(2, slots, 1, true);
+  assert.throws(() => u.build(() => { throw Error("abandon"); }), /abandon/);
+  u.abort();
+  u.begin();
+  add(1);
+  assert.equal(u.build(() => assert.fail("aborted move was published")), -1);
+  u.begin();
+  u.build(() => 1);
+  u.begin();
+  assert.equal(add(3), slots[0]);
+  assert.equal(u.retainBatch(2, slots, 1, false), undefined);
+});

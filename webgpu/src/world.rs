@@ -162,6 +162,11 @@ pub const SYNC_FORCE_ALL: u32 = 1 << 0;
 pub const SYNC_RESET_HISTORY: u32 = 1 << 1;
 pub const SYNC_WORLD_UNCHANGED: u32 = 1 << 2;
 pub const SYNC_HAS_COLORS: u32 = 1 << 3;
+/// Request a batch submission against the last committed slot mapping.
+/// Only opted-in callers receive flags above the low 21 bits of the count.
+pub const SYNC_RAY_BATCH: u32 = 1 << 4;
+pub const RAY_BATCH_READY: u32 = 1 << 29;
+pub const RAY_BATCH_MOVED: u32 = 1 << 30;
 
 /// Per-dirty-instance output flags written into word `+1` of each packed record.
 pub const DIRTY_VALID: u32 = 1 << 0;
@@ -414,6 +419,10 @@ struct InstanceShadow {
     was_moving: Vec<bool>,
     /// Whether each instance's current transform is finite and invertible.
     valid: Vec<bool>,
+    // Local indices survive instance pool relocation. A build can only
+    // consume a selection synchronized for this scene's current epoch.
+    ray_epoch: u64,
+    ray_moves: Vec<u32>,
 }
 
 impl InstanceShadow {
@@ -870,6 +879,15 @@ impl RayChanges {
     }
 }
 
+#[cfg(feature = "ray-query")]
+pub(crate) struct RayBatch<'a> {
+    pub mesh: &'a MeshRecord,
+    pub mask: u8,
+    pub slots: &'a [u32],
+    pub records: &'a [GpuInstance],
+    pub moved: &'a [u32],
+}
+
 /// Unified retained scene world shared across native rasterization and HWRT.
 pub struct RetainedWorld {
     meshes: GenerationalPool<MeshRecord>,
@@ -952,6 +970,28 @@ impl RetainedWorld {
             .get(instance)
             .copied()
             .filter(|&s| s != u32::MAX)
+    }
+
+    #[cfg(feature = "ray-query")]
+    pub(crate) fn ray_batch(&self, id: PrimitiveId) -> Option<RayBatch<'_>> {
+        let idx = self.prims.resolve(id)?;
+        let shadow = &self.prims.shadow[idx];
+        let slots = &self.prims.ray_slots[idx];
+        if shadow.ray_epoch != self.epoch
+            || shadow.ray_moves.is_empty()
+            || slots.len() != self.prims.instance_count[idx] as usize
+            || self.ray_changes.as_ref()?.epoch.checked_add(1)? != self.epoch
+        {
+            return None;
+        }
+        let base = self.prims.instance_offset[idx] as usize;
+        Some(RayBatch {
+            mesh: self.mesh(self.prims.mesh[idx])?,
+            mask: self.prims.rt_mask[idx],
+            slots,
+            records: &self.instances.records[base..base + slots.len()],
+            moved: &shadow.ray_moves,
+        })
     }
 
     /// Only new or structurally changed batches publish a slot vector.
@@ -1136,6 +1176,7 @@ impl RetainedWorld {
         let local_sphere = desc.local_cull_sphere.unwrap_or(mesh.local_sphere);
         let depth_center = mesh.depth_center;
 
+        self.prims.shadow[idx].ray_epoch = 0;
         let old_count = self.prims.instance_count[idx];
         let old_offset = self.prims.instance_offset[idx];
         let mut offset = old_offset;
@@ -1313,6 +1354,16 @@ impl RetainedWorld {
         }
 
         let shadow = &mut self.prims.shadow[idx];
+        let slots = &self.prims.ray_slots[idx];
+        let mut batch = sync_flags & SYNC_RAY_BATCH != 0
+            && sync_flags & (SYNC_FORCE_ALL | SYNC_RESET_HISTORY) == 0
+            && self
+                .ray_changes
+                .as_ref()
+                .is_some_and(|r| r.epoch + 1 == self.epoch)
+            && slots.len() == count;
+        shadow.ray_epoch = 0;
+        shadow.ray_moves.clear();
         let was_instanced = !shadow.local_bits.is_empty();
         let had_color = !shadow.color_bits.is_empty();
         let has_color = local_colors.is_some();
@@ -1406,7 +1457,15 @@ impl RetainedWorld {
                     None => world_matrix.map(|x| x as f32),
                 };
                 if let Some(inv_curr) = invert_mat4(&curr_world) {
-                    rec.world_3x4 = col_major_to_row_major_3x4(&curr_world);
+                    let transform = col_major_to_row_major_3x4(&curr_world);
+                    if batch {
+                        if slots[i] == u32::MAX {
+                            batch = false;
+                        } else if rec.world_3x4 != transform {
+                            shadow.ray_moves.push(i as u32);
+                        }
+                    }
+                    rec.world_3x4 = transform;
                     rec.meta = meta;
                     moved = shadow.has_prev[i]
                         && shadow.valid[i]
@@ -1418,6 +1477,10 @@ impl RetainedWorld {
                     shadow.prev_worlds[i] = curr_world;
                     shadow.valid[i] = true;
                 } else {
+                    // Any membership change takes the regular path for this whole batch.
+                    if batch && slots[i] != u32::MAX {
+                        batch = false;
+                    }
                     // Singular instances have neither an active GPU record nor motion history.
                     rec.world_3x4 = [0.0; 12];
                     rec.meta = [0; 4];
@@ -1475,7 +1538,15 @@ impl RetainedWorld {
         if outcome.updated > 0 {
             self.prims.dirty_epoch[idx] = self.epoch;
         }
-        Some((outcome, emitted as u32))
+        let mut result = emitted as u32;
+        if batch {
+            shadow.ray_epoch = self.epoch;
+            result |= RAY_BATCH_READY;
+            if !shadow.ray_moves.is_empty() {
+                result |= RAY_BATCH_MOVED;
+            }
+        }
+        Some((outcome, result))
     }
 
     // -- Frustum culling & deterministic r187 painter sort --------------------
@@ -1603,7 +1674,7 @@ impl RetainedWorld {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn translate(x: f32, y: f32, z: f32) -> [f32; 16] {
@@ -1615,7 +1686,7 @@ mod tests {
         ]
     }
 
-    fn unit_mesh() -> MeshRecord {
+    pub(crate) fn unit_mesh() -> MeshRecord {
         MeshRecord {
             pos_buf: 1,
             pos_rev: 1,
@@ -1633,7 +1704,7 @@ mod tests {
         }
     }
 
-    fn std_material() -> MaterialRecord {
+    pub(crate) fn std_material() -> MaterialRecord {
         MaterialRecord {
             flags: PrimFlags::STANDARD_OPAQUE,
             version: 1,
