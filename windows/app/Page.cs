@@ -174,9 +174,9 @@ public sealed class Page
     /// The page answered the ray tracing switch: the next frame on screen has the change.
     bool rayFramePending;
     long rayReportAt;
-    /// Skip one tick after the switch: the pill's switching state reaches the screen before the frame that rebuilds the
-    /// pipelines holds the UI thread.
-    bool holdForSwitch;
+    /// No frames for a moment after the switch: the pill's switching state reaches the screen before the frame that
+    /// rebuilds the pipelines holds the UI thread.
+    long holdUntil;
     /// Package files the page has read (each counted once), and the page's fetches still open.
     readonly HashSet<string> servedUrls = [];
     int pending;
@@ -213,7 +213,8 @@ public sealed class Page
         State.Failure = null;
         State.Locked = false;
         State.RayOpen(launch.Renderer == "hybrid", RayLocks.Locked(launch.Id, RayDevice.Gpu));
-        rayFramePending = holdForSwitch = false;
+        rayFramePending = false;
+        holdUntil = 0;
         State.Received = 0;
         State.Drawn = false;
         State.Served = 0;
@@ -370,7 +371,7 @@ public sealed class Page
         PollHover();
         // A new loading line reaches the screen before a frame that may hold the UI thread for seconds.
         if (Building()) return;
-        if (holdForSwitch) { holdForSwitch = false; return; }
+        if (Stopwatch.GetTimestamp() < holdUntil) return;
         byte presented = 0;
         unsafe
         {
@@ -608,7 +609,7 @@ public sealed class Page
         if (State.RayReported && State.RayTracingAvailable && State.RayTracing != on)
         {
             State.RayAsk(on);
-            holdForSwitch = true;
+            holdUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 8 / 100;
         }
         Log.Write($"ray tracing: switched {(on ? "on" : "off")}");
         Send(new JsonObject { ["type"] = "rayTracing", ["enabled"] = on });

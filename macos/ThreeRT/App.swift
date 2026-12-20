@@ -197,6 +197,8 @@ struct RayPill: View {
         }
         .accessibilityLabel(state.spoken)
         .accessibilityHint(state.toggles ? "Turns ray tracing \(state.lit ? "off" : "on") (⌘T)" : state.reason ?? "")
+        // The page holds its frames until the switching state is in the bar (Page.raySwitchShown).
+        .onChange(of: state) { _, now in if now.pulsing { Page.shared.raySwitchShown() } }
     }
 }
 

@@ -122,9 +122,10 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var frames = 0, shown = 0
     /// The page answered the ray tracing switch: the next frame on screen has the change.
     private var rayFramePending = false, rayReportAt: CFTimeInterval = 0
-    /// Skip one tick after the switch: the pill's switching state reaches the screen before the frame that rebuilds
-    /// the pipelines holds the main thread (up to a second on an M3 Max).
-    private var holdForSwitch = false
+    /// No frames after the switch until the pill shows it switching (RayPill tells: raySwitchShown), 250 ms at most:
+    /// the frame that rebuilds the pipelines holds the main thread (up to a second on an M3 Max), and SwiftUI doesn't
+    /// always update the bar within a tick.
+    private var holdUntil: CFTimeInterval = 0
     /// Package files the page has read (each counted once), and the page's fetches still open.
     private var servedURLs: Set<String> = []
     private var pending = 0
@@ -154,6 +155,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         state.locked = false
         state.rayOpen(hybrid: launch.renderer == "hybrid", locked: RayLocks.locked(launch.id, gpu: RayDevice.shared.gpu))
         rayFramePending = false
+        holdUntil = 0
         startedAt = Date()
         let start = HTTP.shared.received
         progress = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -279,7 +281,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard started, !failed else { return }
         // A new loading line reaches the screen before a frame that may hold the main thread for seconds.
         if building() { return }
-        if holdForSwitch { holdForSwitch = false; return }
+        if CACurrentMediaTime() < holdUntil { return }
         var presented = false
         let begin = CACurrentMediaTime()
         guard check(threert_frame(&presented)) else { return }
@@ -462,10 +464,16 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         // Before the first report the page opens with the preference; without ray queries there is nothing to switch.
         if state.rayReported, state.rayTracingAvailable, state.rayTracing != on {
             state.rayAsk(on)
-            holdForSwitch = true
+            holdUntil = CACurrentMediaTime() + 0.25
         }
         trace("ray tracing: switched \(on ? "on" : "off")")
         send(["type": "rayTracing", "enabled": on])
+    }
+
+    /// The pill shows the switch: frames again after two more display refreshes (SwiftUI's commit, then the screen).
+    func raySwitchShown() {
+        let soon = CACurrentMediaTime() + 0.034
+        if holdUntil > soon { holdUntil = soon }
     }
 
     /// The lock: a hybrid project that failed in a way drawing raster causes, with tracing off on a GPU that traces,

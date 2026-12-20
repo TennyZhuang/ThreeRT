@@ -264,7 +264,8 @@ struct RayLamp: View {
             .frame(width: size, height: size)
             .shadow(color: Ink.tungsten.opacity(lit || pulsing ? 0.85 : 0), radius: size * 0.6)
             .opacity(pulsing ? (breath ? 0.2 : 1) : 1)
-            .animation(.easeInOut(duration: 0.35), value: lit)
+            // Lit at once when it starts switching (the Mac's main thread is about to be held; see RayPillFace).
+            .animation(pulsing ? nil : .easeInOut(duration: 0.35), value: lit)
             .onChange(of: pulsing, initial: true) { _, on in
                 if on { withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { breath = true } }
                 else { withAnimation(.easeOut(duration: 0.2)) { breath = false } }
@@ -305,7 +306,9 @@ struct RayPillFace: View {
         .overlay(shape.strokeBorder(lit ? Ink.tungsten.opacity(0.35) : Ink.line))
         .shadow(color: layout != .bar && lit ? Ink.tungsten.opacity(0.3) : .clear, radius: 6)
         .opacity(state.dimmed ? 0.55 : 1)
-        .animation(.easeInOut(duration: 0.3), value: state)
+        // Into switching at once: SwiftUI animates on the main thread, which the rebuilding frame holds on the Mac, so an
+        // eased change would stay at its first step until the switch is over.
+        .animation(state.pulsing ? nil : .easeInOut(duration: 0.3), value: state)
         .animation(.easeOut(duration: 0.15), value: hover)
         .contentShape(Rectangle())
     }
