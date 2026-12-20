@@ -380,6 +380,8 @@ final class Widgets {
     static final class IconButton extends View implements Nav.Target {
         String icon;
         Runnable onClick;
+        /** False when a composite owner (the ray tracing row) moves the ring onto it instead. */
+        boolean navigable = true;
         private boolean pressed;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -398,6 +400,7 @@ final class Widgets {
 
         @Override public void press() { if (onClick != null) { Theme.tick(this); onClick.run(); } }
         @Override public float radius(Context c) { return getHeight() / 2f; }
+        @Override public boolean focusable() { return navigable; }
 
         @Override protected void onMeasure(int w, int h) {
             int s = Theme.px(getContext(), 40);

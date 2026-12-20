@@ -37,13 +37,30 @@ export function installDocument(html:string,coarse=true){
   });
   // A desktop window adds keys, hovering and pointer lock (desktop.ts).
   const desktopInput=desktop?installDesktopInput(dom,message=>g.__androidPost(JSON.stringify(message))):undefined;
+  // The ray tracing switch for a hybrid project (three-hybrid.ts, docs/RAY-TRACING-SWITCH.md), on every client:
+  // {type:"rayTracing", enabled} in; {type:"rayTracing", enabled, available, reason?, adapter?} out once the renderer
+  // is ready and after every change. reason "hardware": the GPU has no ray queries, so the project draws raster.
+  g.__rayTracingReport=()=>{
+    const rt=g.__threeRTHybrid, gpu=g.__native?.gpu;
+    if(!rt&&!g.__hybridError)return;
+    // Before init() the pass cannot know the device yet; three-hybrid.ts reports once it is ready.
+    if(rt&&g.__threeRTRenderer?.initialized===false)return;
+    let adapter='';
+    try{adapter=JSON.parse(gpu?.info?.()??'null')?.info?.device??'';}catch{}
+    const available=!!rt?.available;
+    const report:any={type:'rayTracing',enabled:!!rt?.enabled,available};
+    if(!available)report.reason=typeof gpu?.createRayScene!=='function'?'hardware':'unavailable';
+    if(adapter)report.adapter=adapter;
+    g.__androidPost(JSON.stringify(report));
+  };
   g.__inputEvent=(event:any)=>{
-    // The shell's ray tracing switch for a hybrid project (three-hybrid.ts), on every client
-    // that has one: {type:"rayTracing", enabled} in, {type:"rayTracing", enabled, available} out.
     if(event.type==='rayTracing'){
-      const rt=g.__threeRTHybrid;
-      if(rt)rt.enabled=!!event.enabled;
-      g.__androidPost(JSON.stringify({type:'rayTracing',enabled:!!rt?.enabled,available:!!rt?.available}));
+      // A renderer made later starts with this (three-hybrid.ts). The report follows the first frame drawn with the
+      // change: turning tracing on or off builds pipelines, which can take a second.
+      g.__rayTracingWanted=!!event.enabled;
+      g.__rayTracingApply?.(!!event.enabled);
+      if(g.__threeRTHybrid&&typeof g.requestAnimationFrame==='function')g.requestAnimationFrame(()=>g.__rayTracingReport());
+      else g.__rayTracingReport();
       return;
     }
     if(event.type==='touch'&&event.phase==='down'&&sessionBoot?.benchmark&&!g.__measurementEnded)g.__stopTrial?.();

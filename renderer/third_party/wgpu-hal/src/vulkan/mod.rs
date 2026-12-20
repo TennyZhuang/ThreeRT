@@ -1925,6 +1925,20 @@ fn map_host_oom_and_ioca_err(err: vk::Result) -> crate::DeviceError {
     map_host_oom_err(err)
 }
 
+/// ThreeRT: a driver that cannot compile or link one pipeline's shaders answers `VK_ERROR_UNKNOWN` (the Adreno 740,
+/// driver 0676.53, logs "Failed to link shaders" for a three.js material with 21 unrolled lights and clearcoat).
+/// That is the pipeline's failure, not the device's: report it as one, so the page sees an invalid pipeline and the
+/// device lives on, instead of `DeviceError::Unexpected`, which loses the device.
+fn map_pipeline_build_err(err: vk::Result, stages: wgt::ShaderStages) -> crate::PipelineError {
+    match err {
+        vk::Result::ERROR_UNKNOWN => crate::PipelineError::Linkage(
+            stages,
+            alloc::string::String::from("the driver could not compile or link this pipeline (VK_ERROR_UNKNOWN)"),
+        ),
+        err => map_pipeline_err(err).into(),
+    }
+}
+
 /// Maps
 ///
 /// - VK_ERROR_OUT_OF_HOST_MEMORY

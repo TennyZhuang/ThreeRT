@@ -39,6 +39,8 @@ public final class Theme {
     public static final int GOOD = 0xffa6d189;
     public static final int WARN = 0xfff2c46d;
     public static final int BAD = 0xffff6f61;
+    /** Traced light only (docs/RAY-TRACING-SWITCH.md: the lit lamp). The brand's tungsten, as in Mark. */
+    public static final int TUNGSTEN = 0xffffb454;
 
     public static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
     public static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -405,6 +407,20 @@ public final class Theme {
             case "add" -> {
                 c.drawLine(12, 5, 12, 19, p);
                 c.drawLine(5, 12, 19, 12, p);
+            }
+            case "info" -> {
+                c.drawCircle(12, 12, 9, p);
+                c.drawLine(12, 11, 12, 16.5f, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(12, 7.6f, 1.2f, p);
+            }
+            case "lock" -> {
+                c.drawRoundRect(5.5f, 10.5f, 18.5f, 20, 2.2f, 2.2f, p);
+                q.moveTo(8.5f, 10.5f);
+                q.lineTo(8.5f, 8);
+                q.cubicTo(8.5f, 3.4f, 15.5f, 3.4f, 15.5f, 8);
+                q.lineTo(15.5f, 10.5f);
+                c.drawPath(q, p);
             }
             default -> {}
         }

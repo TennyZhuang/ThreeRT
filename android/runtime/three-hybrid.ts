@@ -13,6 +13,8 @@ const options:RayTracingOptions={quality:'balanced',effects:'world',raySampling:
   ...(host.__boot?.game?.hybrid??{})};
 // Read now: player.js deletes __boot before the game makes its renderer.
 const diagnostic=!!host.__boot?.diagnostic;
+// The person's ray tracing preference (docs/RAY-TRACING-SWITCH.md): off starts the project raster.
+if(host.__boot?.rayTracing===false)host.__rayTracingWanted??=false;
 // Three bounds every mesh before culling its first frame: two passes over the positions through accessor calls,
 // seconds for a city where JavaScriptCore has no JIT (an iPhone app). The host's sphere (android/native
 // src/mesh/geometry.rs) gives Three's exact result for tightly packed float positions; anything else is Three's.
@@ -52,8 +54,65 @@ class WebGPURenderer extends THREE.WebGPURenderer {
     try{this.rayTracing=enableHybridRayTracing(this,options);}
     catch(error){host.__hybridError=String(error);console.warn('Hybrid ray tracing is off: '+String(error));}
     host.__threeRTHybrid=this.rayTracing;
+    host.__threeRTRenderer=this;
+    if(this.rayTracing&&host.__rayTracingWanted===false)this.rayTracing.enabled=false;
+    rasterFallback(this);
+  }
+  async init(){
+    const ready=await super.init();
+    // The shell's switch learns whether this GPU traces, and the state the project starts in (dom.ts).
+    host.__rayTracingReport?.();
+    return ready;
   }
 }
+// A raster pipeline the GPU's driver cannot build is skipped by three.js. The Adreno 740 (driver 0676.53) cannot link
+// three.js's raster lighting for a clearcoat material lit by about twenty point lights, all unrolled into one shader:
+// EdinburghRT's player suit vanished with ray tracing off. Such a material is drawn again without its costliest
+// optional lobe while ray tracing is off, and gets it back when tracing returns (the traced path builds it).
+const LOBES=['clearcoat','sheen','iridescence','anisotropy','transmission'];
+const lowered=new Map<any,Record<string,number>>();
+function rasterFallback(renderer:any){
+  const backend=renderer.backend, utils=backend?.pipelineUtils;
+  if(typeof utils?.createRenderPipeline!=='function')return;
+  const create=utils.createRenderPipeline;
+  utils.createRenderPipeline=function(renderObject:any,promises:any){
+    const queued=promises?.length??0;
+    const made=create.call(this,renderObject,promises);
+    const data=backend.get(renderObject.pipeline), material=renderObject.material;
+    const check=()=>{if(data.error===true)lower(material);};
+    // three.js marks the pipeline once its error scope resolves: a compile it queued settles its promise after that;
+    // otherwise the scope (resolved at once by our binding) settles in a microtask, before any timer.
+    if(promises&&promises.length>queued)promises[promises.length-1].then(check,check);
+    else setTimeout(check,0);
+    return made;
+  };
+}
+function lower(material:any){
+  const rt=host.__threeRTHybrid;
+  if(!material||(rt?.enabled&&rt?.available))return;
+  const saved=lowered.get(material)??{};
+  for(const lobe of LOBES){
+    const value=material[lobe];
+    if(typeof value!=='number'||value<=0||lobe in saved)continue;
+    saved[lobe]=value;
+    lowered.set(material,saved);
+    material[lobe]=0;
+    material.needsUpdate=true;
+    console.warn(`Ray tracing off: ${material.name||material.type} is drawn without ${lobe}: this GPU's driver could not build its raster shader.`);
+    return;
+  }
+}
+// The shell's switch (dom.ts). Lowered materials stay lowered while tracing is off, so switching back and forth does
+// not fail their pipelines again.
+host.__rayTracingApply=(enabled:boolean)=>{
+  const rt=host.__threeRTHybrid;
+  if(!rt)return;
+  rt.enabled=enabled;
+  for(const [material,saved] of lowered)for(const lobe in saved){
+    material[lobe]=enabled?saved[lobe]:0;
+    material.needsUpdate=true;
+  }
+};
 // With the shell's diagnostic switch (THREERT_DIAGNOSTIC=1, or Diagnostics in the iPhone app's settings): the GPU,
 // whether the device opened with ray queries, and whether the main view is ray traced and if not why
 // (stats.rasterReason), every two seconds. From the start, so a page that never makes our renderer says so too.

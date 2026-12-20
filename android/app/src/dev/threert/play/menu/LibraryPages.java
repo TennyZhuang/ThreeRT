@@ -593,8 +593,8 @@ final class LibraryPages {
     static final class Settings extends Widgets.ScrollPane {
         private final Menu menu;
         final Widgets.Segmented mode, quality;
-        private final Widgets.Toggle diagnostics;
-        private final TextView qualityNote, modeNote;
+        private final Widgets.Toggle diagnostics, rays;
+        private final TextView qualityNote, modeNote, raysCapability;
 
         Settings(Context c, Menu menu, boolean docked) {
             super(c);
@@ -617,6 +617,22 @@ final class LibraryPages {
             qualityNote = note(c, "");
             list.addView(qualityNote);
             list.addView(note(c, "Play and Benchmark use the same mode. Local projects and the sample use their own settings."));
+            // Settings › Graphics › Ray tracing (docs/RAY-TRACING-SWITCH.md): the default for every hybrid project; the
+            // switch in the player writes the same preference.
+            LinearLayout ray = new LinearLayout(c);
+            ray.setOrientation(LinearLayout.HORIZONTAL);
+            ray.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            ray.addView(Widgets.text(c, "Ray tracing", 15, Theme.MEDIUM, Theme.IVORY), new LinearLayout.LayoutParams(0, -2, 1));
+            rays = new Widgets.Toggle(c, "Ray tracing");
+            rays.onChange = on -> menu.rays.prefer(on);
+            rays.set(menu.rays.preferred(), true, false);
+            ray.addView(rays, new LinearLayout.LayoutParams(-2, -2));
+            ray.setPadding(Theme.px(c, 4), Theme.px(c, 10), Theme.px(c, 4), 0);
+            list.addView(ray, new LinearLayout.LayoutParams(-1, -2));
+            list.addView(note(c, "Traced shadows, reflections and bounce light in projects that support it. Off draws them the ordinary way: faster, flatter."));
+            raysCapability = note(c, menu.rayCapability());
+            raysCapability.setTextColor(Theme.MUTED);
+            list.addView(raysCapability);
             // As on the iPhone (Settings → Diagnostics): a hybrid project's GPU, ray queries and why a view is not
             // ray traced, on the game menu's Stats page.
             list.addView(new Widgets.Caption(c, "Diagnostics"));
@@ -662,6 +678,8 @@ final class LibraryPages {
 
         void focus(JSONObject state) {
             input();
+            rays.set(menu.rays.preferred(), true, false);
+            raysCapability.setText(menu.rayCapability());
             GraphicsMode graphics = GraphicsMode.restore(state.optString("quality"));
             quality.select(graphics.ordinal());
             qualityNote.setText(graphics.description);

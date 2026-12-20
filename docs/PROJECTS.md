@@ -132,10 +132,14 @@ over the game ([android/README.md](../android/README.md)).
   walks, right thumb looks).
 - **Ray tracing switch.** For `"hybrid"` projects the window has a ray tracing switch (⌘T on the Mac). It turns
   the ray-traced passes off and on; the game does not need to handle it. On iPhone it takes
-  an iPhone 15 Pro or later (hardware ray queries); older iPhones draw raster. On Android it is on the game menu's
-  **Stats** page and takes Vulkan ray queries (`VK_KHR_ray_query`: Snapdragon 8 Gen 2 / Adreno 740 or later). A
-  handheld traces shadows only (one sample, at most two lights) at 540p, whatever the project's `hybrid` block asks
-  for: on the AYN Thor EdinburghRT runs at about 15 fps that way, and at under 1 fps with reflections, indirect
-  light and ambient occlusion.
+  an iPhone 15 Pro or later (hardware ray queries); older iPhones draw raster. On Android it is **Settings ›
+  Ray tracing** plus, in play, a pill over the picture on a phone, the game menu's header and first row on a
+  handheld, and the lower screen's header on a two-screen handheld ([the design](RAY-TRACING-SWITCH.md)); it takes
+  Vulkan ray queries (`VK_KHR_ray_query`: Snapdragon 8 Gen 2 / Adreno 740 or later). A handheld traces shadows only
+  (one sample, at most two lights) at 540p, whatever the project's `hybrid` block asks for: on the AYN Thor
+  EdinburghRT runs at about 15 fps that way, at about 22 fps with tracing off, and at under 1 fps with reflections,
+  indirect light and ambient occlusion. With tracing off three.js unrolls every point light into each material's
+  shader; the Adreno 740's driver cannot link a physical material with clearcoat and about 20 lights or more, so the
+  Android client draws such a material without its clearcoat while tracing is off.
 - **Size.** The page is a 960 × 540 CSS-pixel stage scaled to the window, 16:9 with bars if needed. The drawable is
   up to `resolution` pixels tall.

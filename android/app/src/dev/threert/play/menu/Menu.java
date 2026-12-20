@@ -82,10 +82,13 @@ public final class Menu implements DisplayManager.DisplayListener {
     final Stats stats = new Stats();
     /** A packaged game (threert build): there is no library, and leaving quits the app. */
     public boolean app;
+    /** The ray tracing switch's saved state: the preference, this GPU, the locks. */
+    public final dev.threert.play.RayTracing rays;
 
     public Menu(Activity activity, Host host) {
         this.activity = activity;
         this.host = host;
+        rays = new dev.threert.play.RayTracing(activity);
         displays = activity.getSystemService(DisplayManager.class);
         cursor = new Cursor(activity);
         sheet = new Sheet(this);
@@ -370,6 +373,7 @@ public final class Menu implements DisplayManager.DisplayListener {
         if (state != null) focus = state;
         mode = Mode.LIBRARY;
         session = null;
+        hybrid = false;
         paused = false;
         engage(false);
         sheet.close(false);
@@ -389,8 +393,16 @@ public final class Menu implements DisplayManager.DisplayListener {
 
     public void session(JSONObject boot) {
         session = boot;
+        JSONObject game = boot == null ? null : boot.optJSONObject("game");
+        hybrid = game != null && game.has("package") && "hybrid".equals(game.optString("renderer"));
+        rayLocked = hybrid && boot.optBoolean("rayLocked");
+        rayWanted = boot != null && boot.optBoolean("rayTracing", true);
         rayTracing = null;
         rayAvailable = false;
+        // A GPU known to have no ray queries shows Raster before the page says so again.
+        rayReason = Boolean.FALSE.equals(rays.hardware()) ? "hardware" : "";
+        raySwitching = rayNotice = false;
+        ui.removeCallbacks(raySettle);
         diagnostics = new ArrayList<>();
         sheet.close(false);
         engage(false);
@@ -511,24 +523,112 @@ public final class Menu implements DisplayManager.DisplayListener {
         });
     }
 
-    /** Render-thread frame sample: never blocks, never allocates. */
-    // ---- Ray tracing (hybrid projects, three-hybrid.ts) ------------------------------------------
+    // ---- Ray tracing (docs/RAY-TRACING-SWITCH.md) ---------------------------------------------------
 
-    /** What the page last said: null before a hybrid page reports. */
+    /** The switch's six cases, as every client shows them, plus PENDING: before the page's first report. */
+    enum Ray { NONE, PENDING, ON, OFF, SWITCHING, NO_HARDWARE, LOCKED }
+
+    /** A hybrid project plays: only then is there a switch. */
+    boolean hybrid;
+    /** The shell saw this project fail raster on this GPU: its switch stays on. */
+    boolean rayLocked;
+    /** What the session asked the page for, and what the page last said (null before its first report). */
+    boolean rayWanted = true;
     Boolean rayTracing;
-    boolean rayAvailable;
-    /** The page's diagnostic report as lines (Settings → Diagnostics), newest. */
-    List<String> diagnostics = new ArrayList<>();
+    boolean rayAvailable, raySwitching;
+    String rayReason = "";
+    /** The next report answers the person's switch: it gets the notice. */
+    private boolean rayNotice;
+    private final Runnable raySettle = () -> { if (raySwitching) { raySwitching = false; rayChanged(); } };
 
-    /** The page's ray tracing state ({type:"rayTracing"}). */
-    public void rayTracing(boolean enabled, boolean available) {
-        rayAvailable = available;
-        rayTracing = available ? enabled : null;
-        for (MenuView v : views()) v.rayTracingChanged();
+    Ray ray() {
+        if (!hybrid || (mode != Mode.LOADING && mode != Mode.PLAYING)) return Ray.NONE;
+        if (rayLocked) return Ray.LOCKED;
+        if (raySwitching) return Ray.SWITCHING;
+        if (rayTracing == null) return "hardware".equals(rayReason) ? Ray.NO_HARDWARE : Ray.PENDING;
+        if (!rayAvailable) return Ray.NO_HARDWARE;
+        return rayTracing ? Ray.ON : Ray.OFF;
     }
 
-    /** The ray tracing switch on the Stats page. */
-    void setRayTracing(boolean on) { host.command(on ? "rayTracing:on" : "rayTracing:off"); }
+    /** Whether the lamp is lit: the report, or what was asked while switching and before the first report. */
+    boolean rayShownOn() {
+        if (rayLocked) return true;
+        if (raySwitching || rayTracing == null) return rayWanted;
+        return rayTracing && rayAvailable;
+    }
+
+    /** Why the switch cannot switch, in the doc's words; null when it can. */
+    String rayReasonText() {
+        return switch (ray()) {
+            case LOCKED -> RayCard.LOCKED;
+            case NO_HARDWARE -> "hardware".equals(rayReason) ? RayCard.NO_HARDWARE : RayCard.UNAVAILABLE;
+            default -> null;
+        };
+    }
+
+    /** The pill or a row was pressed. Where it cannot switch, it says why. */
+    void toggleRayTracing(android.view.View from) {
+        Ray s = ray();
+        if (s != Ray.ON && s != Ray.OFF && s != Ray.PENDING) { if (s != Ray.SWITCHING) explain(from); return; }
+        setRayTracing(!rayShownOn());
+    }
+
+    /** The in-player switch: writes the device's preference and switches the running project in place. */
+    void setRayTracing(boolean on) {
+        Ray s = ray();
+        if (s != Ray.ON && s != Ray.OFF && s != Ray.PENDING) { rayChanged(); return; }
+        rays.prefer(on);
+        rayWanted = on;
+        raySwitching = rayNotice = true;
+        host.command(on ? "rayTracing:on" : "rayTracing:off");
+        rayChanged();
+        // A paused page answers when it draws again; the pill stops pulsing in any case.
+        ui.removeCallbacks(raySettle);
+        ui.postDelayed(raySettle, 5000);
+    }
+
+    /** The page's report ({type:"rayTracing", enabled, available, reason?, adapter?}). */
+    public void rayTracing(boolean enabled, boolean available, String reason, String adapter) {
+        rays.reported(adapter, available, reason);
+        boolean answered = rayNotice;
+        rayNotice = raySwitching = false;
+        ui.removeCallbacks(raySettle);
+        rayTracing = enabled;
+        rayAvailable = available;
+        rayReason = reason == null ? "" : reason;
+        if (available) rayWanted = enabled;
+        if (answered && available) notice(enabled ? "Ray tracing on" : "Ray tracing off  ·  drawn raster", 1500);
+        rayChanged();
+    }
+
+    /** The project was reopened traced after it failed raster here. */
+    public void rayLockedNotice() { notice(RayCard.LOCKED.replace(".", ", so it stays on."), 4500); }
+
+    void rayChanged() {
+        for (MenuView v : views()) v.rayTracingChanged();
+        sheet.rayTracingChanged();
+    }
+
+    /** A short notice at the top centre of the main screen, over the picture. */
+    void notice(String text, int ms) { sheet.toast(text, ms); }
+
+    /** The explainer card, on the screen the press came from. */
+    void explain(android.view.View from) {
+        if (screen != null && screen.view != null && from != null && from.getRootView() == screen.view.getRootView()) screen.view.explain();
+        else sheet.explain(from);
+    }
+
+    /** The switch's line for Settings: this device's GPU, from the last report. */
+    public String rayCapability() {
+        Boolean hw = rays.hardware();
+        String gpu = rays.adapter();
+        if (hw == null) return "Open a ray traced project once to check this GPU.";
+        return hw ? "This GPU traces rays" + (gpu.isEmpty() ? "." : " (" + gpu + ").")
+            : "This GPU has no ray tracing hardware: projects draw raster.";
+    }
+
+    /** The page's diagnostic report as lines (Settings → Diagnostics), newest. */
+    List<String> diagnostics = new ArrayList<>();
 
     /** Whether the person asked for diagnostics (Settings): the next title opens with its report on the Stats page. */
     public boolean diagnosticsOn() { return activity.getSharedPreferences("menu", Activity.MODE_PRIVATE).getBoolean("diagnostics", false); }
@@ -554,6 +654,7 @@ public final class Menu implements DisplayManager.DisplayListener {
         for (MenuView v : views()) v.diagnosticChanged();
     }
 
+    /** Render-thread frame sample: never blocks, never allocates. */
     public void frame(long vsync, long[] s, int height, int thermal) {
         stats.add(vsync, s[0] != 0, s[3], s[11], height, thermal);
     }
