@@ -47,7 +47,7 @@ const scenes = skin ? ["skin"] : app ? ["entry"] : grid ? [] : ["circuit", "gall
 const modes = skin ? ["pose"] : sampling ? [...(compareRaster ? ["raster"] : []),"fixed","adaptive"] : reflections ? ["hardware", "screen-first", "hit-reuse"] : app ? ["raster", "application"] : !grid ? ["raster", "live", "balanced"] :
   compareRaster ? ["raster", "balanced"] : ["balanced"];
 const layout = (batches === 1 ? "" : "-b" + batches) + (spread ? "-spread" : "") + (deform ? "-deform" : "");
-const gridUpdates = new Map<string, number>();
+const gridUpdates = new Map<string, { moving: number; touched: number }>();
 if (skin) {
   const { build } = await import("esbuild");
   await build({
@@ -62,7 +62,7 @@ if (grid) {
     const name = "grid-" + width * width + "-" + moving + layout;
     scenes.push(name);
     const touched = spread ? Math.min(moving, batches) : Math.ceil(moving * batches / (width * width));
-    gridUpdates.set(name, deform ? touched : moving);
+    gridUpdates.set(name, { moving, touched });
     writeFileSync(join(out, name + ".js"), "globalThis.instanceGrid=" + JSON.stringify([width, moving, batches, spread, deform]) + ";\n" + source);
   }
 }
@@ -70,7 +70,8 @@ if (grid) {
 interface Point {
   draws: number;
   frame: number; frameNs: number; callbackNs: number; turnNs: number;
-  rayBytes: number; raySectionBytes?: number; writeBytes: number; commandBytes: number; submitBytes: number; uploadBytes: number;
+  rayBytes: number; raySectionBytes?: number; rayBatchBytes?: number; rayRetainedUpdates?: number;
+  writeBytes: number; commandBytes: number; submitBytes: number; uploadBytes: number;
   rayReadNs: number; writeReadNs: number; commandReadNs: number; submitReadNs: number;
   stageNs: number; submitWorkNs: number; rayWorkNs: number; rayStagingNs: number;
   asyncSubmits?: number; asyncCallbacks?: number; replayNs?: number; replayWaitNs?: number; replayStageNs?: number; replayQueueNs?: number;
@@ -101,7 +102,9 @@ function metrics(s: Point) {
     submitWork: s.submitWorkNs / 1e6, drawItems: s.js.draws ?? 0, renderLists: s.js.lists ?? 0,
     writeRead: s.writeReadNs / 1e6, commandRead: (s.commandReadNs + s.submitReadNs) / 1e6,
     bytes: s.rayBytes + s.commandBytes + s.writeBytes + s.submitBytes,
-    rayBytes: s.rayBytes, raySectionBytes: s.raySectionBytes ?? 0, writeBytes: s.writeBytes, commandBytes: s.commandBytes + s.submitBytes,
+    rayBytes: s.rayBytes, raySectionBytes: s.raySectionBytes ?? 0,
+    rayBatchBytes: s.rayBatchBytes ?? 0, rayRetainedUpdates: s.rayRetainedUpdates ?? 0,
+    writeBytes: s.writeBytes, commandBytes: s.commandBytes + s.submitBytes,
     uploadBytes: s.uploadBytes, calls: s.js.calls, bulkCalls: s.js.bulkCalls, textureCalls: s.js.textureCalls,
   };
 }
@@ -165,19 +168,28 @@ for (const trial of [0, 1]) {
       assert.equal(Math.floor(s.frameNs / 1000), times[i]);
       assert.ok(s.frameNs >= s.turnNs && s.turnNs >= s.callbackNs);
       assert.ok(s.js.calls >= s.js.bulkCalls && s.js.bulkCalls > 0);
-      // The fixed 21-word instance records can have variable-length
-      // material group / opacity packets alongside them.
+      // A transaction can mix 21-word rows, variable-length material
+      // sections and one 32-bit handle per moving retained batch.
+      const batchBytes = s.rayBatchBytes ?? 0;
+      const retained = s.rayRetainedUpdates ?? 0;
+      assert.ok(batchBytes % 4 === 0 && batchBytes / 4 <= retained);
+      assert.equal(batchBytes === 0, retained === 0);
       if (s.raySectionBytes !== undefined) {
-        assert.ok(s.raySectionBytes <= s.rayBytes && s.raySectionBytes % 4 === 0);
-        assert.equal((s.rayBytes-s.raySectionBytes) % 84, 0);
+        const detail = s.raySectionBytes + batchBytes;
+        assert.ok(detail <= s.rayBytes && s.raySectionBytes % 4 === 0);
+        assert.equal((s.rayBytes - detail) % 84, 0);
       } else assert.equal(s.rayBytes % 4, 0);
       if (!app) assert.equal(s.js.views, mode === "raster" ? 0 : 1);
       if (grid && i > 0) {
-        // Rigid copies have one TLAS slot each. A placed batch writes one
-        // slot and one candidate range (two header words and one triple).
-        const records = mode === "raster" ? 0 : gridUpdates.get(scene)!;
+        // A placed, deforming batch still writes one slot and one
+        // candidate range (two header words and one triple).
+        const { moving, touched } = gridUpdates.get(scene)!;
+        const records = mode === "raster" ? 0 : deform ? touched : moving;
+        const direct = !deform && mode !== "raster" && s.rayBatchBytes !== undefined;
         const sectionBytes = deform ? records * 20 : 0;
-        assert.equal(s.rayBytes, records * 84 + sectionBytes);
+        assert.equal(batchBytes, direct ? touched * 4 : 0);
+        assert.equal(retained, direct ? moving : 0);
+        assert.equal(s.rayBytes, (records - retained) * 84 + sectionBytes + batchBytes);
         if (s.raySectionBytes !== undefined) assert.equal(s.raySectionBytes, sectionBytes);
       }
     }

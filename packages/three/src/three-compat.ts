@@ -50,6 +50,8 @@ export interface NativeWorld {
   commitFrame?(): void;
   /** Physical instance-buffer offsets can move independently of ray slots. */
   bindSlots?(id: number, slots: Int32Array, count: number): boolean;
+  /** Visit the committed slots as one group. Undefined requests individual submission. */
+  retainBatch?(id: number, slots: Int32Array, count: number, moved: boolean): number | undefined;
   /** Discard incomplete membership without changing the already built ray scene. */
   discardBindings?(): void;
   upsertMesh(

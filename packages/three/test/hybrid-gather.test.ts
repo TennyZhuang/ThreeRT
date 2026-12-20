@@ -18,6 +18,9 @@ import {
   DIRTY_STOPPED,
   DIRTY_TRANSFORM,
   DIRTY_VALID,
+  RAY_BATCH_MOVED,
+  RAY_BATCH_READY,
+  SYNC_RAY_BATCH,
   SYNC_FORCE_ALL,
   SYNC_HAS_COLORS,
   SYNC_RESET_HISTORY,
@@ -52,6 +55,7 @@ function fixture() {
   const effects = new RayEffects();
   const particles = new ParticlePass();
   const updates = new RayUpdates();
+  const direct = { live: 0, changed: 0 };
   const submitted: Parameters<RayScene["add"]>[] = [];
   const retained: number[] = [];
   const ranges: number[][] = [];
@@ -61,6 +65,7 @@ function fixture() {
     abort() { updates.abort(); },
     begin() {
       updates.begin();
+      direct.live = direct.changed = 0;
       submitted.length = retained.length = ranges.length = 0;
     },
     add(...args: Parameters<RayScene["add"]>) {
@@ -108,11 +113,11 @@ function fixture() {
     hits.layout(1 << 20);
     draws.submit(viewCamera, view);
     if (commit) draws.build();
-    assert.equal(stats.instances, submitted.length + retained.length);
-    assert.equal(stats.reusedInstances, retained.length);
+    assert.equal(stats.instances, submitted.length + retained.length + direct.live);
+    assert.equal(stats.reusedInstances, retained.length + direct.live - direct.changed);
     return stats;
   }
-  return { scene, camera, frame, draws, hits, submitted, retained, ranges, motion, buffers, rays, input, updates };
+  return { scene, camera, frame, draws, hits, submitted, retained, ranges, motion, buffers, rays, input, updates, direct };
 }
 
 test("retained scalar draws follow visibility, parents, layers, buffer replacement and failed frames", () => {
@@ -1223,4 +1228,68 @@ test("a failed rebind cannot publish removals for live slots or a partial delta"
   f.draws.dispose();
   a.geometry.dispose();
   (a.material as T.Material).dispose();
+});
+
+test("stable native batches skip per-copy ray packets while preserving hit and motion history", () => {
+  const f = nativeFixture();
+  const { world, updates, direct, frame, rays } = f;
+  const mesh = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 4);
+  mesh.setColorAt(1, new T.Color(1, 1, 1));
+  f.scene.add(mesh);
+  const sync = world.syncInstanced;
+  let moved = 0, packets = 0;
+  world.syncInstanced = (...args) => {
+    const count = sync(...args);
+    if (!(args[1] & SYNC_RAY_BATCH) || count === 0xffff_ffff) return count;
+    moved = 0;
+    for (let i = 0; i < count; i++) {
+      if (args[6][i * WORLD_SYNC_STRIDE + 1] & DIRTY_TRANSFORM) moved++;
+    }
+    return count | RAY_BATCH_READY | (moved ? RAY_BATCH_MOVED : 0);
+  };
+  world.bindSlots = (id, slots, count) => updates.bindBatch(id, slots, count);
+  world.retainBatch = (id, slots, count, changed) => {
+    const highest = updates.retainBatch(id, slots, count, changed);
+    assert.notEqual(highest, undefined);
+    direct.live += count;
+    direct.changed += moved;
+    return highest;
+  };
+  rays.build = () => updates.build((_, words, sections, ids) => {
+    if (!ids) return 0;
+    assert.equal(ids.length, 1);
+    assert.ok(f.prims.has(ids[0]));
+    assert.equal(words, 0);
+    assert.equal(sections, undefined);
+    packets++;
+    return [0, 0, mesh.count, true, 0, 0, moved];
+  });
+
+  assert.equal(frame().instances, 4);
+  f.rowMajorCalls.length = 0;
+  mesh.setMatrixAt(2, new T.Matrix4().makeTranslation(8, 0, 0));
+  mesh.setColorAt(1, new T.Color(1, 0, 0));
+  assert.equal(frame().reusedInstances, 3);
+  assert.equal(f.motion.moving, 1);
+  assert.equal(updates.changes, 1);
+  assert.equal(f.rowMajorCalls.length, 0);
+  assert.deepEqual(f.retained, []);
+  assert.equal(frame().reusedInstances, 4);
+  assert.equal(f.motion.moving, 0);
+  assert.equal(updates.changes, 0);
+  mesh.setColorAt(1, new T.Color(0, 0, 1));
+  assert.equal(frame().reusedInstances, 4);
+  assert.equal(packets, 1);
+  assert.equal(direct.live, 4);
+
+  mesh.count = 3;
+  assert.equal(frame().instances, 3);
+  assert.equal(direct.live, 0);
+  assert.equal(frame().reusedInstances, 3);
+  assert.equal(direct.live, 3);
+  f.failSync = true;
+  mesh.setMatrixAt(2, new T.Matrix4());
+  assert.equal(frame().instances, 3);
+  assert.equal(direct.live, 0);
+  assert.ok(updates.changes > 0);
 });

@@ -7,11 +7,28 @@ const DEFORMING = 1 << 29;
 // Older runtimes return only commands. Newer ones include per-scene counters.
 type BuildResult = number | readonly [
   commands: number, refits: number, live: number, topRefit: boolean,
-  qualityRebuilds?: number, sampled?: number,
+  qualityRebuilds?: number, sampled?: number, retainedUpdates?: number,
 ];
 const MAX = 1 << 20;
 
+// Ownership is established after a successful build. A batch visit covers
+// all of its live slots without writing a stamp for each copy.
+interface BoundBatch {
+  id: number;
+  count: number;
+  live: number;
+  highest: number;
+  frame: number;
+  individual: number;
+  valid: boolean;
+  stale: boolean;
+}
+
 export class RayUpdates {
+  private readonly batches = new WeakMap<Int32Array, BoundBatch>();
+  private readonly owners: (BoundBatch | undefined)[] = [];
+  private readonly moving: BoundBatch[] = [];
+  private batchIds = new Uint32Array(16);
   private readonly slots = new Map<number, number>();
   private readonly free: number[] = [];
   // New keys are provisional until the native scene accepts this build.
@@ -49,19 +66,65 @@ export class RayUpdates {
     }
     this.high = this.committedHigh;
     this.added.length = 0;
-    this.count = this.visited = 0;
+    this.count = this.visited = this.moving.length = 0;
     this.changed.clear();
   }
 
   begin() {
     if (this.added.length) this.abort();
-    this.count = this.visited = 0;
+    this.count = this.visited = this.moving.length = 0;
     this.changed.clear();
-    if (++this.frame === 0xffff_ffff) { this.seen.fill(0); this.frame = 1; }
+    if (++this.frame === 0xffff_ffff) {
+      this.seen.fill(0);
+      for (const owner of this.owners) if (owner) owner.frame = owner.individual = 0;
+      this.frame = 1;
+    }
+  }
+
+  // Called only after native validation of the slot mapping. Do not keep
+  // the source array alive after the owning mesh leaves the scene.
+  bindBatch(id: number, slots: Int32Array, count: number): boolean {
+    if (count > slots.length) return false;
+    const group: BoundBatch = { id, count, live: 0, highest: -1, frame: 0, individual: 0, valid: true, stale: false };
+    for (let i = 0; i < count; i++) {
+      const slot = slots[i];
+      if (slot === -1) continue;
+      if (!this.previous[slot * RAY_STRIDE + 1]) return false;
+      const prior = this.owners[slot];
+      if (prior) {
+        prior.valid = false;
+        group.stale ||= prior.stale;
+      }
+      this.owners[slot] = group;
+      group.live++;
+      if (slot > group.highest) group.highest = slot;
+    }
+    this.batches.set(slots, group);
+    return group.valid;
+  }
+
+  retainBatch(id: number, slots: Int32Array, count: number, moved: boolean): number | undefined {
+    const group = this.batches.get(slots);
+    if (!group?.valid || group.id !== id || group.count !== count) return;
+    if (group.frame === this.frame || group.individual === this.frame) throw new Error("Duplicate ray instance");
+    group.frame = this.frame;
+    this.visited += group.live;
+    if (moved) {
+      if (this.moving.length === this.batchIds.length) {
+        const ids = new Uint32Array(this.batchIds.length * 2);
+        ids.set(this.batchIds);
+        this.batchIds = ids;
+      }
+      this.batchIds[this.moving.length] = id;
+      this.moving.push(group);
+    }
+    return group.highest;
   }
 
   private visit(slot: number) {
-    if (this.seen[slot] === this.frame) throw new Error("Duplicate ray instance");
+    const owner = this.owners[slot];
+    if (this.seen[slot] === this.frame || owner?.frame === this.frame) throw new Error("Duplicate ray instance");
+    if (owner) owner.individual = this.frame;
     this.seen[slot] = this.frame;
     this.visited++;
   }
@@ -79,16 +142,14 @@ export class RayUpdates {
   retainRange(slots: Int32Array, start: number, end: number) {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > slots.length)
       throw new RangeError("Invalid ray instance range");
-    const prev = this.previous, seen = this.seen, frame = this.frame;
+    const prev = this.previous;
     let highest = -1;
     for (let i = start; i < end; i++) {
       const slot = slots[i];
       if (!prev[slot * RAY_STRIDE + 1]) throw new Error("Uncommitted ray instance");
-      if (seen[slot] === frame) throw new Error("Duplicate ray instance");
-      seen[slot] = frame;
+      this.visit(slot);
       if (slot > highest) highest = slot;
     }
-    this.visited += end - start;
     return highest;
   }
 
@@ -154,7 +215,9 @@ export class RayUpdates {
     const base = slot * RAY_STRIDE;
     const layout = sections?.length ? sections : undefined;
     const old = this.layouts.size ? this.layouts.get(slot) : undefined;
-    let dirty = this.previous[base] !== w[i] || old !== layout && (!old || !layout || old.length !== layout.length ||
+    // A direct move left the JS transform shadow behind. Force a refresh
+    // on fallback even if the new transform equals that old shadow.
+    let dirty = this.owners[slot]?.stale === true || this.previous[base] !== w[i] || old !== layout && (!old || !layout || old.length !== layout.length ||
       old.some((word, j) => word !== layout[j]));
     for (let j = 1; !dirty && j < RAY_STRIDE; j++) dirty = this.previous[base + j] !== w[i + j];
     if (dirty) {
@@ -187,13 +250,13 @@ export class RayUpdates {
     return detail.subarray(0, length);
   }
 
-  build(send: (data: Uint32Array, length: number, sections?: Uint32Array) => BuildResult): number {
+  build(send: (data: Uint32Array, length: number, sections?: Uint32Array, batches?: Uint32Array) => BuildResult): number {
     // Publish changes only when the native build succeeds. An abandoned
     // gather or a rejected transaction must be retried in full next frame.
     const writes = this.count;
     const removed: number[] = [];
     if (this.visited < this.slots.size) for (const [key, slot] of this.slots) {
-      if (this.seen[slot] === this.frame) continue;
+      if (this.seen[slot] === this.frame || this.owners[slot]?.frame === this.frame) continue;
       removed.push(key);
       if (!this.previous[slot * RAY_STRIDE + 1]) continue;
       this.reserve();
@@ -201,9 +264,11 @@ export class RayUpdates {
       this.words[this.count] = slot | REMOVE;
       this.count += RAY_STRIDE;
     }
+    const pending = this.count > 0 || this.moving.length > 0;
     let report: BuildResult;
     try {
-      report = this.count ? send(this.words, this.count, this.sections()) : 0;
+      const batches = this.moving.length ? this.batchIds.subarray(0, this.moving.length) : undefined;
+      report = pending ? send(this.words, this.count, this.sections(), batches) : 0;
     } catch (error) {
       // A direct retry regenerates removal records. A fresh begin instead
       // rolls the new keys back and recollects the whole scene.
@@ -212,7 +277,9 @@ export class RayUpdates {
     }
     this.committedHigh = this.high;
     this.added.length = 0;
-    this.changes = this.count / RAY_STRIDE;
+    for (const group of this.moving) group.stale = true;
+    this.moving.length = 0;
+    this.changes = this.count / RAY_STRIDE + (typeof report === "number" ? 0 : report[6] ?? 0);
     const result = typeof report === "number" ? report : report[0];
     this.refits = typeof report === "number" ? 0 : report[1];
     this.qualityRebuilds = typeof report === "number" ? 0 : report[4] ?? 0;
@@ -222,6 +289,11 @@ export class RayUpdates {
     for (let i = 0; i < this.count; i += RAY_STRIDE) {
       const slot = this.words[i] & (MAX - 1);
       const base = slot * RAY_STRIDE;
+      const owner = this.owners[slot];
+      if (owner) {
+        owner.valid = false;
+        this.owners[slot] = undefined;
+      }
       const layout = this.changed.get(slot);
       if (layout) this.layouts.set(slot, layout);
       else if (this.layouts.size) this.layouts.delete(slot);
@@ -232,6 +304,6 @@ export class RayUpdates {
       this.slots.delete(key);
     }
     if (result & RAY_REBOUND) this.version++;
-    return this.count ? result & ~RAY_REBOUND : -1;
+    return pending ? result & ~RAY_REBOUND : -1;
   }
 }

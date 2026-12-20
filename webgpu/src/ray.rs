@@ -2,7 +2,7 @@
 //! current geometries and one TLAS. Both are built on the same queue, from the
 //! same buffers, as the page's draws. Optional maintenance reads back only
 //! a bounded sample of positions from deforming meshes.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use threert_rt_scene::{BuildMode, MeshUsage, RayScene, TriangleBuffers, TriangleMesh, UpdatePolicy};
 
 use crate::res::{MapState, Res, Slab};
@@ -265,7 +265,12 @@ struct Update {
     transform: [f32; 12],
 }
 
-fn decode(words: &[u32], mut detail: &[u32], limit: usize) -> Result<Vec<Update>, String> {
+fn decode_rows(
+    words: &[u32],
+    mut detail: &[u32],
+    limit: usize,
+    seen: &mut HashSet<usize>,
+) -> Result<Vec<Update>, String> {
     validate_len(words.len())?;
     // The optional side table describes this transaction only. Resetting a
     // mesh to one full opaque section therefore needs no explicit marker.
@@ -289,7 +294,7 @@ fn decode(words: &[u32], mut detail: &[u32], limit: usize) -> Result<Vec<Update>
         }
         detail = rest;
     }
-    let mut seen = std::collections::HashSet::with_capacity(words.len() / STRIDE);
+    seen.reserve(words.len() / STRIDE);
     let updates = words
         .chunks_exact(STRIDE)
         .map(|row| {
@@ -320,8 +325,71 @@ fn decode(words: &[u32], mut detail: &[u32], limit: usize) -> Result<Vec<Update>
     Ok(updates)
 }
 
+// A batch references only last frame's live slots. Read poses directly
+// from the retained pool and preserve the exact BLAS section layout. Both
+// sources enter the same validation pass before any GPU or slot mutation.
+fn transaction(
+    scene: &Scene,
+    words: &[u32],
+    sections: &[u32],
+    batches: &[u32],
+    limit: usize,
+) -> Result<Vec<Update>, String> {
+    let mut seen = HashSet::new();
+    let mut updates = if words.is_empty() && !batches.is_empty() && sections.is_empty() {
+        Vec::new()
+    } else {
+        decode_rows(words, sections, limit, &mut seen)?
+    };
+    for &id in batches {
+        let batch = scene
+            .world
+            .ray_batch(crate::world::PrimitiveId(id))
+            .ok_or("buildRayScene: stale or empty retained batch")?;
+        if batch.moved.len() > limit.saturating_sub(updates.len()) {
+            return Err("buildRayScene: too many retained instances".into());
+        }
+        let m = batch.mesh;
+        let buffers = [
+            m.pos_buf,
+            m.vertex_count,
+            0,
+            m.idx_buf,
+            m.idx_count,
+            m.idx_width as u32,
+            0,
+        ];
+        seen.reserve(batch.moved.len());
+        updates.reserve(batch.moved.len());
+        for &local in batch.moved {
+            let slot = batch.slots[local as usize] as usize;
+            let transform = batch.records[local as usize].world_3x4;
+            if slot >= limit || !seen.insert(slot) || !transform.iter().all(|v| v.is_finite()) {
+                return Err("buildRayScene: invalid or repeated retained slot".into());
+            }
+            let mut key = scene
+                .slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .filter(|key| !key.deforming && key.buffers == buffers)
+                .ok_or("buildRayScene: retained geometry mismatch")?
+                .clone();
+            key.buffers[2] = m.pos_rev;
+            key.buffers[6] = m.idx_rev;
+            updates.push(Update {
+                slot,
+                geometry: Some(key),
+                mask: batch.mask,
+                transform,
+            });
+        }
+    }
+    Ok(updates)
+}
+
 #[derive(Default)]
 pub(crate) struct BuildStats {
+    pub retained_updates: usize,
     // Keep the legacy count (all BLAS commands) and rebind bit intact.
     pub commands: u32,
     pub refits: usize,
@@ -340,14 +408,16 @@ pub(crate) fn build(
     id: u32,
     words: Vec<u32>,
     sections: Vec<u32>,
+    batches: Vec<u32>,
 ) -> Result<BuildStats, String> {
     let g = g.as_ref();
     let limit = MAX_INSTANCES.min(g.capabilities.max_instances as usize);
-    let mut updates = decode(&words, &sections, limit)?;
     let max_parts = g.device.limits().max_blas_geometry_count;
     let Some(Res::RayScene(old)) = st.slab.get(id) else {
         return Err("buildRayScene: invalid scene".into());
     };
+    let mut updates = transaction(old, &words, &sections, &batches, limit)?;
+    let retained_updates = updates.len() - words.len() / STRIDE;
     let mut inputs: BTreeMap<Geometry, (Option<Mesh>, [u32; 2])> = BTreeMap::new();
     let mut required = 0;
     for change in &mut updates {
@@ -563,6 +633,7 @@ pub(crate) fn build(
         encode(encoder);
     }
     Ok(BuildStats {
+        retained_updates,
         commands: (prebuilt + builds.len()) as u32 | if rebound { REBOUND } else { 0 },
         refits,
         quality_rebuilds: usize::from(refreshed),
@@ -648,6 +719,114 @@ pub(crate) fn before_build(g: &Gpu, st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode(words: &[u32], detail: &[u32], limit: usize) -> Result<Vec<Update>, String> {
+        decode_rows(words, detail, limit, &mut HashSet::new())
+    }
+
+    #[test]
+    fn retained_transforms_share_the_sparse_transaction_and_preserve_sections() {
+        use crate::world::{self, IDENTITY_4X4, RAY_BATCH_MOVED, RAY_BATCH_READY, SYNC_RAY_BATCH};
+        let mut scene = Scene::default();
+        let mesh = scene.world.insert_mesh(world::tests::unit_mesh()).unwrap();
+        let material = scene
+            .world
+            .insert_material(world::tests::std_material())
+            .unwrap();
+        let id = scene
+            .world
+            .insert_primitive(world::PrimitiveDesc {
+                object_id: 1,
+                flags: world::PrimFlags::VISIBLE,
+                layers: 1,
+                rt_mask: 0x81,
+                mesh,
+                material,
+                group_order: 0.0,
+                render_order: 0.0,
+                instance_count: 3,
+                local_cull_sphere: None,
+            })
+            .unwrap();
+        let key = Geometry {
+            buffers: [1, 3, 0, 0, 0, 0, 0],
+            deforming: false,
+            sections: Some(std::sync::Arc::from([[0, 3, 1]])),
+        };
+        scene.slots = vec![None, Some(key.clone()), None, Some(key.clone())];
+        let sync = |scene: &mut Scene, tx: f32, singular: bool, color: f32| {
+            scene.world.begin_frame();
+            let mut local = IDENTITY_4X4.map(f32::to_bits).repeat(3);
+            local[16] = 0;
+            local[32] = if singular { 0 } else { 1f32.to_bits() };
+            local[32 + 12] = tx.to_bits();
+            scene
+                .world
+                .sync_primitive_transforms_packed(
+                    id,
+                    SYNC_RAY_BATCH,
+                    &IDENTITY_4X4.map(f64::from),
+                    Some(&local),
+                    Some(&[color.to_bits(); 9]),
+                    &mut [0; 3 * world::WORLD_SYNC_STRIDE],
+                )
+                .unwrap()
+        };
+        assert_eq!(sync(&mut scene, 0., false, 1.), 3);
+        scene.world.commit_ray_frame();
+        assert!(scene.bind_world_slots(id, vec![3, u32::MAX, 1]));
+        assert_eq!(
+            sync(&mut scene, 4., false, 1.),
+            RAY_BATCH_READY | RAY_BATCH_MOVED | 1
+        );
+
+        let ids = [id.0];
+        let mut row = [0; STRIDE];
+        row[0] = REMOVE | 1;
+        assert!(transaction(&scene, &row, &[], &ids, 4).is_err());
+        assert!(transaction(&scene, &[], &[], &[id.0, id.0], 4).is_err());
+        assert!(transaction(&scene, &[], &[], &ids, 1).is_err());
+        assert!(transaction(&scene, &[], &[0], &ids, 4).is_err());
+        assert!(transaction(&scene, &[], &[], &[id.0 + 1], 4).is_err());
+        // Rejection did not consume the motion or touch the old scene.
+        row[0] = REMOVE | 3;
+        let mixed = transaction(&scene, &row, &[], &ids, 4).unwrap();
+        assert_eq!(mixed.len(), 2);
+        assert!(mixed[0].geometry.is_none());
+        let direct = transaction(&scene, &[], &[], &ids, 4).unwrap();
+        assert_eq!(direct.len(), 1);
+        for update in [&direct[0], &mixed[1]] {
+            assert_eq!(update.slot, 1);
+            assert_eq!(update.mask, 0x81);
+            assert_eq!(update.transform[3], 4.);
+            let geometry = update.geometry.as_ref().unwrap();
+            assert_eq!(geometry.buffers[2], 1);
+            assert_eq!(geometry.sections, key.sections);
+        }
+        scene.slots[1] = None;
+        assert!(transaction(&scene, &[], &[], &ids, 4).is_err());
+        scene.slots[1] = Some(Geometry {
+            buffers: [99, 3, 0, 0, 0, 0, 0],
+            ..key
+        });
+        assert!(transaction(&scene, &[], &[], &ids, 4).is_err());
+
+        scene.world.commit_ray_frame();
+        assert!(transaction(&scene, &[], &[], &ids, 4).is_err());
+        // Stopping, tint edits, and clean poses need no TLAS update.
+        assert_eq!(sync(&mut scene, 4., false, 1.), RAY_BATCH_READY | 1);
+        assert!(scene.world.ray_batch(id).is_none());
+        scene.world.commit_ray_frame();
+        assert_eq!(sync(&mut scene, 4., false, 0.), RAY_BATCH_READY | 3);
+        scene.world.commit_ray_frame();
+        assert_eq!(sync(&mut scene, 4., false, 0.), RAY_BATCH_READY);
+        scene.world.commit_ray_frame();
+        assert_eq!(sync(&mut scene, 4., true, 0.), 1);
+        assert!(scene.world.ray_batch(id).is_none());
+        // Abandon the gather. Even a matching pose now needs the normal path.
+        assert_eq!(sync(&mut scene, 5., false, 0.), 1);
+        assert!(scene.world.ray_batch(id).is_none());
+    }
 
     #[test]
     fn scene_requires_complete_instances_and_build_before_binding() {
