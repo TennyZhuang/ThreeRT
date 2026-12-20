@@ -199,6 +199,29 @@ class GPURayScene extends GPUObjectBase {
       index?._id ?? 0, indices, indexSize, indexVersion, mask, world, sections, deforming && !!N.rayRefit);
   }
 
+  addRowMajor(key: number, position: GPUBuffer, vertices: number, positionVersion: number,
+      index: GPUBuffer | null, indices: number, indexSize: number, indexVersion: number,
+      mask: number, world3x4: Float32Array, offset: number, sections?: Uint32Array, deforming = false) {
+    return this.updates.addRowMajor(key, position._id, vertices, positionVersion,
+      index?._id ?? 0, indices, indexSize, indexVersion, mask, world3x4, offset, sections, deforming && !!N.rayRefit);
+  }
+
+  readonly world = N.worldSyncInstanced ? {
+    parentMatrixBytes: N.worldParentMatrixBytes,
+    beginFrame: (): number => N.worldBeginFrame(),
+    upsertMesh: (id: number, pos: GPUBuffer, posRev: number, verts: number, idx: GPUBuffer | null, idxRev: number, idxCount: number, idxWidth: number): number =>
+      N.worldUpsertMesh(id, pos._id, posRev, verts, idx?._id ?? 0, idxRev, idxCount, idxWidth),
+    removeMesh: (id: number): void => { N.worldRemoveMesh(id); },
+    upsertMaterial: (id: number, flags: number, version: number, tableRow: number): number =>
+      N.worldUpsertMaterial(id, flags, version, tableRow),
+    removeMaterial: (id: number): void => { N.worldRemoveMaterial(id); },
+    upsertPrimitive: (id: number, objectId: number, flags: number, layers: number, rtMask: number, meshId: number, matId: number, count: number): number =>
+      N.worldUpsertPrimitive(id, objectId, flags, layers, rtMask, meshId, matId, count),
+    removePrimitive: (id: number): void => { N.worldRemovePrimitive(id); },
+    syncInstanced: (primId: number, syncFlags: number, worldMat: Float64Array, localMats: Float32Array, localCols: Float32Array | null, count: number, outWords: Uint32Array): number =>
+      N.worldSyncInstanced(primId, syncFlags, worldMat, localMats, localCols, count, outWords),
+  } : undefined;
+
   build(): number {
     if (wbOps) flushWriteBatch();
     const result = this.updates.build((words, used, sections) =>

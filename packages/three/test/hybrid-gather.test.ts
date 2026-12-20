@@ -10,7 +10,18 @@ import { emptyStats } from "../src/hybrid-options.ts";
 import { ParticlePass } from "../src/hybrid-particles.ts";
 import { NormalMaterials } from "../src/hybrid-prepass.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
-import type { RayScene } from "../src/three-compat.ts";
+import type { NativeWorld, RayScene } from "../src/three-compat.ts";
+import {
+  DIRTY_COLOR,
+  DIRTY_MOVED,
+  DIRTY_STOPPED,
+  DIRTY_TRANSFORM,
+  DIRTY_VALID,
+  SYNC_FORCE_ALL,
+  SYNC_HAS_COLORS,
+  SYNC_RESET_HISTORY,
+  WORLD_SYNC_STRIDE,
+} from "../src/hybrid-instances.ts";
 
 // Exercise actual collection, material rows and motion history. Only the
 // GPU bindings and the final native TLAS slot allocator are stand-ins.
@@ -63,7 +74,7 @@ function fixture() {
       return Math.max(...run);
     },
   } as RayScene;
-  const draws = new SceneDraws({
+  const input = {
     renderer,
     device,
     rays,
@@ -75,7 +86,8 @@ function fixture() {
     worldEffects: true,
     bounce: true,
     occlusion: true,
-  });
+  };
+  const draws = new SceneDraws(input);
   function frame(commit = true) {
     const stats = emptyStats();
     const view = draws.collect(scene, camera, {
@@ -95,7 +107,7 @@ function fixture() {
     assert.equal(stats.reusedInstances, retained.length);
     return stats;
   }
-  return { scene, camera, frame, draws, hits, submitted, retained, ranges, motion, buffers, rays };
+  return { scene, camera, frame, draws, hits, submitted, retained, ranges, motion, buffers, rays, input };
 }
 
 test("retained scalar draws follow visibility, parents, layers, buffer replacement and failed frames", () => {
@@ -551,4 +563,433 @@ test("NormalMaterials per-frame cache reuses synced receiver within a frame and 
   map.dispose();
   m.dispose();
   g.dispose();
+});
+
+test("retained opaque classification cache invalidates immediately on unversioned mesh and material edits", () => {
+  const { scene, frame, draws, hits } = fixture();
+  const light = new T.DirectionalLight();
+  light.castShadow = true;
+  scene.add(light);
+  const mat = new T.MeshStandardMaterial({ roughness: 0.4, metalness: 0.2 });
+  const mesh = new T.Mesh(new T.BoxGeometry(), mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+
+  // Frame 1 populates opaqueCache; Frame 2 hits cache.
+  assert.equal(frame().instances, 1);
+  assert.equal(draws.receives(mesh, mat), true);
+  assert.equal(frame().reusedInstances, 1);
+
+  // Unversioned alphaTest edit must invalidate cache and mark maskedGroups / candidates.
+  mat.alphaTest = 0.5;
+  const maskedStats = frame();
+  assert.equal(maskedStats.maskedGroups, 1);
+  assert.equal(hits.candidates, true);
+  mat.alphaTest = 0;
+  assert.equal(frame().maskedGroups, 0);
+
+  // Unversioned transparent edit must bypass opaque cache.
+  mat.transparent = true;
+  assert.equal(frame().transparentGroups, 1);
+  assert.equal(draws.receives(mesh, mat), false);
+  mat.transparent = false;
+  assert.equal(frame().transparentGroups, 0);
+  assert.equal(draws.receives(mesh, mat), true);
+
+  // Unversioned compositeOnly userData edit must drop the mesh from ray gather.
+  mesh.userData.threeRTComposite = true;
+  assert.equal(frame().instances, 0);
+  mesh.userData.threeRTComposite = false;
+  assert.equal(frame().instances, 1);
+
+  // Unversioned roughnessMap toggle must update reflectionSurfaces immediately.
+  assert.equal(draws.reflectionSurfaces.has(mat), false);
+  mat.roughnessMap = new T.Texture();
+  frame();
+  assert.equal(draws.reflectionSurfaces.has(mat), true);
+  mat.roughnessMap.dispose();
+  mat.roughnessMap = null;
+  frame();
+  assert.equal(draws.reflectionSurfaces.has(mat), false);
+
+  // Unversioned castShadow toggle must update submitted mask.
+  mesh.castShadow = false;
+  assert.equal(frame().reusedInstances, 0);
+  assert.equal(frame().reusedInstances, 1);
+
+  draws.dispose();
+  mesh.geometry.dispose();
+  mat.dispose();
+});
+
+test("opaque reuse respects live feature toggles and attribute layouts", () => {
+  const { scene, frame, draws, input, submitted } = fixture();
+  const mat = new T.MeshStandardMaterial({ roughnessMap: new T.Texture() });
+  const mesh = new T.Mesh(new T.BoxGeometry(), mat);
+  scene.add(mesh);
+  assert.equal(frame().instances, 1);
+  assert.equal(frame().reusedInstances, 1);
+  assert.ok(draws.reflectionSurfaces.has(mat));
+  input.traceReflections = false;
+  input.bounce = false;
+  assert.equal(frame().instances, 1);
+  assert.equal(submitted[0][8], 2);
+  assert.ok(!draws.reflectionSurfaces.has(mat));
+  input.occlusion = false;
+  assert.equal(frame().instances, 0);
+  mesh.castShadow = true;
+  scene.add(Object.assign(new T.DirectionalLight(), { castShadow: true }));
+  assert.equal(frame().instances, 1);
+  assert.equal(submitted[0][8], 1);
+  input.shadows = false;
+  assert.equal(frame().instances, 0);
+  input.bounce = true;
+  assert.equal(frame().instances, 1);
+
+  const pos = mesh.geometry.getAttribute("position");
+  pos.itemSize = 2;
+  assert.equal(frame().instances, 0);
+  pos.itemSize = 3;
+  assert.equal(frame().instances, 1);
+  mesh.geometry.index!.itemSize = 2;
+  assert.equal(frame().instances, 0);
+  draws.dispose();
+  mat.roughnessMap!.dispose();
+  mesh.geometry.dispose();
+  mat.dispose();
+});
+
+test("a cached mesh with zero draws leaves the ray scene and can rejoin", () => {
+  for (const instanced of [false, true]) {
+    const { scene, frame, draws } = fixture();
+    const geo = instanced ? new T.InstancedBufferGeometry() : new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+    const mesh = new T.Mesh(geo, new T.MeshStandardMaterial());
+    const setCount = (n: number) => {
+      if (geo instanceof T.InstancedBufferGeometry) geo.instanceCount = n;
+      else mesh.count = n;
+    };
+    scene.add(mesh);
+    setCount(1);
+    assert.equal(frame().instances, 1);
+    assert.equal(frame().reusedInstances, 1);
+    setCount(0);
+    assert.equal(frame().instances, 0);
+    assert.equal(draws.receives(mesh, mesh.material), false);
+    setCount(1);
+    assert.equal(frame().instances, 1);
+    draws.dispose();
+    geo.dispose();
+    mesh.material.dispose();
+  }
+});
+
+test("native RetainedWorld instanced sync streams dirty deltas, retains runs, handles colors/singulars, and falls back on error", () => {
+  const { scene, frame, draws, motion, rays, submitted, retained, ranges } = fixture();
+  const rowMajorCalls: { key: number; tx: number; ty: number; tz: number }[] = [];
+  const slots = new Map<number, number>();
+  let failSync = false;
+  let track: ReturnType<typeof motion.register> | undefined;
+  const register = motion.register.bind(motion);
+  motion.register = (...args) => track = register(...args);
+
+  // Minimal faithful mock of Rust RetainedWorld.sync_primitive_transforms_packed.
+  let nextId = 1;
+  const prims = new Map<number, {
+    count: number;
+    prevWorld: T.Matrix4[];
+    hasPrev: boolean[];
+    wasMoving: boolean[];
+    valid: boolean[];
+    localBits: Uint32Array;
+    colorBits: Uint32Array;
+    hasColor: boolean;
+  }>();
+  const mWorld = new T.Matrix4();
+  const mLocal = new T.Matrix4();
+  const mCurr = new T.Matrix4();
+  const mInv = new T.Matrix4();
+  const mDelta = new T.Matrix4();
+  const write3x4 = (dst: Float32Array, off: number, m: T.Matrix4) => {
+    const e = m.elements;
+    dst[off] = e[0]; dst[off + 1] = e[4]; dst[off + 2] = e[8]; dst[off + 3] = e[12];
+    dst[off + 4] = e[1]; dst[off + 5] = e[5]; dst[off + 6] = e[9]; dst[off + 7] = e[13];
+    dst[off + 8] = e[2]; dst[off + 9] = e[6]; dst[off + 10] = e[10]; dst[off + 11] = e[14];
+  };
+  const ident3x4 = (dst: Float32Array, off: number) => {
+    dst[off] = 1; dst[off + 1] = 0; dst[off + 2] = 0; dst[off + 3] = 0;
+    dst[off + 4] = 0; dst[off + 5] = 1; dst[off + 6] = 0; dst[off + 7] = 0;
+    dst[off + 8] = 0; dst[off + 9] = 0; dst[off + 10] = 1; dst[off + 11] = 0;
+  };
+  let beginFrames = 0;
+  let removedPrims = 0;
+  let nativeLayers = 0;
+  const world: NativeWorld = {
+    parentMatrixBytes: 128,
+    beginFrame: () => ++beginFrames,
+    upsertMesh: id => id || nextId++,
+    removeMesh: () => {},
+    upsertMaterial: id => id || nextId++,
+    removeMaterial: () => {},
+    upsertPrimitive: (id, _oid, _f, layers, _m, _mesh, _mat, count) => {
+      nativeLayers = layers;
+      const pid = id || nextId++;
+      const cur = prims.get(pid);
+      if (!cur) {
+        prims.set(pid, {
+          count,
+          prevWorld: Array.from({ length: count }, () => new T.Matrix4()),
+          hasPrev: new Array(count).fill(false),
+          wasMoving: new Array(count).fill(false),
+          valid: new Array(count).fill(false),
+          localBits: new Uint32Array(count * 16),
+          colorBits: new Uint32Array(0),
+          hasColor: false,
+        });
+      } else if (cur.count !== count) {
+        const keep = Math.min(cur.count, count);
+        const nextLocal = new Uint32Array(count * 16);
+        nextLocal.set(cur.localBits.subarray(0, keep * 16));
+        cur.localBits = nextLocal;
+        while (cur.prevWorld.length < count) cur.prevWorld.push(new T.Matrix4());
+        cur.prevWorld.length = count;
+        while (cur.hasPrev.length < count) cur.hasPrev.push(false);
+        cur.hasPrev.length = count;
+        while (cur.wasMoving.length < count) cur.wasMoving.push(false);
+        cur.wasMoving.length = count;
+        while (cur.valid.length < count) cur.valid.push(false);
+        cur.valid.length = count;
+        if (cur.hasColor) {
+          const nextCol = new Uint32Array(count * 3);
+          nextCol.set(cur.colorBits.subarray(0, keep * 3));
+          cur.colorBits = nextCol;
+        }
+        cur.count = count;
+      }
+      return pid;
+    },
+    removePrimitive: id => {
+      if (prims.delete(id)) removedPrims++;
+    },
+    syncInstanced: (primId, syncFlags, worldMat, localMats, localCols, count, outWords) => {
+      if (failSync) return 0xffff_ffff;
+      const p = prims.get(primId);
+      if (!p || p.count !== count) return 0xffff_ffff;
+      const forceAll = (syncFlags & SYNC_FORCE_ALL) !== 0;
+      if ((syncFlags & SYNC_RESET_HISTORY) !== 0) {
+        p.hasPrev.fill(false);
+        p.wasMoving.fill(false);
+        p.valid.fill(false);
+      }
+      const hasCols = (syncFlags & SYNC_HAS_COLORS) !== 0 && !!localCols;
+      if (hasCols && p.colorBits.length !== count * 3) p.colorBits = new Uint32Array(count * 3);
+      const localU32 = new Uint32Array(localMats.buffer, localMats.byteOffset, count * 16);
+      const colU32 = hasCols ? new Uint32Array(localCols!.buffer, localCols!.byteOffset, count * 3) : null;
+      const outF32 = new Float32Array(outWords.buffer, outWords.byteOffset, outWords.length);
+      mWorld.fromArray(worldMat);
+      let emitted = 0;
+      for (let i = 0; i < count; i++) {
+        let localChanged = !p.hasPrev[i];
+        for (let k = 0; k < 16; k++) {
+          const v = localU32[i * 16 + k];
+          if (p.localBits[i * 16 + k] !== v) { p.localBits[i * 16 + k] = v; localChanged = true; }
+        }
+        let colorChanged = false;
+        if (colU32) {
+          if (!p.hasColor || !p.hasPrev[i]) colorChanged = true;
+          for (let k = 0; k < 3; k++) {
+            const v = colU32[i * 3 + k];
+            if (p.colorBits[i * 3 + k] !== v) { p.colorBits[i * 3 + k] = v; colorChanged = true; }
+          }
+        } else if (p.hasColor) colorChanged = true;
+
+        if (!localChanged) {
+          const stopped = p.wasMoving[i];
+          if (stopped) p.wasMoving[i] = false;
+          if (forceAll || colorChanged || stopped) {
+            const off = emitted * WORLD_SYNC_STRIDE;
+            outWords[off] = i;
+            outWords[off + 1] =
+              (p.valid[i] ? DIRTY_VALID : 0) |
+              (stopped ? DIRTY_STOPPED : 0) |
+              (colorChanged ? DIRTY_COLOR : 0) |
+              (forceAll ? DIRTY_TRANSFORM : 0);
+            write3x4(outF32, off + 2, p.prevWorld[i]);
+            ident3x4(outF32, off + 14);
+            emitted++;
+          }
+          continue;
+        }
+        mLocal.fromArray(localMats, i * 16);
+        mCurr.multiplyMatrices(mWorld, mLocal);
+        const det = mCurr.determinant();
+        const off = emitted * WORLD_SYNC_STRIDE;
+        outWords[off] = i;
+        if (Number.isFinite(det) && det !== 0) {
+          const moved = p.hasPrev[i] && p.valid[i] && !p.prevWorld[i].equals(mCurr);
+          const stopped = !moved && p.wasMoving[i];
+          write3x4(outF32, off + 2, mCurr);
+          if (moved) {
+            mInv.copy(mCurr).invert();
+            mDelta.multiplyMatrices(p.prevWorld[i], mInv);
+            write3x4(outF32, off + 14, mDelta);
+            p.wasMoving[i] = true;
+          } else {
+            ident3x4(outF32, off + 14);
+            p.wasMoving[i] = false;
+          }
+          outWords[off + 1] =
+            DIRTY_VALID | DIRTY_TRANSFORM | (moved ? DIRTY_MOVED : 0) | (stopped ? DIRTY_STOPPED : 0) | (colorChanged ? DIRTY_COLOR : 0);
+          p.prevWorld[i].copy(mCurr);
+          p.hasPrev[i] = true;
+          p.valid[i] = true;
+        } else {
+          outWords[off + 1] = DIRTY_TRANSFORM | (p.wasMoving[i] ? DIRTY_STOPPED : 0) | (colorChanged ? DIRTY_COLOR : 0);
+          p.hasPrev[i] = true;
+          p.wasMoving[i] = false;
+          p.valid[i] = false;
+        }
+        emitted++;
+      }
+      p.hasColor = hasCols;
+      return emitted;
+    },
+  };
+  Object.assign(rays, {
+    world,
+    addRowMajor(
+      key: number,
+      pos: GPUBuffer,
+      verts: number,
+      pv: number,
+      idx: GPUBuffer | null,
+      ic: number,
+      iw: number,
+      iv: number,
+      mask: number,
+      w34: Float32Array,
+      off: number,
+      sections?: Uint32Array,
+      deforming?: boolean
+    ) {
+      rowMajorCalls.push({ key, tx: w34[off + 3], ty: w34[off + 7], tz: w34[off + 11] });
+      submitted.push([key, pos, verts, pv, idx, ic, iw, iv, mask, w34.subarray(off, off + 12), sections, deforming]);
+      if (!slots.has(key)) slots.set(key, slots.size);
+      return slots.get(key)!;
+    },
+  });
+
+  const inst = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 4);
+  const m = new T.Matrix4();
+  const col = new T.Color();
+  for (let i = 0; i < 4; i++) {
+    inst.setMatrixAt(i, m.makeTranslation(i * 2, 0, 0));
+    inst.setColorAt(i, col.setRGB(1, 0.5, 0.25));
+  }
+  scene.add(inst);
+
+  // Frame 1: initial sync submits all 4 instances via addRowMajor.
+  rowMajorCalls.length = 0;
+  let s = frame();
+  assert.equal(beginFrames, 1);
+  assert.equal(rowMajorCalls.length, 4);
+  assert.equal(s.instances, 4);
+  assert.equal(s.reusedInstances, 0);
+  assert.equal(motion.moving, 0);
+
+  // Frame 2: steady frame uses a single retainRange(0, 4) with zero addRowMajor calls.
+  rowMajorCalls.length = 0;
+  s = frame();
+  assert.equal(rowMajorCalls.length, 0);
+  assert.equal(s.reusedInstances, 4);
+  assert.deepEqual(ranges, [[0, 4]]);
+
+  // Frame 3: move instance 1, recolor instance 2 (no transform change), make instance 3 singular.
+  inst.setMatrixAt(1, m.makeTranslation(12, 0, 0));
+  inst.setColorAt(2, col.setRGB(0.2, 0.8, 0.4));
+  inst.setMatrixAt(3, m.makeScale(0, 0, 0));
+  rowMajorCalls.length = 0;
+  s = frame();
+  assert.equal(rowMajorCalls.length, 1);
+  assert.equal(rowMajorCalls[0].tx, 12);
+  assert.equal(s.instances, 3); // instance 3 skipped as singular
+  assert.equal(s.reusedInstances, 2); // instance 0 + color-only instance 2 retained in TLAS
+  assert.equal(motion.moving, 1);
+
+  // Frame 4: nothing changes -> instance 1 stops moving (identity reset without addRowMajor).
+  rowMajorCalls.length = 0;
+  s = frame();
+  assert.equal(rowMajorCalls.length, 0);
+  assert.equal(s.instances, 3);
+  assert.equal(s.reusedInstances, 3);
+  assert.equal(motion.moving, 0);
+
+  // Frame 5: native sync error sentinel falls back cleanly to pure TS path.
+  failSync = true;
+  rowMajorCalls.length = 0;
+  s = frame();
+  assert.equal(rowMajorCalls.length, 0);
+  assert.equal(s.instances, 3);
+  assert.equal(submitted.length, 3);
+
+  // A fallback frame can move an instance away and then back to the
+  // last native pose. The native snapshot no longer describes the TLAS.
+  inst.setMatrixAt(1, m.makeTranslation(45, 0, 0));
+  assert.equal(frame().instances, 3);
+  inst.setMatrixAt(1, m.makeTranslation(12, 0, 0));
+  failSync = false;
+  rowMajorCalls.length = 0;
+  assert.equal(frame().instances, 3);
+  assert.equal(rowMajorCalls[1]?.tx, 12);
+  assert.equal(frame().reusedInstances, 3);
+  assert.ok(retained.every(slot => slot >= 0));
+
+  // A native resize can outgrow both of the old TS shadow arrays.
+  inst.instanceMatrix = new T.InstancedBufferAttribute(new Float32Array(8 * 16), 16);
+  inst.instanceColor = new T.InstancedBufferAttribute(new Float32Array(8 * 3), 3);
+  inst.count = 8;
+  for (let i = 0; i < 8; i++) {
+    inst.setMatrixAt(i, m.makeTranslation(i, 0, 0));
+    inst.setColorAt(i, col.setRGB(1, 0.5, 0.25));
+  }
+  assert.equal(frame().instances, 8);
+  failSync = true;
+  assert.equal(frame().instances, 8);
+
+  // An older host expects a float32 parent. Do not pass it a different layout.
+  failSync = false;
+  rowMajorCalls.length = 0;
+  inst.position.x = 1_000_000.025;
+  inst.setMatrixAt(0, m.makeTranslation(-1_000_000, 0, 0));
+  Object.assign(rays, { world: { ...world, parentMatrixBytes: undefined } });
+  assert.equal(frame().instances, 8);
+  assert.equal(rowMajorCalls.length, 0);
+  Object.assign(rays, { world });
+  assert.equal(frame().instances, 8);
+  assert.equal(rowMajorCalls.length, 8);
+  assert.equal(rowMajorCalls[0].tx, Math.fround(0.025));
+  assert.equal(frame().reusedInstances, 8);
+
+  inst.layers.enable(2);
+  assert.equal(frame().reusedInstances, 8);
+  assert.equal(nativeLayers, inst.layers.mask);
+
+  // A new owner has no previous transform, even when the input attributes match.
+  inst.instanceColor = null;
+  frame();
+  frame();
+  const previousId = track!.instances[0].id;
+  inst.setMatrixAt(0, m.makeTranslation(3, 0, 0));
+  Object.assign(rays, { world: { ...world } });
+  assert.equal(frame().reusedInstances, 0);
+  assert.notEqual(track!.instances[0].id, previousId);
+  assert.equal(motion.moving, 0);
+  assert.equal(removedPrims, 1);
+  assert.equal(prims.size, 1);
+  draws.dispose();
+  assert.equal(removedPrims, 2);
+  assert.equal(prims.size, 0);
+  inst.geometry.dispose();
+  (inst.material as T.Material).dispose();
 });
