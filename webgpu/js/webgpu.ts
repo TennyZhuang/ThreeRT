@@ -1119,10 +1119,10 @@ export class GPUQueue {
                 wbBytes = dstByte + byteSize;
               }
               if (kind === 1) {
-                const dst = dstByte >>> 2;
-                if (elemStart === 0 && elemCount === len) wbF32.set(data, dst);
-                else if (elemCount <= 32) { for (let i = 0; i < elemCount; i++) wbF32[dst + i] = data[elemStart + i]; }
-                else wbF32.set(data.subarray(elemStart, elemStart + elemCount), dst);
+                // Uniform blocks can mix floats and integers. Reading a float as a JS number
+                // can canonicalize a NaN and change the bytes of an integer such as -1.
+                if (elemStart === 0 && elemCount === len) wbF32.set(data, dstByte >>> 2);
+                else wbU8.set(new Uint8Array(data.buffer, data.byteOffset + elemStart * bpe, byteSize), dstByte);
               } else if (kind === 2) {
                 const dst = dstByte >>> 2;
                 if (elemStart === 0 && elemCount === len) wbU32.set(data, dst);
