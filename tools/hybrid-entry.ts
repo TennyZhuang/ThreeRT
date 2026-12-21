@@ -6,19 +6,21 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { rayTracingOptions } from "../packages/three/src/hybrid-options.ts";
+import { rayTracingOptions, type RayTracingOptions } from "../packages/three/src/hybrid-options.ts";
 import { checkScriptOutput, entryRoot, viteProject, withViteEntry, type EntryBundler, type ViteEntry } from "./hybrid-vite.ts";
 
 import type { HybridSetting } from "../packages/three/src/hybrid-settings.ts";
-import type { RayTracingOptions } from "../packages/three/src/hybrid-options.ts";
 
 export type HybridBuildDefaults = Pick<RayTracingOptions, HybridSetting | "retainedPrepass">;
 
 // Vulkan extensions are negotiated before the host can run the script.
 // Keep the two launch defaults with the bundle when it is copied or renamed.
-export function reconstructionHint(defaults: HybridBuildDefaults = {}) {
-  const upscaler = defaults.upscaler ?? rayTracingOptions().upscaler ?? "off";
-  return "\n// threert:reconstruction " + JSON.stringify({ upscaler, denoiser: defaults.denoiser }) + "\n";
+export function reconstructionHint(defaults: HybridBuildDefaults = {}, source: "entry" | "demo" = "entry") {
+  const upscaler = defaults.upscaler ?? rayTracingOptions().upscaler;
+  // Only the built-in demo switches to a reference capture when neither
+  // the build nor the launch names a profile or upscaler. See resolveLighting.
+  const referenceStill = source === "demo" && defaults.quality === undefined && defaults.upscaler === undefined;
+  return "\n// threert:reconstruction " + JSON.stringify({ upscaler, denoiser: defaults.denoiser, referenceStill: referenceStill || undefined }) + "\n";
 }
 
 interface EntryOptions {

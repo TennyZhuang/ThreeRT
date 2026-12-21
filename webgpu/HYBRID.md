@@ -503,7 +503,7 @@ npm run check:hybrid -- --require-rt --require-dlss --require-oidn --window
 
 ### DLSS device initialization
 
-Vulkan needs the reconstruction provider's extensions before the application loads. Hybrid bundles carry their upscaler and denoiser defaults in a final `// threert:reconstruction` line. Each launch flag overrides the corresponding default. DLSS and automatic selection allow NGX probing. A joint denoiser selects the provider even with `--upscaler off`. Handwritten scripts without a hint keep access to DLSS unless explicitly disabled. Use `THREERT_DLSS=0` to disable NGX for the process.
+Vulkan needs the reconstruction provider's extensions before the application loads. Hybrid bundles carry their upscaler and denoiser defaults in a final `// threert:reconstruction` line. Each launch flag overrides the corresponding default. DLSS and automatic selection allow NGX probing. The built-in demo skips it for a default reference still. An explicit quality profile or upscaler also applies to stills. A joint denoiser selects the provider even with `--upscaler off`. Handwritten scripts without a hint keep access to DLSS unless explicitly disabled. Use `THREERT_DLSS=0` to disable NGX for the process.
 
 On Windows, driver updates can start during extension discovery. DLSS builds isolate tests, benchmarks and finite headless captures (`--frames`, `--shot` or `--sequence`) in a private job when NGX may run. Child processes end with the host, including on timeout. Add `--test-job` to opt in for a custom test. Ordinary interactive sessions keep their normal process lifetime.
 

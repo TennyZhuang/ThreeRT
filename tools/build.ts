@@ -205,7 +205,7 @@ async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions)
     logLevel: "warning",
   });
   const samplePath = join(outDir, "sample.js");
-  writeFileSync(samplePath, sampleRes.outputFiles[0].text + (renderer === "hybrid" ? reconstructionHint(defaults) : ""));
+  writeFileSync(samplePath, sampleRes.outputFiles[0].text + (renderer === "hybrid" ? reconstructionHint(defaults, "demo") : ""));
 
   console.log(
     `[build --renderer ${renderer}] JS bundles: runtime.js (${(rtRes.outputFiles[0].contents.length / 1024).toFixed(1)} KiB), ` +

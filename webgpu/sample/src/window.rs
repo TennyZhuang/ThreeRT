@@ -304,10 +304,15 @@ impl Demo {
             .and_then(|(_, line)| line.strip_prefix("// threert:reconstruction "))
             .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
         let setting = |name: &str| hint.as_ref()?.get(name)?.as_str();
+        let reference_still = !self.live
+            && self.quality.is_none()
+            && self.upscaler.is_none()
+            && hint.as_ref().is_some_and(|v| v["referenceStill"] == true);
         // A joint denoiser owns reconstruction even when upscaling is off.
         match self.denoiser.as_deref().or_else(|| setting("denoiser")) {
             Some("dlss-rr") => true,
             Some("metalfx-denoised") => false,
+            _ if reference_still => false,
             // Hand-written scripts may choose DLSS at runtime.
             _ => matches!(
                 self.upscaler.as_deref().or_else(|| setting("upscaler")),
@@ -1237,6 +1242,18 @@ mod device_tests {
         assert!(launch(&["--frames", "2"]).test_job);
         assert!(launch(&["--bench"]).test_job);
         assert!(launch(&["--window-bench"]).test_job);
+    }
+
+    #[test]
+    fn reference_stills_skip_ngx_but_live_presets_and_overrides_keep_it() {
+        let demo = "app();\n// threert:reconstruction {\"upscaler\":\"auto\",\"referenceStill\":true}\n";
+        assert!(!launch(&["--frames", "1"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1"]).allow_dlss(AUTO));
+        assert!(launch(&["--offscreen-bench"]).allow_dlss(demo));
+        assert!(launch(&["--live"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1", "--quality", "high"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1", "--upscaler", "dlss"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1", "--denoiser", "dlss-rr"]).allow_dlss(demo));
     }
 
     #[test]
