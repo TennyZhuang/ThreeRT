@@ -235,6 +235,8 @@ export interface HybridStats {
   skippedVolumes: number;
   denoiser: Exclude<NonNullable<HybridOptions["denoiser"]>, "auto">;
   upscaler: Exclude<Upscaler, "auto"> | "dlss-rr" | "metalfx-denoised";
+  /** Provider version reported by the active SDK context. */
+  upscalerVersion: string | null;
   reconstructionFallback: string | null;
   outputWidth: number;
   outputHeight: number;
@@ -297,6 +299,7 @@ export const emptyStats = (): HybridStats => ({
   pendingPrograms: 0,
   upscaler: "off",
   rasterReason: null,
+  upscalerVersion: null,
   reconstructionFallback: null,
   outputWidth: 0,
   outputHeight: 0,
@@ -470,7 +473,7 @@ export function planSampling(options: HybridOptions) {
     filter: accumulate ? "temporal" : denoiser === "off" ? "off" : "spatial",
     resolve: grid.hasHalf || denoiser !== "off",
     reconstruct: reuse || upscale !== "off" || denoiser === "oidn" || joint,
-    motion: reuse || accumulate || (upscale !== "off" && upscale !== "fsr"),
+    motion: reuse || accumulate || upscale !== "off",
     validateColor: reuse || feedback,
     bounces,
     trackEmission: !!bounces || cache,

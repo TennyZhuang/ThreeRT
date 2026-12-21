@@ -40,6 +40,15 @@ test("desktop builds forward the primary pixel ceiling and dynamic resolution co
   assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...flags])), flags);
 });
 
+test("desktop can build the Vulkan FSR runtime and select the SDK upscaler", () => {
+  const flags = ["--renderer", "hybrid", "--upscaler", "fsr"];
+  const opts = ["build", "game.ts", ...flags];
+  assert.ok(desktopArgs(parseArgs(opts)).includes(join(process.cwd(), ".threert", "desktop-vendor")));
+  assert.ok(desktopArgs(parseArgs([...opts, "--js-only"])).includes(join(process.cwd(), ".threert", "desktop")));
+  const sdk = ["--renderer", "hybrid", "--with-fsr"];
+  assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...sdk])), sdk);
+});
+
 test("a desktop build can opt into a world-space irradiance cache", () => {
   const opts = ["build", "game.ts", "--renderer", "hybrid"];
   assert.ok(!desktopArgs(parseArgs(opts)).includes("--radiance-cache"));

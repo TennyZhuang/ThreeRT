@@ -467,7 +467,19 @@ Either budget option defaults to the built-in `temporal` upscaler with a scale c
 
 Supported complete perspective passes can reconstruct the named linear RGBA16F `output` of an MRT while restoring alpha, auxiliary linear RGBA attachments and sampled depth by nearest texel. Auxiliary buffers retain their output dimensions but lose subpixel detail at lower scales. Stencil, multisampled MRT, integer attachments and comparison depth textures keep the original direct draw.
 
-FSR 1 runs on the shared GPU. The selected native provider can negotiate its input dimensions. An unsupported provider falls back to FSR and reports a reason. Motion and guide textures use the primary render resolution. Temporal modes jitter a full perspective view and restore the camera before post-processing. Partial or XR views and preserved backgrounds that need an existing target bypass reconstruction. OIDN is an explicit, blocking offline operation on the final HDR image. Its hybrid path currently uses color alone.
+### AMD FSR on Vulkan
+
+The hybrid `fsr` option uses the official temporal upscaler from FSR SDK 2.4. On Windows x64, set `FSR_SDK` to the directory containing `Kits/FidelityFX` and `VULKAN_SDK` to the Vulkan SDK root. A native build with `--upscaler fsr` includes the SDK automatically. Use `--with-fsr` to include it without changing the default mode.
+
+```sh
+npm run build:hybrid -- --with-fsr
+./out/hybrid-vendor/threert-hybrid --window --mode hybrid --upscaler fsr --target-fps 60
+npm run check:hybrid -- --require-rt --require-fsr --window
+```
+
+The build stages both signed Vulkan runtime DLLs and the SDK license alongside the executable. The SDK chooses its provider on the renderer's Vulkan device. Check `stats.upscaler` and `stats.upscalerVersion` together. With SDK 2.4, eligible hardware can select 4.1.2 and other devices can select 3.1.6. Use `--require-fsr4` to require a 4.x runtime during validation. The application passes linear HDR, reverse infinite depth and unjittered pixel motion. The optional translucency and reactive masks are not supplied. Changing the primary dimensions reuses the provider allocation and resets history.
+
+The selected native provider can negotiate its input dimensions. If a native provider cannot run, the hybrid view uses the built-in temporal resolve and exposes the reason in `reconstructionFallback`. Motion and guide textures use the primary render resolution. Temporal modes jitter a full perspective view and restore the camera before post-processing. Partial or XR views and preserved backgrounds that need an existing target bypass reconstruction. OIDN is an explicit, blocking offline operation on the final HDR image. Its hybrid path currently uses color alone.
 
 For an enhanced local build, provision the platform SDKs and run the following commands. On the tested Windows host `DLSS_SDK` points to the [NVIDIA SDK](https://github.com/NVIDIA/DLSS/tree/v310.9.16), `VULKAN_SDK` to Vulkan headers, `LIBCLANG_PATH` to libclang and `OIDN_DIR` to the unpacked [Open Image Denoise SDK](https://github.com/RenderKit/oidn/releases/tag/v2.5.0). Each switch is optional. The helper stages the selected Windows runtime libraries into the enhanced directory. Keep that build local and review SDK terms before sharing. Set `THREERT_DLSS=0` to exercise the fallback. MetalFX is compiled on supported Apple targets. Its hybrid behavior still needs hardware verification.
 
@@ -575,10 +587,10 @@ npm run reel:hybrid -- --analyze
 
 The standard benchmarks run without VSync, presentation or PNG readback and include JS, submission and a GPU wait. The GPU profile collects timestamps separately. The host emits `[first-pipelines]` with pipeline count and synchronous creation time for the first measured callback. It includes descriptor decoding. It excludes driver work delayed until queue submission.
 
-`bench:hybrid -- --scaling` compares the circuit at 720p and 1080p with both raster controls, full and half ray grids, and the performance preset with and without FSR 1. Run with `WGPU_ADAPTER_NAME` to characterize another GPU. See `scaling-raw.json` for actual render/ray resolution, first-frame pipeline counts and individual times.
+`bench:hybrid -- --scaling` compares the circuit at 720p and 1080p with both raster controls, full and half ray grids, and the performance preset with and without temporal upscaling. Run with `WGPU_ADAPTER_NAME` to characterize another GPU. See `scaling-raw.json` for actual render/ray resolution, first-frame pipeline counts and individual times.
 
 `bench:hybrid -- --window` runs the four moving scenes and a freshly bundled circuit application on a hidden 1080p native swapchain. It measures the intervals between returns from `present` without waiting on each draw. This includes event handling and swapchain back-pressure. A compositor may treat a hidden window differently from a visible one. Use the results for host pacing only. The first interval includes window creation, and the final GPU drain is reported separately. The executable accepts `--window-bench --frames 420` for a single scene or script.
 
 `bench:hybrid -- --vendor` and `bench:hybrid -- --vendor --full-rays` compare reconstruction methods with the enhanced host. Run `capture:hybrid -- --vendor` after both builds to include their stills. `capture:hybrid -- --reuse` refreshes the self-contained `out/hybrid/compare.html` and summary from existing PNGs. The reel needs `FFMPEG` pointing at an executable with libx264. Set `THREERT_FILM_DIR` to store its 5,112 intermediate PNGs outside the checkout. Encoded playback is 60 fps independent of the measured render cost.
 
-Run `npm run reel:hybrid -- --reconstruction` with the enhanced host to record a separate four-way motion comparison. The 16-second reel uses the central 480 × 1080 pixels of each 1080p output, with a native-resolution live view and 720p input for FSR 1, DLSS SR and DLSS RR. All methods trace at their input dimensions. The 3,840 additional PNGs also feed `reconstruction-quality.json`, measured on the full frames before cropping or compression. Use `--reuse` to re-encode existing frames.
+Run `npm run reel:hybrid -- --reconstruction` with the enhanced host to record a separate four-way motion comparison. The 16-second reel uses the central 480 × 1080 pixels of each 1080p output, with a native-resolution live view and 720p input for AMD FSR, DLSS SR and DLSS RR. Build with both `--with-fsr` and `--with-dlss` for the four-way comparison. All methods trace at their input dimensions. The 3,840 additional PNGs also feed `reconstruction-quality.json`, measured on the full frames before cropping or compression. Use `--reuse` to re-encode existing frames.

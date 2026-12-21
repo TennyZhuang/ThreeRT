@@ -1,4 +1,4 @@
-//! Validate view negotiation, texture compatibility and FSR encoding even
+//! Validate view negotiation, texture compatibility and fallback selection even
 //! on build machines without a physical GPU or an installed vendor SDK.
 #![cfg(feature = "hybrid")]
 
@@ -86,13 +86,15 @@ fn camera() -> Camera {
 }
 
 #[test]
-fn unsupported_provider_preserves_size_and_encodes_fsr_across_texture_replacements() {
+fn unsupported_provider_returns_to_the_temporal_resolve_across_texture_replacements() {
     let g = gpu();
     let mut view = View::new(&g, SIZE, "unavailable").unwrap();
     assert!(view.matches(SIZE, "unavailable"));
     assert!(!view.matches(SIZE, "fsr"));
     assert_eq!(view.input_size(), SIZE.input);
-    assert_eq!(view.status().0, "fsr");
+    assert_eq!(view.status().0, "temporal");
+    assert_eq!(view.version(), None);
+    assert!(!view.resize_input(SIZE, "unavailable"));
     assert!(view.status().1.unwrap().contains("unavailable"));
     let first = frame(&g, SIZE);
     for inputs in [first.clone(), first, frame(&g, SIZE)] {
@@ -130,7 +132,9 @@ fn validates_extents_formats_usage_and_distinct_output_before_recording() {
         ..SIZE
     };
     let mut view = View::new(&g, size, "fsr").unwrap();
-    assert_eq!(view.status(), ("fsr", None));
+    assert_eq!(view.status().0, "temporal");
+    assert!(view.status().1.is_some());
+    assert_eq!(view.version(), None);
     assert!(!view.matches(SIZE, "fsr"));
     let mut encoder = g.device.create_command_encoder(&Default::default());
     let mut f = frame(&g, size);

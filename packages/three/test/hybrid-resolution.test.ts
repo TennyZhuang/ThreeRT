@@ -24,6 +24,9 @@ test("adaptive resolution is opt-in and always requests the reconstruction guide
   assert.throws(() => rayTracingOptions({upscaler:"invalid" as never}), /upscaler/);
   assert.equal(viewUpscaler({upscaler:"off",targetFps:60}), "off");
   assert.equal(viewUpscaler({upscaler:"dlss",targetFps:60}), "dlss");
+  const fsr = planSampling({ upscaler: "fsr", denoiser: "off" });
+  assert.ok(fsr.motion && fsr.reconstruct);
+  assert.equal(fsr.accumulate, false);
   for (const key of ["targetFps","maxRenderPixels"] as const) {
     const opts = rayTracingOptions({[key]:60, denoiser:"off"});
     assert.equal(opts.renderScale,1);

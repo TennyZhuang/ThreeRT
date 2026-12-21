@@ -28,6 +28,7 @@ jsc = ["jsc/jsc"]
 native-raster = []
 # Native Vulkan ray queries over the page's vertex and index buffers. No path tracer.
 ray-query = ["dep:threert-rt-scene", "dep:threert-reconstruction"]
+fsr = ["ray-query", "threert-reconstruction/fsr"]
 dlss = ["ray-query", "threert-reconstruction/dlss"]
 oidn = ["ray-query", "threert-reconstruction/oidn"]
 # Experimental V8 JS engine backend (Windows / Linux A/B validation; macOS/iOS keep JSC).

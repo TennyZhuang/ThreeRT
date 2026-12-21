@@ -9,7 +9,7 @@ import { AttachmentResolve, canResolveAttachments } from "./hybrid-attachments.t
 
 export type Upscaler = "off" | "auto" | "temporal" | "fsr" | "dlss" | "metalfx";
 type Joint = "dlss-rr" | "metalfx-denoised";
-type Status = { method: Exclude<Upscaler, "auto" | "off"> | Joint; reason: string | null; input: [number, number] };
+type Status = { method: Exclude<Upscaler, "auto" | "off"> | Joint; version?: string | null; reason: string | null; input: [number, number] };
 
 export interface ReconstructionAPI {
   readonly hasOidn: boolean;
@@ -150,7 +150,7 @@ export class Reconstruction {
         : native.prepareReconstruction(this.mode,...desired,w,h);
       input.setSize(...(this.prepared?.input ?? desired));
       output.setSize(w,h,1);
-      input.samples = this.prepared && this.prepared.method !== "fsr" ? 0 : target?.samples ?? renderer.samples;
+      input.samples = this.prepared ? 0 : target?.samples ?? renderer.samples;
       this.key = key;
       this.reset();
       temporal?.reset();
@@ -172,14 +172,15 @@ export class Reconstruction {
       return;
     }
     const iw = input.width, ih = input.height;
-    const jitter = this.prepared && this.prepared.method !== "fsr";
+    const jitter = !!this.prepared;
     if (camera.coordinateSystem !== renderer.coordinateSystem) {
       camera.coordinateSystem = renderer.coordinateSystem;
       camera.updateProjectionMatrix();
     }
     this.projection.copy(camera.projectionMatrix);
     this.inverse.copy(camera.projectionMatrixInverse);
-    const i = this.frame % 32 + 1;
+    const period = this.prepared?.method === "fsr" ? Math.floor(8 * (w / iw) ** 2) : 32;
+    const i = this.frame % period + 1;
     const phase = this.prepared?.method === "temporal" && iw * 2 === w && ih * 2 === h;
     const dx = phase ? (this.frame & 1 ? 0.25 : -0.25) : jitter ? halton(i,2) : 0;
     const dy = phase ? (this.frame & 2 ? 0.25 : -0.25) : jitter ? halton(i,3) : 0;
@@ -216,6 +217,11 @@ export class Reconstruction {
       params[33] = dy;
       params[34] = this.frame === 0 || stats.historyFrames <= 1 ? 1 : 0;
       renderer.initTexture(output);
+      if (this.prepared.method !== "temporal") {
+        this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
+          temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
+      }
+      // A failed native dispatch leaves the packed input available this frame.
       if (this.prepared.method === "temporal") {
         this.upscale ??= new TemporalUpscale(this.device);
         const stationary = !stats.movingInstances && !stats.instanceUpdates && !stats.localLightRegions &&
@@ -225,11 +231,9 @@ export class Reconstruction {
         this.upscale.resolve(color,temporal!.velocity!,get(output),dx,dy,params[34] !== 0,stationary);
         this.lastView.copy(camera.matrixWorldInverse);
         this.lastProjection.copy(this.projection);
-      } else {
-        this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
-          temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
       }
       const { method, reason } = this.prepared;
+      stats.upscalerVersion = this.prepared.version ?? null;
       if (method === "dlss-rr" || method === "metalfx-denoised") stats.denoiser = method;
       stats.upscaler = method;
       if (reason) stats.reconstructionFallback = reason;

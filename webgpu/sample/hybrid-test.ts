@@ -367,7 +367,10 @@ async function main() {
       renderer.setRenderTarget(null);
       target.dispose();
       renderer.render(scene, camera);
-      check(handle.stats.active && handle.stats.upscaler === "fsr" && handle.stats.historyFrames === 1,
+      const resolved = handle.stats.upscaler === "fsr"
+        ? !!handle.stats.upscalerVersion && !handle.stats.reconstructionFallback
+        : handle.stats.upscaler === "temporal" && !!handle.stats.reconstructionFallback;
+      check(handle.stats.active && resolved && handle.stats.historyFrames === 1,
         "renderer did not use the installed pass");
       handle.enabled = false;
       renderer.render(scene, camera);

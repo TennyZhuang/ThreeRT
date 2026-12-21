@@ -27,6 +27,7 @@ type BuildOptions = {
   analyze?: number;
   analyzeAll?: boolean;
   dlss: boolean;
+  fsr: boolean;
   oidn: boolean;
   v8: boolean;
 };
@@ -43,7 +44,7 @@ function parseArgs(argv: string[]) {
   let renderer: "path" | "webgpu" | "hybrid" = "path";
   let debug = false;
   let jsOnly = false;
-  const opts: BuildOptions = { defaults: {}, dlss: false, oidn: false, v8: false };
+  const opts: BuildOptions = { defaults: {}, fsr: false, dlss: false, oidn: false, v8: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--renderer" || a.startsWith("--renderer=")) {
@@ -114,6 +115,8 @@ function parseArgs(argv: string[]) {
       }
       opts.analyze = Number(v);
       opts.analyzeAll = all;
+    } else if (a === "--with-fsr") {
+      opts.fsr = true;
     } else if (a === "--with-dlss" || a === "--with-oidn") {
       if (a === "--with-dlss") opts.dlss = true;
       else opts.oidn = true;
@@ -124,14 +127,15 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|temporal|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--target-fps N] [--max-render-pixels N] [--shadow-ray-scale 0.5|1] [--diffuse-ray-scale 0.5|1] [--reflection-ray-scale 0.5|1] [--radiance-cache] [--coverage-repair] [--prewarm] [--with-dlss] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|temporal|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--target-fps N] [--max-render-pixels N] [--shadow-ray-scale 0.5|1] [--diffuse-ray-scale 0.5|1] [--reflection-ray-scale 0.5|1] [--radiance-cache] [--coverage-repair] [--prewarm] [--with-dlss] [--with-fsr] [--with-oidn] [--debug] [--js-only]");
       console.log("--bundler auto|vite|esbuild runs project Vite config and plugins for declared Vite projects by default. Select esbuild to bypass them.");
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
   }
-  if (renderer !== "hybrid" && (opts.entry || opts.html || opts.assets || opts.out || opts.base || opts.dlss || opts.oidn || Object.keys(opts.defaults).length)) {
+  if (!jsOnly && opts.defaults.upscaler === "fsr") opts.fsr = true;
+  if (renderer !== "hybrid" && (opts.entry || opts.html || opts.assets || opts.out || opts.base || opts.fsr || opts.dlss || opts.oidn || Object.keys(opts.defaults).length)) {
     throw new Error("Application and ray tracing options require --renderer hybrid");
   }
   if (opts.analyze && !opts.entry) throw new Error("--analyze requires --entry or a project manifest");
@@ -155,7 +159,7 @@ function formatMiB(bytes: number): string {
 async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions) {
   const { entry, defaults, assets, html, base } = opts;
   const name = entry ? "hybrid-app" : renderer;
-  const outDir = opts.out ?? join(root, "out", name + (opts.dlss || opts.oidn ? "-vendor" : ""));
+  const outDir = opts.out ?? join(root, "out", name + (opts.fsr || opts.dlss || opts.oidn ? "-vendor" : ""));
   mkdirSync(outDir, { recursive: true });
 
   const rtRes = await build({
@@ -235,6 +239,13 @@ function targetDir(workspace: string) {
 // builds never assume that a vendor SDK is installed on the build machine.
 function stageVendors(opts: BuildOptions, out: string) {
   if (process.platform !== "win32") return;
+  if (opts.fsr) {
+    const kit = join(process.env.FSR_SDK!, "Kits/FidelityFX");
+    for (const file of ["amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"]) {
+      copyFileSync(join(kit, "signedbin", file), join(out, file));
+    }
+    copyFileSync(join(kit, "docs/license.md"), join(out, "FSR-LICENSE.md"));
+  }
   if (opts.dlss) {
     const root = process.env.DLSS_SDK!;
     for (const f of ["nvngx_dlss.dll","nvngx_dlssd.dll"]) {
@@ -261,6 +272,8 @@ async function buildWebGpu(renderer: "webgpu" | "hybrid", debug: boolean, jsOnly
   if (!windows && process.platform !== "darwin" && process.platform !== "linux") {
     throw new Error(`unsupported desktop platform: ${process.platform}`);
   }
+  if (opts.fsr && (!windows || process.arch !== "x64" || !process.env.FSR_SDK || !process.env.VULKAN_SDK))
+    throw new Error("--with-fsr requires Windows x64, FSR_SDK (2.4) and VULKAN_SDK");
   if (opts.dlss && (!process.env.DLSS_SDK || !process.env.VULKAN_SDK)) throw new Error("--with-dlss requires DLSS_SDK and VULKAN_SDK");
   if (opts.oidn && !process.env.OIDN_DIR) throw new Error("--with-oidn requires OIDN_DIR");
   const env = windows && !opts.v8 ? windowsJsc(root, out) : process.env;
@@ -269,7 +282,7 @@ async function buildWebGpu(renderer: "webgpu" | "hybrid", debug: boolean, jsOnly
     cargoArgs.push("-p", "threert-webgpu-sample");
     if (opts.v8) cargoArgs.push("--no-default-features");
     cargoArgs.push("--features", [
-      "hybrid", opts.dlss && "dlss", opts.oidn && "oidn", opts.v8 && "v8",
+      "hybrid", opts.fsr && "fsr", opts.dlss && "dlss", opts.oidn && "oidn", opts.v8 && "v8",
     ].filter(Boolean).join(","));
   } else {
     cargoArgs.push("--workspace");

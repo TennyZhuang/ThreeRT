@@ -25,8 +25,8 @@ const analyze = process.argv.includes("--analyze");
 const reconstruction = process.argv.includes("--reconstruction");
 if (analyze && reconstruction) throw new Error("The reconstruction reel measures its inputs during encoding");
 const methods = [
-  { mode: "native", label: "Native", provider: "off", args: [] },
-  { mode: "fsr", label: "FSR 1", provider: "fsr", args: ["--upscaler", "fsr"] },
+  { mode: "native", label: "Native", provider: "off", args: ["--upscaler", "off"] },
+  { mode: "fsr", label: "AMD FSR", provider: "fsr", args: ["--upscaler", "fsr"] },
   { mode: "dlss", label: "DLSS SR", provider: "dlss", args: ["--upscaler", "dlss"] },
   { mode: "rr", label: "DLSS RR", provider: "dlss-rr", args: ["--denoiser", "dlss-rr"] },
 ];

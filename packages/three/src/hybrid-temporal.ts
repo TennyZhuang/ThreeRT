@@ -563,7 +563,8 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   ${adaptive ? "var flags = FULL_BUDGET;" : ""}
   var age = 1u;
   var velocity = vec2f(0);
-  if (params.history.y > 0.0 && id > 0u) {
+  let hasMotion = params.history.y > 0.0 && id > 0u;
+  if (hasMotion) {
     let w = vec4f(unproject(px, size, z).xyz, 1.0);
     let pose = previousPose(px,w.xyz);
     let prevWorld = vec4f(dot(row.x,pose), dot(row.y,pose), dot(row.z,pose), 1.0);
@@ -602,7 +603,9 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   }
   ${adaptive && bounce ? `if (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""}) { flags |= SKIP_REFLECTION; }` : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
-  let unjittered = velocity + params.jitter.zw - params.jitter.xy;
+  // Only a projected position includes jitter. Subtracting it from an
+  // absent vector moves the sky and samples outside the history image.
+  let unjittered = select(vec2f(0), velocity + params.jitter.zw - params.jitter.xy, hasMotion);
   textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
 }
 

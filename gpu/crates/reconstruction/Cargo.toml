@@ -11,6 +11,7 @@ anyhow = "1"
 
 [features]
 hybrid = []
+fsr = ["hybrid", "dep:ash"]
 dlss = ["dep:dlss_wgpu", "dep:uuid"]
 oidn = ["dep:oidn"]
 
@@ -21,6 +22,9 @@ oidn = { version = "2.5", optional = true }
 [target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))'.dependencies]
 dlss_wgpu = { git = "https://github.com/bevyengine/dlss_wgpu.git", rev = "23a49d236017212a7ebdca2df915c61d4518e3e2", optional = true }
 uuid = { version = "1", optional = true }
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows"))'.dependencies]
+ash = { version = "0.38", default-features = false, optional = true }
 
 [build-dependencies]
 cc = "1"
