@@ -36,7 +36,9 @@ interface ResolveRequest {
   vectors:T.Texture;
   display:T.RenderTarget;
   reset:boolean;
-  complete:boolean;
+  complete?: "provider" | "motion";
+  jitter:T.Vector2;
+  resolve(renderer:T.WebGPURenderer, source:T.RenderTarget, dx:number, dy:number, reset:boolean):void;
 }
 const pending=new WeakMap<T.Texture,ResolveRequest>();
 
@@ -68,6 +70,7 @@ export class MotionResolve extends T.Node<"vec4"> {
   private initialized=false;
   private registered?:T.Texture;
   private readonly request:ResolveRequest;
+  private readonly inputs:readonly [T.TextureNode,T.TextureNode,T.TextureNode];
   private saved?:T.RendererUtils.RendererState;
   private readonly result=passTexture(this as unknown as T.PassNode,this.current.texture);
 
@@ -79,7 +82,17 @@ export class MotionResolve extends T.Node<"vec4"> {
     this.camera=camera;
     this.settings=resolveSettings(options);
     this.request={camera,projection:this.projection,depth:depth.value,vectors:vectors.value,
-      display:this.current,reset:true,complete:false};
+      display:this.current,reset:true,jitter:this.offset.value,
+      resolve:(renderer,source,dx,dy,reset)=>{
+        const color=source.textures.find(t=>t.name==="output")!;
+        const motion=source.textures.find(t=>t.name===this.vectors.value.name)!;
+        this.offset.value.set(dx,dy);
+        if(reset)this.initialized=false;
+        this.filter(renderer,color,source.depthTexture!,motion);
+      }};
+    // Use plain samplers here. The source pass is scheduled once in setup,
+    // even when the filter consumes its internal, pre-resolve attachments.
+    this.inputs=[texture(image.value),texture(depth.value),texture(vectors.value)];
     this.updateBeforeType=T.NodeUpdateType.FRAME;
     this.current.texture.name="Motion resolve";
     this.material.name="Motion resolve";
@@ -111,7 +124,7 @@ export class MotionResolve extends T.Node<"vec4"> {
     camera.projectionMatrix.elements[8]+=2*dx*span/w;
     camera.projectionMatrix.elements[9]-=2*dy*span/h;
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-    this.request.complete=false;
+    this.request.complete=undefined;
     this.request.depth=this.depth.value;
     this.request.vectors=this.vectors.value;
     this.registered=this.image.value;
@@ -154,22 +167,24 @@ export class MotionResolve extends T.Node<"vec4"> {
     zStore.type=this.depth.value.type;
     zStore.name="Motion resolve depth";
     const priorZ=texture(zStore);
+    const [image,depthInput,vectors]=this.inputs;
     this.material.fragmentNode=Fn(()=>{
       const screen=uv();
-      const extent=vec2(this.image.size(int(0)) as T.Node<"ivec2">);
+      const extent=vec2(image.size(int(0)) as T.Node<"ivec2">);
       const at=screen.mul(extent).sub(this.offset).sub(.5);
       const texel=at.round().clamp(vec2(0),extent.sub(1));
       const centre=ivec2(texel);
       const dp=at.sub(texel);
-      const motionUV=this.vectors.load(centre).xy.mul(vec2(.5,-.5));
+      const motionUV=vectors.load(centre).xy.mul(vec2(.5,-.5));
       const speed=motionUV.mul(extent).length();
       const past=screen.sub(motionUV);
       const history=texture(this.last.texture,past);
       // Test both revealing and occluding edges with a relative tolerance.
       // Read the actual previous depth texel, undoing its subpixel shift.
-      const prior=ivec2(past.mul(extent).sub(this.priorOffset).floor().clamp(vec2(0),extent.sub(1)));
+      const priorExtent=vec2(priorZ.size(int(0)) as T.Node<"ivec2">);
+      const prior=ivec2(past.mul(priorExtent).sub(this.priorOffset).floor().clamp(vec2(0),priorExtent.sub(1)));
       const previous=priorZ.load(prior).r;
-      const z=this.depth.load(centre).r;
+      const z=depthInput.load(centre).r;
       const inverse=this.camera.reversedDepth?z:z.oneMinus();
       const mismatch=z.sub(previous).abs().div(inverse.max(.00025));
       const confidence=mismatch.smoothstep(.009,.066).oneMinus();
@@ -188,15 +203,15 @@ export class MotionResolve extends T.Node<"vec4"> {
       for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
         const pixel=ivec2(texel.add(vec2(i,j)).clamp(vec2(0),extent.sub(1)));
         if(Math.abs(i)+Math.abs(j)===1){
-          const q=this.depth.load(pixel).r;
+          const q=depthInput.load(pixel).r;
           const distance=(this.camera.reversedDepth?q:q.oneMinus()).max(.00025);
           const similarity=q.sub(previous).abs().div(distance).smoothstep(.009,.066).oneMinus();
           supported.assign(supported.max(similarity));
           discontinuity.assign(discontinuity.max(q.sub(z).abs().div(distance.max(inverse))));
-          const v=this.vectors.load(pixel).xy.mul(vec2(.5,-.5));
+          const v=vectors.load(pixel).xy.mul(vec2(.5,-.5));
           relativeSpeed.assign(relativeSpeed.max(v.sub(motionUV).mul(extent).length()));
         }
-        const sample=this.image.load(pixel).toVar();
+        const sample=image.load(pixel).toVar();
         const value=compress(sample.rgb.max(0)).toVar();
         const d=dp.sub(vec2(i,j));
         const w=d.dot(d).mul(-2.76).exp();
@@ -230,24 +245,29 @@ export class MotionResolve extends T.Node<"vec4"> {
   override updateBefore(frame:T.NodeFrame){
     if(this.registered && this.request.complete){
       this.request.reset=false;
-      this.initialized=false;
+      if(this.request.complete==="provider")this.initialized=false;
       return;
     }
     this.request.reset=true;
-    const renderer=frame.renderer!;
+    this.filter(frame.renderer!,this.image.value,this.depth.value,this.vectors.value);
+    return undefined;
+  }
+
+  private filter(renderer:T.NodeBuilder["renderer"],image:T.Texture,depth:T.Texture,vectors:T.Texture){
+    this.inputs[0].value=image;
+    this.inputs[1].value=depth;
+    this.inputs[2].value=vectors;
     renderer.getDrawingBufferSize(this.screen);
     if(this.screen.x!==this.last.width||this.screen.y!==this.last.height) {
       this.current.setSize(this.screen.x,this.screen.y);
       this.last.setSize(this.screen.x,this.screen.y);
       this.initialized=false;
     }
-    const depth=this.depth.value;
     const w=depth.width,h=depth.height;
     if(!w||!h)throw new Error("Motion resolve needs a depth texture");
-    if(this.lastDepth.width!==w||this.lastDepth.height!==h) {
-      this.lastDepth.setSize(w,h);
-      this.initialized=false;
-    }
+    // Reprojection reads the previous depth grid at its original extent.
+    // Replace it only after that draw has consumed the previous sample.
+    if(!this.initialized)this.lastDepth.setSize(w,h);
     this.saved=T.RendererUtils.resetRendererState(renderer,this.saved??T.RendererUtils.saveRendererState(renderer));
     try {
       this.valid.value=Number(this.initialized);
@@ -259,13 +279,13 @@ export class MotionResolve extends T.Node<"vec4"> {
       this.quad.render(renderer);
       renderer.setRenderTarget(null);
       renderer.copyTextureToTexture(this.current.texture,this.last.texture);
+      this.lastDepth.setSize(w,h);
       renderer.copyTextureToTexture(depth,this.lastDepth.depthTexture!);
       this.priorOffset.value.copy(this.offset.value);
       this.initialized=true;
     }finally{
       T.RendererUtils.restoreRendererState(renderer,this.saved);
     }
-    return undefined;
   }
 
   override dispose(){

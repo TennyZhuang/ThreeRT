@@ -194,8 +194,9 @@ export class Reconstruction {
     const period = this.prepared?.method === "fsr" ? Math.floor(8 * (w / iw) ** 2) : 32;
     const i = this.frame % period + 1;
     const phase = this.prepared?.method === "temporal" && iw * 2 === w && ih * 2 === h;
-    const dx = phase ? (this.frame & 1 ? 0.25 : -0.25) : jitter ? halton(i,2) : 0;
-    const dy = phase ? (this.frame & 2 ? 0.25 : -0.25) : jitter ? halton(i,3) : 0;
+    const local = request && this.prepared?.method === "temporal" ? request.jitter : undefined;
+    const dx = local ? local.x : phase ? (this.frame & 1 ? 0.25 : -0.25) : jitter ? halton(i,2) : 0;
+    const dy = local ? local.y : phase ? (this.frame & 2 ? 0.25 : -0.25) : jitter ? halton(i,3) : 0;
     if (temporal) {
       temporal.dynamicResize = resize;
       temporal.jitter.set(dx,dy);
@@ -232,14 +233,17 @@ export class Reconstruction {
         params[32] = dx;
         params[33] = dy;
         params[34] = (this.frame === 0 && !resize) || stats.historyFrames <= 1 ? 1 : 0;
-        renderer.initTexture(output);
+        if (!local) renderer.initTexture(output);
         const dispatched = this.prepared.method !== "temporal";
         if (dispatched) {
           this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
             temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
         }
-        // A failed native dispatch leaves the packed input available this frame.
-        if (this.prepared.method === "temporal") {
+        // A matched motion pass has the application's original velocity and
+        // depth even for surfaces which did not contribute to ray lighting.
+        if (request && this.prepared.method === "temporal") {
+          request.resolve(renderer,input,dx,dy,dispatched || params[34] !== 0);
+        } else if (this.prepared.method === "temporal") {
           this.upscale ??= new TemporalUpscale(this.device);
           this.upscale.resolve(color,temporal!.velocity!,get(output),dx,dy,dispatched || params[34] !== 0);
         }
@@ -255,8 +259,10 @@ export class Reconstruction {
     }
     this.frame++;
     if (attachments) {
-      attachments.present(renderer,request?.display);
-      if (request) request.complete = true;
+      if (request && this.prepared?.method === "temporal") {
+        attachments.present(renderer,undefined,request.display.texture);
+      } else attachments.present(renderer,request?.display);
+      if (request) request.complete = this.prepared?.method === "temporal" ? "motion" : "provider";
     } else this.quad.render(renderer);
   }
 

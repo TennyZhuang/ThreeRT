@@ -1,5 +1,5 @@
 import * as T from "three/webgpu";
-import { ivec2, outputStruct, screenCoordinate, screenUV, textureLoad, uniform, vec4 } from "three/tsl";
+import { ivec2, outputStruct, screenCoordinate, screenUV, texture, textureLoad, uniform, vec4 } from "three/tsl";
 
 // Only redirect attachments whose meaning survives a nearest-texel resolve.
 // Never alias an external depth texture or invent a location for the HDR output.
@@ -33,15 +33,17 @@ export class AttachmentResolve {
 
   private readonly displaySize = uniform(new T.Vector2());
   private readonly output: T.StorageTexture;
+  private readonly resolved: T.TextureNode;
   private display?: { material:T.NodeMaterial; quad:T.QuadMesh };
 
   constructor(target: T.RenderTarget, output: T.StorageTexture) {
     this.output = output;
+    this.resolved = texture(output);
     const input = this.input = target.clone();
     this.color = input.textures.find(t => t.name === "output") ?? input.texture;
     const coord = ivec2(screenUV.mul(this.size));
     const colors = input.textures.map(t => t === this.color
-      ? vec4(textureLoad(output,ivec2(screenUV.mul(this.displaySize))).rgb,textureLoad(t,coord).a)
+      ? vec4(this.resolved.load(ivec2(screenUV.mul(this.displaySize))).rgb,textureLoad(t,coord).a)
       : textureLoad(t,coord));
     const material = this.material;
     material.fragmentNode = colors.length === 1 ? colors[0] : outputStruct(...colors);
@@ -58,8 +60,9 @@ export class AttachmentResolve {
       input.textures.every((t,i) => t.name === target.textures[i].name && t.type === target.textures[i].type);
   }
 
-  present(renderer: T.WebGPURenderer, display?: T.RenderTarget) {
-    this.displaySize.value.set(this.output.width,this.output.height);
+  present(renderer: T.WebGPURenderer, display?: T.RenderTarget, resolved: T.Texture = this.output) {
+    this.resolved.value = resolved;
+    this.displaySize.value.set(resolved.width,resolved.height);
     this.size.value.set(this.input.width,this.input.height);
     const mrt = renderer.getMRT();
     try {
