@@ -23,14 +23,30 @@ test("desktop markup resolves relative to the project and still needs an applica
 test("desktop builds forward the project entry, staged assets and render options", () => {
   const root = project({ "src/main.ts": "", "museum/horse.glb": "" }, { assets: "museum" });
   const args = desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--project", root,
-    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--diffuse-bounces", "2", "--shadow-lights=11", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
+    "--quality=ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3", "--diffuse-bounces", "2", "--shadow-lights=11", "--bounces=3", "--transparent-layers", "13", "--transmission-crossings=7", "--shadow-ray-scale", "0.5", "--diffuse-ray-scale", "0.5", "--reflection-ray-scale", "1",
+    "--render-scale", "0.75", "--upscaler", "fsr", "--js-only"]));
   assert.deepEqual(args, ["--renderer", "hybrid", "--quality", "ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3",
     "--diffuse-bounces", "2", "--shadow-lights", "11", "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
+    "--shadow-ray-scale", "0.5", "--diffuse-ray-scale", "0.5", "--reflection-ray-scale", "1",
     "--render-scale", "0.75", "--upscaler", "fsr", "--js-only", "--base", root, "--entry", join(root, "src/main.ts"),
     "--out", join(root, ".threert/desktop"), "--assets", join(root, "museum")]);
   assert.throws(() => desktopArgs(parseArgs(["build", "android", "--renderer", "hybrid"])), /desktop/);
   assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--entry", "--js-only"])), /needs a value/);
   assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--qualities", "ultra"])), /desktop/);
+});
+
+test("desktop builds forward the primary pixel ceiling and dynamic resolution controls", () => {
+  const flags = ["--renderer", "hybrid", "--upscaler", "temporal", "--target-fps", "60", "--max-render-pixels", "2073600"];
+  assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...flags])), flags);
+});
+
+test("desktop can build the Vulkan FSR runtime and select the SDK upscaler", () => {
+  const flags = ["--renderer", "hybrid", "--upscaler", "fsr"];
+  const opts = ["build", "game.ts", ...flags];
+  assert.ok(desktopArgs(parseArgs(opts)).includes(join(process.cwd(), ".threert", "desktop-vendor")));
+  assert.ok(desktopArgs(parseArgs([...opts, "--js-only"])).includes(join(process.cwd(), ".threert", "desktop")));
+  const sdk = ["--renderer", "hybrid", "--with-fsr"];
+  assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...sdk])), sdk);
 });
 
 test("a desktop build can opt into a world-space irradiance cache", () => {

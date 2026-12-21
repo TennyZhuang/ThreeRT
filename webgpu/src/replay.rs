@@ -663,6 +663,7 @@ pub(crate) fn submit(st: &mut State, g: &Gpu, streams: &mut Vec<Vec<u32>>) {
     if crate::submit_mode() == SubmitMode::Threaded
         && !st.tuned
         && st.timer.is_none()
+        && st.view_scope.is_none()
         && !gpu::has_scope()
         && st.replay.ready()
         && enqueue(st, streams)
@@ -679,6 +680,7 @@ pub(crate) fn submit_one(st: &mut State, g: &Gpu, mut words: Vec<u32>) {
     if crate::submit_mode() == SubmitMode::Threaded
         && !st.tuned
         && st.timer.is_none()
+        && st.view_scope.is_none()
         && !gpu::has_scope()
         && st.replay.ready()
     {

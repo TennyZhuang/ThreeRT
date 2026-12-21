@@ -1,7 +1,7 @@
 // Translate native build and command-line flags using the public quality profiles.
 import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@threert/three/hybrid";
 
-export type LightingFlags = Pick<RayTracingOptions, "retainedPrepass" | "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "diffuseBounces" | "irradianceProbes" | "coverageRepair" | "maxShadowLights" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
+export type LightingFlags = Pick<RayTracingOptions, "retainedPrepass" | "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "diffuseBounces" | "irradianceProbes" | "coverageRepair" | "maxShadowLights" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale" | "targetFps" | "maxRenderPixels" | "shadowRayScale" | "diffuseRayScale" | "reflectionRayScale">;
 declare const __THREERT_HYBRID_OPTIONS__: LightingFlags;
 declare const __native: { sys: LightingFlags & {
   mode: string; balanced: number; live: number; interactive: number; samplingCounters?: number; reflectionCounters?: number; bounces?: 1 | 2 | 3 | 4;
@@ -16,7 +16,7 @@ export const prewarm = !!defaults.prewarm;
 export function initializeRayScale() {
   const sys = __native.sys;
   const quality = sys.quality ?? defaults.quality;
-  sys.raySampling ??= defaults.raySampling ?? "fixed";
+  sys.raySampling ??= defaults.raySampling ?? ((sys.targetFps ?? defaults.targetFps) ? "adaptive" : "fixed");
   sys.reflectionMode ??= defaults.reflectionMode ?? "hardware";
   if (sys.interactive && quality && rayTracingOptions({ quality }).rayScale === 0.5) sys.balanced = 1;
 }
@@ -25,6 +25,9 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
   const sys = __native.sys;
   const quality = sys.quality ?? defaults.quality;
   const mode = sys.mode;
+  const targetFps = sys.targetFps ?? defaults.targetFps;
+  const maxRenderPixels = sys.maxRenderPixels ?? defaults.maxRenderPixels;
+  const raySampling = sys.raySampling ?? defaults.raySampling ?? (targetFps ? "adaptive" : undefined);
   const live = !!sys.live;
   const radianceCache = !!(sys.radianceCache ?? defaults.radianceCache);
   const full = mode === "hybrid" || (sys.interactive && (mode === "raster" || mode === "maps"));
@@ -40,14 +43,18 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
   });
   return {
     ...preset, prewarm, effects: defaults.effects, retainedPrepass: defaults.retainedPrepass,
-    raySampling: sys.raySampling ?? defaults.raySampling,
+    raySampling,
     radianceCache,
     samplingCounters: !!sys.samplingCounters,
     reflectionMode: sys.reflectionMode ?? defaults.reflectionMode,
     reflectionCounters: !!sys.reflectionCounters,
-    denoiser: sys.denoiser ?? defaults.denoiser ?? (quality || live || radianceCache || sys.raySampling === "adaptive" ? "temporal" : "spatial"),
-    upscaler: sys.upscaler ?? defaults.upscaler ?? "off",
-    renderScale: sys.renderScale ?? defaults.renderScale ?? (quality ? preset.renderScale : 2/3),
+    denoiser: sys.denoiser ?? defaults.denoiser ?? (quality || live || radianceCache || raySampling === "adaptive" ? "temporal" : "spatial"),
+    upscaler: sys.upscaler ?? defaults.upscaler ?? (targetFps || maxRenderPixels ? "temporal" : "off"),
+    targetFps, maxRenderPixels,
+    renderScale: sys.renderScale ?? defaults.renderScale ?? (targetFps || maxRenderPixels ? 1 : quality ? preset.renderScale : 2/3),
+    shadowRayScale: sys.shadowRayScale ?? defaults.shadowRayScale,
+    diffuseRayScale: sys.diffuseRayScale ?? defaults.diffuseRayScale,
+    reflectionRayScale: sys.reflectionRayScale ?? defaults.reflectionRayScale,
     rayScale: sys.balanced ? 0.5 : sys.interactive || !quality ? 1 : preset.rayScale,
     lightRadius: defaultsForView?.lightRadius, aoRadius: defaultsForView?.aoRadius,
     shadows: !!full || mode === "shadows" || mode === "visibility",

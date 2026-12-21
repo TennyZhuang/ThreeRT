@@ -29,7 +29,7 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
   // After moving a whole ray cell, the previous footprint can miss narrow
   // highlights even when reprojection still finds the same receiver.
   let sharp = rough <= MIRROR_WIDTH;
-  let moved = speed >= f32(stride);
+  let moved = speed >= f32(reflectionStride);
   if (!sharp || measured || moved) {
     let risk = specular * (0.65 + contribution) + min(speed * 0.015,0.19);
     // Low-contrast broad lobes need extra samples chiefly when moving or
@@ -42,6 +42,16 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
     if (second) { flags |= SECOND_REFLECTION; }
     if (risk > 0.34 || (moved && !broad)) { flags |= FULL_REFLECTION; }
   }` : ""}
+  // Never reduce freshly uncovered, relit or moving receivers. Reprojection
+  // bypasses this classifier entirely for rejected history. Keep the full
+  // glossy budget for unstable highlights and material changes.
+  if (params.history.y >= 2.0 && measured && speed < 0.5) {
+    flags &= ~(FULL_AO | FULL_DIFFUSE | SECOND_DIFFUSE);
+    if (params.history.y >= 3.0) {
+      flags &= ~7u;
+      if ((flags & FULL_REFLECTION) == 0u) { flags &= ~SECOND_REFLECTION; }
+    }
+  }
   return flags;
 }
 `;

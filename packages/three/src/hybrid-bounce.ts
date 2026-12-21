@@ -1162,6 +1162,7 @@ const sampleDirections = (diffuseBounces: number, enqueue: boolean) => /* wgsl *
   // A bias keeps the ray clear of its receiver. The BRDF and reprojection
   // both use the true surface-to-eye vector, including at close range.
   let origin = position + n * bias;
+  let diffuseCell = cell / u32(diffuseStride / stride);
   ${enqueue ? "rayValues[cellAddress(cell)] = vec4f(origin,0);" : ""}
   let view = normalize(params.eye.xyz - position * params.eye.w);
   // A steep perturbation can point behind the eye at grazing angles.
@@ -1184,12 +1185,15 @@ ${!enqueue && diffuseBounces ? `
     let mirror = ray >= samples;
     var d: vec3f;
     ${!enqueue && diffuseBounces ? "var weight = 1.0;" : ""}
-    ${!enqueue && diffuseBounces > 1 ? "diffuseSeed = hash_hp(cell.x ^ (cell.y << 16u) ^ (ray * 0x9e3779b9u));" : ""}
+    ${diffuseBounces > 1 ? `// On separate grids the diffuse prefix may be absent at a mirror
+    // receiver. Reserve its logical slots so the mirror sequence stays fixed.
+    let sampleSlot = ray + select(0u, u32(params.bounce.x) - samples, mirror && diffuseStride != reflectionStride);
+    ${enqueue ? "" : "diffuseSeed = pathSeed(cell, sampleSlot, mirror);"}` : ""}
     if (mirror) {
       // A single tap without history can't resolve a subpixel lobe.
       var h = gloss;
       if (rough > MIRROR_WIDTH || mirrors > 1u || params.history.z != 0.0) {
-        let point = specularPoint(ray - samples, mirrors, phase, cell);
+        let point = specularPoint(ray - samples, mirrors, phase, cell / u32(reflectionStride / stride));
         h = sample_vndf(view, glossyFrame, a, point.x, point.y);
       }
       d = reflect(-view, h);
@@ -1203,7 +1207,7 @@ ${!enqueue && diffuseBounces ? `
       weight = smith * mix(guideF0,1.0,grazing) / referenceF;
       specWeight += weight;` : ""}
     } else {
-      let xy = disk(ray, samples, phase, cell, 4u);
+      let xy = disk(ray, samples, phase, diffuseCell, 4u);
       d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     }`;
 
@@ -1422,7 +1426,12 @@ ${reflection.code}
 ${diffuseBounces > 1 ? indirectLighting : ""}
 ${sceneFog || localMedia ? mediaWGSL(sceneFog,localMedia,volumes,listed) : ""}
 ${physicalFlags & spectral ? "var<private> splitSpectrum: bool;" : ""}
-${diffuseBounces > 1 ? "var<private> diffuseSeed: u32;" : ""}
+${diffuseBounces > 1 ? `var<private> diffuseSeed: u32;
+fn pathSeed(cell: vec2u, sampleSlot: u32, mirror: bool) -> u32 {
+  let spacing = select(diffuseStride, reflectionStride, mirror);
+  let logical = cell / u32(spacing / stride);
+  return hash_hp(logical.x ^ (logical.y << 16u) ^ (sampleSlot * 0x9e3779b9u));
+}` : ""}
 ${queued ? hitQueueWGSL(candidates, diffuseBounces) : ""}
 fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band: f32) -> vec4f {${reflection.before}
   var result = vec3f(0);
@@ -1664,7 +1673,7 @@ fn incoming(start: vec3f, dir: vec3f, segments: u32, specularRay: bool) -> vec4f
 
 ${queued ? `fn traceDirections(${sampleArguments}) {
 ${sampleDirections(diffuseBounces, true)}
-    classifyHit(origin, d, sampleAddress(cell, ray), mirror);
+    classifyHit(origin, d, sampleAddress(cell, ${diffuseBounces > 1 ? "sampleSlot" : "ray"}), mirror);
   }
 }` : ""}
 fn indirect(${sampleArguments}) -> mat2x4f {
@@ -1672,7 +1681,7 @@ fn indirect(${sampleArguments}) -> mat2x4f {
   var specular = vec4f(0);
   var hits = 0.0;
 ${sampleDirections(diffuseBounces, false)}
-    ${queued ? "let hit = rayValues[sampleAddress(cell, ray)];" :
+    ${queued ? `let hit = rayValues[sampleAddress(cell, ${diffuseBounces > 1 ? "sampleSlot" : "ray"})];` :
       `let hit = incoming(origin, d, select(${diffuseBounces || 1}u,u32(params.bounce.z),mirror), mirror);`}
     if (!mirror) {
       // A single ray cannot distinguish a rare outlier from a bright

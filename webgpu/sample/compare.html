@@ -101,7 +101,8 @@ const t = (cn,en) => zh ? cn : en;
 let scene="orrery", a="maps", b="hybrid", size="1920x1080";
 const slider=$("input");
 function labels() {
-  const reconstruction={fsr:"FSR 1",dlss:"DLSS SR",dlaa:"DLAA",rr:"DLSS RR",oidn:t("OIDN · 离线","OIDN · Offline")};
+  const fsr=capture.stats[scene].fsr?.upscalerVersion;
+  const reconstruction={temporal:"TAAU",fsr:fsr?"FSR "+fsr:"AMD FSR",dlss:"DLSS SR",dlaa:"DLAA",rr:"DLSS RR",oidn:t("OIDN · 离线","OIDN · Offline")};
   return zh ? {raster:"原始光栅", maps:"阴影贴图", shadows:"光追软阴影",ao:"环境遮蔽",visibility:"阴影 + AO",indirect:"间接光",reflection:"反射",hybrid:"混合 · 展示",live:"混合 · 实时",balanced:"混合 · 均衡",single:"一次反射",merged:"合批 · 实时",spatial:"空间滤波",...reconstruction} :
     {raster:"Raster",maps:"Shadow maps",shadows:"RT shadows",ao:"Occlusion",visibility:"Shadows + AO",indirect:"Indirect light",reflection:"Reflection",hybrid:"Hybrid · HQ",live:"Hybrid · Live",balanced:"Hybrid · Half",single:"One reflection",merged:"Merged · Live",spatial:"Spatial",...reconstruction};
 }
@@ -191,9 +192,10 @@ function show(){
     ["spatial","live",t("时域降噪","Temporal")],
   ];
   if(capture.views[scene].single)pairs.push(["single","hybrid",t("二次反射","Two hits")]);
+  const upscale=capture.views[scene].temporal ? "temporal" : "fsr";
   if(capture.views[scene].dlss) {
-    pairs.push(["fsr","dlss",t("超分","Upscaling")],["dlss","rr",t("光追重建","Ray reconstruction")]);
-  } else pairs.push(["live","fsr","FSR"]);
+    pairs.push([upscale,"dlss",t("超分","Upscaling")],["dlss","rr",t("光追重建","Ray reconstruction")]);
+  } else pairs.push(["live",upscale,labels()[upscale]]);
   if(scene==="circuit")pairs.push(["merged","live",t("合批","Batching")]);
   nav("#effects",pairs.map(([x,y,l])=>[x+"-"+y,l]),a+"-"+b,x=>{[a,b]=x.split("-");show()});
   const names=labels(), frames=capture.views[scene];

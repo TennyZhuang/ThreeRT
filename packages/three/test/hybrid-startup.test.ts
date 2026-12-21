@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { planRayGrid } from "../src/hybrid-options.ts";
 import * as THREE from "three/webgpu";
 import { VisibilityPipelines } from "../src/hybrid-pipelines.ts";
 import { HitTextures, mapSamplerBinding } from "../src/hybrid-surface.ts";
@@ -44,7 +45,7 @@ test("split rays use the same sampling budgets and record diagnostic atomics onc
     temporal: true,
     colored: true,
     origins: true,
-    half: true,
+    grid: planRayGrid({ rayScale: 0.5 }),
   };
   const single = visibilityWGSL("", options);
   const split = visibilityWGSL("", { ...options, split: true });

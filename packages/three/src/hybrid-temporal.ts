@@ -563,7 +563,8 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   ${adaptive ? "var flags = FULL_BUDGET;" : ""}
   var age = 1u;
   var velocity = vec2f(0);
-  if (params.history.y > 0.0 && id > 0u) {
+  let hasMotion = params.history.y > 0.0 && id > 0u;
+  if (hasMotion) {
     let w = vec4f(unproject(px, size, z).xyz, 1.0);
     let pose = previousPose(px,w.xyz);
     let prevWorld = vec4f(dot(row.x,pose), dot(row.y,pose), dot(row.z,pose), 1.0);
@@ -602,7 +603,9 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   }
   ${adaptive && bounce ? `if (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""}) { flags |= SKIP_REFLECTION; }` : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
-  let unjittered = velocity + params.jitter.zw - params.jitter.xy;
+  // Only a projected position includes jitter. Subtracting it from an
+  // absent vector moves the sky and samples outside the history image.
+  let unjittered = select(vec2f(0), velocity + params.jitter.zw - params.jitter.xy, hasMotion);
   textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
 }
 
@@ -614,7 +617,7 @@ ${bounce ? `
 
 ${adaptive ? classifyHistory(bounce) : ""}
 ${bounce ? reflectionHistory(guide) : ""}
-fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32, incident: bool, masks: bool) -> vec4f {
+fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: vec2f, weight: f32, bias: f32, spread: f32, sharp: f32, incident: bool, masks: bool, signalStride: i32) -> vec4f {
   let value = textureLoad(image, p, 0);
   if (weight <= 0.0 && !incident) { return value; }${filterIrradiance ? `
   // Filter only this frame's incident diffuse estimate. Never diffuse
@@ -652,7 +655,7 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: v
   // lobes use the radius of the spatial kernel to estimate the range of
   // current light. Reuse these taps for diffuse light just outside the
   // radius-two resolve, rejecting other surfaces and strong light edges.
-  let jump = select(1 + i32(round(spread * f32(2 * stride - 1))),3*stride,incident);
+  let jump = select(1 + i32(round(spread * f32(2 * signalStride - 1))),3*signalStride,incident);
   for (var i = 0; i < 4; i++) {
     let d = array<vec2i,4>(vec2i(0,1),vec2i(0,-1),vec2i(1,0),vec2i(-1,0))[i];
     let tap = clamp(p+d*jump,vec2i(0),limit);
@@ -702,8 +705,8 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: v
   if (masks) {
     if (!reactive) { return mix(value,old,weight); }
     let shift = max(vec4f(0),sign(value-filtered)*change*0.25);
-    let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,stride==2)*(hi-lo);
-    let threshold = vec4f(select(0.18,0.35,stride==2));
+    let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,signalStride==2)*(hi-lo);
+    let threshold = vec4f(select(0.18,0.35,signalStride==2));
     let trust = vec4f(1)-reactiveWeight*smoothstep(threshold,threshold+vec4f(0.24),shift/magnitude);
     return mix(value,old,weight*trust);
   }
@@ -717,8 +720,8 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, coord: v
     // Changes inside a high-contrast footprint are also caused by
     // stochastic coverage, especially with a rotating 2x2 ray grid.
     let footprint = length(hi.rgb-lo.rgb);
-    let magnitude = 0.05+max(length(value.rgb),length(filtered.rgb))+select(0.20,0.48,stride==2)*footprint;
-    let threshold = select(0.18,0.35,stride==2);
+    let magnitude = 0.05+max(length(value.rgb),length(filtered.rgb))+select(0.20,0.48,signalStride==2)*footprint;
+    let threshold = select(0.18,0.35,signalStride==2);
     confidence -= reactiveWeight*smoothstep(threshold,threshold+0.24,shift/magnitude);
   }
   // A stable, unlit receiver can have two histories. If even the dimmest
@@ -737,23 +740,23 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let q = clamp(p + vec2i(floor(v.xy + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);
   let speed = length(v.xy);
   let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
-  textureStore(visibility,p,bounded(raw,previousMask,p,vec2f(q),weight,0.025,0.0,0.0,false,true));
+  textureStore(visibility,p,bounded(raw,previousMask,p,vec2f(q),weight,0.025,0.0,0.0,false,true,shadowStride));
   ${bounce ? `
   // Keep the original tight bounds on fast motion and smooth mirrors.
   let stable = 1.0 - smoothstep(0.2,5.0,speed);
-  let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0,${filterIrradiance || cache},false);
+  let diffuse = bounded(diffuseIn,previousDiffuse,p,vec2f(q),weight,0.015,stable,0.0,${filterIrradiance || cache},false,diffuseStride);
   let rough = textureLoad(diffuseIn,p,0).a;
   let broad = smoothstep(0.06,0.34,rough) * stable;
   let sharp = 1.0-smoothstep(MIRROR_WIDTH,0.17,rough);
   // In a half-rate view only one phase in four has a ray centred on
   // this pixel. Trust an established, stationary footprint longer. A
   // rejected guide always starts at age one with zero weight.
-  let trust = select(0.0,0.5,stride==2)*stable*smoothstep(4.0,10.0,v.z);
+  let trust = select(0.0,0.5,reflectionStride==2)*stable*smoothstep(4.0,10.0,v.z);
   let mirror = mirrorHistory(p,q,size,weight+(1.0-weight)*trust,speed);
   let specQ = vec2i(floor(mirror.xy+0.5));
   ${adaptive ? `let residual = encodeResidual(p,q,specQ,v.z);
   textureStore(diffuseOut,p,vec4f(diffuse.rgb,residual));` : "textureStore(diffuseOut,p,diffuse);"}
-  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp,false,false);
+  let radiance = bounded(specularIn,previousSpecular,p,mirror.xy,mirror.z,0.006,broad,sharp,false,false,reflectionStride);
   // Reprojection needs the current hit distance, never a trail of old depths.
   textureStore(specularOut,p,vec4f(radiance.rgb,textureLoad(specularIn,p,0).w));` : ""}
 }

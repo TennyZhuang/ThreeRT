@@ -3144,6 +3144,7 @@ name = "threert-reconstruction"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ash",
  "cc",
  "dlss_wgpu",
  "oidn",

@@ -27,6 +27,11 @@ export interface HybridBuildDefaults {
   upscaler?: string;
   denoiser?: string;
   renderScale?: number;
+  targetFps?: number;
+  maxRenderPixels?: number;
+  shadowRayScale?: 0.5 | 1;
+  diffuseRayScale?: 0.5 | 1;
+  reflectionRayScale?: 0.5 | 1;
 }
 
 // Vulkan extensions are negotiated before the host can run the script.

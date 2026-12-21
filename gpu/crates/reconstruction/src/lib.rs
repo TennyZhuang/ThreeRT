@@ -7,6 +7,8 @@ use wgpu::{CommandBuffer, CommandEncoder, TextureView};
 #[cfg(dlss)]
 pub mod dlss;
 pub mod fsr;
+#[cfg(fsr_sdk)]
+mod fsr_sdk;
 #[cfg(feature = "hybrid")]
 pub mod hybrid;
 #[cfg(metalfx)]
@@ -44,6 +46,21 @@ impl Context {
         cache_dir: Option<&std::path::Path>,
         allow_dlss: bool,
     ) -> Result<Self, wgpu::RequestDeviceError> {
+        // The SDK selects its shader variant from Vulkan physical-device
+        // capabilities. Enable matching FP16 arithmetic on the logical device
+        // without advertising shader-f16 to application WGSL.
+        #[cfg(fsr_sdk)]
+        let desc = if adapter.get_info().backend == wgpu::Backend::Vulkan
+            && desc.required_features.contains(threert_gpu::RAY_QUERY)
+        {
+            wgpu::DeviceDescriptor {
+                required_features: desc.required_features
+                    | (adapter.features() & wgpu::Features::SHADER_F16),
+                ..desc
+            }
+        } else {
+            desc
+        };
         #[cfg(dlss)]
         {
             let info = adapter.get_info();
@@ -252,6 +269,11 @@ pub struct JointGuides<'a> {
 
 /// Replaces the upscale stage; reads ThreeRT's denoised image. ThreeRT still denoises and runs its post chain.
 pub trait UpscaleProvider: Send {
+    /// Display name reported by the selected runtime, when available.
+    fn version(&self) -> Option<&str> {
+        None
+    }
+
     /// On first use and when the size changes.
     fn prepare(&mut self, gpu: &Context, size: ReconstructionSize) -> Result<Prepared>;
 

@@ -24,7 +24,7 @@ fn filterThin(cell: vec2i, axis: vec2i) {
   let centre = textureLoad(thinInput,cell,0);
   if (centre.a<=0.0) { textureStore(thinOutput,cell,vec4f(0)); return; }
   let full = textureDimensions(thinGuide);
-  let guide = textureLoad(thinGuide,sourcePixel(cell,full),0);
+  let guide = textureLoad(thinGuide,gridPixel(cell,full,reflectionStride),0);
   let normal = decodeOct(guide.xy);
   let sigma = clamp(0.36 + guide.w*guide.w*40.0,0.38,6.0);
   let support = i32(ceil(sigma*2.0));
@@ -36,7 +36,7 @@ fn filterThin(cell: vec2i, axis: vec2i) {
       if (any(q<vec2i(0)) || any(vec2u(q)>=size)) { break; }
       let tap = textureLoad(thinInput,q,0);
       if (tap.a<=0.0 || abs(tap.a-previous)>max(0.002,centre.a*0.022)) { break; }
-      let g = textureLoad(thinGuide,sourcePixel(q,full),0);
+      let g = textureLoad(thinGuide,gridPixel(q,full,reflectionStride),0);
       if (abs(g.w-guide.w)>0.08 || dot(decodeOct(g.xy),normal)<0.985) { break; }
       let d = f32(k)/sigma;
       sum += vec4f(tap.rgb,1.0)*exp(-0.5*d*d);
@@ -61,7 +61,7 @@ export const thinTrace = (recover = false) => /* wgsl */ `
     if (layer==0u) {
       if (query.specular+query.diffuse==0u) { continue; }
     } else {
-      if (paneZ>=z) { break; }
+      if (!traceReflection || paneZ>=z) { break; }
       let guide = textureLoad(thinGuide,pixel,0);
       let n = decodeOct(guide.xy);
       let p = unproject(pixel,size,paneZ);
@@ -74,7 +74,7 @@ export const thinTrace = (recover = false) => /* wgsl */ `
     if (layer==0u) { radiance=light; }
     else { reflected=vec4f(light[1].rgb,reflected.a); }
   }
-  ${recover ? "if (!repair) { textureStore(thinOutput,id.xy,reflected); }" : "textureStore(thinOutput,id.xy,reflected);"}`;
+  ${recover ? "if (!repair && traceReflection) { textureStore(thinOutput,reflectionCell,reflected); }" : "if (traceReflection) { textureStore(thinOutput,reflectionCell,reflected); }"}`;
 
 // Only the front pane owns the sample. Depth-gate each tap and retain
 // Three's radiance on deeper layers, at silhouettes or when no ray fits.

@@ -18,19 +18,27 @@ mkdirSync(stills, { recursive: true });
 
 const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 const metadata = reuse ? read(info) : { adapter: "", views: {} };
-const accelerated = reuse ? !!metadata.views.circuit.dlss : process.argv.includes("--vendor");
+const accelerated = reuse ? !!(metadata.views.circuit.dlss || metadata.views.circuit.oidn || metadata.views.circuit.fsr) : process.argv.includes("--vendor");
 const vendor = join(root, "out/hybrid-vendor", "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
-if (!reuse && accelerated && !existsSync(vendor)) throw new Error("Build --with-dlss --with-oidn before --vendor");
+if (!reuse && accelerated && !existsSync(vendor)) throw new Error("Build the requested SDKs before --vendor");
 const baseSR = ["--live", "--render-scale", String(2/3)];
 const methods: Record<string, string[]> = {
   spatial: ["--live", "--denoiser", "spatial"],
   fsr: [...baseSR, "--upscaler", "fsr"],
+  temporal: [...baseSR, "--upscaler", "temporal"],
   dlss: [...baseSR, "--upscaler", "dlss"],
   rr: baseSR,
   dlaa: ["--live", "--upscaler", "dlss", "--render-scale", "1"],
-  oidn: ["--denoiser", "oidn"],
+  oidn: ["--denoiser", "oidn", "--upscaler", "off"],
 };
-const extras = ["dlss", "rr", "dlaa", "oidn"];
+function available(mode: string, dll: string) {
+  if (reuse) return !!metadata.views.circuit[mode];
+  if (!accelerated) return false;
+  return process.platform === "win32" ? existsSync(join(root, "out/hybrid-vendor", dll)) : mode !== "fsr";
+}
+const extras = available("dlss", "nvngx_dlss.dll") ? ["dlss", "rr", "dlaa"] : [];
+if (available("oidn", "OpenImageDenoise.dll")) extras.push("oidn");
+const upscale = available("fsr", "amd_fidelityfx_upscaler_vk.dll") ? "fsr" : "temporal";
 const views: Record<string, Record<string, string>> = {};
 const differences: Record<string, Record<string, { mae: number; over16: number }>> = {};
 
@@ -39,15 +47,15 @@ for (const view of ["circuit", "orrery", "gallery", "kaleido", "studio", "polish
   const size = scene === "studio" ? "1280x800" : "1920x1080";
   const frames: Record<string, string> = views[view] = {};
   const modes = ["maps", "raster", "shadows", "ao", "visibility", "indirect", "reflection", "hybrid", "live", "balanced"];
-  modes.push("spatial","fsr");
-  if (accelerated) modes.push(...extras);
+  modes.push("spatial", upscale);
+  modes.push(...extras);
   if (scene === "kaleido" || scene === "orrery") modes.push("single");
   if (scene === "circuit") modes.push("merged");
   for (const mode of modes) {
     const png = join(stills, view + "-" + mode + ".png");
     if (!reuse) {
       const base = ["live", "balanced", "single", "merged"].includes(mode) || methods[mode] ? "hybrid" : mode;
-      const res = spawnSync(extras.includes(mode) ? vendor : exe, [
+      const res = spawnSync(mode === "fsr" || extras.includes(mode) ? vendor : exe, [
         "--scene", scene, "--mode", base, "--size", size, "--shot", png,
         "--duration", "0", "--timeout", "90",
         ...(base === "hybrid" && mode !== "spatial" && mode !== "oidn" ? ["--frames", "16", "--denoiser",
@@ -71,7 +79,7 @@ for (const view of ["circuit", "orrery", "gallery", "kaleido", "studio", "polish
       const skipped = scene === "orrery" && ["ao","shadows","visibility"].includes(mode) ? 2 : 0;
       if (stats.active !== !["raster", "maps"].includes(mode) || stats.skippedMeshes !== skipped ||
           (base === "hybrid" && !stats.bounce)) throw new Error("Missing ray effect.\n" + log);
-      const expected = ({ fsr: "fsr", dlss: "dlss", dlaa: "dlss", rr: "dlss-rr" } as Record<string,string>)[mode];
+      const expected = ({ temporal: "temporal", fsr: "fsr", dlss: "dlss", dlaa: "dlss", rr: "dlss-rr" } as Record<string,string>)[mode];
       if (!last || last.reconstructionFallback || last.upscaler !== (expected ?? "off") ||
         (mode === "oidn" && last.denoiser !== "oidn")) throw new Error("Missing reconstruction.\n" + log);
       metadata.views[view] ??= {};
@@ -86,7 +94,7 @@ for (const view of ["circuit", "orrery", "gallery", "kaleido", "studio", "polish
   const rgb = (mode: string) => sharp(join(stills, view + "-" + mode + ".png")).removeAlpha().raw().toBuffer();
   const hq = await rgb("hybrid");
   differences[view] = {};
-  for (const mode of ["maps", "live", "balanced", "spatial", "fsr", ...(accelerated ? extras : [])]) {
+  for (const mode of ["maps", "live", "balanced", "spatial", upscale, ...extras]) {
     differences[view][mode] = difference(hq, await rgb(mode));
   }
   if (scene === "circuit") {

@@ -58,7 +58,7 @@ async function warm(renderer: T.WebGPURenderer, staged: boolean) {
   }
 }
 
-async function queues(renderer: T.WebGPURenderer, multi = false) {
+async function queues(renderer: T.WebGPURenderer, multi = false, mixed = false) {
   const scene = new T.Scene();
   const camera = new T.OrthographicCamera(-3.2, 3.2, 2, -2, 0.1, 40);
   camera.position.z = 2;
@@ -98,6 +98,7 @@ async function queues(renderer: T.WebGPURenderer, multi = false) {
     const pass = createHybridPass(renderer, {
       materialBinning, materialBinBudgetMiB, shadows: false, denoiser: "off", reflectionSamples: 3,
       reflectionBounces: 2, diffuseSamples: 2, diffuseBounces: multi ? 2 : 1, rayScale: 1,
+      diffuseRayScale: mixed ? 0.5 : 1,
     });
     const grouped = path === "bins";
     gate.value = 0.25;
@@ -115,7 +116,7 @@ async function queues(renderer: T.WebGPURenderer, multi = false) {
         (step !== "start" || s.pipelineSource === "compileAsync"), path + " " + step + " " + JSON.stringify(s));
       if (grouped) check(s.materialBinTiles > 1 && s.materialBinBytes <= 16 * 1024 * 1024, JSON.stringify(s));
       else check(!s.materialBinTiles && !s.materialBinBytes, "unused queue");
-      __native.sys.shot(__THREERT_SHOT_DIR__ + "/" + (multi ? "multi-" : "") + path + "-" + step + ".png");
+      __native.sys.shot(__THREERT_SHOT_DIR__ + "/" + (mixed ? "mixed-" : multi ? "multi-" : "") + path + "-" + step + ".png");
     }
     pass.dispose();
     layer.position.x = 0.4;
@@ -130,6 +131,7 @@ async function main() {
   await warm(renderer, false);
   await queues(renderer);
   await queues(renderer, true);
+  await queues(renderer, true, true);
   await next();
   console.log("material scheduling checks passed");
   __native.sys.exit(0);

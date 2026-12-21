@@ -7,8 +7,9 @@ import { loadManifest } from "./manifest.ts";
 import { REPO } from "./bundle.ts";
 import type { Args } from "../threert.ts";
 
-const values = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"];
-const toggles = ["coverage-repair", "prewarm", "radiance-cache", "with-dlss", "with-oidn", "debug", "js-only", "analyze"];
+export const desktopValueFlags = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "target-fps", "max-render-pixels",
+  "shadow-ray-scale", "diffuse-ray-scale", "reflection-ray-scale", "analyze-frame", "analyze-frames"];
+const toggles = ["coverage-repair", "prewarm", "radiance-cache", "with-dlss", "with-fsr", "with-oidn", "debug", "js-only", "analyze"];
 
 export function desktopArgs({ flags, _ }: Args) {
   const source = _[1] && /\.[cm]?[jt]sx?$/i.test(_[1]) ? _[1] : undefined;
@@ -26,7 +27,7 @@ export function desktopArgs({ flags, _ }: Args) {
     if (toggles.includes(key)) {
       if (flags.get(key) !== true) throw new Error("--" + key + " takes no value");
       params.push("--" + key);
-    } else if (values.includes(key)) {
+    } else if (desktopValueFlags.includes(key)) {
       params.push("--" + key, value(key)!);
     } else if (!["project", "renderer", "out", "entry", "html", "assets", "release"].includes(key)) {
       throw new Error("Unknown desktop build option --" + key);
@@ -47,7 +48,8 @@ export function desktopArgs({ flags, _ }: Args) {
     // Discover nested app packages unless the caller chose a project boundary.
     if (flags.has("project") || manifest) params.push("--base", project);
     params.push("--entry", resolve(project, entry));
-    const vendor = flags.has("with-dlss") || flags.has("with-oidn");
+    const vendor = flags.has("with-fsr") || flags.has("with-dlss") || flags.has("with-oidn") ||
+      (!flags.has("js-only") && value("upscaler") === "fsr");
     params.push("--out", out ? resolve(out) : join(project, ".threert", vendor ? "desktop-vendor" : "desktop"));
   } else if (out) params.push("--out", resolve(out));
   if (assets) params.push("--assets", resolve(project, assets));

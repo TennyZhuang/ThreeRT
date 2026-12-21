@@ -12,7 +12,22 @@ import { verifyRefit, type Frame as RefitFrame } from "./refit-checks.ts";
 const root = join(import.meta.dirname, "..");
 const requireDLSS = process.argv.includes("--require-dlss");
 const requireOIDN = process.argv.includes("--require-oidn");
-const vendor = process.argv.includes("--vendor") || requireDLSS || requireOIDN;
+const requireFSR4 = process.argv.includes("--require-fsr4");
+const requireFSR = process.argv.includes("--require-fsr") || requireFSR4;
+const vendor = process.argv.includes("--vendor") || requireDLSS || requireOIDN || requireFSR;
+
+function checkFsr(stats: { upscaler: string; upscalerVersion: string | null; reconstructionFallback: string | null } | undefined) {
+  assert.ok(stats, "No active view to validate FSR");
+  if (stats.upscaler === "fsr") {
+    assert.equal(stats.reconstructionFallback, null);
+    assert.match(stats.upscalerVersion ?? "", requireFSR4 ? /^4\./ : /^(3\.1\.|4\.)/);
+  } else {
+    assert.ok(!requireFSR, "FSR runtime unavailable: " + stats.reconstructionFallback);
+    assert.equal(stats.upscaler, "temporal");
+    assert.ok(stats.reconstructionFallback);
+    assert.equal(stats.upscalerVersion, null);
+  }
+}
 function option(name: string) {
   const i = process.argv.indexOf(name);
   if (i < 0) return;
@@ -56,11 +71,13 @@ if (application) {
   console.log("[hybrid] Application report " + report);
   if (!automatic.traced) console.warn("[hybrid] No traced view observed. Check rasterReason and the chosen main view.");
   if (process.argv.includes("--require-rt")) assert.ok(automatic.traced, "Expected an active traced view");
+  if (requireFSR) checkFsr(automatic.calls.findLast(s => s.active));
   if (requireDLSS) assert.ok(automatic.calls.some(s => ["dlss", "dlss-rr"].includes(s.upscaler)));
   if (requireOIDN) assert.ok(automatic.calls.some(s => s.denoiser === "oidn"));
   process.exit(0);
 }
-for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],["--reflection-samples"],
+for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],
+                                    ["--shadow-ray-scale","0"],["--diffuse-ray-scale","0.75"],["--reflection-ray-scale"],["--reflection-samples"],
                                     ["--transparent-layers","0"],["--transparent-layers","17"],["--transmission-crossings","2.5"],["--bounces","5"],
                                     ["--reflection-samples","-1"],["--reflection-samples","1.5"],["--reflection-samples","65"]]) {
   const invalid = spawnSync(bin,["--frames","1",flag,...value],{cwd:root,encoding:"utf8",timeout:10_000,windowsHide:true});
@@ -180,7 +197,7 @@ compare("canvasUnavailable", "canvasOff", true);
 const log = run(["--script", script], true);
 if (!log.includes("hardware ray queries: true")) {
   compare("fallbackReference", "fallback", true);
-  if (process.argv.includes("--require-rt") || requireDLSS || requireOIDN) throw new Error("No hardware ray queries");
+  if (process.argv.includes("--require-rt") || requireFSR || requireDLSS || requireOIDN) throw new Error("No hardware ray queries");
   console.log("[hybrid] Fallback only. GPU assertions skipped.");
 } else {
   const coverage = join(out, "test/material-coverage.js");
@@ -468,12 +485,34 @@ if (!log.includes("hardware ray queries: true")) {
     assert.equal(readings(delayed)[0].pipelineSource,"compileAsync");
   }
   assert.ok(viaPass[0].pipelineSource==="compileAsync" && viaPass.every(s=>s.active && s.instances===2));
-  // A single-color upscaler may not replace the game's multi-attachment target.
+  // Orthographic cameras retain the original application targets.
   const preserved=readings(inspectOutput("mrt-upscale",true,"hybrid","--upscaler","fsr","--render-scale","0.67"));
   for (const state of preserved) assert.partialDeepStrictEqual(state,{
     active:true, upscaler:"off", reconstructionFallback:"multiple-render-targets", renderWidth:641, renderHeight:401,
   });
   equivalent("entry-auto","entry-mrt-upscale");
+  const attachments = join(out,"test/pass-attachments.js");
+  writeFileSync(attachments,await bundleHybridEntry(join(root,"webgpu/tests/entries/pass-attachments.ts")));
+  for (const method of ["temporal","fsr",...(requireDLSS ? ["dlss"] : [])]) {
+    const image = file("attachments-" + method);
+    const calls = readings(run(["--script",attachments,"--frames","8","--shot",image,
+      "--live","--upscaler",method,"--render-scale","0.5"],true));
+    if (method === "fsr") checkFsr(calls.at(-1));
+    else assert.partialDeepStrictEqual(calls.at(-1), { upscaler:method, reconstructionFallback:null });
+    assert.partialDeepStrictEqual(calls.at(-1), {
+      active:true, renderWidth:321, renderHeight:201,
+      outputWidth:641, outputHeight:401,
+    });
+    const {data,width,height} = PNG.sync.read(readFileSync(image));
+    assert.deepEqual([width,height],[641,401]);
+    const at = (x:number,y:number,channel:number) => data[(y*width+x)*4+channel];
+    assert.ok(at(100,100,0)>210 && at(100,100,1)<20,"missing beauty");
+    for (let x=8; x<200; x++) {
+      assert.ok(at(x,0,1)>200 && Math.abs(at(x,0,1)-at(x,1,1))<32, "jitter darkened the sky boundary");
+    }
+    assert.ok(at(320,100,1)>240 && at(320,300,1)<10,"missing or inverted mask");
+    assert.ok(at(540,100,2)>240 && at(540,300,2)>240,"depth attachment changed");
+  }
   // Both shortcuts can read resolved HDR from PassNode without redirecting
   // its depth or its second output. This emitter is outside the main view.
   for (const mode of ["hit-reuse", "screen-first"]) {
@@ -934,6 +973,7 @@ if (!log.includes("hardware ray queries: true")) {
   for (const step of ["start", "edit", "empty"]) {
     for (const path of ["auto", "bins", "limited"]) equivalent(path + "-" + step, "inline-" + step);
     equivalent("multi-bins-" + step, "multi-inline-" + step);
+    equivalent("mixed-bins-" + step, "mixed-inline-" + step);
   }
   compare("multi-bins-start", "multi-bins-edit");
   compare("multi-bins-edit", "multi-bins-empty");
@@ -1162,6 +1202,11 @@ if (!log.includes("hardware ray queries: true")) {
   assert.ok(measureLight("relit-1").red > 0.7 * referenceLight, "delayed response on a dark receiver");
   assert.ok(Math.abs(measureLight("relit").red / referenceLight - 1) < 0.05, "black cells stayed dark after relighting");
 
+  await runFixture("reconstruction", /reconstruction checks passed/);
+  await runFixture("ray-grid", /ray grid checks passed/);
+  equivalent("grid-1-1", "grid-1-0.5");
+  equivalent("grid-0.5-1", "grid-0.5-0.5");
+  compare("grid-1-1", "grid-0.5-0.5");
   const samplingTest = join(out, "test/sampling.js");
   for (const name of ["cold", "split", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
       "glossy-0","glossy-1","glossy-12","glossy-13","glossy-reference","glossy-dark","glossy-off"]) {
@@ -1365,20 +1410,30 @@ if (!log.includes("hardware ray queries: true")) {
   compare("balancedMoved", "balancedEdited");
   // Exercise the HDR render target, bloom, desktop GLB decode, indexed
   // instancing, and reflection of one mirror in another.
-  function capture(scene: string, name: string, ...args: string[]) {
+  function captureFrame(scene: string, name: string, ...args: string[]) {
     if (existsSync(file(name))) unlinkSync(file(name));
     const render = run(["--scene", scene, "--shot", file(name), ...args], true);
     const stats = readings(render).at(-1);
     assert.partialDeepStrictEqual(stats, {
-      active: true, bounce: true, skippedMeshes: 0, normalUploadBytes: 0, rasterReason: null,
+      active: true, bounce: true, skippedMeshes: 0, rasterReason: null,
     });
     const image = PNG.sync.read(readFileSync(file(name)));
     assert.ok(image.data.some((v, i) => i % 4 !== 3 && v > 175), name + " looks blank");
     return stats;
   }
+  function capture(scene: string, name: string, ...args: string[]) {
+    const stats = captureFrame(scene, name, ...args);
+    assert.equal(stats.normalUploadBytes, 0, name + " re-uploaded normals after warmup");
+    return stats;
+  }
   capture("circuit", "circuit");
   capture("circuit", "repeat", "--ray-sampling", "fixed");
   compare("circuit", "repeat", true);
+  assert.partialDeepStrictEqual(capture("gallery", "mixed-grid", "--shadow-ray-scale", "0.5",
+    "--diffuse-ray-scale", "1", "--reflection-ray-scale", "0.5"), {
+    rayWidth: 641, rayHeight: 401, shadowRayWidth: 321, shadowRayHeight: 201,
+    diffuseRayWidth: 641, diffuseRayHeight: 401, reflectionRayWidth: 321, reflectionRayHeight: 201,
+  });
   capture("gallery", "gallery");
   assert.equal(capture("orrery", "orrery").sampledTextures, 2);
   capture("kaleido", "single", "--bounces", "1");
@@ -1437,10 +1492,11 @@ if (!log.includes("hardware ray queries: true")) {
   const app = join(project, ".threert/desktop/sample.js");
   const loaded = run(["--script", app, "--frames", "4", "--shot", file("model")], true);
   assert.match(loaded, /local texture decoded/);
+  checkFsr(readings(loaded).at(-1));
   assert.partialDeepStrictEqual(readings(loaded).at(-1), {
     instances: 2, skippedMeshes: 0, sampledTextures: 3, preparedVertexBytes: 0, blasBuilds: 0,
     raySampling: "adaptive", reflectionMode: "hit-reuse", reflectionHistory: true,
-    instanceUpdates: 0, tlasBuilt: false, upscaler: "fsr", renderWidth: 481, renderHeight: 301,
+    instanceUpdates: 0, tlasBuilt: false, renderWidth: 481, renderHeight: 301,
   });
   const native = run(["--script", app, "--frames", "4", "--upscaler", "off",
     "--reflection-mode", "screen-first", "--ray-sampling", "sobol", "--shot", file("nativeModel")], true);
@@ -1467,13 +1523,39 @@ if (!log.includes("hardware ray queries: true")) {
   }
 
   const sr = ["--quality", "balanced", "--render-scale", "0.6666666666666666", "--frames", "8"];
+  const capped = capture("studio", "capped", "--frames", "8", "--max-render-pixels", "64000", "--denoiser", "off");
+  assert.partialDeepStrictEqual(capped, {
+    upscaler: "temporal", reconstructionFallback: null, outputWidth: 641, outputHeight: 401,
+    renderWidth: 319, renderHeight: 200, dynamicResolution: false, dynamicResolutionFallback: null, viewGpuMs: null,
+  });
+  const dynamic = capture("studio", "dynamic", "--frames", "24", "--target-fps", "60", "--render-scale", "0.5");
+  assert.partialDeepStrictEqual(dynamic, {
+    upscaler: "temporal", reconstructionFallback: null, raySampling: "adaptive", outputWidth: 641, outputHeight: 401,
+    renderWidth: 321, renderHeight: 201,
+  });
+  if (dynamic.dynamicResolution) {
+    assert.ok(dynamic.viewGpuMs > 0);
+    assert.equal(dynamic.dynamicResolutionFallback, null);
+  } else {
+    assert.equal(dynamic.viewGpuMs, null);
+    assert.equal(dynamic.dynamicResolutionFallback, "gpu-timestamps-unavailable");
+  }
   const fsr = capture("studio", "fsr", ...sr, "--upscaler", "fsr");
-  assert.partialDeepStrictEqual(fsr, { upscaler: "fsr", reconstructionFallback: null, renderWidth: 428, renderHeight: 268 });
+  checkFsr(fsr);
+  // Reading the freshly written output must not cause a deferred wgpu clear.
+  const firstFsr = captureFrame("studio", "fsr-first", "--frames", "1", "--denoiser", "off",
+    "--upscaler", "fsr", "--render-scale", "0.5");
+  checkFsr(firstFsr);
+  assert.equal(firstFsr.historyFrames, 1);
+  assert.ok(firstFsr.normalUploadBytes > 0);
+  assert.partialDeepStrictEqual(fsr, { renderWidth: 428, renderHeight: 268 });
+  checkFsr(capture("studio", "fsr-no-filter", ...sr, "--denoiser", "off", "--upscaler", "fsr"));
+  capture("studio", "temporalSR", ...sr, "--upscaler", "temporal");
   if (process.platform !== "darwin") {
     const fallback = capture("studio", "fallbackSR", ...sr, "--upscaler", "metalfx");
-    assert.equal(fallback.upscaler, "fsr");
+    assert.equal(fallback.upscaler, "temporal");
     assert.ok(fallback.reconstructionFallback);
-    compare("fsr", "fallbackSR", true);
+    compare("temporalSR", "fallbackSR", true);
   }
   if (requireDLSS) {
     assert.partialDeepStrictEqual(capture("studio", "dlss", ...sr, "--upscaler", "dlss", "--denoiser", "off"),
@@ -1494,12 +1576,12 @@ if (!log.includes("hardware ray queries: true")) {
     compare("dlss", "rr");
   } else if (!vendor) {
     const fallback = capture("studio", "rrFallback", ...sr, "--denoiser", "dlss-rr");
-    assert.partialDeepStrictEqual(fallback, { upscaler: "fsr", denoiser: "temporal" });
+    assert.partialDeepStrictEqual(fallback, { upscaler: "temporal", denoiser: "temporal" });
     assert.ok(fallback.reconstructionFallback);
-    compare("fsr", "rrFallback", true);
+    compare("temporalSR", "rrFallback", true);
     assert.partialDeepStrictEqual(capture("studio","rrFallbackAdaptive",...sr,
       "--denoiser","dlss-rr","--ray-sampling","adaptive"),
-      { upscaler:"fsr", denoiser:"temporal", raySampling:"adaptive" });
+      { upscaler:"temporal", denoiser:"temporal", raySampling:"adaptive" });
   }
   if (requireOIDN) {
     assert.partialDeepStrictEqual(capture("studio","oidn-hit","--reflection-mode","hit-reuse","--denoiser","oidn"),

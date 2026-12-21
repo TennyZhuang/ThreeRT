@@ -60,11 +60,19 @@ export interface HybridOptions {
   upscaler?: Upscaler;
   /** Render resolution relative to display when using a reconstruction method. */
   renderScale?: number;
+  /** Optional internal pixel budget. Applies before the effect-specific ray grids. */
+  maxRenderPixels?: number;
+  /** Enable feedback from GPU timestamps. renderScale is the upper limit. */
+  targetFps?: number;
   /** Cap for temporal accumulation, 2 to 32 frames. */
   historyLength?: number;
-  /** Trace at full or half width and height. The primary view stays full size.
+  /** Trace at full or half the primary view dimensions.
    * Half resolution always uses the depth/normal-aware resolve. */
   rayScale?: 1 | 0.5;
+  /** Overrides relative to the primary view. Shadows and AO share one visibility mask. */
+  shadowRayScale?: 1 | 0.5;
+  diffuseRayScale?: 1 | 0.5;
+  reflectionRayScale?: 1 | 0.5;
   /** Re-trace missing half-resolution receivers using a GPU work list. */
   coverageRepair?: boolean;
   /** Diffuse samples per receiver. Defaults to zero in the low-level pass. */
@@ -227,7 +235,18 @@ export interface HybridStats {
   skippedVolumes: number;
   denoiser: Exclude<NonNullable<HybridOptions["denoiser"]>, "auto">;
   upscaler: Exclude<Upscaler, "auto"> | "dlss-rr" | "metalfx-denoised";
+  /** Provider version reported by the active SDK context. */
+  upscalerVersion: string | null;
   reconstructionFallback: string | null;
+  outputWidth: number;
+  outputHeight: number;
+  /** Latest sampled GPU time for the primary view, excluding presentation. */
+  viewGpuMs: number | null;
+  dynamicResolution: boolean;
+  /** Reason requested GPU feedback is inactive for this view. */
+  dynamicResolutionFallback: "gpu-timestamps-unavailable" | null;
+  /** Adaptive sampling budget level at the lower resolution limit. */
+  rayBudgetLevel: number;
   renderWidth: number;
   renderHeight: number;
   historyFrames: number;
@@ -240,8 +259,15 @@ export interface HybridStats {
   coverageRepairBytes: number;
   movingInstances: number;
   motionUploadBytes: number;
+  /** Shared dispatch size, followed by the effective sampling extents. */
   rayWidth: number;
   rayHeight: number;
+  shadowRayWidth: number;
+  shadowRayHeight: number;
+  diffuseRayWidth: number;
+  diffuseRayHeight: number;
+  reflectionRayWidth: number;
+  reflectionRayHeight: number;
 }
 
 export function clamp(v: number, lo: number, hi: number) {
@@ -275,7 +301,14 @@ export const emptyStats = (): HybridStats => ({
   pendingPrograms: 0,
   upscaler: "off",
   rasterReason: null,
+  upscalerVersion: null,
   reconstructionFallback: null,
+  outputWidth: 0,
+  outputHeight: 0,
+  viewGpuMs: null,
+  dynamicResolution: false,
+  dynamicResolutionFallback: null,
+  rayBudgetLevel: 0,
   renderWidth: 0,
   renderHeight: 0,
   denoiser: "off",
@@ -332,6 +365,12 @@ export const emptyStats = (): HybridStats => ({
   normalUploadBytes: 0,
   rayWidth: 0,
   rayHeight: 0,
+  shadowRayWidth: 0,
+  shadowRayHeight: 0,
+  diffuseRayWidth: 0,
+  diffuseRayHeight: 0,
+  reflectionRayWidth: 0,
+  reflectionRayHeight: 0,
 });
 
 export type RayTracingQuality = "performance" | "balanced" | "quality" | "ultra";
@@ -355,8 +394,22 @@ export function checkHybridOptions(options: HybridOptions) {
     throw new TypeError("coverageRepair must be a boolean");
   if (options.irradianceProbes !== undefined && typeof options.irradianceProbes !== "boolean")
     throw new TypeError("irradianceProbes must be a boolean");
+  for (const key of ["maxRenderPixels", "targetFps"] as const) {
+    const n = options[key];
+    if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 0xffffffff))
+      throw new RangeError(key + " must be a positive 32-bit integer");
+  }
+  if (options.upscaler !== undefined && !["off", "auto", "temporal", "fsr", "dlss", "metalfx"].includes(options.upscaler))
+    throw new RangeError("Unknown upscaler " + options.upscaler);
+  if (options.renderScale !== undefined && !(Number.isFinite(options.renderScale) && options.renderScale >= 1/3 && options.renderScale <= 1))
+    throw new RangeError("renderScale must be between 1/3 and 1");
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
+  for (const key of ["shadowRayScale", "diffuseRayScale", "reflectionRayScale"] as const) {
+    const value = options[key];
+    if (value !== undefined && value !== 1 && value !== 0.5)
+      throw new RangeError(key + " must be 0.5 or 1");
+  }
   for (const name of ["radianceCache", "reflectionGuide", "materialBinning", "retainedPrepass"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
@@ -374,11 +427,36 @@ export function checkHybridOptions(options: HybridOptions) {
   }
 }
 
-// Resolve pass-lifetime resource requirements once. A joint reconstruction
-// provider can fall back to our temporal filter on any given view, so keep
-// the fallback resources even when it handles the current frame.
+// All effects share a dispatch. An inactive signal inherits the finest active
+// grid so that overriding a disabled effect cannot increase the cost.
+export function planRayGrid(options: HybridOptions) {
+  const stride = (scale = options.rayScale) => scale === 0.5 ? 2 : 1;
+  const visible = options.shadows !== false || ((options.aoSamples ?? 8) >= 1 && (options.aoRadius ?? 1) > 0);
+  const shadow = visible ? stride(options.shadowRayScale) : undefined;
+  const diffuse = (options.diffuseSamples ?? 0) >= 1 ? stride(options.diffuseRayScale) : undefined;
+  const reflection = (options.reflectionSamples ?? 0) >= 1 ? stride(options.reflectionRayScale) : undefined;
+  const active = [shadow, diffuse, reflection];
+  const dispatch = active.includes(1) ? 1 : active.includes(2) ? 2 : stride();
+  return {
+    dispatch,
+    shadow: shadow ?? dispatch,
+    diffuse: diffuse ?? dispatch,
+    reflection: reflection ?? dispatch,
+    hasHalf: dispatch === 2 || active.includes(2),
+    mixed: dispatch === 1 && active.includes(2),
+  } as const;
+}
+
+export type RayGrid = ReturnType<typeof planRayGrid>;
+
+export function viewUpscaler(options: HybridOptions) {
+  return options.upscaler ?? (options.targetFps || options.maxRenderPixels ? "temporal" : "off");
+}
+
+// A joint provider can fall back per view. Keep the fallback resources
+// available even when the provider handles the current frame.
 export function planSampling(options: HybridOptions) {
-  const requested = checkRaySampling(options.raySampling);
+  const requested = checkRaySampling(options.raySampling ?? (options.targetFps ? "adaptive" : undefined));
   const reflections = (options.reflectionSamples ?? 0) >= 1;
   const reuseMode = reflections && options.reflectionMode !== "hardware" ? options.reflectionMode : undefined;
   const reuse = !!reuseMode;
@@ -389,16 +467,16 @@ export function planSampling(options: HybridOptions) {
     (options.denoise === false ? "off" : requested === "adaptive" || cache ? "temporal" : "spatial");
   const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
   const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
-  const upscale = options.upscaler ?? "off";
-  const half = options.rayScale === 0.5;
+  const upscale = viewUpscaler(options);
+  const grid = planRayGrid(options);
   const adaptive = requested === "adaptive" && accumulate;
   const feedback = adaptive || (cache && accumulate);
   return {
-    half,
+    grid,
     filter: accumulate ? "temporal" : denoiser === "off" ? "off" : "spatial",
-    resolve: half || denoiser !== "off",
+    resolve: grid.hasHalf || denoiser !== "off",
     reconstruct: reuse || upscale !== "off" || denoiser === "oidn" || joint,
-    motion: reuse || accumulate || (upscale !== "off" && upscale !== "fsr"),
+    motion: reuse || accumulate || upscale !== "off",
     validateColor: reuse || feedback,
     bounces,
     trackEmission: !!bounces || cache,
@@ -442,7 +520,7 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
     shadows: true,
     shadowSamples,
     rayScale,
-    renderScale,
+    renderScale: options.targetFps || options.maxRenderPixels ? 1 : renderScale,
     reflectionBounces,
     maxTransparentLayers: quality === "ultra" ? 12 : quality === "quality" ? 8 : 4,
     maxTransmissionCrossings: quality === "quality" || quality === "ultra" ? 8 : 4,

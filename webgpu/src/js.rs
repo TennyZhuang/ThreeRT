@@ -82,6 +82,27 @@ fn invalid(c: Ctx, msg: String) -> NativeResult {
 #[cfg(feature = "ray-query")]
 fn install_reconstruction(c: Ctx, o: Value) {
     use crate::reconstruction;
+    if let Some(g) = gpu::get() {
+        let markers = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        if g.device.features().contains(markers) && crate::timing::vulkan_timestamp_bits() >= 40 {
+            use crate::timing::view;
+            o.set(c, "beginViewSample", c.function(|c, _, a| {
+                let g = gpu()?;
+                let id = u(c,a,0);
+                Ok(with(|st| view::begin(st, g.as_ref(), id)).map_or_else(|| c.null(), |v| c.bool(v)))
+            }));
+            o.set(c, "endViewSample", c.function(|c, _, a| {
+                let g = gpu()?;
+                let id = u(c,a,0);
+                with(|st| view::end(st, g.as_ref(), id));
+                Ok(c.null())
+            }));
+            o.set(c, "readViewSample", c.function(|c, _, a| {
+                let id = u(c,a,0);
+                Ok(with(|st| view::read_ms(st, id)).map_or_else(|| c.null(), |ms| c.num(ms)))
+            }));
+        }
+    }
     o.set(c, "prepareReconstruction", c.function(|c, _, a| {
         let g = gpu()?;
         let id = u(c,a,0);

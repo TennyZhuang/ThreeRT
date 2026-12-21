@@ -13,6 +13,7 @@
 // --rebuild, --iphone --identity <name> --profile <file>.
 import { relative, resolve } from "node:path";
 import { loadManifest } from "./src/manifest.ts";
+import { buildDesktop, desktopValueFlags } from "./src/desktop.ts";
 import { bundle } from "./src/bundle.ts";
 
 const HELP = `threert: package a three.js game for mobile or desktop
@@ -46,11 +47,17 @@ Options
   --effects <name>   marked (default), world
   --reflection-mode <name>  hardware, screen-first, hit-reuse
   --quality <name>   performance, balanced, quality, ultra
-  --upscaler <name>  auto, off, fsr, dlss, metalfx
+  --upscaler <name>  auto, off, temporal, fsr, dlss, metalfx
+  --target-fps N     adapt internal resolution to GPU time
+  --max-render-pixels N  cap the internal view before reconstruction
   --denoiser <name>  auto, off, spatial, temporal, oidn, dlss-rr, metalfx-denoised
   --render-scale <n> internal resolution scale, 1/3 to 1
+  --shadow-ray-scale <n>     shadow and AO resolution, 0.5 or 1
+  --diffuse-ray-scale <n>    diffuse resolution, 0.5 or 1
+  --reflection-ray-scale <n> reflection resolution, 0.5 or 1
   --prewarm          prepare node materials during the first draw of each view
   --with-dlss        build with the NVIDIA SDK
+  --with-fsr         build with the AMD FSR SDK for Vulkan
   --with-oidn        build with Open Image Denoise
   --analyze          run the hybrid entry and save a coverage image, HTML and JSON
   --analyze-frame <n>  inspect a particular frame (1-based, implies --analyze)
@@ -73,8 +80,7 @@ export function parseArgs(argv: string[]): Args {
     if (!arg.startsWith("--")) { _.push(arg); continue; }
     const [key, inline] = arg.slice(2).split(/=(.*)/s, 2);
     if (inline !== undefined) flags.set(key, inline);
-    else if (["project", "device", "port", "name", "id", "out", "identity", "profile", "renderer", "entry", "html", "assets", "bundler",
-      "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "analyze-frame", "analyze-frames"].includes(key) && argv[i + 1] && !argv[i + 1].startsWith("--")) flags.set(key, argv[++i]);
+    else if (["project", "device", "port", "name", "id", "out", "identity", "profile", "renderer", "entry", "html", "assets", ...desktopValueFlags].includes(key) && argv[i + 1] && !argv[i + 1].startsWith("--")) flags.set(key, argv[++i]);
     else flags.set(key, true);
   }
   return { _, flags };
@@ -111,7 +117,6 @@ async function main(argv: string[]) {
     }
     case "build": case "run": case "dev": {
       if (args.flags.has("renderer") || platform === "desktop") {
-        const { buildDesktop } = await import("./src/desktop.ts");
         return buildDesktop(args);
       }
       if (platform !== "android" && platform !== "ios") throw new Error(`threert ${command} android|ios`);
