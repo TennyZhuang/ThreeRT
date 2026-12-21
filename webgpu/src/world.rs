@@ -241,7 +241,12 @@ pub fn col_major_to_row_major_3x4(m: &[f32; 16]) -> [f32; 12] {
 /// Multiply two Three.js column-major 4×4 matrices (`a * b`).
 #[inline]
 pub fn mul_mat4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
-    let mut out = [0.0f32; 16];
+    mul_mat4_f64(&a.map(f64::from), &b.map(f64::from)).map(|v| v as f32)
+}
+
+#[inline]
+fn mul_mat4_f64(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut out = [0.0f64; 16];
     for c in 0..4 {
         let b0 = b[c * 4];
         let b1 = b[c * 4 + 1];
@@ -259,6 +264,12 @@ pub fn mul_mat4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 /// `THREE.Matrix4.invert()`). Returns `None` if singular or non-finite.
 #[inline]
 pub fn invert_mat4(m: &[f32; 16]) -> Option<[f32; 16]> {
+    let inv = invert_mat4_f64(&m.map(f64::from))?.map(|v| v as f32);
+    inv.iter().all(|x| x.is_finite()).then_some(inv)
+}
+
+#[inline]
+fn invert_mat4_f64(m: &[f64; 16]) -> Option<[f64; 16]> {
     let n11 = m[0];
     let n21 = m[1];
     let n31 = m[2];
@@ -1385,6 +1396,19 @@ impl RetainedWorld {
         let world_unchanged = (sync_flags & SYNC_WORLD_UNCHANGED) != 0;
         let parent_changed = !shadow.has_world
             || (!world_unchanged && self.prims.world_matrix[idx] != *world_matrix);
+        // An unchanged local pose L cancels in (P_old L) * inverse(P_new L).
+        // Compute the shared motion once, with Three's parent precision, before
+        // narrowing for the GPU. Rotating a pool must not introduce different
+        // per-copy errors into the temporal filter.
+        let parent_motion = if parent_changed && shadow.has_world && !instanced_changed {
+            invert_mat4_f64(world_matrix).and_then(|inverse| {
+                let delta = mul_mat4_f64(&self.prims.world_matrix[idx], &inverse);
+                let motion = col_major_to_row_major_3x4(&delta.map(|v| v as f32));
+                motion.iter().all(|v| v.is_finite()).then_some(motion)
+            })
+        } else {
+            None
+        };
         if parent_changed {
             shadow.has_world = true;
             self.prims.world_matrix[idx] = *world_matrix;
@@ -1467,12 +1491,14 @@ impl RetainedWorld {
                     }
                     rec.world_3x4 = transform;
                     rec.meta = meta;
+                    let shared = parent_motion.filter(|_| !local_changed);
                     moved = shadow.has_prev[i]
                         && shadow.valid[i]
-                        && shadow.prev_worlds[i] != curr_world;
+                        && (shared.is_some() || shadow.prev_worlds[i] != curr_world);
                     if moved {
-                        let delta = mul_mat4(&shadow.prev_worlds[i], &inv_curr);
-                        rec.motion_3x4 = col_major_to_row_major_3x4(&delta);
+                        rec.motion_3x4 = shared.unwrap_or_else(|| {
+                            col_major_to_row_major_3x4(&mul_mat4(&shadow.prev_worlds[i], &inv_curr))
+                        });
                     }
                     shadow.prev_worlds[i] = curr_world;
                     shadow.valid[i] = true;
@@ -2270,6 +2296,52 @@ pub(crate) mod tests {
         let delta = world.ray_changes().unwrap();
         assert!(!delta.snapshot);
         assert!(delta.added.is_empty() && delta.removed.is_empty());
+    }
+
+    #[test]
+    fn shared_parent_motion_survives_rounding_and_excludes_local_edits() {
+        let mut world = RetainedWorld::new();
+        let desc = PrimitiveDesc {
+            object_id: 1,
+            flags: PrimFlags::VISIBLE,
+            layers: 1,
+            rt_mask: 1,
+            mesh: world.insert_mesh(unit_mesh()).unwrap(),
+            material: world.insert_material(std_material()).unwrap(),
+            group_order: 0.0,
+            render_order: 0.0,
+            instance_count: 3,
+            local_cull_sphere: None,
+        };
+        let prim = world.insert_primitive(desc).unwrap();
+        let mut locals = IDENTITY_4X4.map(f32::to_bits).repeat(3);
+        locals[12] = 1_000_000.0f32.to_bits();
+        locals[28] = (-1_000_000.0f32).to_bits();
+        let mut out = [0; WORLD_SYNC_STRIDE * 3];
+        let mut parent = IDENTITY_4X4.map(f64::from);
+        for step in 0..3 {
+            world.begin_frame();
+            if step == 1 {
+                // Smaller than one f32 step at either distant copy.
+                parent[12] = 0.0125;
+                locals[44] = 0.5f32.to_bits();
+            }
+            let n = world.sync_primitive_transforms_packed(
+                prim,
+                0,
+                &parent,
+                Some(&locals),
+                None,
+                &mut out,
+            );
+            assert_eq!(n, Some(3));
+            for (copy, row) in out.chunks_exact(WORLD_SYNC_STRIDE).enumerate() {
+                let dx = if copy == 2 { -0.5125 } else { -0.0125 };
+                assert_eq!(row[1] & DIRTY_MOVED != 0, step == 1);
+                assert_eq!(row[1] & DIRTY_STOPPED != 0, step == 2);
+                assert_eq!(f32::from_bits(row[17]), if step == 1 { dx } else { 0.0 });
+            }
+        }
     }
 
     #[test]
