@@ -1210,7 +1210,7 @@ if (!log.includes("hardware ray queries: true")) {
   compare("grid-1-1", "grid-0.5-0.5");
   const samplingTest = join(out, "test/sampling.js");
   for (const name of ["cold", "split", "reset", "warm", "outside", "gone", "packed-green", "packed-blue", "direct-blue", "node-blue", "partial-orange",
-      "glossy-0","glossy-1","glossy-12","glossy-13","glossy-reference","glossy-dark","glossy-off"]) {
+      "glossy-0","glossy-1","glossy-12","glossy-13","glossy-shared-12","glossy-shared-13","glossy-reference","glossy-dark","glossy-off"]) {
     const path = file("sampling-" + name);
     if (existsSync(path)) unlinkSync(path);
   }
@@ -1266,6 +1266,9 @@ if (!log.includes("hardware ray queries: true")) {
   const initial = redError(coldGloss,glossy(1)), settled = redError(glossy(12),warmGloss);
   const noisy = redError(coldGloss,referenceGloss), filtered = redError(warmGloss,referenceGloss);
   console.log("[hybrid] glossy temporal change",initial,settled,"reference error",noisy,filtered);
+  const shared = glossy("shared-13");
+  console.log("[hybrid] shared history temporal change",redError(glossy("shared-12"),shared),
+    "reference error",redError(shared,referenceGloss));
   assert.ok(initial > 1 && settled < initial * 0.5, "rough reflection did not stabilize");
   assert.ok(noisy > 1 && filtered < noisy * 0.75, "lost energy or detail in rough reflection");
   for (const name of ["glossy-dark","glossy-off"]) {

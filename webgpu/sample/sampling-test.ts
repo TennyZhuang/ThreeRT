@@ -1,7 +1,7 @@
 // Controlled adaptive-budget checks on the actual native ray-query device.
 import * as THREE from "three/webgpu";
 import { attribute, screenUV, vec3 } from "three/tsl";
-import { createHybridPass, type HybridOptions, type SamplingCounters } from "@threert/three/hybrid";
+import { createHybridPass, reflectionDebugViews, type HybridOptions, type SamplingCounters } from "@threert/three/hybrid";
 
 declare const __threertGpuCanvas: HTMLCanvasElement;
 declare const __THREERT_SHOT_DIR__: string;
@@ -65,13 +65,30 @@ async function main() {
 
   const {pass,draw} = setup();
   check(await pass.readSamplingCounters() === null,"stale before first frame");
+  check(await pass.readReflectionDebug("history-age") === null, "uninitialized reflection history");
   const cold = await draw(true);
+  const first = await pass.readReflectionDebug("history-age");
+  check(first && first.width === innerWidth && first.height === innerHeight, "wrong debug resolution");
+  check(pass.stats.reflectionDenoisingBytes === first.width*first.height*8, "reflection history allocation");
+  const has = (data: Uint8Array, test: (r: number) => boolean) =>
+    data.some((v,i) => i%4 === 0 && test(v));
+  check(has(first.pixels, v => v > 0) && !has(first.pixels, v => v > 22), "invalid first reflection age");
   shot("cold");
   check(pass.stats.raySampling === "adaptive" && pass.stats.historyFrames === 1, "adaptive setup");
   check(cold.aoLimit === cold.receivers*7 && cold.diffuseLimit === cold.receivers*3 &&
     cold.reflectionLimit === cold.receivers*4 && cold.shadowLimit > 0, "unexpected limits");
-  const split = setup({splitVisibility:true});
+  // A full grid has one invocation per pixel. The basic box is visible
+  // to reflection rays but cannot build a lighting history of its own.
+  const fullGrid = setup({ rayScale: 1 });
+  const all = await fullGrid.draw(true);
+  const eligible = await fullGrid.pass.readReflectionDebug("history-age");
+  check(eligible && eligible.pixels.reduce((n,v,i) => n + Number(i%4 === 0 && v > 0), 0) === all.receivers,
+    "sky or unlit surface counted as a reflection receiver");
+  fullGrid.pass.dispose();
+  const split = setup({splitVisibility:true, reflectionDenoising:false});
   const splitCold = await split.draw(true);
+  check(!split.pass.stats.reflectionDenoisingBytes && await split.pass.readReflectionDebug("motion") === null,
+    "disabled filter retained history");
   check(pass.stats.visibilityPasses === 1 && split.pass.stats.visibilityPasses === 2, "visibility entry selection");
   check(JSON.stringify(splitCold) === JSON.stringify(cold), "split visibility changed the per-pixel sampling budgets");
   shot("split");
@@ -83,8 +100,19 @@ async function main() {
   check(warm.shadowRays < warm.shadowLimit && warm.aoRays < warm.aoLimit && warm.diffuseRays < warm.diffuseLimit,
     "stable signals did not reduce sampling");
   console.log("sampling warm", JSON.stringify(warm));
+  for (const view of reflectionDebugViews) {
+    const image = await pass.readReflectionDebug(view);
+    check(image && image.pixels.length === first.pixels.length && image.pixels.every((v,i) => i%4 !== 3 || v === 255),
+      "invalid reflection diagnostic " + view);
+    if (view === "history-age" || view === "confidence") check(has(image.pixels,v => v > 128), "cold " + view);
+    if (view === "hit-distance") check(has(image.pixels,v => v > 0), "missing reflection hits");
+    if (view === "ray-budget") check(has(image.pixels,v => v === 64), "missing single-sample budget");
+  }
   pass.resetHistory();
+  check(await pass.readReflectionDebug("confidence") === null, "stale confidence after reset");
   await draw(true);
+  const reset = await pass.readReflectionDebug("history-age");
+  check(reset && reset.pixels.every((v,i) => v === first.pixels[i]), "stale age after reset");
   shot("reset");
   await draw();
   target.position.y = 3.5;
@@ -252,7 +280,16 @@ async function main() {
     await glossy.draw();
     if (i < 2 || i >= 12) shot("glossy-" + i);
   }
-  const smooth = setup({ raySampling:"sobol", shadows:false, aoSamples:0,
+  const variance = await glossy.pass.readReflectionDebug("variance");
+  check(variance && has(variance.pixels,v => v > 0), "missing glossy variance");
+  const shared = setup({ raySampling:"sobol", shadows:false, aoSamples:0, reflectionDenoising:false,
+    diffuseSamples:2, reflectionSamples:2 });
+  for (let i=0;i<14;i++) {
+    await shared.draw();
+    if (i >= 12) shot("glossy-shared-" + i);
+  }
+  shared.pass.dispose();
+  const smooth = setup({ raySampling:"sobol", shadows:false, aoSamples:0, reflectionDenoising:false,
     rayScale:1, diffuseSamples:64, reflectionSamples:64 });
   await smooth.draw();
   shot("glossy-reference");

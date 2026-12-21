@@ -13,6 +13,7 @@ import {
   type Builder,
 } from "./three-compat.ts";
 import { Fn, uniform, context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
+import type { ReflectionDebugView } from "./hybrid-reflection-debug.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
 import { cameraReflection, reflectionResponse, untracedEnvironment } from "./hybrid-receiver.ts";
 import { visibilityWGSL, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
@@ -148,6 +149,7 @@ export class VisibilityPass {
   private readonly repair?: CoverageRepair;
   private repairBytes = 0;
   private readonly temporal?: TemporalFilter;
+  private readonly reflectionDenoising: boolean;
   private readonly reconstruction?: Reconstruction;
   private readonly outputTextures: GPUTexture[] = [];
   private readonly bounce?: BounceMaterials;
@@ -214,6 +216,11 @@ export class VisibilityPass {
       throw new RangeError("maxShadowLights must be an integer from 1 to 11");
     const plan = planSampling(options);
     this.samplingPlan = plan;
+    // Reserve for the largest accumulation variant, including both the
+    // material guide and vertex motion. Never drop history as meshes change.
+    this.reflectionDenoising = plan.accumulate && options.reflectionDenoising !== false &&
+      (options.reflectionSamples ?? 0) >= 1 && device.limits.maxStorageTexturesPerShaderStage >= 4 &&
+      device.limits.maxSampledTexturesPerShaderStage >= 13;
     if (plan.grid.hasHalf && options.coverageRepair) this.repair = new CoverageRepair();
     if (options.radianceCache) this.radiance = new RadianceCache(rays.radianceLibrary);
     const countRays = (options.reflectionSamples ?? 0) >= 1 && !!options.reflectionCounters;
@@ -352,9 +359,19 @@ export class VisibilityPass {
     if (switched) {
       this.group = this.filterGroup = undefined;
       this.resolve = batch.resolve;
-      this.temporal?.usePipelines(batch.reproject!, batch.accumulate);
+      this.temporal?.usePipelines(batch.reproject!, batch.accumulate, batch.filterReflections);
     }
     return { ...batch, coverageRepair: variant.coverageRepair };
+  }
+
+  readReflectionDebug(view: ReflectionDebugView, sampling: HybridStats["raySampling"]) {
+    if (!sampling) return null;
+    return this.temporal?.readDebug(this.device, view, {
+      phase: this.params[147],
+      spacing: this.samplingPlan.grid.reflection,
+      samples: this.bounceSamples[1],
+      sampling,
+    }) ?? null;
   }
 
   private get traceGloss() {
@@ -387,6 +404,7 @@ export class VisibilityPass {
     const radianceCache = (stats.radianceCache = !!radianceLibrary);
     const scattering = stats.fogScattering = !!this.bounce && bounce.media.scattering &&
       this.device.limits.maxStorageTexturesPerShaderStage >= 4 + Number(colored || stats.lights>3);
+    const reflectionDenoising = this.reflectionDenoising && !!bounceCode && history;
     const filterIrradiance = !!this.diffuseBounces && history;
     const coverageRepair = !!this.repair && !!bounceCode &&
       this.traceBuffers(bounce, groups) + Number(radianceCache) < this.device.limits.maxStorageBuffersPerShaderStage &&
@@ -397,6 +415,7 @@ export class VisibilityPass {
       Number(coverageRepair) +
       Number(this.samplingPlan.grid.mixed && !!this.temporal?.joint) +
       Number(filterIrradiance) +
+      Number(reflectionDenoising) +
       Number(scattering) +
       Number(stats.thinReflections) +
       Number(bounce.tintedShadows) +
@@ -417,6 +436,7 @@ export class VisibilityPass {
         coverageRepair,
         temporal: !!this.temporal,
         filterIrradiance,
+        reflectionDenoising,
         reflection: this.reflections?.mode,
         sampling,
         counters: this.probe,
@@ -435,6 +455,7 @@ export class VisibilityPass {
       const wgsl = visibilityWGSL(this.rays.library, options);
       return {
         code: wgsl,
+        reflectionDenoising,
         ...(split && traceLayout(this.device, bounce, options, groups)),
         radianceCache,
         thin: stats.thinReflections && this.samplingPlan.resolve,
@@ -976,6 +997,7 @@ export class VisibilityPass {
       compute.end();
     };
     reflections?.encode(encoder, stats.reflectionHistory);
+    stats.reflectionDenoisingBytes = this.temporal?.reflectionBytes ?? 0;
     stats.coverageRepairBytes = this.repairBytes;
     repair?.clear(encoder);
     if (this.probe) encoder.clearBuffer(this.probe.buffer);

@@ -2,7 +2,7 @@
 // bundle. The normal Three.js build, the app's files and the renderer
 // prototype are untouched. Only presentation sources and explicit opt-ins enter the RT pass.
 import { WebGPURenderer as Base, QuadMesh, Scene, type Camera, type Object3D } from "three/webgpu";
-import { type HybridCompileOptions, compileHybridView, createHybridPass, MaterialWarmup, HybridViews, renderRasterView, retainShadowSources } from "@threert/three/hybrid";
+import { type ReflectionDebugView, type HybridCompileOptions, compileHybridView, createHybridPass, MaterialWarmup, HybridViews, renderRasterView, retainShadowSources } from "@threert/three/hybrid";
 import { lightingOptions, prewarm } from "./lighting.ts";
 import { bindWindow, unbindWindow, sys } from "./platform.ts";
 import { CoverageTimeline } from "./timeline.ts";
@@ -49,6 +49,10 @@ export class WebGPURenderer extends Base {
   setIndirectSpecularVisible(visible: boolean) {
     this.indirectSpecularVisible = visible;
     this.pass?.setIndirectSpecularVisible(visible);
+  }
+
+  async readReflectionDebug(view: ReflectionDebugView) {
+    return this.rayTracingEnabled && !this.skipped ? this.pass?.readReflectionDebug(view) ?? null : null;
   }
 
   getHybridStats() {

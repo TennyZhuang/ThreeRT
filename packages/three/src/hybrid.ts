@@ -7,6 +7,7 @@ import { HybridViews, hasBeautyOutput, isRayTracingView } from "./hybrid-views.t
 import { compileMorphViews, needsMorphView } from "./hybrid-morph-view.ts";
 import { MaterialWarmup } from "./hybrid-warmup.ts";
 import { retainShadowSources } from "./hybrid-source.ts";
+import type { ReflectionDebugView, ReflectionDebugImage } from "./hybrid-reflection-debug.ts";
 import { HybridInspector } from "./hybrid-diagnostics.ts";
 import type { ReflectionCounters, SamplingCounters } from "./hybrid-counters.ts";
 import { VisibilityPass, type Draw } from "./hybrid-pass.ts";
@@ -36,6 +37,7 @@ export {
   type HybridIssue,
 } from "./hybrid-diagnostics.ts";
 export { retainShadowSources } from "./hybrid-source.ts";
+export { reflectionDebugViews, type ReflectionDebugView, type ReflectionDebugImage } from "./hybrid-reflection-debug.ts";
 export type { ReflectionInput } from "./hybrid-receiver.ts";
 export type { ReflectionMode } from "./hybrid-reflections.ts";
 export type { ReflectionCounters, SamplingCounters } from "./hybrid-counters.ts";
@@ -270,6 +272,9 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
       if (disposed) throw new Error("Ray tracing has been disposed");
       await renderer.compileAsync(...args);
     },
+    async readReflectionDebug(view: ReflectionDebugView) {
+      return pass?.readReflectionDebug(view) ?? null;
+    },
     async readSamplingCounters() {
       return pass?.readSamplingCounters() ?? null;
     },
@@ -425,6 +430,10 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
     },
     resetHistory() {
       pass?.resetHistory();
+    },
+    /** Read the last temporal reflection diagnostic as tightly packed RGBA8. */
+    async readReflectionDebug(view: ReflectionDebugView): Promise<ReflectionDebugImage | null> {
+      return !disposed && stats.active ? pass?.readReflectionDebug(view, stats.raySampling) ?? null : null;
     },
     async readSamplingCounters(): Promise<SamplingCounters | null> {
       return !disposed && stats.active ? (pass?.probe?.readSamples() ?? null) : null;

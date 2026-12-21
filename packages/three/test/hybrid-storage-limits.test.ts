@@ -7,7 +7,8 @@ import { createHybridPass, type HybridOptions } from "../src/hybrid.ts";
 
 // Exercise the real preview and draw gathers, stopping at the first
 // background request. No GPU or native host is needed.
-function fixture(limit: number, options: HybridOptions = {}, cutout = false, cacheLibrary = false) {
+function fixture(limit: number, options: HybridOptions = {}, cutout = false, cacheLibrary = false,
+    storageTextures = 3, sampledTextures = 16) {
   const modules: string[] = [];
   const layouts: GPUBindGroupLayoutEntry[][] = [];
   const pipelines: GPUComputePipelineDescriptor[] = [];
@@ -27,7 +28,8 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
       minUniformBufferOffsetAlignment: 256,
       maxColorAttachments: 4,
       maxColorAttachmentBytesPerSample: 32,
-      maxSampledTexturesPerShaderStage: 16,
+      maxSampledTexturesPerShaderStage: sampledTextures,
+      maxStorageTexturesPerShaderStage: storageTextures,
       maxSamplersPerShaderStage: 16,
       maxTextureArrayLayers: 256,
     },
@@ -160,6 +162,29 @@ function installUsageFlags(t: TestContext) {
     }
   }
 }
+
+test("compileAsync includes reflection filtering only for eligible temporal views", async t => {
+  installUsageFlags(t);
+  const cases: [HybridOptions, number, number, boolean][] = [
+    [{}, 4, 13, true],
+    [{}, 4, 12, false],
+    [{}, 3, 16, false],
+    [{ reflectionDenoising: false }, 4, 16, false],
+    [{ reflectionSamples: 0 }, 4, 16, false],
+    [{ denoiser: "spatial" }, 4, 16, false],
+  ];
+  for (const [options, storage, sampled, active] of cases) {
+    const view = fixture(16, options, false, false, storage, sampled);
+    try {
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      assert.equal(view.modules[0].includes("var newMoments:"), active);
+      assert.equal(view.pipelines.some(p => p.compute.entryPoint === "filterReflections"), active);
+    } finally {
+      view.dispose();
+    }
+  }
+});
 
 test("previews skip partial views and never advance the live ray scene", async t => {
   installUsageFlags(t);
