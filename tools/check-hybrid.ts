@@ -1527,15 +1527,20 @@ if (!log.includes("hardware ray queries: true")) {
   const capped = capture("studio", "capped", "--frames", "8", "--max-render-pixels", "64000", "--denoiser", "off");
   assert.partialDeepStrictEqual(capped, {
     upscaler: "temporal", reconstructionFallback: null, outputWidth: 641, outputHeight: 401,
-    renderWidth: 319, renderHeight: 200, dynamicResolution: false, viewGpuMs: null,
+    renderWidth: 319, renderHeight: 200, dynamicResolution: false, dynamicResolutionFallback: null, viewGpuMs: null,
   });
   const dynamic = capture("studio", "dynamic", "--frames", "24", "--target-fps", "60", "--render-scale", "0.5");
   assert.partialDeepStrictEqual(dynamic, {
-    upscaler: "temporal", raySampling: "adaptive", outputWidth: 641, outputHeight: 401,
+    upscaler: "temporal", reconstructionFallback: null, raySampling: "adaptive", outputWidth: 641, outputHeight: 401,
     renderWidth: 321, renderHeight: 201,
   });
-  if (dynamic.dynamicResolution) assert.ok(dynamic.viewGpuMs > 0);
-  else assert.equal(dynamic.reconstructionFallback, "gpu-timestamps-unavailable");
+  if (dynamic.dynamicResolution) {
+    assert.ok(dynamic.viewGpuMs > 0);
+    assert.equal(dynamic.dynamicResolutionFallback, null);
+  } else {
+    assert.equal(dynamic.viewGpuMs, null);
+    assert.equal(dynamic.dynamicResolutionFallback, "gpu-timestamps-unavailable");
+  }
   const fsr = capture("studio", "fsr", ...sr, "--upscaler", "fsr");
   checkFsr(fsr);
   // Reading the freshly written output must not cause a deferred wgpu clear.

@@ -3,6 +3,7 @@ import test from "node:test";
 import * as THREE from "three/webgpu";
 import { AttachmentResolve, canResolveAttachments } from "../src/hybrid-attachments.ts";
 import { emptyStats, planSampling, rayTracingOptions, viewUpscaler } from "../src/hybrid-options.ts";
+import { Reconstruction, type ReconstructionAPI } from "../src/hybrid-reconstruction.ts";
 import { ViewBudget, ViewTimer, primarySize } from "../src/hybrid-resolution.ts";
 
 test("screen percentage rounds odd dimensions up and observes an absolute pixel ceiling", () => {
@@ -65,6 +66,35 @@ test("budget scales down only on sustained GPU load, restores lobes first and re
   assert.deepEqual(b.size(),[1000,800]);
   feed(24,15.4);
   assert.equal(b.scale,1);
+});
+
+test("missing GPU timestamps preserve both successful reconstruction and real fallback reasons", () => {
+  const camera = new THREE.PerspectiveCamera();
+  const renderer = {
+    autoClear: true, autoClearColor: true, autoClearDepth: true, coordinateSystem: camera.coordinateSystem,
+    getRenderTarget: () => null, getMRT: () => null, getDrawingBufferSize: () => new THREE.Vector2(640, 400),
+    setRenderTarget() {}, initTexture() {}, render() {},
+  } as unknown as THREE.WebGPURenderer;
+  const fsr: ReturnType<ReconstructionAPI["reconstruct"]> = { method: "fsr", reason: null, input: [320, 200] };
+  const native: ReconstructionAPI = {
+    hasOidn: false, timestampPeriod: 0, denoiseHdr: () => false,
+    prepareReconstruction: () => fsr,
+    reconstruct: () => fsr,
+  };
+  const gbuffer = new THREE.RenderTarget();
+  for (const denoiser of ["off", "oidn"] as const) {
+    const pass = new Reconstruction(renderer, {} as GPUDevice, native, () => ({} as GPUTexture),
+      { targetFps: 60, upscaler: "fsr", renderScale: 0.5, denoiser });
+    const stats = emptyStats();
+    pass.render(camera, gbuffer, undefined, [], stats, () => {}, false);
+    assert.equal(stats.upscaler, "fsr");
+    assert.equal(stats.reconstructionFallback, denoiser === "oidn" ? "OIDN is unavailable in this build" : null);
+    assert.equal(stats.dynamicResolution, false);
+    assert.equal(stats.viewGpuMs, null);
+    assert.equal(stats.dynamicResolutionFallback, "gpu-timestamps-unavailable");
+    pass.dispose();
+  }
+  gbuffer.dispose();
 });
 
 test("fixed ray budgets survive overload and resizing respects the view ceiling", () => {
