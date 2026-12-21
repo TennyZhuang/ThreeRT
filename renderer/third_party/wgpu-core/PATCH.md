@@ -1,7 +1,7 @@
 # wgpu 31.0.1 and wgpu-core 31.0.1, patched for ThreeRT
 
 These are wgpu 31.0.1 (`third_party/wgpu`), wgpu-core 31.0.1 (this directory) and wgpu-hal 31.0.1 (`third_party/wgpu-hal`)
-from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes five changes.
+from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes six changes.
 1. **a TLAS build writes only the instances that changed since the last one** (below);
 2. **display-compositor timed presentation** (`src/present.rs` `Surface::present_after`, `Queue::present_after` and
    `Surface::supports_timed_present`, see `../wgpu-hal/PATCH.md`).
@@ -11,6 +11,11 @@ from crates.io (MIT OR Apache-2.0, the licenses beside each). ThreeRT makes five
 4. Per-command BLAS and TLAS updates, including validation in submission order.
 5. A Vulkan driver that answers `VK_ERROR_UNKNOWN` when it creates a pipeline fails that pipeline, not the device
    (`../wgpu-hal/src/vulkan/mod.rs` `map_pipeline_build_err`, see `../wgpu-hal/PATCH.md`).
+6. On Metal, each TLAS build keeps its full BLAS snapshot resident, including unchanged meshes.
+   A later trace can bind the TLAS in a separate submission. Listing only newly built BLASes on the
+   build submission lost shadows after a single pose change on Apple M5. In `src/command/ray_tracing.rs`
+   the residency list now includes each allocation once across builds and binds in a command buffer.
+   Other wgpu 31 backends implement the residency hook as a no-op.
 
 The renderer and native host workspaces select the same patches through `[patch.crates-io]`.
 
