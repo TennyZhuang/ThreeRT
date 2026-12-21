@@ -1,3 +1,4 @@
+import { resizeHistory } from "./hybrid-regrid.ts";
 // Reprojection data for a view. The prepass writes octahedral world normals
 // and two exact base-2048 digits to one RGBA16F attachment. The sign of
 // the high digit distinguishes packed copies from individual rows.
@@ -769,6 +770,7 @@ export class TemporalFilter {
   readonly jitter = new THREE.Vector2();
   private readonly previousJitter = new THREE.Vector2();
   joint = false;
+  dynamicResize = false;
   readonly accumulateLighting: boolean;
   private readonly vp = new THREE.Matrix4();
   private readonly worldFromClip = new THREE.Matrix4();
@@ -953,14 +955,26 @@ export class TemporalFilter {
     this.probes?.encode(encoder,this.parity);
   }
 
-  resize() {
-    this.reset();
+  resize(device?: GPUDevice, width = 0, height = 0) {
+    const old = this.guides[this.parity];
+    let transferred: GPUTexture[] | undefined;
+    if (device && width && height && this.dynamicResize && this.usesLightingHistory &&
+        this.historyFrames && old && this.history.length) {
+      transferred = resizeHistory(device, [old, ...this.history], width, height);
+      this.previousJitter.x *= width / old.width;
+      this.previousJitter.y *= height / old.height;
+    } else this.reset();
     this.probes?.resize();
     this.velocity?.destroy();
     this.velocity = undefined;
     for (const list of [this.filtered, this.history, this.guides]) {
       for (const t of list) t.destroy();
       list.length = 0;
+    }
+    if (transferred) {
+      this.parity = 0;
+      this.guides.push(transferred[0]);
+      this.history.push(...transferred.slice(1));
     }
     this.groups.length = 0;
     this.blends.length = 0;

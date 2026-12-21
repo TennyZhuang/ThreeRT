@@ -113,8 +113,10 @@ function parseArgs(argv: string[]) {
   if (project) {
     if (opts.base) throw new Error("Choose --project or --base");
     const manifest = loadManifest(project);
-    opts.base = project;
+    // Files are addressed from the project, URLs from the declared site root.
+    opts.base = resolve(project, manifest.root ?? ".");
     opts.entry ??= resolve(project, manifest.entry);
+    if (manifest.assets) opts.assets ??= resolve(project, manifest.assets);
     opts.defaults = { ...manifest.hybrid, ...opts.defaults };
   }
   if (!jsOnly && opts.defaults.upscaler === "fsr") opts.fsr = true;

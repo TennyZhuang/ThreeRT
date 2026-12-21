@@ -96,6 +96,14 @@ struct State<C> {
     reset: bool,
 }
 
+impl<C: NgxFeature> State<C> {
+    fn accepts(&self, size: &ReconstructionSize) -> bool {
+        self.context.output() == size.output
+            && (self.mode == Mode::Dlaa) == (size.input == size.output)
+            && contains(&self.context.range(), size.input)
+    }
+}
+
 /// The context for a size: the current one if it accepts it, else one per quality mode, nearest the input's
 /// ratio first (the modes' nominal ratios are not bounds: NGX reports each one's range).
 struct Feature<C> {
@@ -138,13 +146,8 @@ impl<C: NgxFeature> Feature<C> {
             )));
         }
         let native = size.input == size.output;
-        let fits = |s: &State<C>| {
-            s.context.output() == size.output
-                && (s.mode == Mode::Dlaa) == native
-                && contains(&s.context.range(), size.input)
-        };
         if let Some(s) = &mut self.state {
-            if fits(s) && (size.dynamic || s.input == size.input) {
+            if s.accepts(size) && (size.dynamic || s.input == size.input) {
                 s.input = size.input;
                 return Ok(Prepared::ready(*size));
             }
@@ -307,6 +310,14 @@ impl Default for Dlss {
 }
 
 impl UpscaleProvider for Dlss {
+    fn resize_input(&mut self, size: ReconstructionSize) -> bool {
+        let Some(state) = self.0.state.as_mut().filter(|s| s.accepts(&size)) else {
+            return false;
+        };
+        state.input = size.input;
+        true
+    }
+
     fn prepare(&mut self, gpu: &crate::Context, size: ReconstructionSize) -> Result<Prepared> {
         self.0.prepare(gpu, true, size)
     }

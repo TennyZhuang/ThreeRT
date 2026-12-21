@@ -64,6 +64,11 @@ pub(crate) struct Fsr {
 }
 
 impl UpscaleProvider for Fsr {
+    fn resize_input(&mut self, _: ReconstructionSize) -> bool {
+        // The dynamic context reserves the full output extent.
+        self.native.is_some()
+    }
+
     fn version(&self) -> Option<&str> {
         Some(&self.version)
     }

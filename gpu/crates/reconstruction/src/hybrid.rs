@@ -368,6 +368,7 @@ pub struct View {
     reason: Option<String>,
     inputs: Option<Inputs>,
     signals: Option<Signals>,
+    resized: bool,
 }
 
 impl View {
@@ -397,6 +398,7 @@ impl View {
             reason,
             inputs: None,
             signals: None,
+            resized: false,
         })
     }
 
@@ -410,21 +412,25 @@ impl View {
         }
     }
 
-    /// The SDK allocates for the output extent. Keep its history allocation
-    /// when only the primary resolution changes.
+    /// Keep a compatible display history when only the primary size changes.
+    /// Joint providers and out-of-range requests renegotiate from scratch.
     pub fn resize_input(&mut self, size: ReconstructionSize, method: &str) -> bool {
         if self.requested != method
-            || self.provider.name() != "fsr"
             || size.output != self.size.output
             || size.dynamic != self.size.dynamic
             || (0..2).any(|i| size.input[i] == 0 || size.input[i] > size.output[i])
         {
             return false;
         }
+        let Provider::Upscale(_, provider) = &mut self.provider else {
+            return false;
+        };
+        if !provider.resize_input(size) {
+            return false;
+        }
         self.requested_size = size;
         self.size = size;
-        self.inputs = None;
-        self.signals = None;
+        self.resized = true;
         true
     }
 
@@ -447,7 +453,14 @@ impl View {
         let temporal = !matches!(self.provider, Provider::Fallback);
         t.check(self.size, temporal)?;
         if self.inputs.as_ref() != Some(&t) {
-            self.signals = None;
+            if !self.resized
+                || self
+                    .inputs
+                    .as_ref()
+                    .is_none_or(|old| old.output != t.output)
+            {
+                self.signals = None;
+            }
             self.inputs = Some(t.clone());
         }
         if temporal {
@@ -477,7 +490,8 @@ impl View {
             "a perspective camera is required"
         );
         let fresh = self.signals.as_ref().is_none_or(|s| s.z != z);
-        if fresh {
+        // Packed inputs change size even when the SDK retains its history.
+        if std::mem::take(&mut self.resized) || fresh {
             self.signals = Some(Signals::new(
                 g,
                 self.size,

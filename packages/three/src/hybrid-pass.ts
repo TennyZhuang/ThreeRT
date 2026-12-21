@@ -711,7 +711,7 @@ export class VisibilityPass {
       this.raw.length = 0;
       this.chromaRaw?.destroy();
       this.chromaRaw = undefined;
-      this.temporal?.resize();
+      this.temporal?.resize(this.device,size.x,size.y);
       this.paneScratch?.destroy();
       this.paneScratch = undefined;
     }

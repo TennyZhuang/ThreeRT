@@ -5,6 +5,7 @@ import type { TemporalFilter } from "./hybrid-temporal.ts";
 import { viewUpscaler } from "./hybrid-options.ts";
 import { ViewBudget, ViewTimer, type ViewTiming } from "./hybrid-resolution.ts";
 import { TemporalUpscale } from "./hybrid-upscale.ts";
+import { displayResolve } from "./hybrid-resolve.ts";
 import { AttachmentResolve, canResolveAttachments } from "./hybrid-attachments.ts";
 
 export type Upscaler = "off" | "auto" | "temporal" | "fsr" | "dlss" | "metalfx";
@@ -66,6 +67,7 @@ export class Reconstruction {
   private prepared?: Status;
   private target?: THREE.RenderTarget | null;
   private key = "";
+  private requested?: [number, number];
   private frame = 0;
 
   constructor(renderer: THREE.WebGPURenderer, device: GPUDevice, native: ReconstructionAPI, get: (t: THREE.Texture) => GPUTexture, options: HybridOptions) {
@@ -122,8 +124,16 @@ export class Reconstruction {
       stats.reconstructionFallback = "OIDN is unavailable in this build";
       if (this.mode === "off") { this.reset(); draw(); return; }
     }
-    const size = target ? this.size.set(target.width, target.height) : renderer.getDrawingBufferSize(this.size);
-    const [w,h] = [size.x, size.y];
+    // Scale the final output once. An intermediate PassNode's resolution
+    // controls its own attachments, not a second reconstruction budget.
+    const request = redirect ? displayResolve(target,camera) : undefined;
+    const display = request?.display ?? target;
+    const size = display ? this.size.set(display.width, display.height) : renderer.getDrawingBufferSize(this.size);
+    const w = size.x, h = size.y;
+    if (request?.reset) {
+      this.reset();
+      temporal?.reset();
+    }
     stats.outputWidth = w;
     stats.outputHeight = h;
     if (redirect && !this.attachments?.matches(target)) {
@@ -138,17 +148,23 @@ export class Reconstruction {
     this.timer?.update(this.budget,stats);
     if (this.dynamic && !stats.dynamicResolution) stats.dynamicResolutionFallback = "gpu-timestamps-unavailable";
     const desired: [number, number] = this.mode === "off" ? [w,h] : this.budget.size();
-    const key = [...desired,w,h,target?.samples ?? renderer.samples,!!preserveHdr,!!redirect].join(",");
-    if (key !== this.key) {
+    const key = [w,h,target?.samples ?? renderer.samples,!!preserveHdr,!!redirect,!!request].join(",");
+    let resize = false;
+    if (key !== this.key || desired[0] !== this.requested?.[0] || desired[1] !== this.requested[1]) {
+      const previous = this.prepared?.method;
       this.prepared = this.mode === "off" ? undefined : this.mode === "temporal"
         ? {method:"temporal",reason:null,input:desired}
         : native.prepareReconstruction(this.mode,...desired,w,h);
       input.setSize(...(this.prepared?.input ?? desired));
       output.setSize(w,h,1);
       input.samples = this.prepared ? 0 : target?.samples ?? renderer.samples;
+      // Only a budget change within the same view may transfer lighting.
+      // The resized primary target itself never contains a previous color.
+      resize = this.dynamic && this.frame > 0 && key === this.key && !!previous && previous === this.prepared?.method;
+      this.requested = desired;
       this.key = key;
       this.reset();
-      temporal?.reset();
+      if (!resize) temporal?.reset();
     }
     if (preserveHdr) {
       // The view's fog or volume attenuation is specific to the camera ray.
@@ -174,12 +190,15 @@ export class Reconstruction {
     }
     this.projection.copy(camera.projectionMatrix);
     this.inverse.copy(camera.projectionMatrixInverse);
+    const projection = request?.projection ?? this.projection;
     const period = this.prepared?.method === "fsr" ? Math.floor(8 * (w / iw) ** 2) : 32;
     const i = this.frame % period + 1;
     const phase = this.prepared?.method === "temporal" && iw * 2 === w && ih * 2 === h;
-    const dx = phase ? (this.frame & 1 ? 0.25 : -0.25) : jitter ? halton(i,2) : 0;
-    const dy = phase ? (this.frame & 2 ? 0.25 : -0.25) : jitter ? halton(i,3) : 0;
+    const local = request && this.prepared?.method === "temporal" ? request.jitter : undefined;
+    const dx = local ? local.x : phase ? (this.frame & 1 ? 0.25 : -0.25) : jitter ? halton(i,2) : 0;
+    const dy = local ? local.y : phase ? (this.frame & 2 ? 0.25 : -0.25) : jitter ? halton(i,3) : 0;
     if (temporal) {
+      temporal.dynamicResize = resize;
       temporal.jitter.set(dx,dy);
       temporal.joint = this.prepared?.method === "dlss-rr" || this.prepared?.method === "metalfx-denoised";
     }
@@ -188,6 +207,7 @@ export class Reconstruction {
     try {
       try {
         if (jitter) {
+          camera.projectionMatrix.copy(projection);
           camera.projectionMatrix.elements[8] += 2 * dx / iw;
           camera.projectionMatrix.elements[9] -= 2 * dy / ih;
           camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
@@ -200,7 +220,7 @@ export class Reconstruction {
         camera.projectionMatrix.copy(this.projection);
         camera.projectionMatrixInverse.copy(this.inverse);
         renderer.setRenderTarget(target);
-        if (temporal) { temporal.jitter.set(0,0); temporal.joint = false; }
+        if (temporal) { temporal.jitter.set(0,0); temporal.joint = false; temporal.dynamicResize = false; }
       }
       const color = get(source);
       if (this.offline && native.hasOidn) {
@@ -209,19 +229,23 @@ export class Reconstruction {
       }
       if (this.prepared) {
         camera.matrixWorldInverse.toArray(params);
-        this.projection.toArray(params,16);
+        projection.toArray(params,16);
         params[32] = dx;
         params[33] = dy;
-        params[34] = this.frame === 0 || stats.historyFrames <= 1 ? 1 : 0;
-        renderer.initTexture(output);
-        if (this.prepared.method !== "temporal") {
+        params[34] = (this.frame === 0 && !resize) || stats.historyFrames <= 1 ? 1 : 0;
+        if (!local) renderer.initTexture(output);
+        const dispatched = this.prepared.method !== "temporal";
+        if (dispatched) {
           this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
             temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
         }
-        // A failed native dispatch leaves the packed input available this frame.
-        if (this.prepared.method === "temporal") {
+        // A matched motion pass has the application's original velocity and
+        // depth even for surfaces which did not contribute to ray lighting.
+        if (request && this.prepared.method === "temporal") {
+          request.resolve(renderer,input,dx,dy,dispatched || params[34] !== 0);
+        } else if (this.prepared.method === "temporal") {
           this.upscale ??= new TemporalUpscale(this.device);
-          this.upscale.resolve(color,temporal!.velocity!,get(output),dx,dy,params[34] !== 0);
+          this.upscale.resolve(color,temporal!.velocity!,get(output),dx,dy,dispatched || params[34] !== 0);
         }
         const { method, reason } = this.prepared;
         stats.upscalerVersion = this.prepared.version ?? null;
@@ -234,8 +258,12 @@ export class Reconstruction {
       if (measuring) this.timer!.end(completed ? stats.raySampling === "adaptive" : undefined);
     }
     this.frame++;
-    if (attachments) attachments.present(renderer);
-    else this.quad.render(renderer);
+    if (attachments) {
+      if (request && this.prepared?.method === "temporal") {
+        attachments.present(renderer,undefined,request.display.texture);
+      } else attachments.present(renderer,request?.display);
+      if (request) request.complete = this.prepared?.method === "temporal" ? "motion" : "provider";
+    } else this.quad.render(renderer);
   }
 
   dispose() {

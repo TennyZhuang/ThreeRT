@@ -88,6 +88,25 @@ test("Vite auto-detection stops at project and package boundaries and respects -
   assert.equal(bounded[bounded.indexOf("--base") + 1], root);
 });
 
+test("desktop project assets are served relative to the declared site root", t => {
+  const { root, save, out } = fixture(t);
+  save("src/scene/data.txt", "asset");
+  const app = {
+    name: "Nested", id: "com.example.nested", version: "1.0.0", build: 1,
+    renderer: "hybrid", root: "src", entry: "src/main.ts", assets: "src/scene",
+    input: { gamepad: { needs: ["input.buttons"] }, touch: { needs: ["input.touch"], controls: "page" } },
+  };
+  const args = ["build", "desktop", "--renderer", "hybrid", "--project", root, "--out", out, "--js-only"];
+  save("threert.json", JSON.stringify(app));
+  const plain = desktopArgs(parseArgs(args));
+  assert.equal(plain[plain.indexOf("--base") + 1], join(root, "src"));
+  save("threert.json", JSON.stringify({ ...app, hybrid: { quality: "high" } }));
+  const result = spawnSync(process.execPath, [desktop, ...args], { encoding: "utf8", windowsHide: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const { files } = pageOf(readFileSync(join(out, "sample.js"), "utf8"));
+  assert.deepEqual(Object.keys(files), ["/scene/data.txt"]);
+});
+
 test("standalone CLI entries respect nested package boundaries and asset mounts", async t => {
   const { root, save } = fixture(t);
   save("package.json", manifest);

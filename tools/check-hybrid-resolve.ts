@@ -22,7 +22,7 @@ run(process.execPath,["tools/build.ts","--renderer","hybrid","--js-only","--entr
   "webgpu/tests/entries/resolve.ts","--out",app],root);
 writeFileSync(join(app,"test.js"),"globalThis.resolveTest="+JSON.stringify(app.replaceAll("\\","/"))+";\n"+
   readFileSync(join(app,"sample.js"),"utf8"));
-const log=run(host,["--live","--runtime","runtime.js","--script","test.js","--frames","42","--size","256x144","--timeout","150"],app);
+const log=run(host,["--live","--runtime","runtime.js","--script","test.js","--upscaler","off","--frames","42","--size","256x144","--timeout","150"],app);
 writeFileSync(join(app,"resolve.log"),log);
 const decode=(n:number)=>n<=10?n/(255*12.92):((n/255+.055)/1.055)**2.4;
 for(let i=0;i<12;i++){
@@ -72,4 +72,23 @@ console.log("Fine coverage",{instability,light,expected,low});
 assert.ok(instability<.037,"Subpixel detail alternated with the jitter sequence");
 assert.ok(Math.abs(light-expected)<.044,"Static slats lost contrast");
 assert.ok(low>=216,"History remained after the grille disappeared");
+if(process.env.THREERT_HWRT==="1"){
+  const shared=run(host,["--live","--mode","hybrid","--runtime","runtime.js","--script","test.js",
+    "--frames","10","--size","256x144","--timeout","150","--upscaler","temporal","--render-scale","0.75"],app);
+  writeFileSync(join(app,"display.log"),shared);
+  // Force a budget step on timestamp-capable hardware, even on a tiny view.
+  writeFileSync(join(app,"pressure.js"),"globalThis.resolvePressure=true;\n"+readFileSync(join(app,"sample.js"),"utf8"));
+  const pressure=run(host,["--live","--mode","hybrid","--runtime","runtime.js","--script","pressure.js",
+    "--frames","32","--size","256x144","--timeout","150","--upscaler","temporal",
+    "--render-scale","0.75","--target-fps","1000000"],app);
+  writeFileSync(join(app,"pressure.log"),pressure);
+  assert.match(pressure,/Transferred lighting history 192 128|View timing unavailable/);
+  assert.equal(shared.match(/Verified display resolve/g)?.length,10,"Expected a direct resolve on every frame");
+  for(const [frame,x] of [[0,83],[4,173],[6,128],[8,128]]){
+    const picture=PNG.sync.read(readFileSync(join(app,frame+".png")));
+    const p=4*(72*picture.width+x);
+    const [r,g,b]=picture.data.subarray(p,p+3);
+    assert.ok(r>245&&g<7&&b>252,"Incorrect reconstructed foreground or alpha at "+frame);
+  }
+}
 console.log("Verified motion, reset, render scale, fine geometry and roughness polarity in",app);
