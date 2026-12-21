@@ -891,6 +891,17 @@ pub fn poll() {
     reclaim::poll();
 }
 
+/// Register a GPU completion after earlier page submissions, including work
+/// still queued for replay. The callback may run on a worker or polling thread.
+pub fn on_submitted_work_done(done: impl FnOnce() + Send + 'static) {
+    let gpu = g();
+    STATE.with(|s| {
+        replay::after_submit(&mut s.borrow_mut(), gpu.as_ref(), move |queue, _| {
+            queue.on_submitted_work_done(done);
+        });
+    });
+}
+
 /// Block until the GPU finished all submitted work (headless pacing, measurements).
 pub fn wait_idle() {
     if let Some(g) = gpu::get() {
