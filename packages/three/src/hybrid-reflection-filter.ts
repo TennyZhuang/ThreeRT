@@ -24,8 +24,17 @@ fn packMoments(m: ReflectionMoments) -> u32 {
 }
 `;
 
+export const reflectionWeights = /* wgsl */ `
+fn reflectionBaseWeight(count: f32, reconstructed: bool, stable: f32, supported: f32, limit: f32) -> f32 {
+  // Neither a still camera nor a good match makes a newly visible sample warm.
+  let extra = select(0.0,0.5,reconstructed)*max(stable,supported)*smoothstep(4.0,10.0,count);
+  return min(limit,1.0-(1.0-extra)/max(count,1.0));
+}
+`;
+
 export const reflectionTemporal = /* wgsl */ `
 ${reflectionMoments}
+${reflectionWeights}
 @group(0) @binding(${reflectionStateBinding}) var oldMoments: texture_2d<u32>;
 @group(0) @binding(${reflectionStateBinding+1}) var newMoments: texture_storage_2d<r32uint,write>;
 
@@ -113,12 +122,11 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, mot
   // validated moving receiver can still borrow its previous footprint.
   let agreement = 1.0-smoothstep(0.08,0.55,reflectionMismatch(current.rgb,history.color.rgb));
   let supported = agreement*smoothstep(1.0,4.0,count)*confidence;
-  let extra = select(0.0,0.5,reconstructed)*max(stable,supported);
   history.confidence = confidence;
   let noise = smoothstep(0.04,0.35,sqrt(history.moments.variance));
   let allowance = smoothstep(MIRROR_WIDTH,0.18,rough)*stable*noise*smoothstep(3.0,8.0,count);
   let limit = mix(mirror.z,0.96,supported);
-  let base = min(limit,1.0-(1.0-extra)/max(count,1.0));
+  let base = reflectionBaseWeight(count,reconstructed,stable,supported,limit);
   // Limit the extension to one additional history window. For a short
   // user-selected history, keep convergence fast even with noisy input.
   let ceiling = min(0.98,1.0-0.25/count);
