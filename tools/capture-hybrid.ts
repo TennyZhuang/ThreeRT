@@ -21,14 +21,18 @@ const metadata = reuse ? read(info) : { adapter: "", views: {} };
 const accelerated = reuse ? !!(metadata.views.circuit.dlss || metadata.views.circuit.oidn || metadata.views.circuit.fsr) : process.argv.includes("--vendor");
 const vendor = join(root, "out/hybrid-vendor", "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
 if (!reuse && accelerated && !existsSync(vendor)) throw new Error("Build the requested SDKs before --vendor");
-const baseSR = ["--live", "--render-scale", String(2/3)];
+const liveFlags = ["--live", "--quality", "medium", "--ray-scale", "1"];
+const baseSR = [...liveFlags, "--render-scale", String(2/3)];
 const methods: Record<string, string[]> = {
-  spatial: ["--live", "--denoiser", "spatial"],
+  live: [...liveFlags, "--upscaler", "off"],
+  merged: [...liveFlags, "--upscaler", "off", "--merged"],
+  balanced: ["--live", "--quality", "medium", "--upscaler", "off", "--ray-scale", "0.5"],
+  spatial: [...liveFlags, "--upscaler", "off", "--denoiser", "spatial"],
   fsr: [...baseSR, "--upscaler", "fsr"],
   temporal: [...baseSR, "--upscaler", "temporal"],
   dlss: [...baseSR, "--upscaler", "dlss"],
   rr: baseSR,
-  dlaa: ["--live", "--upscaler", "dlss", "--render-scale", "1"],
+  dlaa: [...liveFlags, "--upscaler", "dlss", "--render-scale", "1"],
   oidn: ["--denoiser", "oidn", "--upscaler", "off"],
 };
 function available(mode: string, dll: string) {
@@ -54,7 +58,7 @@ for (const view of ["circuit", "orrery", "gallery", "kaleido", "studio", "polish
   for (const mode of modes) {
     const png = join(stills, view + "-" + mode + ".png");
     if (!reuse) {
-      const base = ["live", "balanced", "single", "merged"].includes(mode) || methods[mode] ? "hybrid" : mode;
+      const base = mode === "single" || methods[mode] ? "hybrid" : mode;
       const res = spawnSync(mode === "fsr" || extras.includes(mode) ? vendor : exe, [
         "--scene", scene, "--mode", base, "--size", size, "--shot", png,
         "--duration", "0", "--timeout", "90",
@@ -62,9 +66,7 @@ for (const view of ["circuit", "orrery", "gallery", "kaleido", "studio", "polish
           mode === "rr" ? "dlss-rr" : "temporal"] : []),
         ...(methods[mode] ?? []),
         ...(view === "polished" ? ["--polished"] : []),
-        ...(mode === "live" || mode === "balanced" ? ["--" + mode] : []),
         ...(mode === "single" ? ["--bounces", "1"] : []),
-        ...(mode === "merged" ? ["--merged", "--live"] : []),
       ], { cwd: root, encoding: "utf8", timeout: 120_000 });
       if (res.error) throw res.error;
       const log = res.stderr + res.stdout;

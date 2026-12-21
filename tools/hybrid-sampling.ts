@@ -30,7 +30,8 @@ export function run(scene: string, mode: string, probe: Run) {
     frame: ["--bench"], capture: ["--sequence",frameDir(scene,mode)],
   };
   const args = ["--scene", scene, "--reflection-mode", "hardware", "--size", settings.size,
-    spatial ? "--live" : "--balanced", "--quality", references.includes(mode) ? "ultra" : "balanced",
+    "--live", "--ray-scale", spatial ? "1" : "0.5", "--upscaler", "off",
+    "--quality", references.includes(mode) ? "ultra" : "medium",
     "--denoiser", spatial ? "spatial" : "temporal",
     "--bounces", String(settings.bounces), "--ray-sampling", sampling, "--reflection-samples", count,
     "--frames", String(frames), "--at", scene === "kaleido" ? "4.2" : "0", "--duration", String(frames/settings.fps),

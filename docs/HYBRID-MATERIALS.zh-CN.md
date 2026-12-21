@@ -11,7 +11,7 @@
 [材质展厅](../webgpu/sample/material-studio.ts) 全部使用 Three.js 和官方扩展，自行生成几何和贴图。打开后从左到右是 Phong 金属光泽、Toon 折扇、MatCap 绳结和 SSS 花瓣。
 
 ```powershell
-node cli/threert.ts build webgpu/sample/material-studio.ts --renderer hybrid --out out/material-studio --quality balanced --reflection-samples 4 --ray-sampling sobol --reflection-mode hardware --render-scale 1 --analyze
+node cli/threert.ts build webgpu/sample/material-studio.ts --renderer hybrid --out out/material-studio --quality medium --reflection-samples 4 --ray-sampling sobol --reflection-mode hardware --render-scale 1 --analyze
 out/material-studio/threert-hybrid.exe --window --mode hybrid
 ```
 
@@ -61,7 +61,7 @@ node tools/profile-hybrid.ts --app out/material-studio --size 1280x720 --warmup 
 [光谱花冠 · Spectral Bloom](../webgpu/sample/spectral-bloom.ts) 是独立的 Three.js 场景。代码只导入 `three/webgpu`、`three/tsl` 和官方 Bloom 模块，几何和环境贴图在本地生成。主画面使用 HDR 纹理，加上已有的主视图标记。底层替换发生在应用打包时，无需修改 Three.js 源码。
 
 ```powershell
-node cli/threert.ts build webgpu/sample/spectral-bloom.ts --renderer hybrid --out out/bloom --quality balanced --reflection-samples 4 --ray-sampling sobol --render-scale 1 --analyze-frames 120
+node cli/threert.ts build webgpu/sample/spectral-bloom.ts --renderer hybrid --out out/bloom --quality medium --reflection-samples 4 --ray-sampling sobol --render-scale 1 --analyze-frames 120
 .\out\bloom\threert-hybrid.exe --window --mode hybrid --size 1280x720
 ```
 
@@ -132,7 +132,7 @@ scene.add(mist);
 [潮汐庭院](../webgpu/sample/tide-garden.ts) 使用 Three.js 的 WebGPU、TSL 和官方附加模块。可以在同一镜头里查看起伏水面、风吹草叶、飘带、透明玻璃、光点、烟雾和角色的倒影。主视图由 Three.js 绘制，在原生宿主上用 F6 切换光栅和混合模式。A、D 移动，空格跳跃，方向键旋转，P 暂停，W 切换风与水纹，G 切换玻璃，F 切换粒子是否参与二次光线。演示用固定步长方便同帧比较。
 
 ```sh
-node cli/threert.ts build webgpu/sample/tide-garden.ts --renderer hybrid --out out/garden --quality balanced --ray-sampling sobol --reflection-samples 4 --analyze-frames 180
+node cli/threert.ts build webgpu/sample/tide-garden.ts --renderer hybrid --out out/garden --quality medium --ray-sampling sobol --reflection-samples 4 --analyze-frames 180
 out/garden/threert-hybrid.exe --window --mode hybrid --size 1280x720
 ```
 
@@ -141,7 +141,7 @@ out/garden/threert-hybrid.exe --window --mode hybrid --size 1280x720
 在有原生构建依赖的仓库根目录运行下列命令。`--analyze` 会启动游戏并检查第 1 帧。`--analyze-frame N` 会在前 N−1 帧照常运行，在第 N 帧打开诊断。适合资源异步加载或需要走到特定位置的项目。
 
 ```sh
-node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --out out/orbit --quality balanced --ray-sampling sobol --reflection-samples 4 --analyze-frame 24
+node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --out out/orbit --quality medium --ray-sampling sobol --reflection-samples 4 --analyze-frame 24
 ```
 
 [Orbit 07](../webgpu/sample/material-lab.ts) 只依赖 Three.js。用空格暂停，左右方向键绕行，C 切换探针灯光。观察地板中的两块镂空灯板、底座上的字样、分段光环与旋转漆面。Windows 可在输出目录运行 `threert-hybrid.exe --window --mode hybrid --size 1280x720`。第一次升级宿主时完整构建，之后脚本变更可用 `--js-only`。
@@ -170,7 +170,7 @@ node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --out 
 import { enableHybridRayTracing } from "@threert/three/hybrid";
 
 await renderer.init();
-const lighting = enableHybridRayTracing(renderer, { quality: "balanced" });
+const lighting = enableHybridRayTracing(renderer, { quality: "medium" });
 lighting.setDiagnostics("report");
 renderer.render(scene, camera);
 console.table(lighting.diagnostics?.draws.filter(d => d.coverage !== "full"));
@@ -266,8 +266,8 @@ P95 降低约 25.6%，超过 50 ms 的帧减少 53 个。中位帧时略有上�
 `tools/profile-hybrid-cpu.ts` 在每个 `run` 记录 `firstUs`、插桩首帧的 `firstBuilds`、测量帧序列和节点阶段。批量传输估算包含 JS 与宿主的命令、缓冲和场景数组调用，扣除原生加速结构和提交工作。读取耗时包含在内，纹理、场景收集和 GPU 执行单列。第 41 至 264 帧内，开启预热的场景收集 P50 约 4.16 ms。
 
 ```powershell
-node cli/threert.ts build --renderer hybrid --project ../my-game --entry src/main.ts --quality performance --reflection-samples 1 --ray-sampling sobol --out out/cold
-node cli/threert.ts build --renderer hybrid --project ../my-game --entry src/main.ts --quality performance --reflection-samples 1 --ray-sampling sobol --out out/warm --prewarm
+node cli/threert.ts build --renderer hybrid --project ../my-game --entry src/main.ts --quality low --reflection-samples 1 --ray-sampling sobol --out out/cold
+node cli/threert.ts build --renderer hybrid --project ../my-game --entry src/main.ts --quality low --reflection-samples 1 --ray-sampling sobol --out out/warm --prewarm
 node tools/profile-hybrid-cpu.ts --app out/cold --size 1280x720 --warmup 40 --frames 224 --require-rt
 node tools/profile-hybrid-cpu.ts --app out/warm --size 1280x720 --warmup 40 --frames 224 --require-rt
 ```

@@ -9,7 +9,7 @@ import { createExposureMeter, createMotionResolve, enableHybridRayTracing, type 
 // supply shadows, ambient occlusion, indirect light and reflections. Without
 // ray queries the extension stands aside and the renderer draws raster.
 const host=globalThis as any;
-const options:RayTracingOptions={quality:'balanced',effects:'world',raySampling:'sobol',denoiser:'temporal',
+const options:RayTracingOptions={effects:'world',
   ...(host.__boot?.game?.hybrid??{})};
 // Read now: player.js deletes __boot before the game makes its renderer.
 const diagnostic=!!host.__boot?.diagnostic;

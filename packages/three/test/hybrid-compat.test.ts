@@ -148,7 +148,7 @@ test("a plain local NodeMaterial color is shown unlit and a lighting override st
 });
 
 test("path budgets are independent, bounded and validated before allocating a device",()=>{
-  const limited=rayTracingOptions({quality:"balanced"});
+  const limited=rayTracingOptions({quality:"medium"});
   assert.equal(limited.maxTransparentLayers,4);
   assert.equal(limited.maxTransmissionCrossings,4);
   const high=rayTracingOptions({quality:"ultra",maxTransmissionCrossings:11,reflectionBounces:3});

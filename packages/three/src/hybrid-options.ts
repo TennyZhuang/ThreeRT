@@ -1,8 +1,10 @@
 /// <reference types="@webgpu/types" />
 import type { Upscaler } from "./hybrid-reconstruction.ts";
+import { qualityProfiles, type RayTracingQuality } from "./hybrid-quality.ts";
 import type { PipelineSource } from "./hybrid-pipelines.ts";
-import { checkReflectionMode, type ReflectionMode } from "./hybrid-reflections.ts";
-import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
+import { hybridSettingError, hybridSettingKeys } from "./hybrid-settings.ts";
+import type { ReflectionMode } from "./hybrid-reflections.ts";
+import type { RaySampling } from "./hybrid-sampling.ts";
 
 export interface HybridOptions {
   /** Reuse native render bundles for rigid opaque G-buffer draws when supported. */
@@ -52,8 +54,6 @@ export interface HybridOptions {
   aoRadius?: number;
   aoSamples?: number;
   aoStrength?: number;
-  /** Depth- and normal-aware spatial filtering, enabled by default. */
-  denoise?: boolean;
   /** Temporal adds per-instance motion, disocclusion rejection and history clamping. */
   denoiser?: "off" | "spatial" | "temporal" | "auto" | "oidn" | "dlss-rr" | "metalfx-denoised";
   /** Reconstruct the HDR frame before post processing. Explicit OIDN is offline only. */
@@ -370,57 +370,31 @@ export const emptyStats = (): HybridStats => ({
   reflectionRayHeight: 0,
 });
 
-export type RayTracingQuality = "performance" | "balanced" | "quality" | "ultra";
+export type { RayTracingQuality } from "./hybrid-quality.ts";
 
 export interface RayTracingOptions extends HybridOptions {
+  /** Lighting and reconstruction defaults. Individual overrides take precedence. */
   quality?: RayTracingQuality;
   ambientOcclusion?: boolean;
   reflections?: boolean;
   globalIllumination?: boolean;
 }
 
-export function checkHybridOptions(options: HybridOptions) {
-  if (options.effects !== undefined && options.effects !== "marked" && options.effects !== "world")
-    throw new RangeError("Unknown effect selection " + options.effects);
+export function checkHybridOptions(options: RayTracingOptions) {
+  for (const key of hybridSettingKeys) {
+    const value = options[key];
+    if (value === undefined) continue;
+    const error = hybridSettingError(key, value);
+    if (error) throw new RangeError(error);
+  }
   for (const name of ["materialWarmupMs", "materialBinBudgetMiB"] as const) {
     const budget = options[name];
     if (budget !== undefined && (!Number.isFinite(budget) || budget < 0))
       throw new RangeError(name + " must be a finite nonnegative number");
   }
-  if (options.coverageRepair !== undefined && typeof options.coverageRepair !== "boolean")
-    throw new TypeError("coverageRepair must be a boolean");
-  if (options.irradianceProbes !== undefined && typeof options.irradianceProbes !== "boolean")
-    throw new TypeError("irradianceProbes must be a boolean");
-  for (const key of ["maxRenderPixels", "targetFps"] as const) {
-    const n = options[key];
-    if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 0xffffffff))
-      throw new RangeError(key + " must be a positive 32-bit integer");
-  }
-  if (options.upscaler !== undefined && !["off", "auto", "temporal", "fsr", "dlss", "metalfx"].includes(options.upscaler))
-    throw new RangeError("Unknown upscaler " + options.upscaler);
-  if (options.renderScale !== undefined && !(Number.isFinite(options.renderScale) && options.renderScale >= 1/3 && options.renderScale <= 1))
-    throw new RangeError("renderScale must be between 1/3 and 1");
-  checkReflectionMode(options.reflectionMode);
-  checkRaySampling(options.raySampling);
-  for (const key of ["shadowRayScale", "diffuseRayScale", "reflectionRayScale"] as const) {
-    const value = options[key];
-    if (value !== undefined && value !== 1 && value !== 0.5)
-      throw new RangeError(key + " must be 0.5 or 1");
-  }
-  for (const name of ["radianceCache", "reflectionGuide", "materialBinning", "retainedPrepass"] as const) {
+  for (const name of ["reflectionGuide", "materialBinning", "retainedPrepass"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
-  }
-  for (const [name, max] of [
-    ["diffuseBounces", 4],
-    ["maxShadowLights", 11],
-    ["reflectionBounces", 4],
-    ["maxTransparentLayers", 16],
-    ["maxTransmissionCrossings", 16],
-  ] as const) {
-    const n = options[name];
-    if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > max))
-      throw new RangeError(name + " must be an integer from 1 to " + max);
   }
 }
 
@@ -453,15 +427,14 @@ export function viewUpscaler(options: HybridOptions) {
 // A joint provider can fall back per view. Keep the fallback resources
 // available even when the provider handles the current frame.
 export function planSampling(options: HybridOptions) {
-  const requested = checkRaySampling(options.raySampling ?? (options.targetFps ? "adaptive" : undefined));
+  const requested = options.raySampling ?? (options.targetFps ? "adaptive" : "fixed");
   const reflections = (options.reflectionSamples ?? 0) >= 1;
   const reuseMode = reflections && options.reflectionMode !== "hardware" ? options.reflectionMode : undefined;
   const reuse = !!reuseMode;
   const diffuse = (options.diffuseSamples ?? 0) >= 1;
   const bounces = diffuse ? options.diffuseBounces : undefined;
   const cache = !!options.radianceCache && diffuse;
-  const denoiser = options.denoiser ??
-    (options.denoise === false ? "off" : requested === "adaptive" || cache ? "temporal" : "spatial");
+  const denoiser = options.denoiser ?? (requested === "adaptive" || cache ? "temporal" : "spatial");
   const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
   const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
   const upscale = viewUpscaler(options);
@@ -492,39 +465,34 @@ export function effectiveSampling(requested: RaySampling, lightingHistory: boole
   return requested === "adaptive" && !lightingHistory ? "sobol" : requested;
 }
 
-const profiles = {
-  performance: [4, 4, 1, 2, 1, 0.5, 0.5],
-  balanced: [6, 8, 3, 4, 1, 0.5, 2 / 3],
-  quality: [10, 12, 6, 8, 2, 1, 0.75],
-  ultra: [16, 24, 12, 12, 2, 1, 1],
-} as const;
-
 /** Resolve the same controls for an installed renderer, a standalone pass
  * or a bundled application. Explicit effect switches override sample counts. */
 export function rayTracingOptions(options: RayTracingOptions = {}): HybridOptions {
-  const { quality = "balanced", ambientOcclusion, reflections, globalIllumination, ...settings } = options;
+  const { quality = "high", ambientOcclusion, reflections, globalIllumination, ...settings } = options;
   checkHybridOptions(options);
-  if (!Object.hasOwn(profiles, quality)) throw new RangeError("Unknown ray tracing quality " + quality);
-  const [shadowSamples, aoSamples, diffuseSamples, reflectionSamples, reflectionBounces, rayScale, renderScale] =
-    profiles[quality];
+  const preset = qualityProfiles[quality];
+  const overrides = Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined));
+  const result: HybridOptions = {
+    shadows: true,
+    upscaler: "auto",
+    denoiser: "temporal",
+    raySampling: options.targetFps ? "adaptive" : "fixed",
+    reflectionMode: "hardware",
+    ...preset,
+    ...overrides,
+  };
+  // A positive switch can enable a lobe omitted by a cheap profile. A zero
+  // sample override is intentional, and an explicit disable always wins.
+  const diffuse = globalIllumination === false ? 0 :
+    options.diffuseSamples ?? (globalIllumination && !preset.diffuseSamples ? 1 : preset.diffuseSamples);
+  const specular = reflections === false ? 0 :
+    options.reflectionSamples ?? (reflections && !preset.reflectionSamples ? 2 : preset.reflectionSamples);
   // When both indirect lobes trace their own visibility, a separate AO
   // pass counts local blockers twice. An explicit AO request still wins.
-  const diffuse = globalIllumination === false ? 0 : (options.diffuseSamples ?? diffuseSamples);
-  const specular = reflections === false ? 0 : (options.reflectionSamples ?? reflectionSamples);
   const complete = options.diffuseBounces && diffuse >= 1 && specular >= 1;
-  const defaultAO = complete && ambientOcclusion !== true ? 0 : aoSamples;
-  return {
-    shadows: true,
-    shadowSamples,
-    rayScale,
-    renderScale: options.targetFps || options.maxRenderPixels ? 1 : renderScale,
-    reflectionBounces,
-    maxTransparentLayers: quality === "ultra" ? 12 : quality === "quality" ? 8 : 4,
-    maxTransmissionCrossings: quality === "quality" || quality === "ultra" ? 8 : 4,
-    denoiser: options.denoise === false ? "off" : "auto",
-    ...settings,
-    aoSamples: ambientOcclusion === false ? 0 : (options.aoSamples ?? defaultAO),
-    diffuseSamples: diffuse,
-    reflectionSamples: specular,
-  };
+  if (ambientOcclusion === false || (complete && ambientOcclusion !== true && options.aoSamples === undefined))
+    result.aoSamples = 0;
+  result.diffuseSamples = diffuse;
+  result.reflectionSamples = specular;
+  return result;
 }

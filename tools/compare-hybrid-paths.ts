@@ -18,13 +18,13 @@ type Sample = ReturnType<typeof difference> & { frame: number };
 const results: { scene: string; mode: string; median: Sample; p95: Sample; samples: Sample[] }[] = [];
 let adapter = "";
 for (const scene of ["circuit", "gallery", "kaleido", "orrery"]) {
-  for (const mode of ["hybrid", "balanced"]) {
+  for (const mode of ["hybrid", "half-rays"]) {
     const dir = (n: number) => join(scratch, scene + "-" + mode + "-" + n);
     for (const n of [1, 2]) {
       mkdirSync(dir(n), { recursive: true });
       const r = spawnSync(exe, ["--scene", scene, "--sequence", dir(n), "--frames", String(frames),
         "--duration", String(frames / 60), "--fps", "1000", "--at", scene === "kaleido" ? "4.2" : "0",
-        "--size", size, "--timeout", "180", "--bounces", String(n), mode === "balanced" ? "--balanced" : "--live"],
+        "--size", size, "--timeout", "180", "--bounces", String(n), "--live", "--upscaler", "off", "--ray-scale", mode === "half-rays" ? "0.5" : "1"],
       { cwd: root, encoding: "utf8", timeout: 200000, windowsHide: true });
       if (r.error) throw r.error;
       const log = r.stderr + r.stdout;
@@ -36,7 +36,7 @@ for (const scene of ["circuit", "gallery", "kaleido", "orrery"]) {
       assert.equal(adapter, device[1]);
       const last = JSON.parse(Array.from(log.matchAll(/\[log\] hybrid (\{[^\n]+\})/g)).at(-1)![1]);
       assert.ok(last.active && last.bounce && last.denoiser === "temporal");
-      assert.equal(last.rayWidth, mode === "balanced" ? 960 : 1920);
+      assert.equal(last.rayWidth, mode === "half-rays" ? 960 : 1920);
     }
     const samples: Sample[] = [];
     for (let frame = warmup; frame < frames - 1; frame++) {

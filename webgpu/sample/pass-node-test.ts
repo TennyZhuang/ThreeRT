@@ -27,7 +27,7 @@ async function main() {
   const floor = new T.Mesh(new T.BoxGeometry(9,.2,6),new T.MeshStandardMaterial({color:0x97d0df,roughness:.18,metalness:.45}));
   floor.receiveShadow=true;
   scene.add(sun,ball,twin,floor,new T.AmbientLight(0x99ccff,.65));
-  const rt = enableHybridRayTracing(r,{ quality:"balanced",diagnostics:true,denoiser:"off",shadowSamples:1,
+  const rt = enableHybridRayTracing(r,{ quality:"medium",upscaler:"off",diagnostics:true,denoiser:"off",shadowSamples:1,
     reflectionMode:"hardware",rayScale:1,reflectionSamples:1,diffuseSamples:0,aoSamples:0 });
   const draw = async (pipeline:T.RenderPipeline, name:string) => {
     await next();

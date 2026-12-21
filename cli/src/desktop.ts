@@ -6,9 +6,9 @@ import { join, resolve } from "node:path";
 import { loadManifest } from "./manifest.ts";
 import { REPO } from "./bundle.ts";
 import type { Args } from "../threert.ts";
+import { hybridValueFlags } from "./hybrid-flags.ts";
 
-export const desktopValueFlags = ["bundler", "quality", "upscaler", "denoiser", "reflection-mode", "effects", "ray-sampling", "reflection-samples", "diffuse-bounces", "shadow-lights", "bounces", "transparent-layers", "transmission-crossings", "render-scale", "target-fps", "max-render-pixels",
-  "shadow-ray-scale", "diffuse-ray-scale", "reflection-ray-scale", "analyze-frame", "analyze-frames"];
+export const desktopValueFlags = ["bundler", ...Object.keys(hybridValueFlags), "analyze-frame", "analyze-frames"];
 const toggles = ["coverage-repair", "prewarm", "radiance-cache", "with-dlss", "with-fsr", "with-oidn", "debug", "js-only", "analyze"];
 
 export function desktopArgs({ flags, _ }: Args) {
@@ -37,7 +37,9 @@ export function desktopArgs({ flags, _ }: Args) {
   const project = resolve(value("project") ?? ".");
   if (source && flags.has("entry")) throw new Error("Use either a positional source file or --entry");
   const explicit = value("entry") ?? source;
-  const manifest = !explicit && (flags.has("project") || existsSync(join(project, "threert.json")))
+  // An explicit project keeps its settings even when the entry is overridden.
+  const useProject = flags.has("project") || !explicit;
+  const manifest = useProject && (existsSync(join(project, "threert.json")) || (!explicit && flags.has("project")))
     ? loadManifest(project) : undefined;
   const entry = explicit ?? manifest?.entry;
   const html = value("html");
@@ -46,10 +48,11 @@ export function desktopArgs({ flags, _ }: Args) {
   const out = value("out");
   if (entry) {
     // Discover nested app packages unless the caller chose a project boundary.
-    if (flags.has("project") || manifest) params.push("--base", project);
+    if (manifest?.hybrid) params.push("--project", project);
+    else if (flags.has("project") || manifest) params.push("--base", project);
     params.push("--entry", resolve(project, entry));
     const vendor = flags.has("with-fsr") || flags.has("with-dlss") || flags.has("with-oidn") ||
-      (!flags.has("js-only") && value("upscaler") === "fsr");
+      (!flags.has("js-only") && (value("upscaler") ?? manifest?.hybrid?.upscaler) === "fsr");
     params.push("--out", out ? resolve(out) : join(project, ".threert", vendor ? "desktop-vendor" : "desktop"));
   } else if (out) params.push("--out", resolve(out));
   if (assets) params.push("--assets", resolve(project, assets));

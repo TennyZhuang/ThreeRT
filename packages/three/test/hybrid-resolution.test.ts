@@ -18,7 +18,8 @@ test("screen percentage rounds odd dimensions up and observes an absolute pixel 
 });
 
 test("adaptive resolution is opt-in and always requests the reconstruction guides", () => {
-  assert.equal(viewUpscaler(rayTracingOptions()), "off");
+  assert.equal(viewUpscaler({}), "off");
+  assert.equal(viewUpscaler(rayTracingOptions()), "auto");
   assert.equal(planSampling({targetFps:60}).requested, "adaptive");
   assert.equal(planSampling({targetFps:60, raySampling:"fixed"}).requested, "fixed");
   assert.throws(() => rayTracingOptions({upscaler:"invalid" as never}), /upscaler/);
@@ -29,7 +30,7 @@ test("adaptive resolution is opt-in and always requests the reconstruction guide
   assert.equal(fsr.accumulate, false);
   for (const key of ["targetFps","maxRenderPixels"] as const) {
     const opts = rayTracingOptions({[key]:60, denoiser:"off"});
-    assert.equal(opts.renderScale,1);
+    assert.equal(opts.renderScale,rayTracingOptions().renderScale);
     assert.equal(planSampling(opts).reconstruct,true);
     assert.equal(planSampling(opts).motion,true);
     for (const n of [-1,0,Infinity,NaN,0.5,null,"60",2**32])

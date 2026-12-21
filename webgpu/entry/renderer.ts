@@ -21,7 +21,7 @@ export class WebGPURenderer extends Base {
   }
   private readonly views = new HybridViews();
   private pass?: ReturnType<typeof createHybridPass>;
-  private quality?: number;
+  private rayScale?: number;
   private raySampling?: string;
   private reflectionMode?: string;
   private readonly warmup = prewarm ? new MaterialWarmup() : undefined;
@@ -56,7 +56,7 @@ export class WebGPURenderer extends Base {
   }
 
   private changed() {
-    return this.quality !== sys.balanced || this.raySampling !== sys.raySampling || this.reflectionMode !== sys.reflectionMode;
+    return this.rayScale !== sys.rayScale || this.raySampling !== sys.raySampling || this.reflectionMode !== sys.reflectionMode;
   }
 
   private ensurePass() {
@@ -64,7 +64,7 @@ export class WebGPURenderer extends Base {
     const changed = this.changed();
     if (!this.pass || changed) {
       this.pass?.dispose();
-      this.quality = sys.balanced;
+      this.rayScale = sys.rayScale;
       this.raySampling = sys.raySampling;
       this.reflectionMode = sys.reflectionMode;
       this.pass = createHybridPass(this, { ...lightingOptions(), backgroundCompile: !!sys.backgroundCompile });

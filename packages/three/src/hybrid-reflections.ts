@@ -4,13 +4,6 @@ import { record } from "./hybrid-counters.ts";
 // deeper paths continue to use the same native acceleration structure.
 export type ReflectionMode = "hardware" | "screen-first" | "hit-reuse";
 
-export function checkReflectionMode(mode: ReflectionMode = "hardware") {
-  if (mode !== "hardware" && mode !== "screen-first" && mode !== "hit-reuse") {
-    throw new RangeError("reflectionMode must be hardware, screen-first or hit-reuse");
-  }
-  return mode;
-}
-
 export class ReflectionPass {
   readonly mode: ReflectionMode;
   readonly reuse: boolean;

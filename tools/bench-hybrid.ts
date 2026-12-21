@@ -12,7 +12,7 @@ const out = join(root, vendor ? "out/hybrid-vendor" : "out/hybrid");
 const bin = join(out, "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
 if (!existsSync(bin)) throw new Error("Run npm run build:hybrid first");
 
-// --sustained covers a minute of simulated play for both live presets.
+// --sustained covers a minute of simulated play for both ray resolutions.
 const sustained = process.argv.includes("--sustained");
 const full = process.argv.includes("--full-rays");
 const windowed = process.argv.includes("--window");
@@ -47,24 +47,24 @@ function modesFor(scene: string) {
     if (mode === "fsr") return existsSync(join(out, "amd_fidelityfx_upscaler_vk.dll"));
     return process.platform !== "win32" || existsSync(join(out, "nvngx_dlss.dll"));
   });
-  if (sustained || scene === "entry") return ["balanced", "hybrid"];
-  if (windowed) return ["raster", "balanced", "hybrid"];
-  if (scaling) return ["raster", "maps", "hybrid", "balanced", "performance", "temporal-half", "temporal-third"];
-  const modes = ["raster", "maps", "visibility", "hybrid", "balanced"];
-  if (scene === "kaleido" || scene === "orrery") modes.push("single");
+  if (sustained || scene === "entry") return ["half-rays", "hybrid"];
+  if (windowed) return ["raster", "half-rays", "hybrid"];
+  if (scaling) return ["raster", "maps", "hybrid", "half-rays", "low", "temporal-half", "temporal-third"];
+  const modes = ["raster", "maps", "visibility", "hybrid", "half-rays"];
+  if (scene === "kaleido" || scene === "orrery") modes.push("double");
   if (scene === "circuit") modes.push("merged");
   return modes;
 }
 
 function preset(mode: string) {
-  if (vendor) return [full ? "--live" : "--balanced", ...reconstruction[mode]];
-  if (mode === "single") return ["--bounces", "1"];
-  if (mode === "balanced") return ["--balanced"];
-  if (mode === "merged") return ["--merged"];
-  if (mode === "performance") return ["--quality", "performance"];
-  if (mode.startsWith("temporal-")) return ["--quality", "performance", "--upscaler", "temporal",
+  if (vendor) return ["--quality", "medium", "--ray-scale", full ? "1" : "0.5", ...reconstruction[mode]];
+  if (mode.startsWith("temporal-")) return ["--quality", "low", "--upscaler", "temporal",
     "--render-scale", String(mode === "temporal-half" ? 0.5 : 1/3)];
-  return [];
+  const flags = ["--upscaler", "off", "--ray-scale", mode === "half-rays" || mode === "low" ? "0.5" : "1"];
+  if (mode === "double") flags.push("--bounces", "2");
+  if (mode === "merged") flags.push("--merged");
+  if (mode === "low") flags.push("--quality", "low");
+  return flags;
 }
 
 let adapter = "";
@@ -96,7 +96,7 @@ for (let trial = 0; trial < trials; trial++) {
         assert.equal(last?.[1], scene === "entry" ? "entry" : "hybrid", log);
         const stats = JSON.parse(last[2]);
         assert.equal(stats.active, !["raster", "maps"].includes(mode));
-        assert.equal(stats.bounce, !["raster", "maps", "visibility"].includes(mode));
+        assert.equal(stats.bounce, !["raster", "maps", "visibility", "low", "temporal-half", "temporal-third"].includes(mode));
         if (vendor) {
           assert.equal(stats.reconstructionFallback, null);
           assert.equal(stats.upscaler, ({ native:"off", fsr:"fsr", dlaa:"dlss", dlss:"dlss", rr:"dlss-rr" } as Record<string,string>)[mode]);
@@ -107,7 +107,7 @@ for (let trial = 0; trial < trials; trial++) {
           assert.equal(stats.reconstructionFallback, null);
           assert.equal(stats.upscaler, scale === 1 ? "off" : "temporal");
           assert.ok(Math.abs(stats.renderWidth - width * scale) <= 1);
-          const half = ["balanced", "performance", "temporal-half", "temporal-third"].includes(mode);
+          const half = ["half-rays", "low", "temporal-half", "temporal-third"].includes(mode);
           assert.equal(stats.rayWidth, Math.ceil(stats.renderWidth / (half ? 2 : 1)));
         }
         assert.equal(stats.skippedMeshes, scene === "orrery" && mode === "visibility" ? 2 : 0);

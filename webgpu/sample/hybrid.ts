@@ -14,7 +14,7 @@ type SceneName = "circuit" | "gallery" | "kaleido" | "studio" | "orrery";
 declare const __native: { sys: {
   mode: "raster" | "maps" | "shadows" | "ao" | "visibility" | "hybrid" | "reflection" | "indirect";
   scene: SceneName; live: number; input: number; duration?: number; at?: number;
-  bounces?: 1 | 2 | 3 | 4; balanced: number; merged: number;
+  rayScale: number; merged: number;
   raySampling: string; samplingCounters?: number;
   reflectionMode: string; reflectionCounters?: number;
   frames: number; interactive: number; polished: number; paused?: number; sequence?: string;
@@ -61,7 +61,7 @@ function postProcessing(renderer: THREE.WebGPURenderer) {
 }
 
 function lighting(renderer: THREE.WebGPURenderer, demo: Demo) {
-  return createHybridPass(renderer, lightingOptions(demo, demo.reflectionBounces));
+  return createHybridPass(renderer, lightingOptions(demo));
 }
 
 async function main() {
@@ -75,7 +75,7 @@ async function main() {
 
   let frame = 0, lastTime = 0, elapsed = 0;
   let demo: Demo;
-  let balanced: number, reflectionMode: string, raySampling: string;
+  let rayScale: number, reflectionMode: string, raySampling: string;
   let hybrid: ReturnType<typeof lighting>;
   let post: ReturnType<typeof postProcessing> | undefined;
   if (sys.interactive) window.addEventListener("resize", () => {
@@ -91,10 +91,10 @@ async function main() {
   });
   const step = async (now: number) => {
     try {
-      if (!demo || demos.get(sys.scene) !== demo || balanced !== sys.balanced || raySampling !== sys.raySampling || reflectionMode !== sys.reflectionMode) {
+      if (!demo || demos.get(sys.scene) !== demo || rayScale !== sys.rayScale || raySampling !== sys.raySampling || reflectionMode !== sys.reflectionMode) {
         hybrid?.dispose();
         if (demos.get(sys.scene) !== demo) lastTime = elapsed = 0;
-        balanced = sys.balanced;
+        rayScale = sys.rayScale;
         raySampling = sys.raySampling;
         reflectionMode = sys.reflectionMode;
         demo = demos.get(sys.scene)!;

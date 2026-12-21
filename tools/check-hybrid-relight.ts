@@ -25,7 +25,7 @@ const base = join(root, "out/relight");
 mkdirSync(base,{recursive:true});
 const run = mkdtempSync(join(base,"run-"));
 const profile = [
-  "--effects","world","--quality","balanced","--shadow-lights","11","--bounces","2",
+  "--effects","world","--quality","medium","--upscaler","off","--shadow-lights","11","--bounces","2",
   "--render-scale","0.75","--ray-sampling","sobol","--diffuse-bounces","2","--denoiser","temporal",
 ];
 function launch(bin:string,args:string[],cwd:string) {
