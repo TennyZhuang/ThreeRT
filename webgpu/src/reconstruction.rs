@@ -9,7 +9,7 @@ use threert_reconstruction::{
 
 fn status(view: &View) -> String {
     let (method, reason) = view.status();
-    serde_json::json!({ "method": method, "reason": reason, "input": view.input_size() })
+    serde_json::json!({ "method": method, "version": view.version(), "reason": reason, "input": view.input_size() })
         .to_string()
 }
 
@@ -29,8 +29,8 @@ pub(crate) fn prepare(
         output: [w, h],
         dynamic: false,
     };
-    if let Some(v) = &scene.view {
-        if v.matches(size, method) {
+    if let Some(v) = &mut scene.view {
+        if v.matches(size, method) || v.resize_input(size, method) {
             return Ok(status(v));
         }
     }

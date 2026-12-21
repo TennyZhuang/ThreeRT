@@ -44,7 +44,7 @@
 | 画面里灯光和贴图很多 | 主视图直接阴影取前 3 盏符合条件的投影方向光、点光或聚光灯。二次命中的场景光照还计入额外光源、不投影光、环境光和半球光。次级命中最多直接绑定 12 张二维纹理和 8 张立方体纹理，共享设备采样上限。超出的合格二维纹理可以缩小后打包。TSL 按通道保留可执行部分 | 查看 `lights`、`sampledTextures`、`packedTextures`、`skippedTextures`、`partialMaterials` 和 `fallbackMaterials`。缩小的纹理可能丢失标线及法线细节 |
 | 任意镜面递归、复杂玻璃、精确间接光 | 当前最多一次漫反射和两段镜面追踪。玻璃用近似透射，主视图仍由 Three.js 处理。无光照材质不接收通用光照，显式环境贴图也可能让原有反射优先 | 用自己的镜头逐帧验收。需要更多次反弹或最终品质参考时保留原路径追踪器 |
 | 大量蒙皮角色、形变或瞬移 | 刚体可以复用网格加速结构。[标准姿态](HYBRID-MOTION.zh-CN.md)通过 GPU 更新顶点，并为时域重投影提供位移。固定拓扑的标准动画可在 Vulkan 上[就地更新](HYBRID-REFIT.zh-CN.md)。索引变化触发重建，镜中运动物体和高光可能拖影 | 查看 `deformationUploadBytes`、`preparedVertexBytes`、`blasBuilds`、`tlasBuilt` 和帧时间。跳切或大幅编辑后调用 `resetHistory()` |
-| 设备、视图或驱动缺少能力 | [wgpu 的实验性光线查询](../gpu/crates/core/src/lib.rs)按实际设备授权。没有查询时保留光栅。重建还有独立条件，例如正交相机可以光追，却会跳过[要求完整透视视图的重建](../packages/three/src/hybrid-reconstruction.ts) | 查启动日志、`rasterReason` 与 `reconstructionFallback`。便携版含 FSR 1 与时域滤波。DLSS 与 OIDN 需增强构建，OIDN 会同步读回，MetalFX 待实机验证 |
+| 设备、视图或驱动缺少能力 | [wgpu 的实验性光线查询](../gpu/crates/core/src/lib.rs)按实际设备授权。没有查询时保留光栅。重建还有独立条件，例如正交相机可以光追，却会跳过[要求完整透视视图的重建](../packages/three/src/hybrid-reconstruction.ts) | 查启动日志、`rasterReason` 与 `reconstructionFallback`。便携版含时域超分与时域滤波。FSR、DLSS 与 OIDN 需增强构建，OIDN 会同步读回，MetalFX 待实机验证 |
 | 场景或缓冲超过硬上限 | 部分材质与运动缓冲超过单次绑定上限会报告 `storage-limit`。射线场景的[槽位上限](../webgpu/src/ray.rs)取 1,048,576 与设备上限的较小值。单网格三角形还受设备上限约束 | 槽位或单网格越界会报错，不能假设所有超限都会回退。槽位数是协议上限，实际预算还取决于显存和更新成本 |
 
 **性能有两个独立限制。** 本机全尺寸测试中，最贵的 GPU 步骤是查询与命中着色。天文仪这一段 P50 为 14.19 ms，均衡档降到 3.83 ms。另有长时间等待交换链图像的情况，减小射线网格不能保证消除这种停顿。优先在实际关卡同时验证玩法、UI、变形、加载与窗口呈现。
@@ -243,6 +243,8 @@ ThreeRT 默认从光栅表面发射硬件射线，三维加速结构中保留画
 
 ## 重建与降噪怎么选
 
+当前混合渲染的 `--upscaler fsr` 使用 [FSR SDK 2.4](../webgpu/HYBRID.md#amd-fsr-on-vulkan)。Windows Vulkan 增强构建运行时由 SDK 选择提供程序，实际版本见 `stats.upscalerVersion`。SDK 无法运行时回退到内置时域超分，原因见 `stats.reconstructionFallback`。下方所有标为 FSR 1 的数据来自升级前的空间超分实现，仅供历史对照。
+
 以下都使用增强版宿主，输出均为 1920 × 1080，每格为 P50 / P95 毫秒。原生与 DLAA 的输入为 1920 × 1080。FSR 1、DLSS 和 DLSS Ray Reconstruction（RR）使用 1280 × 720 输入。比较时需要同时看主画面输入和射线密度。
 
 ### 输入宽高的一半发射射线
@@ -267,7 +269,7 @@ ThreeRT 默认从光栅表面发射硬件射线，三维加速结构中保留画
 | 彩球大厅 | 9.99 / 11.06 | 5.97 / 6.63 | 6.67 / 7.23 | 9.17 / 11.97 | 11.19 / 12.55 |
 | 机械天文仪 | 20.35 / 26.00 | 11.39 / 14.23 | 12.35 / 14.98 | 14.58 / 17.16 | 21.95 / 26.98 |
 
-- FSR 1 使用设备上的 EASU 与 RCAS，便携版直接可用。本轮半尺寸网格下，四个场景的 FSR 1 帧时间 P95 均最低。 降低主视图分辨率还会影响细线、运动细节和遮挡边缘，需要在项目里复核。
+- 当时的 FSR 1 使用设备上的 EASU 与 RCAS。本轮半尺寸网格下，四个场景的 FSR 1 帧时间 P95 均最低。降低主视图分辨率还会影响细线、运动细节和遮挡边缘，需要在项目里复核。
 - DLSS、DLAA、RR 在本机增强构建上验证通过。RR 同时处理降噪和重建，部分材质引导信号采用近似值。离线 OIDN 需要读回并等待处理，只用作静帧选项。Apple MetalFX 仍需在目标硬件上验证。构建步骤见[可选模块](../webgpu/HYBRID.md#quality-and-reconstruction)。
 - 不支持指定实时重建方式时可回退 FSR，无法进行重建的视图保留原始绘制。检查 `stats.upscaler`、`stats.denoiser` 与 `stats.reconstructionFallback` 判断实际路径。强制关闭硬件光线查询可设置 `THREERT_HWRT=0`，验证与原始光栅的像素一致性。
 
@@ -389,7 +391,7 @@ ThreeRT 默认从光栅表面发射硬件射线，三维加速结构中保留画
 
 可通过 `WGPU_ADAPTER_NAME` 指定桌面显卡名称中的一段文字，`WGPU_BACKEND` 限定后端。显式指定的设备不支持光追时，会保留选中的设备。启动日志会显示实际设备、后端和是否支持查询。清除这两个变量即可回到自动选卡。
 
-当前为开发样例。便携包提供 WebGPU、硬件查询、时域滤波与 FSR 1。可选 SDK 在本地增强构建中使用。发布前需核对运行库、SDK 和资源的许可及更新方案。
+当前为开发样例。便携包提供 WebGPU、硬件查询、时域滤波与内置时域超分。可选 SDK 在本地增强构建中使用。发布前需核对运行库、SDK 和资源的许可及更新方案。
 
 **实机验证**覆盖 Windows x64、RTX 5070 Laptop 和 Intel 集显。增强构建只在 RTX 上验证。另测了普通 WebGPU、独立 CLI 项目和原路径追踪示例。普通 WebGPU 样例的 release EXE 为 7.59 MiB，混合版为 7.98 MiB，增强版为 8.28 MiB。数值均不含 JS、DLL 与资源。
 

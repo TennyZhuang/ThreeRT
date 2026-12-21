@@ -57,6 +57,7 @@ Options
   --reflection-ray-scale <n> reflection resolution, 0.5 or 1
   --prewarm          prepare node materials during the first draw of each view
   --with-dlss        build with the NVIDIA SDK
+  --with-fsr         build with the AMD FSR SDK for Vulkan
   --with-oidn        build with Open Image Denoise
   --analyze          run the hybrid entry and save a coverage image, HTML and JSON
   --analyze-frame <n>  inspect a particular frame (1-based, implies --analyze)

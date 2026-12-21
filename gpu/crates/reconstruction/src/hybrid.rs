@@ -1,23 +1,15 @@
 //! HDR reconstruction for a texture-backed renderer. The caller records the
 //! returned command buffer directly after the packing encoder on the same queue.
+#[cfg(any(dlss, metalfx, fsr_sdk))]
+use crate::Prepared;
 use crate::{
-    Context, JointGuides, JointProvider, Prepared, ReconstructionFrame, ReconstructionSize,
-    UpscaleProvider, fsr,
+    Context, JointGuides, JointProvider, ReconstructionFrame, ReconstructionSize, UpscaleProvider,
 };
 use anyhow::{Result, ensure};
 use wgpu::{
     Buffer, CommandBuffer, CommandEncoder, Texture, TextureFormat::*, TextureUsages as Usage,
     TextureView, util::DeviceExt,
 };
-
-const FSR_IO: &str = "
-struct Params { isz: vec2u, size: vec2u, misc: vec4f }
-@group(0) @binding(0) var<uniform> L: Params;
-@group(0) @binding(1) var hdr: texture_2d<f32>;
-@group(0) @binding(2) var result: texture_storage_2d<rgba16float,write>;
-fn fsr_read(q: vec2u) -> vec3f { return max(vec3f(0),textureLoad(hdr,q,0).rgb); }
-fn fsr_write(q: vec2u, color: vec3f) { textureStore(result,q,vec4f(color,1)); }
-";
 
 /// Input textures are owned by the renderer. All signals are in linear HDR.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,23 +106,6 @@ fn tex(binding: u32, v: &TextureView) -> wgpu::BindGroupEntry<'_> {
         binding,
         resource: wgpu::BindingResource::TextureView(v),
     }
-}
-
-fn spatial(g: &Context, size: ReconstructionSize, t: &Inputs) -> fsr::Fsr {
-    let [w, h] = size.input;
-    let [ow, oh] = size.output;
-    let uniform = constants(g, &[w, h, ow, oh, 1.0f32.to_bits(), 0, 0, 0]);
-    let l = wgpu::BindGroupEntry {
-        binding: 0,
-        resource: uniform.as_entire_binding(),
-    };
-    fsr::Fsr::new(
-        g,
-        [FSR_IO, fsr::KERNEL].concat(),
-        &[l.clone(), tex(1, &view(&t.color))],
-        &[l, tex(2, &view(&t.output))],
-        size.output,
-    )
 }
 
 struct Pack {
@@ -313,23 +288,17 @@ impl Signals {
     }
 }
 
-#[cfg_attr(not(any(dlss, metalfx)), allow(dead_code))]
+#[cfg_attr(not(any(dlss, metalfx, fsr_sdk)), allow(dead_code))]
 enum Provider {
-    Upscale(Box<dyn UpscaleProvider>),
+    Upscale(&'static str, Box<dyn UpscaleProvider>),
     Joint(Box<dyn JointProvider>),
-    Spatial,
+    Fallback,
 }
 
 impl Provider {
     fn name(&self) -> &'static str {
         match self {
-            Self::Upscale(_) => {
-                if cfg!(metalfx) {
-                    "metalfx"
-                } else {
-                    "dlss"
-                }
-            }
+            Self::Upscale(name, _) => name,
             Self::Joint(_) => {
                 if cfg!(metalfx) {
                     "metalfx-denoised"
@@ -337,14 +306,24 @@ impl Provider {
                     "dlss-rr"
                 }
             }
-            Self::Spatial => "fsr",
+            Self::Fallback => "temporal",
         }
     }
 
+    #[cfg(not(any(dlss, metalfx, fsr_sdk)))]
+    fn create(_: &Context, _: &mut ReconstructionSize, method: &str) -> Result<Self> {
+        anyhow::bail!("{method} is not available in this build on this platform")
+    }
+
+    #[cfg(any(dlss, metalfx, fsr_sdk))]
     fn create(g: &Context, size: &mut ReconstructionSize, method: &str) -> Result<Self> {
         let mut p = match method {
             #[cfg(dlss)]
-            "dlss" | "auto" => Self::Upscale(Box::<crate::dlss::Dlss>::default()),
+            "dlss" => Self::Upscale("dlss", Box::<crate::dlss::Dlss>::default()),
+            #[cfg(dlss)]
+            "auto" if g.dlss_supported() => return Self::create(g, size, "dlss"),
+            #[cfg(fsr_sdk)]
+            "fsr" | "auto" => Self::Upscale("fsr", Box::<crate::fsr_sdk::Fsr>::default()),
             #[cfg(dlss)]
             "dlss-rr" => {
                 let mut rr = Box::<crate::dlss::DlssRr>::default();
@@ -357,17 +336,20 @@ impl Provider {
                 }
             }
             #[cfg(metalfx)]
-            "metalfx" | "auto" => Self::Upscale(Box::new(crate::metalfx::MetalFx::upscaler())),
+            "metalfx" | "auto" => {
+                Self::Upscale("metalfx", Box::new(crate::metalfx::MetalFx::upscaler()))
+            }
             #[cfg(metalfx)]
             "metalfx-denoised" => Self::Joint(Box::new(crate::metalfx::MetalFx::denoiser())),
-            "fsr" => Self::Spatial,
-            #[cfg(not(any(dlss, metalfx)))]
-            "auto" => Self::Spatial,
+            #[cfg(not(fsr_sdk))]
+            "fsr" => anyhow::bail!("FSR SDK unavailable in this build"),
+            #[cfg(not(any(metalfx, fsr_sdk)))]
+            "auto" => anyhow::bail!("no native temporal upscaler available"),
             _ => anyhow::bail!("{method} is not available in this build on this platform"),
         };
         let state = match &mut p {
-            Self::Spatial => return Ok(p),
-            Self::Upscale(s) => s.prepare(g, *size)?,
+            Self::Fallback => unreachable!(),
+            Self::Upscale(_, s) => s.prepare(g, *size)?,
             Self::Joint(s) => s.prepare(g, *size)?,
         };
         match state {
@@ -385,7 +367,6 @@ pub struct View {
     provider: Provider,
     reason: Option<String>,
     inputs: Option<Inputs>,
-    fsr: Option<fsr::Fsr>,
     signals: Option<Signals>,
 }
 
@@ -405,7 +386,7 @@ impl View {
             Ok(v) => (v, None),
             Err(err) => {
                 size = requested_size;
-                (Provider::Spatial, Some(format!("{err:#}")))
+                (Provider::Fallback, Some(format!("{err:#}")))
             }
         };
         Ok(Self {
@@ -415,7 +396,6 @@ impl View {
             provider,
             reason,
             inputs: None,
-            fsr: None,
             signals: None,
         })
     }
@@ -423,6 +403,31 @@ impl View {
     pub fn matches(&self, size: ReconstructionSize, method: &str) -> bool {
         self.requested_size == size && self.requested == method
     }
+    pub fn version(&self) -> Option<&str> {
+        match &self.provider {
+            Provider::Upscale(_, provider) => provider.version(),
+            _ => None,
+        }
+    }
+
+    /// The SDK allocates for the output extent. Keep its history allocation
+    /// when only the primary resolution changes.
+    pub fn resize_input(&mut self, size: ReconstructionSize, method: &str) -> bool {
+        if self.requested != method
+            || self.provider.name() != "fsr"
+            || size.output != self.size.output
+            || size.dynamic != self.size.dynamic
+            || (0..2).any(|i| size.input[i] == 0 || size.input[i] > size.output[i])
+        {
+            return false;
+        }
+        self.requested_size = size;
+        self.size = size;
+        self.inputs = None;
+        self.signals = None;
+        true
+    }
+
     pub fn input_size(&self) -> [u32; 2] {
         self.size.input
     }
@@ -439,10 +444,9 @@ impl View {
         camera: Camera,
         encoder: &mut CommandEncoder,
     ) -> Result<Option<CommandBuffer>> {
-        let temporal = !matches!(self.provider, Provider::Spatial);
+        let temporal = !matches!(self.provider, Provider::Fallback);
         t.check(self.size, temporal)?;
         if self.inputs.as_ref() != Some(&t) {
-            self.fsr = None;
             self.signals = None;
             self.inputs = Some(t.clone());
         }
@@ -451,14 +455,12 @@ impl View {
                 Ok(buffer) => return Ok(buffer),
                 Err(err) => {
                     self.reason = Some(format!("{err:#}"));
-                    self.provider = Provider::Spatial;
+                    self.provider = Provider::Fallback;
                     self.signals = None;
                 }
             }
         }
-        self.fsr
-            .get_or_insert_with(|| spatial(g, self.size, &t))
-            .encode(encoder);
+        // The caller resolves this same HDR frame with its temporal shader.
         Ok(None)
     }
 
@@ -505,8 +507,8 @@ impl View {
             view_to_clip: projection,
         };
         match &mut self.provider {
-            Provider::Spatial => unreachable!(),
-            Provider::Upscale(p) => p.encode(frame, encoder),
+            Provider::Fallback => unreachable!(),
+            Provider::Upscale(_, p) => p.encode(frame, encoder),
             Provider::Joint(p) => {
                 let guides = s.guides.as_ref().unwrap();
                 guides.encode(encoder);

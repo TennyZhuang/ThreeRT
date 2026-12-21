@@ -24,7 +24,7 @@ if (full && !vendor) throw new Error("--full-rays compares the reconstruction pr
 const stem = process.argv.find(a => ["--window", "--scaling", "--sustained"].includes(a))?.slice(2)
   ?? (full ? "bench-full" : "bench");
 const reconstruction: Record<string,string[]> = {
-  native: [], fsr: ["--upscaler","fsr"], dlss: ["--upscaler","dlss"], rr: ["--denoiser","dlss-rr"],
+  native: ["--upscaler", "off"], fsr: ["--upscaler","fsr"], dlss: ["--upscaler","dlss"], rr: ["--denoiser","dlss-rr"],
   dlaa: ["--upscaler","dlss","--render-scale","1"],
 };
 const warmup = scaling ? 30 : 60;
@@ -42,10 +42,14 @@ if (windowed) {
 } else if (!sustained && !vendor && !scaling) scenes.push("studio");
 
 function modesFor(scene: string) {
-  if (vendor) return Object.keys(reconstruction);
+  if (vendor) return Object.keys(reconstruction).filter(mode => {
+    if (mode === "native") return true;
+    if (mode === "fsr") return existsSync(join(out, "amd_fidelityfx_upscaler_vk.dll"));
+    return process.platform !== "win32" || existsSync(join(out, "nvngx_dlss.dll"));
+  });
   if (sustained || scene === "entry") return ["balanced", "hybrid"];
   if (windowed) return ["raster", "balanced", "hybrid"];
-  if (scaling) return ["raster", "maps", "hybrid", "balanced", "performance", "fsr-half", "fsr-third"];
+  if (scaling) return ["raster", "maps", "hybrid", "balanced", "performance", "temporal-half", "temporal-third"];
   const modes = ["raster", "maps", "visibility", "hybrid", "balanced"];
   if (scene === "kaleido" || scene === "orrery") modes.push("single");
   if (scene === "circuit") modes.push("merged");
@@ -58,8 +62,8 @@ function preset(mode: string) {
   if (mode === "balanced") return ["--balanced"];
   if (mode === "merged") return ["--merged"];
   if (mode === "performance") return ["--quality", "performance"];
-  if (mode.startsWith("fsr-")) return ["--quality", "performance", "--upscaler", "fsr",
-    "--render-scale", String(mode === "fsr-half" ? 0.5 : 1/3)];
+  if (mode.startsWith("temporal-")) return ["--quality", "performance", "--upscaler", "temporal",
+    "--render-scale", String(mode === "temporal-half" ? 0.5 : 1/3)];
   return [];
 }
 
@@ -99,11 +103,11 @@ for (let trial = 0; trial < trials; trial++) {
           assert.equal(stats.rayWidth, (mode === "native" || mode === "dlaa" ? 960 : 640) * (full ? 2 : 1));
         } else if (stats.active) {
           const width = Number(size.split("x")[0]);
-          const scale = mode === "fsr-half" ? 0.5 : mode === "fsr-third" ? 1/3 : 1;
+          const scale = mode === "temporal-half" ? 0.5 : mode === "temporal-third" ? 1/3 : 1;
           assert.equal(stats.reconstructionFallback, null);
-          assert.equal(stats.upscaler, scale === 1 ? "off" : "fsr");
+          assert.equal(stats.upscaler, scale === 1 ? "off" : "temporal");
           assert.ok(Math.abs(stats.renderWidth - width * scale) <= 1);
-          const half = ["balanced", "performance", "fsr-half", "fsr-third"].includes(mode);
+          const half = ["balanced", "performance", "temporal-half", "temporal-third"].includes(mode);
           assert.equal(stats.rayWidth, Math.ceil(stats.renderWidth / (half ? 2 : 1)));
         }
         assert.equal(stats.skippedMeshes, scene === "orrery" && mode === "visibility" ? 2 : 0);

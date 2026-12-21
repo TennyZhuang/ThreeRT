@@ -9,7 +9,9 @@ await renderer.init();
 const camera = new T.PerspectiveCamera(60, innerWidth/innerHeight, 1, 10);
 camera.position.z = 2;
 const scene = new T.Scene();
-const plane = new T.Mesh(new T.PlaneGeometry(20,20),new T.MeshStandardMaterial({
+// Keep a strip of untracked sky above the geometry for the jitter regression.
+scene.background = new T.Color(0x00ff00);
+const plane = new T.Mesh(new T.PlaneGeometry(20,1.8),new T.MeshStandardMaterial({
   color:0, emissive:0xff0000,
 }));
 plane.castShadow = plane.receiveShadow = true;
