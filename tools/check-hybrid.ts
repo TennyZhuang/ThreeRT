@@ -1576,6 +1576,49 @@ if (!log.includes("hardware ray queries: true")) {
     assert.equal(fallback.upscaler, "temporal");
     assert.ok(fallback.reconstructionFallback);
     compare("temporalSR", "fallbackSR", true);
+  } else {
+    const dir = join(out, "test", "coverage-history");
+    const entry = join(dir, "coverage.js");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(entry, await bundleHybridEntry(join(root, "webgpu/tests/entries/coverage-history.ts"),
+      { defaults: { quality: "medium", effects: "world", upscaler: "metalfx", renderScale: .75 } }));
+    const view = readings(run(["--script", entry, "--live", "--size", "320x180",
+      "--frames", "41", "--sequence", dir], true)).at(-1);
+    assert.ok(view?.active);
+    if (view.upscaler === "metalfx") {
+      const frame = (i: number) => PNG.sync.read(readFileSync(join(dir, String(i).padStart(5, "0") + ".png")));
+      // Measure the settled grille. A blank or blurred image is stable too,
+      // so check both adjacent-frame error and retained spatial contrast.
+      let previous = frame(16);
+      const { width, height } = previous;
+      let delta = 0, sum = 0, square = 0, count = 0;
+      for (let i = 17; i < 32; i++) {
+        const current = frame(i);
+        for (let y = 20; y < height - 20; y++) for (let x = 24; x < width - 24; x++) {
+          const p = (y * width + x) * 4;
+          const value = current.data[p];
+          delta += Math.abs(value - previous.data[p]);
+          sum += value;
+          square += value * value;
+          count++;
+        }
+        previous = current;
+      }
+      const contrast = Math.sqrt(square / count - (sum / count) ** 2);
+      console.log("[hybrid] MetalFX grille, adjacent-frame MAE and contrast", delta / count, contrast);
+      assert.ok(delta / count < 5, "Unstable static coverage: " + delta / count);
+      assert.ok(contrast > 20, "Lost fine detail");
+      const centre = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+      const wall = frame(32).data;
+      for (let p = 0; p < wall.length; p += 4)
+        assert.ok(wall[p] >= 160, "Grille left a trail on the uncovered wall");
+      assert.ok(frame(36).data[centre] > wall[centre] + 30, "Light switch was delayed");
+      assert.ok(Math.abs(frame(40).data[centre] - wall[centre]) < 5, "Lamp left a trail");
+    } else {
+      assert.equal(view.upscaler, "temporal");
+      assert.ok(view.reconstructionFallback);
+      console.log("[hybrid] MetalFX unavailable:", view.reconstructionFallback);
+    }
   }
   if (requireDLSS) {
     assert.partialDeepStrictEqual(capture("studio", "dlss", ...sr, "--upscaler", "dlss", "--denoiser", "off"),
