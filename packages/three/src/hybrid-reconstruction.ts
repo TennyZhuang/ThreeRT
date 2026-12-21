@@ -141,7 +141,7 @@ export class Reconstruction {
     const source = attachments?.color ?? input.texture;
     this.budget.resize(w,h);
     this.timer?.update(this.budget,stats);
-    if (this.dynamic && !stats.dynamicResolution) stats.reconstructionFallback = "gpu-timestamps-unavailable";
+    if (this.dynamic && !stats.dynamicResolution) stats.dynamicResolutionFallback = "gpu-timestamps-unavailable";
     const desired: [number, number] = this.mode === "off" ? [w,h] : this.budget.size();
     const key = [...desired,w,h,target?.samples ?? renderer.samples,!!preserveHdr,!!redirect].join(",");
     if (key !== this.key) {

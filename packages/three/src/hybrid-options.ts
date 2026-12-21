@@ -243,6 +243,8 @@ export interface HybridStats {
   /** Latest sampled GPU time for the primary view, excluding presentation. */
   viewGpuMs: number | null;
   dynamicResolution: boolean;
+  /** Reason requested GPU feedback is inactive for this view. */
+  dynamicResolutionFallback: "gpu-timestamps-unavailable" | null;
   /** Adaptive sampling budget level at the lower resolution limit. */
   rayBudgetLevel: number;
   renderWidth: number;
@@ -305,6 +307,7 @@ export const emptyStats = (): HybridStats => ({
   outputHeight: 0,
   viewGpuMs: null,
   dynamicResolution: false,
+  dynamicResolutionFallback: null,
   rayBudgetLevel: 0,
   renderWidth: 0,
   renderHeight: 0,
