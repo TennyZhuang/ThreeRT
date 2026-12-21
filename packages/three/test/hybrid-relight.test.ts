@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
-import { LightRegions, regionStart, regionFloats, regionCapacity } from "../src/hybrid-relight.ts";
+import { LightWriter } from "../src/hybrid-lights.ts";
+import { historyControl, LightRegions, regionStart, regionFloats, regionCapacity } from "../src/hybrid-relight.ts";
 import { TemporalFilter } from "../src/hybrid-temporal.ts";
 
 test("bounded lighting records both old and new volumes and handles stable traversal", () => {
@@ -54,4 +55,36 @@ test("a finite lamp does not discard distant history, unbounded changes and over
   assert.equal(tick(),1);
   assert.equal(filter.regions.overflow,true);
   assert.equal(tick(),2);
+});
+
+test("shadow routing only rejects replaced channels, lighting cuts keep geometric motion", () => {
+  const filter = new TemporalFilter(12);
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const sun = new T.DirectionalLight();
+  const spot = new T.SpotLight(0xffccaa, 10);
+  const bulb = new T.PointLight(0x99bbff, 3, 5);
+  const other = new T.PointLight(0xffffff, 2, 9);
+  const all = [sun, spot, bulb, other];
+  const writer = new LightWriter();
+  filter.lighting.writer = writer;
+  const p = new Float32Array(regionStart + regionFloats);
+  function frame(...selected: typeof all) {
+    selected.forEach((light,i) => {
+      p[28+i] = writer.write(light,p,16+4*i,40+4*i,72+4*i,84+4*i);
+    });
+    return [filter.prepare(p,scene,camera,null,selected,all), ...p.slice(historyControl)];
+  }
+  assert.deepEqual(frame(sun,spot,bulb), [1,0,0,0,0]);
+  assert.deepEqual(frame(sun,spot,bulb), [2,1,1,1,1]);
+  assert.deepEqual(frame(sun,other,bulb), [3,1,0,1,1]);
+  assert.deepEqual(frame(spot,other), [4,0,1,0,1]);
+  assert.deepEqual(frame(spot,other,bulb), [5,1,1,0,1]);
+  // A previously unselected source can change on the same frame it enters.
+  sun.intensity = 8;
+  assert.deepEqual(frame(sun,other,bulb), [1,0,0,0,1]);
+  assert.deepEqual(frame(sun,other,bulb), [2,1,1,1,1]);
+  camera.position.x = 10;
+  sun.intensity = 0;
+  assert.deepEqual(frame(sun,other,bulb), [1,0,0,0,0]);
 });

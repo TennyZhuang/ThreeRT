@@ -7,7 +7,7 @@ import { resizeHistory } from "./hybrid-regrid.ts";
 import * as THREE from "three/webgpu";
 import { instanceIndex, uniform, vec4 } from "three/tsl";
 import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
-import { LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
+import { historyControl, LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
 import type { IrradianceProbes } from "./hybrid-probe-cache.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
 import { motionSource } from "./hybrid-morph-view.ts";
@@ -579,7 +579,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   ${adaptive ? "var flags = FULL_BUDGET;" : ""}
   var age = 1u;
   var velocity = vec2f(0);
-  let hasMotion = params.history.y > 0.0 && id > 0u;
+  let hasMotion = params.historyValid.w > 0.0 && id > 0u;
   if (hasMotion) {
     let w = vec4f(unproject(px, size, z).xyz, 1.0);
     let pose = previousPose(px,w.xyz);
@@ -588,7 +588,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
     let prevNdc = prevClip.xyz / max(0.000001,prevClip.w);
     let prevPixel = (prevNdc.xy * vec2f(0.5,-0.5) + 0.5) * vec2f(size);
     velocity = clamp(prevPixel - (vec2f(px) + 0.5), vec2f(-32000), vec2f(32000));
-    if (prevClip.w > 0.0 && prevNdc.z >= 0.0 && prevNdc.z < 1.0 &&
+    if (params.history.y > 0.0 && prevClip.w > 0.0 && prevNdc.z >= 0.0 && prevNdc.z < 1.0 &&
         all(prevPixel >= vec2f(0)) && all(prevPixel < vec2f(size))) {
       ${reuse || adaptive || independent ? `// Validate the exact texel that the half-float velocity will address.
       let encoded = quantizeToF16(velocity + params.jitter.zw - params.jitter.xy);
@@ -724,12 +724,14 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   // The one-dimensional counterpart of the RGB projection below is a
   // signed shift, with an independent footprint and scale per channel.
   if (masks) {
-    if (!reactive) { return mix(value,old,weight); }
+    // A reassigned channel has no history. AO and unchanged lights survive.
+    let maskWeight = vec4f(params.historyValid.xyz,1.0) * weight;
+    if (!reactive) { return mix(value,old,maskWeight); }
     let shift = max(vec4f(0),sign(value-filtered)*change*0.25);
     let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,signalStride==2)*(hi-lo);
     let threshold = vec4f(select(0.18,0.35,signalStride==2));
     let trust = vec4f(1)-reactiveWeight*smoothstep(threshold,threshold+vec4f(0.24),shift/magnitude);
-    return mix(value,old,weight*trust);
+    return mix(value,old,maskWeight*trust);
   }
   var confidence = 1.0;
   if (reactive) {
@@ -832,6 +834,7 @@ export class TemporalFilter {
   private parity = 0;
   private frame = 0;
   private historyFrames = 0;
+  private readonly shadowIds = [-1, -1, -1];
   velocity?: GPUTexture;
 
   constructor(limit: number, accumulateLighting = true, validateColor = false, packCopies = !validateColor) {
@@ -884,10 +887,19 @@ export class TemporalFilter {
     // A camera cut discards screen-space history. A recent, unchanged
     // world surface can still be valid when the camera turns back.
     if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target) this.reset();
-    else if (cut) { this.probes?.invalidate(); this.invalidateLighting(); }
-    else if (
-      Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
-      Math.abs(1 - scale / this.projectionScale) > 0.18) { this.frame = 0; this.invalidateLighting(); }
+    else {
+      if (cut) { this.probes?.invalidate(); this.invalidateLighting(); }
+      if (
+        Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
+        Math.abs(1 - scale / this.projectionScale) > 0.18) { this.frame = 0; this.invalidateLighting(); }
+    }
+    for (let i = 0; i < this.shadowIds.length; i++) {
+      const id = lights[i]?.id ?? -1;
+      params[historyControl+i] = Number(this.historyFrames > 0 && id >= 0 && this.shadowIds[i] === id);
+      this.shadowIds[i] = id;
+    }
+    // A radiance change doesn't invalidate geometric motion.
+    params[historyControl+3] = Number(this.frame > 0);
     this.camera = camera;
     this.target = target;
     this.scene = scene;

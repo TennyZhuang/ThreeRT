@@ -141,25 +141,23 @@ export class LightHistory {
         if (params[a+7]>0) this.vector(params[a+8],params[a+9],params[a+10],0.35);
       }
     }
-    for (let i = 0; i < selected.length; i++) {
-      const light = selected[i];
-      if (this.values[this.cursor] !== light.id) this.cut = true;
-      this.values[this.cursor++] = light.id;
-      if (regions?.handles(light)) continue;
-      const offset = i * 4;
-      this.source(light, params, 16 + offset, 40 + offset, 84 + offset, params[28 + i]);
-    }
-    // Include bounced light from emitters outside the three shadow slots.
+    // Keep the comparison layout in scene order. Camera-dependent shadow
+    // routing must not change where a source's pose is compared.
     for (const light of lights) {
       if (regions?.handles(light)) continue;
+      if (this.values[this.cursor] !== light.id) this.cut = true;
+      this.values[this.cursor++] = light.id;
       const { color: c, intensity: k } = light;
       const local = light instanceof T.PointLight || light instanceof T.SpotLight;
       this.vector(c.r*k, c.g*k, c.b*k, local ? 0.5 : 0.05, 0.45);
-      // Unselected lamps still light secondary hits. Write a scratch row
-      // with the pass's own size defaults and world-space transforms.
-      if (!selected.includes(light) && isDirectLight(light)) {
-        const radius = (this.writer ??= new LightWriter()).write(light, this.extra, 0, 4, 8, 12);
-        this.source(light, this.extra, 0, 4, 12, radius);
+      if (isDirectLight(light)) {
+        const slot = selected.indexOf(light);
+        if (slot >= 0 && slot < 3) {
+          this.source(light, params, 16 + 4*slot, 40 + 4*slot, 84 + 4*slot, params[28+slot]);
+        } else {
+          const radius = (this.writer ??= new LightWriter()).write(light, this.extra, 0, 4, 8, 12);
+          this.source(light, this.extra, 0, 4, 12, radius);
+        }
       }
       if (light instanceof T.HemisphereLight) {
         const g = light.groundColor;

@@ -52,6 +52,11 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
       if ((flags & FULL_REFLECTION) == 0u) { flags &= ~SECOND_REFLECTION; }
     }
   }
+  // A different lamp must receive its first full budget even in a
+  // stationary region. The old channel describes a different shadow.
+  for (var i = 0u; i < min(3u, u32(params.sampling.x)); i++) {
+    if (params.historyValid[i] == 0.0) { flags |= 1u << i; }
+  }
   return flags;
 }
 `;

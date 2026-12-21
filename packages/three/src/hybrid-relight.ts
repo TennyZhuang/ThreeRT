@@ -5,10 +5,12 @@ import { LightWriter } from "./hybrid-lights.ts";
 // moves away. Overflow is conservative: a full cut, never a dropped lamp.
 export const regionStart = 152;
 export const regionCapacity = 16;
-export const regionFloats = 4 + 4 * regionCapacity;
+export const historyControl = regionStart + 4 + 4 * regionCapacity;
+export const regionFloats = historyControl + 4 - regionStart;
 export const regionFields = /* wgsl */ `
   relight: vec4f,
   regions: array<vec4f,${regionCapacity}>,
+  historyValid: vec4f, // xyz = previous shadow channels, w = previous view transform
 `;
 
 type Finite = T.PointLight | T.SpotLight;
