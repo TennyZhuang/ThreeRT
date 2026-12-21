@@ -19,7 +19,7 @@ function run(exe:string,args:string[],cwd:string) {
   return log;
 }
 run(process.execPath,["tools/build.ts","--renderer","hybrid","--js-only","--entry",
-  "webgpu/tests/entries/sparse-rays.ts","--quality","balanced","--coverage-repair",
+  "webgpu/tests/entries/sparse-rays.ts","--quality","medium","--upscaler","off","--coverage-repair",
   "--ray-sampling","fixed","--diffuse-bounces","1","--denoiser","spatial","--out",app],root);
 const src=readFileSync(join(app,"sample.js"),"utf8");
 for(const mode of ["control","sparse","full","adaptive","cache"]) {
@@ -27,7 +27,7 @@ for(const mode of ["control","sparse","full","adaptive","cache"]) {
   mkdirSync(frames);
   const settings:Record<string,unknown>={};
   if(mode==="control")settings.coverageRepair=false;
-  if(mode==="full")settings.quality="quality";
+  if(mode==="full")settings.rayScale=1;
   if(mode==="adaptive")Object.assign(settings,{raySampling:"adaptive",denoiser:"temporal"});
   if(mode==="cache")Object.assign(settings,{raySampling:"adaptive",denoiser:"temporal",radianceCache:true});
   writeFileSync(join(app,"test.js"),"globalThis.testCoverage="+JSON.stringify(frames.replaceAll("\\","/"))+

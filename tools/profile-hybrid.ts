@@ -29,7 +29,7 @@ let adapter: string | undefined;
 const paths = process.argv.includes("--paths");
 const effects = paths ? ["shadows", "ao", "visibility", "indirect", "reflection", "single", "double"] : ["hybrid"];
 const cases = ["circuit", "gallery", "kaleido", "orrery"].flatMap(scene =>
-  ["hybrid", "balanced"].flatMap(mode => effects.map(effect => ({ scene, mode, effect }))));
+  ["hybrid", "half-rays"].flatMap(mode => effects.map(effect => ({ scene, mode, effect }))));
 for (let trial = 0; trial < (paths ? 2 : 1); trial++) {
   for (const { scene, mode, effect } of trial ? [...cases].reverse() : cases) {
     const flags = effect === "single" || effect === "double" ? ["--bounces", effect === "double" ? "2" : "1"]
@@ -37,7 +37,7 @@ for (let trial = 0; trial < (paths ? 2 : 1); trial++) {
     const result = spawnSync(exe, ["--gpu-profile", "--scene", scene, "--size", "1920x1080",
       "--frames", String(frames), "--duration", String(frames/60), "--fps", "1000",
       "--at", scene === "kaleido" ? "4.2" : "0", "--timeout", "120",
-      ...flags, ...(mode === "balanced" ? ["--balanced"] : [])],
+      ...flags, "--live", "--upscaler", "off", "--ray-scale", mode === "half-rays" ? "0.5" : "1"],
     { cwd: root, windowsHide: true, encoding: "utf8", timeout: 150000, maxBuffer: 32<<20 });
     if (result.error) throw result.error;
     const log = result.stdout + result.stderr;
@@ -52,7 +52,7 @@ for (let trial = 0; trial < (paths ? 2 : 1); trial++) {
       const last = JSON.parse(views.at(-1)![1]);
       assert.ok(last.active && last.denoiser === "temporal");
       assert.equal(last.bounce, !["shadows", "ao", "visibility"].includes(effect));
-      assert.equal(last.rayWidth, mode === "balanced" ? 960 : 1920);
+      assert.equal(last.rayWidth, mode === "half-rays" ? 960 : 1920);
     }
     const samples: Sample[] = log.split("\n").filter(s => s.startsWith("[gpu-profile] "))
       .map(line => JSON.parse(line.slice(14)));

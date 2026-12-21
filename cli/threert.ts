@@ -46,12 +46,13 @@ Options
   --transmission-crossings <n>  Refraction and internal reflection events (1 to 16)
   --effects <name>   marked (default), world
   --reflection-mode <name>  hardware, screen-first, hit-reuse
-  --quality <name>   performance, balanced, quality, ultra
+  --quality <name>   low, medium, high (default), ultra
   --upscaler <name>  auto, off, temporal, fsr, dlss, metalfx
   --target-fps N     adapt internal resolution to GPU time
   --max-render-pixels N  cap the internal view before reconstruction
   --denoiser <name>  auto, off, spatial, temporal, oidn, dlss-rr, metalfx-denoised
   --render-scale <n> internal resolution scale, 1/3 to 1
+  --ray-scale <n>    default ray resolution, 0.5 or 1
   --shadow-ray-scale <n>     shadow and AO resolution, 0.5 or 1
   --diffuse-ray-scale <n>    diffuse resolution, 0.5 or 1
   --reflection-ray-scale <n> reflection resolution, 0.5 or 1

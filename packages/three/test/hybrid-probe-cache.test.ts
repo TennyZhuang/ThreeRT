@@ -8,7 +8,7 @@ import { rayTracingOptions } from "../src/hybrid-options.ts";
 
 test("probe selection is independent of shadow and specular budgets",()=>{
   for(const on of [true,false]) {
-    const opts=rayTracingOptions({quality:"balanced",diffuseBounces:2,irradianceProbes:on});
+    const opts=rayTracingOptions({quality:"medium",diffuseBounces:2,irradianceProbes:on});
     assert.equal(opts.irradianceProbes,on);
     assert.ok(opts.diffuseSamples && opts.reflectionSamples);
   }

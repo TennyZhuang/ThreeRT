@@ -20,7 +20,7 @@ npm run build:hybrid
 
 On Windows, open `out\hybrid\threert-hybrid.exe`. The [development host](../tools/windows-jsc.ts) downloads the WebKit revision pinned by playwright-core into `out/windows` once, builds an import library with `dumpbin` and `lib`, then copies JavaScriptCore and ICU DLLs alongside the executable. Set `THREERT_JSC_DIR` to a compatible directory with those DLLs to reuse an existing build. Keep the JS bundles, assets and libraries with the executable. The x64 host and JavaScriptCore also import the Microsoft C++ runtime. Install the [Visual C++ Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) if Windows reports a missing MSVCP140 or VCRUNTIME140 library. Review runtime servicing and redistribution requirements before shipping an application.
 
-The default window opens the circuit at 1280 × 800. To open the orrery, run `./out/hybrid/threert-hybrid --scene orrery --size 1920x1080 --balanced`. The startup line includes `hardware ray queries: true` when the native extension is enabled. Set `THREERT_HWRT=0` to test fallback to the ordinary three.js draw. The window title identifies the active mode. The bundled demos support resizing.
+The default window opens the circuit at 1280 × 800. To open the orrery, run `./out/hybrid/threert-hybrid --scene orrery --size 1920x1080 --live --ray-scale 0.5`. The startup line includes `hardware ray queries: true` when the native extension is enabled. Set `THREERT_HWRT=0` to test fallback to the ordinary three.js draw. The window title identifies the active mode. The bundled demos support resizing.
 
 To test a specific desktop device, set `WGPU_ADAPTER_NAME` to part of its name and optionally set `WGPU_BACKEND` to `vulkan` or `dx12` on Windows. An explicit device stays selected even if it lacks ray queries. Check the startup line for the actual adapter and feature status. Clear both variables to restore automatic selection. The hybrid desktop application asks wgpu to use smaller memory blocks for its persistent HDR and history textures.
 
@@ -44,20 +44,20 @@ The [studio](sample/studio.ts) shares the original WebGPU knot, TSL materials an
 [Astral Tide](sample/astral-tide.ts) is a standalone three.js application. The whale uses a traveling vertex wave and wireframe, the shoal uses per-instance attributes and independent material groups, and the glints use a fragment cutout and RGB blending. Use `1`–`3` to change views, arrow keys to orbit, Space to pulse, `P` to pause and `R` to reset. See the [r187 measurements and limits](../docs/HYBRID-PATHS.zh-CN.md).
 
 ```sh
-node cli/threert.ts build webgpu/sample/astral-tide.ts --renderer hybrid --out out/astral --quality balanced --render-scale 1 --effects world --ray-sampling sobol --reflection-samples 4 --denoiser temporal
+node cli/threert.ts build webgpu/sample/astral-tide.ts --renderer hybrid --out out/astral --quality medium --render-scale 1 --effects world --ray-sampling sobol --reflection-samples 4 --denoiser temporal
 ```
 
 ## Package an existing source entry
 
 ```sh
-node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --out out/hybrid-app
+node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality medium --out out/hybrid-app
 ./out/hybrid-app/threert-hybrid --window --size 1920x1080
 ```
 
 The [browser-style example](sample/circuit-app.ts) imports `WebGPURenderer` from `three/webgpu`, appends the default canvas, awaits initialization, listens for keyboard and resize events, and runs `setAnimationLoop`. Its source has no ThreeRT calls. A project with a `threert.json` manifest can provide `entry` and `assets` there. Explicit paths are also supported.
 
 ```sh
-node cli/threert.ts build desktop --renderer hybrid --project ../my-game --entry src/main.ts --assets assets --quality balanced
+node cli/threert.ts build desktop --renderer hybrid --project ../my-game --entry src/main.ts --assets assets --quality medium
 ```
 
 Entry and asset paths are relative to the project. The CLI defaults to `.threert/desktop` under the project, with a separate `desktop-vendor` directory for opted-in SDKs. An explicit `--out` is relative to the shell's current directory. A JS-only build refreshes the bundles for a previously built host. The alternate command `npm run build:hybrid -- --entry webgpu/sample/circuit-app.ts` uses `out/hybrid-app`.
@@ -79,7 +79,7 @@ Vite resolves aliases, globs and imported assets before the native linker substi
 [Knot studio](sample/dom-controls.ts) uses a [page](sample/dom-controls.html) with a select, a slider and two buttons. Change the finish, adjust the speed, pause, or drag on the canvas. Choose **Lock pointer** to turn the knot without holding a button or hitting the screen edge. Click or press **Esc** to release it.
 
 ```sh
-node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality balanced --out out/knot
+node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality medium --out out/knot
 ./out/knot/threert-hybrid --window --size 960x600@2
 ```
 
@@ -126,7 +126,7 @@ Inspect `stats.rasterReason` to distinguish a disabled effect, missing device su
 ### Inspecting a game
 
 ```sh
-node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --quality balanced --reflection-samples 4 --ray-sampling sobol --out out/orbit --analyze-frame 24
+node cli/threert.ts build webgpu/sample/material-lab.ts --renderer hybrid --quality medium --reflection-samples 4 --ray-sampling sobol --out out/orbit --analyze-frame 24
 ```
 
 [Orbit 07](sample/material-lab.ts) is a standalone WebGPURenderer entry. Look at the stencil panels, lettering and lacquer in the floor. Space pauses, the arrow keys orbit and C swaps the light colors. See the [material guide in Chinese](../docs/HYBRID-MATERIALS.zh-CN.md).
@@ -166,7 +166,7 @@ The native entry renderer and the ThreeRT project client expose `renderer.rayTra
 Use the same profile to exercise the native renderer on any Three scene.
 
 ```sh
-node tools/build.ts --renderer hybrid --entry scene.ts --effects world --quality balanced \
+node tools/build.ts --renderer hybrid --entry scene.ts --effects world --quality medium \
   --shadow-lights 11 --bounces 2 --diffuse-bounces 2 --ray-sampling sobol --denoiser temporal --out out/test
 node tools/check-hybrid-relight.ts out/test/threert-hybrid
 ```
@@ -252,7 +252,7 @@ With `prewarm`, the hybrid view also prepares one node graph at a time for eligi
 
 `materialWarmupMs` sets the amortized budget per hybrid draw. It defaults to 2 with prewarming and 0 otherwise. An explicit positive value enables staging independently. Zero disables just these deformation builds. A graph builds synchronously and can exceed the budget. Later draws pay off the overrun before starting a new graph. Check `stats.prewarmedStages` and `stats.materialWarmupMs` for actual work. New objects, resource uploads, GPU pipeline creation and camera cuts can still cause stalls.
 
-Try [Spectral Bloom](sample/spectral-bloom.ts) with `node cli/threert.ts build webgpu/sample/spectral-bloom.ts --renderer hybrid --out out/bloom --quality balanced --ray-sampling sobol --render-scale 1 --analyze-frames 120`. Run the executable with `--window --mode hybrid --size 1280x720`. Use 1–3 for wide, macro and mirror views, 4 for the tour, M for selected material layers, V for local media, arrow keys to orbit and Space to pause.
+Try [Spectral Bloom](sample/spectral-bloom.ts) with `node cli/threert.ts build webgpu/sample/spectral-bloom.ts --renderer hybrid --out out/bloom --quality medium --ray-sampling sobol --render-scale 1 --analyze-frames 120`. Run the executable with `--window --mode hybrid --size 1280x720`. Use 1–3 for wide, macro and mirror views, 4 for the tour, M for selected material layers, V for local media, arrow keys to orbit and Space to pause.
 
 ### Changing visibility
 
@@ -266,7 +266,7 @@ For example, [Tide Garden](sample/tide-garden.ts) combines animated water, grass
 - Secondary rays composite transparent geometry in distance order up to `maxTransparentLayers`. World effects can use custom RGB add, subtract or reverse subtract when each layer is affine in background color. The pass then looks for opaque surfaces. Decals and dielectric transmission have separate limits. Ordinary thin shadow casters attenuate each direct light with a color approximation. Supported TSL opacity and cutout nodes contribute to these shadows. Glass caustics and light transport through heterogeneous media remain outside this approximation.
 - Build with `--effects world` or pass `{ effects: "world" }` to include supported depth-tested scene effects in secondary rays. The default `marked` uses `userData.threeRTEffect = true` for opt-in. Set it to `false` to exclude an effect. Object settings override material settings. `threeRTComposite` takes precedence. A native WebGPU point covers one physical pixel. For a larger ray proxy use `{ diameter: 0.025 }`, in world units.
 - [Particle batches](../packages/three/src/hybrid-particles.ts) use one top-level instance per emitter. They can read floating-point storage attributes written by Three on the same device. Use `{ batch: true }` for a marked classic point cloud. Check `effectInstances`, `particleBatches`, `computedParticles`, `particleUploadBytes`, `volumes` and `volumeTextures`. The upload count covers the particle pass only. A moving batch still needs a bottom-level build. The camera draws the original objects.
-- [Frostfire](sample/frostfire.ts) combines animated billboards, a flipbook, GPU simulation, soft particles, a dynamic line network, deformed ribbons and a volume. See the [integration notes and limits](../docs/HYBRID-VFX.zh-CN.md) for the supported r187 graphs. Run `node cli/threert.ts build webgpu/sample/frostfire.ts --renderer hybrid --effects world --quality balanced --reflection-mode hardware --reflection-samples 4 --ray-sampling sobol --out out/frostfire`. Press `0` for the tour, `1` to `5` for cameras, Space for a burst, `H` for heat distortion, `P` to pause and `R` to rewind.
+- [Frostfire](sample/frostfire.ts) combines animated billboards, a flipbook, GPU simulation, soft particles, a dynamic line network, deformed ribbons and a volume. See the [integration notes and limits](../docs/HYBRID-VFX.zh-CN.md) for the supported r187 graphs. Run `node cli/threert.ts build webgpu/sample/frostfire.ts --renderer hybrid --effects world --quality medium --reflection-mode hardware --reflection-samples 4 --ray-sampling sobol --out out/frostfire`. Press `0` for the tour, `1` to `5` for cameras, Space for a burst, `H` for heat distortion, `P` to pause and `R` to rewind.
 
 For billboard effects, keep the opaque scene depth and composite transparent draws with depth testing before bloom. The camera can then see rain or steam behind a foreground object. A secondary ray needs its own representation to see those particles. Render display-space UI after tone mapping.
 
@@ -279,7 +279,7 @@ import { enableHybridRayTracing } from "@threert/three/hybrid";
 
 await renderer.init();
 const rt = enableHybridRayTracing(renderer, {
-  quality: "balanced", shadows: true, ambientOcclusion: true,
+  quality: "medium", shadows: true, ambientOcclusion: true,
   reflections: true, globalIllumination: true, denoiser: "temporal",
 });
 await renderer.compileAsync(scene, camera);
@@ -295,7 +295,7 @@ import { createHybridPass, rayTracingOptions } from "@threert/three/hybrid";
 
 await renderer.init();
 const pass = createHybridPass(renderer, rayTracingOptions({
-  quality: "quality", upscaler: "fsr", renderScale: 0.75
+  quality: "high", upscaler: "fsr", renderScale: 0.75
 }));
 renderer.setAnimationLoop(() => {
   renderer.setRenderTarget(hdr);
@@ -355,7 +355,7 @@ The table stores indirect irradiance divided by π at the camera-visible receive
 
 ```ts
 const pass = createHybridPass(renderer, {
-  ...rayTracingOptions({ quality: "balanced", raySampling: "adaptive", radianceCache: true }),
+  ...rayTracingOptions({ quality: "medium", raySampling: "adaptive", radianceCache: true }),
   samplingCounters: true, reflectionCounters: true,
 });
 pass.render(scene, camera);
@@ -367,8 +367,8 @@ Counters require opt-in. Read them after an active render for diagnostics only. 
 
 ```sh
 npm run build:hybrid
-./out/hybrid/threert-hybrid --window --balanced --scene orrery --ray-sampling adaptive
-./out/hybrid/threert-hybrid --scene gallery --balanced --frames 8 --ray-sampling adaptive --sampling-counters
+./out/hybrid/threert-hybrid --window --ray-scale 0.5 --scene orrery --ray-sampling adaptive
+./out/hybrid/threert-hybrid --scene gallery --live --ray-scale 0.5 --frames 8 --ray-sampling adaptive --sampling-counters
 npm run bench:hybrid:sampling
 npm run profile:hybrid:cpu -- --sampling --warmup 30 --frames 90
 npm run compare:hybrid:sampling
@@ -410,8 +410,8 @@ pass.dispose();
 `reflectionHistory` reports whether a previous view is available. Each lookup is validated independently. Optional counters report `rays`, `screenHits`, `hardwareQueries`, `hardwareHits`, `reusedHits` and `shadedHits` for the first segment after hemisphere rejection. The read returns `null` if counters are unavailable. Atomics and readback affect timing. Leave counters off in normal use. The headless demo prints one record per frame with `--reflection-counters`.
 
 ```sh
-./out/hybrid/threert-hybrid --window --balanced --scene gallery --reflection-mode screen-first
-./out/hybrid/threert-hybrid --scene gallery --balanced --frames 8 --reflection-mode hit-reuse --reflection-counters
+./out/hybrid/threert-hybrid --window --ray-scale 0.5 --scene gallery --reflection-mode screen-first
+./out/hybrid/threert-hybrid --scene gallery --live --ray-scale 0.5 --frames 8 --reflection-mode hit-reuse --reflection-counters
 npm run bench:hybrid:reflections
 npm run profile:hybrid:cpu -- --reflections --warmup 30 --frames 90
 npm run compare:hybrid:reflections
@@ -422,16 +422,28 @@ The [benchmark](../tools/bench-hybrid-reflections.ts) runs all six orderings on 
 
 ## Quality and reconstruction
 
-The four `--quality` presets match `rayTracingOptions`. The per-instance API defaults to `balanced`. The CLI can also bake `--upscaler`, `--denoiser`, `--render-scale`, `--target-fps` and `--max-render-pixels` into the JS bundle. Executable flags take priority over build defaults.
+`enableHybridRayTracing`, `rayTracingOptions` and bundled applications use the same presets. The default is `high`. The profile sets a starting value for each field. An executable flag overrides the corresponding build flag, which overrides `threert.json` → `hybrid`. A change to `quality` only affects fields with no explicit value.
 
-| Preset | Shadow / light | AO | Diffuse | Specular | Reflection segments | Ray dimensions | Render scale with reconstruction |
+| Preset | Shadow / light | AO | Diffuse | Specular | Reflection segments | Ray dimensions | Render scale |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| performance | 4 | 4 | 1 | 2 | 1 | ½ | ½ |
-| balanced | 6 | 8 | 3 | 4 | 1 | ½ | ⅔ |
-| quality | 10 | 12 | 6 | 8 | 2 | 1 | ¾ |
+| low | 4 | 4 | 0 | 0 | 1 | ½ | ½ |
+| medium | 6 | 8 | 3 | 4 | 1 | ½ | ⅔ |
+| high | 10 | 12 | 6 | 8 | 1 | ½ | 0.87 |
 | ultra | 16 | 24 | 12 | 12 | 2 | 1 | 1 |
 
-Without an explicit quality setting the interactive demo and `--live` use 6 / 8 / 3 / 4, full ray dimensions and temporal filtering. `--balanced` halves both ray dimensions and keeps the primary view at native resolution. Kaleido and the orrery use two reflection segments in these demo modes. A default headless still uses 16 / 24 / 12 / 12 and spatial filtering. `--bounces 1|2` overrides the segment count.
+```ts
+import { rayTracingOptions, renderScales } from "@threert/three/hybrid";
+
+const options = rayTracingOptions({
+  quality: "high", renderScale: renderScales.quality, upscaler: "auto", targetFps: 60,
+});
+```
+
+This example keeps the high lighting budgets. At 1920 × 1080 the primary view starts at up to 1280 × 720 and the default ray grid at up to 640 × 360. The output dimensions stay fixed. `renderScales` supplies numeric fractions for each dimension (`performance` ½, `balanced` 7/12, `quality` ⅔, `native` 1). Use `--render-scale` for the primary view and `--ray-scale 0.5|1` for its ray grid. Per-effect grid overrides take precedence over the shared grid.
+
+Profiles request `auto` upscaling and temporal denoising. Set `upscaler: "off"` to keep the primary view at native size. A GPU budget can lower the primary scale beneath the requested ceiling. Explicit `false` and zero sample counts disable the corresponding effects. An omitted or `undefined` field inherits its default. On `low`, enabling indirect diffuse or reflections without a sample count requests one or two samples respectively.
+
+The built-in headless still-image demo defaults to a native spatial reference with the ultra sample budgets and scene-specific reflection depth. Pass `--quality` to choose a profile or `--live` to match the interactive defaults.
 
 Calling `createHybridPass(renderer)` directly enables shadows and AO with eight samples each and spatial filtering. It leaves diffuse and specular bounce samples at zero. The following controls apply to the pass.
 
@@ -442,14 +454,14 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 | `aoRadius`, `aoSamples`, `aoStrength` | Default distance 1, 0–128 samples, strength 0–1. Zero distance or samples disables AO |
 | `diffuseSamples`, `reflectionSamples`, `reflectionBounces` | 0–64 samples and 1–4 specular segments (`--bounces`) |
 | `diffuseBounces`, `irradianceProbes` | `--diffuse-bounces 1..4` traces diffuse hits and supported sky misses. Temporal surface reuse defaults on at 2 or more |
-| `maxTransparentLayers`, `maxTransmissionCrossings` | 1–16 per budget. Use `--transparent-layers` and `--transmission-crossings`. Preset defaults are 4/4 for performance and balanced, 8/8 for quality and 12/8 for ultra |
+| `maxTransparentLayers`, `maxTransmissionCrossings` | 1–16 per budget. Use `--transparent-layers` and `--transmission-crossings`. Preset defaults are 4/4 for low and medium, 8/8 for high and 12/8 for ultra |
 | `raySampling`, `samplingCounters` | Sampling strategy and optional per-signal GPU counters. Defaults are `fixed` and `false` |
 | `reflectionMode`, `reflectionCounters` | First specular segment strategy and optional GPU counters. Defaults are `hardware` and `false` |
 | `normalBias`, `shadowDistance` | Surface offset 0.002 and maximum distance 1000 in world units |
 | `rayScale`, `historyLength` | Ray dimensions of 1 or 0.5 relative to the primary input. History cap of 2–32 frames, default 12 |
 | `shadowRayScale`, `diffuseRayScale`, `reflectionRayScale` | Optional [per-effect overrides](#independent-ray-resolutions) of 1 or 0.5. Shadows and AO share a grid. |
 | `denoiser` | `off`, `spatial`, `temporal`, `auto`, `dlss-rr`, `metalfx-denoised` or `oidn`. Auto uses temporal filtering. A half grid still needs a spatial resolve |
-| `upscaler`, `renderScale` | `off` by default, or `auto`, `temporal`, `fsr`, `dlss`, `metalfx`. Scale is ⅓–1 when reconstruction is active. DLSS at native size requests DLAA. Joint methods choose the reconstruction provider themselves |
+| `upscaler`, `renderScale` | `off` by default on the raw pass, or `auto`, `temporal`, `fsr`, `dlss`, `metalfx`. Scale is ⅓–1 when reconstruction is active. DLSS at native size requests DLAA. Joint methods choose the reconstruction provider themselves |
 
 ### Primary resolution and GPU budget
 
@@ -459,7 +471,7 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 
 The output stays at the requested size. The optional `maxRenderPixels` ceiling limits the requested primary pixel count before the ray-grid scales apply. For example, 3840 × 2160 output with a 2,073,600 pixel ceiling requests a 1920 × 1080 primary view. A half-rate diffuse grid then traces at 960 × 540. Use `renderWidth` and `renderHeight` for the actual provider input and `outputWidth` and `outputHeight` for the final view.
 
-Either budget option defaults to the built-in `temporal` upscaler with a scale ceiling of 1. An explicit `renderScale` lowers that ceiling. An explicit `upscaler: "off"` disables primary scaling. The built-in resolve uses jittered HDR samples, validated motion, local color bounds and output-resolution history. Exactly 2× magnification can reuse four sample phases on stationary views. Camera cuts and size changes restart history.
+With a raw pass, either budget option defaults to the built-in `temporal` upscaler and a scale ceiling of 1. With a preset, `renderScale` defaults to the table value. An explicit `upscaler: "off"` disables primary scaling. The built-in resolve uses jittered HDR samples, validated motion, local color bounds and output-resolution history. Exactly 2× magnification can reuse four sample phases on stationary views. Camera cuts and size changes restart history.
 
 `targetFps` enables GPU feedback and defaults to adaptive ray sampling. The controller uses asynchronous timestamp pairs on supported devices. It samples roughly every six views and reserves 8% of the frame interval for other work. Sustained overload lowers the scale in steps of 1/16 to half size, or to a lower explicit ceiling. At the floor, `rayBudgetLevel` 1 reduces AO and diffuse samples on stable receivers. Level 2 also limits shadow and secondary reflection promotions. Explicit fixed or Sobol sampling keeps the configured ray budgets. Recovery restores ray quality before raising the primary scale.
 
@@ -485,13 +497,13 @@ For an enhanced local build, provision the platform SDKs and run the following c
 
 ```sh
 npm run build:hybrid -- --with-dlss --with-oidn
-./out/hybrid-vendor/threert-hybrid --scene orrery --balanced --denoiser dlss-rr --render-scale 0.6666667
+./out/hybrid-vendor/threert-hybrid --scene orrery --live --ray-scale 0.5 --denoiser dlss-rr --render-scale 0.6666667
 npm run check:hybrid -- --require-rt --require-dlss --require-oidn --window
 ```
 
 ### DLSS device initialization
 
-Vulkan needs the reconstruction provider's extensions before the application loads. Hybrid bundles carry their upscaler and denoiser defaults in a final `// threert:reconstruction` line. Each launch flag overrides the corresponding default. DLSS and automatic selection allow NGX probing. A joint denoiser selects the provider even with `--upscaler off`. Handwritten scripts without a hint keep access to DLSS unless explicitly disabled. Use `THREERT_DLSS=0` to disable NGX for the process.
+Vulkan needs the reconstruction provider's extensions before the application loads. Hybrid bundles carry their upscaler and denoiser defaults in a final `// threert:reconstruction` line. Each launch flag overrides the corresponding default. DLSS and automatic selection allow NGX probing. The built-in demo skips it for a default reference still. An explicit quality profile or upscaler also applies to stills. A joint denoiser selects the provider even with `--upscaler off`. Handwritten scripts without a hint keep access to DLSS unless explicitly disabled. Use `THREERT_DLSS=0` to disable NGX for the process.
 
 On Windows, driver updates can start during extension discovery. DLSS builds isolate tests, benchmarks and finite headless captures (`--frames`, `--shot` or `--sequence`) in a private job when NGX may run. Child processes end with the host, including on timeout. Add `--test-job` to opt in for a custom test. Ordinary interactive sessions keep their normal process lifetime.
 
@@ -593,7 +605,7 @@ npm run reel:hybrid -- --analyze
 
 The standard benchmarks run without VSync, presentation or PNG readback and include JS, submission and a GPU wait. The GPU profile collects timestamps separately. The host emits `[first-pipelines]` with pipeline count and synchronous creation time for the first measured callback. It includes descriptor decoding. It excludes driver work delayed until queue submission.
 
-`bench:hybrid -- --scaling` compares the circuit at 720p and 1080p with both raster controls, full and half ray grids, and the performance preset with and without temporal upscaling. Run with `WGPU_ADAPTER_NAME` to characterize another GPU. See `scaling-raw.json` for actual render/ray resolution, first-frame pipeline counts and individual times.
+`bench:hybrid -- --scaling` compares the circuit at 720p and 1080p with both raster controls, full and half ray grids, and the low preset with and without temporal upscaling. Run with `WGPU_ADAPTER_NAME` to characterize another GPU. See `scaling-raw.json` for actual render/ray resolution, first-frame pipeline counts and individual times.
 
 `bench:hybrid -- --window` runs the four moving scenes and a freshly bundled circuit application on a hidden 1080p native swapchain. It measures the intervals between returns from `present` without waiting on each draw. This includes event handling and swapchain back-pressure. A compositor may treat a hidden window differently from a visible one. Use the results for host pacing only. The first interval includes window creation, and the final GPU drain is reported separately. The executable accepts `--window-bench --frames 420` for a single scene or script.
 

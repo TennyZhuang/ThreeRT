@@ -19,7 +19,7 @@ import { test, type TestContext } from "node:test";
 import { Script } from "node:vm";
 import { desktopArgs } from "../../../cli/src/desktop.ts";
 import { parseArgs } from "../../../cli/threert.ts";
-import { bundleHybridEntry } from "../../hybrid-entry.ts";
+import { bundleHybridEntry, reconstructionHint } from "../../hybrid-entry.ts";
 import { viteProject } from "../../hybrid-vite.ts";
 
 const cli = resolve(import.meta.dirname, "../../build.ts");
@@ -48,6 +48,14 @@ function fixture(t: TestContext) {
   const out = join(root, "out");
   return { root, save, entry, out };
 }
+
+test("only unconfigured built-in demos may use reference capture defaults", () => {
+  const hint = (defaults = {}) => JSON.parse(reconstructionHint(defaults, "demo").split("reconstruction ")[1]);
+  assert.deepEqual(hint(), { upscaler: "auto", referenceStill: true });
+  assert.deepEqual(hint({ quality: "high" }), { upscaler: "auto" });
+  assert.deepEqual(hint({ upscaler: "dlss" }), { upscaler: "dlss" });
+  assert.equal(reconstructionHint(), reconstructionHint({ quality: "high" }, "demo"));
+});
 
 test("hybrid bundles carry both device hints through the final build", async t => {
   const { save } = fixture(t);

@@ -40,6 +40,27 @@ test("desktop builds forward the primary pixel ceiling and dynamic resolution co
   assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...flags])), flags);
 });
 
+test("project quality settings reach the builder alongside explicit desktop flags", () => {
+  const hybrid = { quality: "high", renderScale: 0.6, upscaler: "fsr", rayScale: 0.5,
+    targetFps: 60, reflectionSamples: 0, globalIllumination: false };
+  const root = project({ "src/main.ts": "", "play.ts": "" }, { renderer: "hybrid", hybrid });
+  const flags = ["build", "desktop", "--renderer", "hybrid", "--project", root];
+  const args = desktopArgs(parseArgs([...flags, "--quality", "low", "--ray-scale", "1"]));
+  assert.equal(args[args.indexOf("--project") + 1], root);
+  const alternate = desktopArgs(parseArgs([...flags, "--entry", "play.ts"]));
+  assert.equal(alternate[alternate.indexOf("--project") + 1], root);
+  assert.equal(alternate[alternate.indexOf("--entry") + 1], join(root, "play.ts"));
+  assert.equal(args[args.indexOf("--quality") + 1], "low");
+  assert.equal(args[args.indexOf("--ray-scale") + 1], "1");
+  assert.ok(args.includes(join(root, ".threert", "desktop-vendor")));
+  assert.ok(desktopArgs(parseArgs([...flags, "--upscaler", "off"])).includes(join(root, ".threert", "desktop")));
+  for (const [key, value] of Object.entries({ quality: "balanced", rayScale: 0.75, renderScale: 0,
+    targetFps: -1, maxRenderPixels: 1.5, globalIllumination: 1, upscaler: "bad" })) {
+    const invalid = { ...loadManifest(root), hybrid: { [key]: value } };
+    assert.ok(validateManifest(invalid).some(problem => problem.includes("hybrid." + key)), key);
+  }
+});
+
 test("desktop can build the Vulkan FSR runtime and select the SDK upscaler", () => {
   const flags = ["--renderer", "hybrid", "--upscaler", "fsr"];
   const opts = ["build", "game.ts", ...flags];
@@ -72,7 +93,7 @@ test("prewarming is opt-in and cannot consume the application path", () => {
 });
 
 test("analyze supports a positional hybrid entry and rejects conflicting paths", () => {
-  const root = project({ "play.ts": "" });
+  const root = project({ "play.ts": "" }, { entry: "play.ts" });
   const args = desktopArgs(parseArgs(["build","play.ts","--renderer","hybrid","--project",root,
     "--analyze","--analyze-frame","12"]));
   assert.deepEqual(args, ["--renderer","hybrid","--analyze","--analyze-frame","12",
@@ -223,9 +244,9 @@ test("projects for the desktop clients describe a hybrid renderer, a web page an
   const root = project({ "web/main.ts": "", "web/page.html": "", "web/scene/a.bin": "", "poster.webp": "" });
   const problems = (extra: Record<string, unknown>) => validateManifest({ name: "G", id: "com.example.g", version: "1", build: 1, entry: "web/main.ts", input, ...extra }, root);
   assert.deepEqual(problems({ description: "A street.", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid",
-    hybrid: { quality: "balanced", renderScale: 0.75, maxShadowLights: 11, diffuseBounces: 2, coverageRepair: true, irradianceProbes: false }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
+    hybrid: { quality: "medium", renderScale: 0.75, maxShadowLights: 11, diffuseBounces: 2, coverageRepair: true, irradianceProbes: false }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
   assert.match(problems({ renderer: "webgl2" }).join(), /renderer/);
-  assert.match(problems({ hybrid: { quality: "balanced" } }).join(), /hybrid/);
+  assert.match(problems({ hybrid: { quality: "medium" } }).join(), /hybrid/);
   assert.match(problems({ renderer: "hybrid", hybrid: { sparkle: 1 } }).join(), /hybrid\.sparkle/);
   for (const key of ["coverageRepair", "irradianceProbes"]) {
     for (const value of [1, "true", null]) {
@@ -250,13 +271,13 @@ test("package bundles one module, keeps assets under the site root and lists eve
     "web/page.html": "<!doctype html><title>Street</title>",
     "web/scene/a.bin": "abc",
     "web/scene/.hidden": "x",
-  }, { entry: "web/main.ts", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid", hybrid: { quality: "balanced" } });
+  }, { entry: "web/main.ts", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid", hybrid: { quality: "medium" } });
   const m = loadManifest(root);
   const result = await packageProject(root, m);
   const plan = JSON.parse(readFileSync(join(result.out, "files.json"), "utf8"));
   assert.deepEqual(Object.keys(plan.files).sort(), ["game.js", "index.html", "scene/a.bin"]);
   assert.equal(plan.renderer, "hybrid");
-  assert.deepEqual(plan.hybrid, { quality: "balanced" });
+  assert.deepEqual(plan.hybrid, { quality: "medium" });
   assert.equal(plan.files["scene/a.bin"].sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   const code = readFileSync(join(result.out, "game.js"), "utf8");
   assert.equal(plan.modules["game.js"].length, code.length);

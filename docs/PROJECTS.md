@@ -26,7 +26,7 @@ The same file configures [`threert` app builds](../cli/README.md). The fields th
 | `html` | The page's markup and styles: a canvas host, a HUD, key hints. Optional; the default is an empty black page. |
 | `assets` | The folder the game loads at run time. It must be inside `root`. |
 | `renderer` | `"webgpu"` (default): three.js `WebGPURenderer` on the native renderer. `"hybrid"`: the same renderer with ThreeRT's hardware ray-traced shadows, reflections and indirect light where the GPU has ray queries, and raster elsewhere. |
-| `hybrid` | Settings for `"hybrid"`: `quality`, `effects`, `raySampling`, `denoiser`, `upscaler`, `renderScale`, `reflectionMode`, `reflectionSamples`, `reflectionBounces`, `diffuseBounces` (1–4), `maxShadowLights` (1–11), `coverageRepair` and `irradianceProbes` (boolean), `maxTransparentLayers`, `maxTransmissionCrossings`, `ambientOcclusion`, `reflections`, `globalIllumination` ([webgpu/HYBRID.md](../webgpu/HYBRID.md)). |
+| `hybrid` | For `renderer: "hybrid"`, select `quality` (`low`, `medium`, `high` or `ultra`) and override individual [lighting and resolution settings](../webgpu/HYBRID.md#quality-and-reconstruction). Each explicit field takes priority over the preset. |
 | `resolution` | The tallest drawable the project wants. Choose 540, 720 (default), 900 or 1080. Players can cap it lower. |
 | `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. |
 | `web` | The browser version, if any (`https`). The app links to it. |
@@ -88,7 +88,7 @@ node <ThreeRT>/cli/threert.ts package --project .        # writes .threert/packa
 {
   "format": 1, "name": "EdinburghRT", "id": "app.threert.edinburgh", "version": "1.0.0",
   "renderer": "hybrid", "entry": "game.js", "html": "index.html", "resolution": 1080,
-  "hybrid": { "quality": "balanced" },
+  "hybrid": { "quality": "high", "renderScale": 0.667, "upscaler": "auto", "targetFps": 60 },
   "modules": { "game.js": { "sha256": "…", "length": 15312, "edits": [] } },
   "files": { "game.js": { "bytes": 15402, "sha256": "…" }, "scene/streets.bin": { "bytes": 52428800, "sha256": "…" } }
 }

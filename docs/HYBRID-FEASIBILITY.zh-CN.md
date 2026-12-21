@@ -54,7 +54,7 @@
 安装 Node 24、Rust、平台编译工具和仓库依赖后，在仓库根目录打包[普通 three.js 入口](../webgpu/sample/circuit-app.ts)。入口本身没有调用 ThreeRT API。
 
 ```sh
-node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --out out/hybrid-app
+node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality medium --out out/hybrid-app
 ```
 
 直接运行 `out/hybrid-app/threert-hybrid.exe`，或双击便携包的 `Play-Circuit.cmd`。独立应用使用 F6 开关光追，F7 切换射线分辨率，F8 切换反射路径，F9 切换采样策略，场景自己的按键继续交给游戏。支持 `requestAnimationFrame`、`setAnimationLoop`、键盘、鼠标指针、滚轮、窗口缩放和测试过的 OrbitControls。首次构建 Windows 宿主会获取与 Playwright 锁定版本对应的 JavaScriptCore 运行库。
@@ -62,7 +62,7 @@ node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts
 其他项目可以传入 `--project`，用 `--entry` 指定 JS 或 TS 入口，用 `--assets` 指定专用资源目录。已有 `threert.json` 时也可读取其中的入口与资源路径。
 
 ```sh
-node cli/threert.ts build desktop --renderer hybrid --project ../my-game --entry src/main.ts --assets assets --quality balanced
+node cli/threert.ts build desktop --renderer hybrid --project ../my-game --entry src/main.ts --assets assets --quality medium
 ```
 
 [构建器](../tools/hybrid-entry.ts)将 `three/webgpu` 的渲染器导出替换成[原生适配类](../webgpu/entry/renderer.ts)，让应用和混合通道使用同一份 Three.js 模块。资源可内联或按 SHA-256 内容标识放入 `_assets`。测试覆盖本地相对路径、嵌套模块的 `import.meta.url`、GLB、纹理与离线加载。默认入口只拦截单画布的主绘制。自定义合成器可用 [enableHybridRayTracing 和 createHybridPass](../webgpu/HYBRID.md#explicit-pass-api) 显式接入。
@@ -72,7 +72,7 @@ node cli/threert.ts build desktop --renderer hybrid --project ../my-game --entry
 macOS 和 Windows 的交互窗口沿用 Android 目录游戏的[共享 DOM 实现](../runtime/dom/document.ts)。应用和 Three.js 运行在 JavaScriptCore 中，原生 WebGPU 绘制场景。macOS 用 WKWebView，Windows 用 WebView2，在画面上方显示透明的 HTML 界面。系统视图处理 CSS 排版、命中测试和输入框编辑，把布局和输入传回应用。纯画布入口无需启动系统视图。
 
 ```sh
-node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality balanced --out out/knot
+node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --quality medium --out out/knot
 npm run check:hybrid:dom -- --out out/knot
 ```
 
@@ -142,8 +142,8 @@ ThreeRT 默认从光栅表面发射硬件射线，三维加速结构中保留画
 
 - 测试平台为 Windows 11 x64、Vulkan、GeForce RTX 5070 Laptop GPU、驱动 616.56。命令必须检测到硬件光线查询才计入成绩。增强版另检查实际重建方法、输入尺寸和降级字段。
 - [整帧计时](../tools/bench-hybrid.ts)包含 JS、场景同步、命令编码、提交与 GPU 等待，排除截图、窗口呈现、垂直同步与退出帧。正序和反序各一轮，每轮预热 60 帧、采集 180 帧。下表每格为 **P50 / P95 毫秒**，共 360 帧。P95 表示至少 95% 的样本不超过该值。
-- 实时档每个采样位置使用 6 个阴影、8 个遮蔽、3 个漫反射和 4 个镜面样本。彩球、天文仪允许两段镜面反射，其他演示一段。均衡档 `--balanced` 将射线宽高各减半，保持主画面为输出分辨率。高采样展示档使用 16 / 24 / 12 / 12，并在固定视角截图前进行时域累积。
-- 通用 API 的 `--quality balanced` 默认一段镜面反射。演示的 `--balanced` 在指定场景保留两段，以隔离分辨率对比。各种预设的区别见[配置表](../webgpu/HYBRID.md#quality-and-reconstruction)。
+- 默认档 `high` 每个采样位置使用 10 个阴影、12 个遮蔽、6 个漫反射和 8 个镜面样本，默认一段镜面反射。主画面宽高各为输出的 87%，光线网格再各减半。
+- `--render-scale` 控制主画面，`--ray-scale` 控制相对于主画面的光线网格。可用 `--upscaler off --ray-scale 0.5` 单独观察半分辨率光追。各档预算见[配置表](../webgpu/HYBRID.md#quality-and-reconstruction)。
 - 60 Hz 的帧预算约 16.67 ms，30 Hz 约 33.33 ms。1080p 全尺寸混合档首帧为 83.71–195.45 ms。这个范围仅描述进入帧循环后的首次绘制，不含启动进程、创建设备、加载 JS 和资源的全部开销。需要测冷启动时，可对比启用 `THREERT_PIPELINE_CACHE` 前后的独立进程。
 
 ### 1920 × 1080

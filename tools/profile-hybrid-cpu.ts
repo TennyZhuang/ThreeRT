@@ -44,8 +44,8 @@ assert.ok(Number.isSafeInteger(measured) && measured > 0);
 assert.ok(Number.isSafeInteger(warmup) && warmup >= 0);
 const frames = warmup + measured + 1;
 const scenes = skin ? ["skin"] : app ? ["entry"] : grid ? [] : ["circuit", "gallery", "kaleido", "orrery"];
-const modes = skin ? ["pose"] : sampling ? [...(compareRaster ? ["raster"] : []),"fixed","adaptive"] : reflections ? ["hardware", "screen-first", "hit-reuse"] : app ? ["raster", "application"] : !grid ? ["raster", "live", "balanced"] :
-  compareRaster ? ["raster", "balanced"] : ["balanced"];
+const modes = skin ? ["pose"] : sampling ? [...(compareRaster ? ["raster"] : []),"fixed","adaptive"] : reflections ? ["hardware", "screen-first", "hit-reuse"] : app ? ["raster", "application"] : !grid ? ["raster", "live", "half-rays"] :
+  compareRaster ? ["raster", "half-rays"] : ["half-rays"];
 const layout = (batches === 1 ? "" : "-b" + batches) + (spread ? "-spread" : "") + (deform ? "-deform" : "");
 const gridUpdates = new Map<string, { moving: number; touched: number }>();
 if (skin) {
@@ -57,7 +57,7 @@ if (skin) {
 }
 if (grid) {
   const { bundleHybridEntry } = await import("./hybrid-entry.ts");
-  const source = await bundleHybridEntry(join(root, "webgpu/tests/entries/instances.ts"), { defaults: { quality: "balanced" } });
+  const source = await bundleHybridEntry(join(root, "webgpu/tests/entries/instances.ts"), { defaults: { quality: "medium", upscaler: "off" } });
   for (const width of [32, 128]) for (const moving of [0, 64, width * width]) {
     const name = "grid-" + width * width + "-" + moving + layout;
     scenes.push(name);
@@ -125,13 +125,13 @@ for (const trial of [0, 1]) {
     const args = [profile ? "--cpu-profile" : "--bench", "--size", size, "--timeout", "180",
       "--fps", "1000", "--frames", String(frames), "--duration", String(frames / 60),
       "--mode", mode === "raster" ? "raster" : "hybrid"];
+    if (!app) args.push("--live", "--upscaler", "off", "--ray-scale", mode === "half-rays" || sampling || reflections ? "0.5" : "1");
     if (grid || skin) args.push("--script", join(out, scene + ".js"));
     else if (!app) args.push("--scene", scene, "--at", scene === "kaleido" ? "4.2" : "0");
     if (sampling && mode !== "raster") {
-      if (!app) args.push("--balanced", "--bounces", "1");
+      if (!app) args.push("--bounces", "1");
       args.push("--ray-sampling", mode);
-    } else if (reflections) args.push("--balanced", "--bounces", "1", "--reflection-mode", mode);
-    else if (mode === "balanced") args.push("--balanced");
+    } else if (reflections) args.push("--bounces", "1", "--reflection-mode", mode);
     const result = spawnSync(exe, args, {cwd: root, windowsHide: true, encoding: "utf8",
       timeout: 195000, maxBuffer: 64 << 20});
     if (result.error) throw result.error;

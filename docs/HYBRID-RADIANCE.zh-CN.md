@@ -7,7 +7,7 @@
 - 默认采样仍为 `fixed`，世界空间缓存默认关闭。两项功能均保留画外硬件求交。直接光、阴影、AO、镜面反射、透明层及其后续折射都不会从这张表读取颜色。
 
 ```sh
-node cli/threert.ts build webgpu/sample/circuit-app.ts --renderer hybrid --quality balanced --ray-sampling adaptive --radiance-cache --out out/circuit-cache
+node cli/threert.ts build webgpu/sample/circuit-app.ts --renderer hybrid --quality medium --ray-sampling adaptive --radiance-cache --out out/circuit-cache
 ```
 
 若直接调用 [Hybrid API](../packages/three/src/hybrid.ts)，可以按视图配置。
@@ -16,7 +16,7 @@ node cli/threert.ts build webgpu/sample/circuit-app.ts --renderer hybrid --quali
 import { createHybridPass, rayTracingOptions } from "@threert/three/hybrid"
 
 const pass = createHybridPass(renderer, rayTracingOptions({
-  quality: "balanced",
+  quality: "medium",
   raySampling: "adaptive",
   radianceCache: true
 }))
@@ -75,7 +75,7 @@ Three.js r187 在 `getOutput` 之前已经执行 `setupVariants`。默认材质�
 ```sh
 npm run build:hybrid
 npm run check:hybrid -- --require-rt
-./out/hybrid/threert-hybrid --scene orrery --mode hybrid --balanced --frames 30 --denoiser temporal --ray-sampling adaptive --radiance-cache --sampling-counters
+./out/hybrid/threert-hybrid --scene orrery --mode hybrid --quality medium --upscaler off --ray-scale 0.5 --frames 30 --denoiser temporal --ray-sampling adaptive --radiance-cache --sampling-counters
 ```
 
 [原生回归场景](../webgpu/sample/radiance-test.ts)使用画面外发光板照亮白色地面，检查无缓存、冷缓存、稳定缓存、移除光源和重新点亮。参照图为同设备全分辨率、每点 32 条漫反射射线的 Sobol 渲染。还会测试相机平移和切换、材质和光照编辑、尺寸变化、合并和拆分管线、三种反射模式及无缓存回退。验收逻辑位于 [check-hybrid.ts](../tools/check-hybrid.ts)。
@@ -122,7 +122,7 @@ Windows x64，RTX 5070 Laptop GPU，Vulkan 硬件光线查询，wgpu 31.0.1，Th
 
 另用独立的 CPU 诊断，在同样的反射预算下只切换共享运动记录。火车运动表的中位行数从 142,410 降到 6,743，场景收集从 17.92 降到 6.02 ms。关闭缓存时，两种运动记录方式的 10 张原图逐像素一致。打开缓存时，518.4 万个像素中有 6 个像素的通道差超过 4 级。缓存并发写入的顺序可能变化，不能保证每次逐像素相同。
 
-另测爱丁堡高采样间接漫反射。使用 `--mode indirect --quality ultra --balanced --ray-sampling sobol`，关闭光追反射，维持原射线网格。缓存使每接收点的漫反射射线从 12 降到 10.48，GPU 中位耗时从 11.91 降到 11.69 ms。只有两轮对照，不能据此推出其他分辨率或显卡上的收益。
+另测爱丁堡高采样间接漫反射。使用 `--mode indirect --quality ultra --ray-scale 0.5 --ray-sampling sobol`，关闭光追反射，维持原射线网格。缓存使每接收点的漫反射射线从 12 降到 10.48，GPU 中位耗时从 11.91 降到 11.69 ms。只有两轮对照，不能据此推出其他分辨率或显卡上的收益。
 
 ### 画质对照
 

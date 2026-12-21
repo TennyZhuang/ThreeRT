@@ -13,6 +13,9 @@ import { build } from "esbuild";
 import { bundleHybridEntry, reconstructionHint, type HybridBuildDefaults } from "./hybrid-entry.ts";
 import type { EntryBundler } from "./hybrid-vite.ts";
 import { windowsJsc } from "./windows-jsc.ts";
+import { hybridChoices, hybridSettingError } from "../packages/three/src/hybrid-settings.ts";
+import { hybridValueFlags } from "../cli/src/hybrid-flags.ts";
+import { loadManifest } from "../cli/src/manifest.ts";
 
 const root = join(import.meta.dirname, "..");
 
@@ -31,28 +34,25 @@ type BuildOptions = {
   oidn: boolean;
   v8: boolean;
 };
-const choices = {
-  effects: ["marked","world"],
-  raySampling: ["fixed","sobol","adaptive"],
-  reflectionMode: ["hardware","screen-first","hit-reuse"],
-  quality: ["performance","balanced","quality","ultra"],
-  upscaler: ["auto","off","temporal","fsr","dlss","metalfx"],
-  denoiser: ["auto","off","spatial","temporal","oidn","dlss-rr","metalfx-denoised"],
-};
-
 function parseArgs(argv: string[]) {
   let renderer: "path" | "webgpu" | "hybrid" = "path";
   let debug = false;
   let jsOnly = false;
+  let project: string | undefined;
   const opts: BuildOptions = { defaults: {}, fsr: false, dlss: false, oidn: false, v8: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const flag = a.slice(2).split("=")[0];
     if (a === "--renderer" || a.startsWith("--renderer=")) {
       const v = a === "--renderer" ? argv[++i] : a.slice("--renderer=".length);
       if (v !== "path" && v !== "webgpu" && v !== "hybrid") {
         throw new Error(`unknown --renderer value: ${v} (expected "path", "webgpu" or "hybrid")`);
       }
       renderer = v;
+    } else if (a === "--project") {
+      const dir = argv[++i];
+      if (!dir || dir.startsWith("-")) throw new Error("--project requires a project directory");
+      project = resolve(dir);
     } else if (a === "--radiance-cache") {
       opts.defaults.radianceCache = true;
     } else if (a === "--coverage-repair") {
@@ -66,40 +66,16 @@ function parseArgs(argv: string[]) {
       const v = a === "--bundler" ? argv[++i] : a.slice(10);
       if (v !== "auto" && v !== "vite" && v !== "esbuild") throw new Error("Expected --bundler auto|vite|esbuild");
       opts.bundler = v;
-    } else if (/^--(quality|upscaler|denoiser|ray-sampling|reflection-samples|diffuse-bounces|shadow-lights|bounces|transparent-layers|transmission-crossings|reflection-mode|effects|render-scale|target-fps|max-render-pixels|shadow-ray-scale|diffuse-ray-scale|reflection-ray-scale|out|assets|html|base)(=|$)/.test(a)) {
-      const name = a.slice(2).split("=")[0];
+    } else if (a.startsWith("--") && (Object.hasOwn(hybridValueFlags, flag) || ["out", "assets", "html", "base"].includes(flag))) {
       const v = a.includes("=") ? a.slice(a.indexOf("=")+1) : argv[++i];
-      if (!v || v.startsWith("--")) throw new Error("--" + name + " needs a value");
-      if (name === "out" || name === "html" || name === "assets" || name === "base") opts[name] = resolve(v);
-      else if (name === "shadow-lights") {
-        if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 11)
-          throw new Error("--shadow-lights must be an integer from 1 to 11");
-        opts.defaults.maxShadowLights = Number(v);
-      } else if (name === "reflection-samples") {
-        if (!/^\d+$/.test(v) || Number(v) > 64) throw new Error("--reflection-samples must be an integer from 0 to 64");
-        opts.defaults.reflectionSamples = Number(v);
-      } else if (name === "bounces" || name === "diffuse-bounces" || name === "transparent-layers" || name === "transmission-crossings") {
-        const key = name === "diffuse-bounces" ? "diffuseBounces" : name === "bounces" ? "reflectionBounces" : name === "transparent-layers" ? "maxTransparentLayers" : "maxTransmissionCrossings";
-        const max = name === "bounces" || name === "diffuse-bounces" ? 4 : 16;
-        if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > max) throw new Error("--"+name+" must be an integer from 1 to "+max);
-        opts.defaults[key] = Number(v);
-      } else if (name.endsWith("-ray-scale")) {
-        const scale = Number(v);
-        if (scale !== 0.5 && scale !== 1) throw new Error("--" + name + " must be 0.5 or 1");
-        const key = name === "shadow-ray-scale" ? "shadowRayScale" : name === "diffuse-ray-scale" ? "diffuseRayScale" : "reflectionRayScale";
-        opts.defaults[key] = scale;
-      } else if (name === "target-fps" || name === "max-render-pixels") {
-        const value = Number(v);
-        if (!Number.isInteger(value) || value < 1 || value > 0xffffffff)
-          throw new Error("--" + name + " must be a positive 32-bit integer");
-        opts.defaults[name === "target-fps" ? "targetFps" : "maxRenderPixels"] = value;
-      } else if (name === "render-scale") {
-        if (!(Number(v) >= 1/3 && Number(v) <= 1)) throw new Error("--render-scale must be between 1/3 and 1");
-        opts.defaults.renderScale = Number(v);
-      } else {
-        const key = name === "ray-sampling" ? "raySampling" : name === "reflection-mode" ? "reflectionMode" : name as keyof typeof choices;
-        if (!choices[key].includes(v)) throw new Error("Expected --" + name + " " + choices[key].join("|"));
-        opts.defaults[key] = v;
+      if (!v || v.startsWith("--")) throw new Error("--" + flag + " needs a value");
+      if (flag === "out" || flag === "html" || flag === "assets" || flag === "base") opts[flag] = resolve(v);
+      else {
+        const key = hybridValueFlags[flag as keyof typeof hybridValueFlags];
+        const value = Object.hasOwn(hybridChoices, key) ? v : Number(v);
+        const error = hybridSettingError(key, value, "--" + flag);
+        if (error) throw new Error(error);
+        Object.assign(opts.defaults, { [key]: value });
       }
     } else if (a === "--analyze") {
       opts.analyze ??= 1;
@@ -127,12 +103,19 @@ function parseArgs(argv: string[]) {
     } else if (a === "--js-only") {
       jsOnly = true;
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality performance|balanced|quality|ultra] [--upscaler auto|off|temporal|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--target-fps N] [--max-render-pixels N] [--shadow-ray-scale 0.5|1] [--diffuse-ray-scale 0.5|1] [--reflection-ray-scale 0.5|1] [--radiance-cache] [--coverage-repair] [--prewarm] [--with-dlss] [--with-fsr] [--with-oidn] [--debug] [--js-only]");
+      console.log("Usage: node tools/build.ts --renderer <path|webgpu|hybrid> [--entry app.ts] [--html index.html] [--bundler auto|vite|esbuild] [--analyze] [--analyze-frame N | --analyze-frames N] [--assets dir] [--out dir] [--quality low|medium|high|ultra] [--upscaler auto|off|temporal|fsr|dlss|metalfx] [--denoiser auto|off|spatial|temporal|oidn|dlss-rr|metalfx-denoised] [--effects marked|world] [--ray-sampling fixed|sobol|adaptive] [--reflection-samples 0..64] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--reflection-mode hardware|screen-first|hit-reuse] [--render-scale value] [--target-fps N] [--max-render-pixels N] [--ray-scale 0.5|1] [--shadow-ray-scale 0.5|1] [--diffuse-ray-scale 0.5|1] [--reflection-ray-scale 0.5|1] [--radiance-cache] [--coverage-repair] [--prewarm] [--with-dlss] [--with-fsr] [--with-oidn] [--debug] [--js-only]");
       console.log("--bundler auto|vite|esbuild runs project Vite config and plugins for declared Vite projects by default. Select esbuild to bypass them.");
       process.exit(0);
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
+  }
+  if (project) {
+    if (opts.base) throw new Error("Choose --project or --base");
+    const manifest = loadManifest(project);
+    opts.base = project;
+    opts.entry ??= resolve(project, manifest.entry);
+    opts.defaults = { ...manifest.hybrid, ...opts.defaults };
   }
   if (!jsOnly && opts.defaults.upscaler === "fsr") opts.fsr = true;
   if (renderer !== "hybrid" && (opts.entry || opts.html || opts.assets || opts.out || opts.base || opts.fsr || opts.dlss || opts.oidn || Object.keys(opts.defaults).length)) {
@@ -222,7 +205,7 @@ async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions)
     logLevel: "warning",
   });
   const samplePath = join(outDir, "sample.js");
-  writeFileSync(samplePath, sampleRes.outputFiles[0].text + (renderer === "hybrid" ? reconstructionHint(defaults) : ""));
+  writeFileSync(samplePath, sampleRes.outputFiles[0].text + (renderer === "hybrid" ? reconstructionHint(defaults, "demo") : ""));
 
   console.log(
     `[build --renderer ${renderer}] JS bundles: runtime.js (${(rtRes.outputFiles[0].contents.length / 1024).toFixed(1)} KiB), ` +

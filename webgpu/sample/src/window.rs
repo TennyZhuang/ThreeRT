@@ -81,7 +81,7 @@ pub struct Demo {
     shadow_ray_scale: Option<f64>,
     diffuse_ray_scale: Option<f64>,
     reflection_ray_scale: Option<f64>,
-    balanced: bool,
+    ray_scale: Option<f64>,
     merged: bool,
     live: bool,
     smoke: bool,
@@ -138,10 +138,7 @@ impl Demo {
                 _ => wgpu::PresentMode::Fifo,
             }
         });
-        let quality = choice(
-            "--quality",
-            &["performance", "balanced", "quality", "ultra"],
-        );
+        let quality = choice("--quality", &["low", "medium", "high", "ultra"]);
         let denoiser = choice(
             "--denoiser",
             &[
@@ -272,9 +269,9 @@ impl Demo {
             shadow_ray_scale: ray_scale("--shadow-ray-scale"),
             diffuse_ray_scale: ray_scale("--diffuse-ray-scale"),
             reflection_ray_scale: ray_scale("--reflection-ray-scale"),
-            balanced: args.iter().any(|s| s == "--balanced"),
+            ray_scale: ray_scale("--ray-scale"),
             merged: args.iter().any(|s| s == "--merged"),
-            live: window || bench || offscreen_bench || args.iter().any(|s| s == "--live" || s == "--balanced"),
+            live: window || bench || offscreen_bench || args.iter().any(|s| s == "--live"),
             scene,
             at: get("--at").and_then(|s| s.parse().ok()),
             duration: get("--duration").and_then(|s| s.parse().ok()),
@@ -307,10 +304,15 @@ impl Demo {
             .and_then(|(_, line)| line.strip_prefix("// threert:reconstruction "))
             .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
         let setting = |name: &str| hint.as_ref()?.get(name)?.as_str();
+        let reference_still = !self.live
+            && self.quality.is_none()
+            && self.upscaler.is_none()
+            && hint.as_ref().is_some_and(|v| v["referenceStill"] == true);
         // A joint denoiser owns reconstruction even when upscaling is off.
         match self.denoiser.as_deref().or_else(|| setting("denoiser")) {
             Some("dlss-rr") => true,
             Some("metalfx-denoised") => false,
+            _ if reference_still => false,
             // Hand-written scripts may choose DLSS at runtime.
             _ => matches!(
                 self.upscaler.as_deref().or_else(|| setting("upscaler")),
@@ -326,7 +328,6 @@ impl Demo {
         sys.set(c, "platform", c.str("Linux x86_64"));
         sys.set(c, "scene", c.str(SCENES[self.scene]));
         sys.set(c, "live", c.num(self.live as u8 as f64));
-        sys.set(c, "balanced", c.num(self.balanced as u8 as f64));
         sys.set(c, "merged", c.num(self.merged as u8 as f64));
         for (name, value) in [
             ("quality", &self.quality),
@@ -346,6 +347,7 @@ impl Demo {
             sys.set(c, "samplingCounters", c.num(1.));
         }
         for (name, value) in [
+            ("reflectionBounces", self.bounces),
             ("diffuseBounces", self.diffuse_bounces),
             ("maxShadowLights", self.shadow_lights),
             ("reflectionSamples", self.reflection_samples),
@@ -363,6 +365,7 @@ impl Demo {
             ("renderScale", self.render_scale),
             ("targetFps", self.target_fps.map(f64::from)),
             ("maxRenderPixels", self.max_render_pixels.map(f64::from)),
+            ("rayScale", self.ray_scale),
             ("shadowRayScale", self.shadow_ray_scale),
             ("diffuseRayScale", self.diffuse_ray_scale),
             ("reflectionRayScale", self.reflection_ray_scale),
@@ -376,9 +379,6 @@ impl Demo {
         }
         if let Some(t) = self.duration {
             sys.set(c, "duration", c.num(t));
-        }
-        if let Some(bounces) = self.bounces {
-            sys.set(c, "bounces", c.num(bounces as f64));
         }
         sys.set(c, "mode", c.str(&self.mode));
         sys.set(c, "polished", c.num(self.polished as u8 as f64));
@@ -460,7 +460,7 @@ struct Preview<'a> {
     cursor: Option<[f64; 2]>,
     buttons: u8,
     modifiers: u8,
-    balanced: bool,
+    half_rays: bool,
     maps: bool,
     sampling: usize,
     reflection: usize,
@@ -492,7 +492,7 @@ impl Preview<'_> {
     fn shortcut(&mut self, el: &ActiveEventLoop, code: KeyCode) {
         match code {
             KeyCode::F6 => self.raster = !self.raster,
-            KeyCode::F7 => self.balanced = !self.balanced,
+            KeyCode::F7 => self.half_rays = !self.half_rays,
             KeyCode::F8 => self.next_reflection(),
             KeyCode::F9 => self.next_sampling(),
             KeyCode::Escape => {
@@ -739,7 +739,7 @@ impl Preview<'_> {
                 self.maps = true;
             }
             if self.frames == 5 || self.frames == 14 {
-                self.balanced = !self.balanced;
+                self.half_rays = !self.half_rays;
             }
             if self.user_entry && matches!(self.frames, 7 | 10) {
                 self.key("KeyW", "w", self.frames == 7, false);
@@ -971,7 +971,7 @@ impl ApplicationHandler for Preview<'_> {
                     PhysicalKey::Code(KeyCode::KeyF) => self.polished = !self.polished,
                     PhysicalKey::Code(KeyCode::F8) => self.next_reflection(),
                     PhysicalKey::Code(KeyCode::F9) => self.next_sampling(),
-                    PhysicalKey::Code(KeyCode::KeyQ) => self.balanced = !self.balanced,
+                    PhysicalKey::Code(KeyCode::KeyQ) => self.half_rays = !self.half_rays,
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         self.maps = !self.maps;
                         self.raster = true;
@@ -1061,7 +1061,7 @@ impl ApplicationHandler for Preview<'_> {
             self.paused,
             self.polished,
             self.scene,
-            self.balanced,
+            self.half_rays,
             self.maps,
         );
         if self.paused && self.last == Some(state) && self.warmup == 0
@@ -1102,8 +1102,8 @@ impl ApplicationHandler for Preview<'_> {
             self.sys.set(self.ctx, "mode", self.ctx.str(mode));
             self.sys.set(
                 self.ctx,
-                "balanced",
-                self.ctx.num(self.balanced as u8 as f64),
+                "rayScale",
+                self.ctx.num(if self.half_rays { 0.5 } else { 1.0 }),
             );
             self.sys
                 .set(self.ctx, "scene", self.ctx.str(SCENES[self.scene]));
@@ -1123,7 +1123,7 @@ impl ApplicationHandler for Preview<'_> {
                     "F floor",
                     "A/D orbit   W zoom",
                 ][self.scene];
-                let quality = if self.balanced { "half" } else { "full" };
+                let quality = if self.half_rays { "half" } else { "full" };
                 if self.user_entry {
                     let title = std::env::var("THREERT_WINDOW_TITLE").unwrap_or_else(|_| format!(
                         "ThreeRT  |  {mode}      F6 RT   F7 rays ({quality})   F8 {reflection}   F9 {sampling}   Esc release / exit"
@@ -1182,7 +1182,7 @@ pub fn run(opts: &Opts, ctx: Ctx, sys: Value) -> i32 {
         modifiers: 0,
         raster: matches!(opts.demo.mode.as_str(), "raster" | "maps"),
         maps: opts.demo.mode == "maps",
-        balanced: sys.get(ctx, "balanced").to_i32(ctx) == 1,
+        half_rays: sys.get(ctx, "rayScale").to_num(ctx) == 0.5,
         polished: opts.demo.polished,
         last: None,
         frames: 0,
@@ -1242,6 +1242,18 @@ mod device_tests {
         assert!(launch(&["--frames", "2"]).test_job);
         assert!(launch(&["--bench"]).test_job);
         assert!(launch(&["--window-bench"]).test_job);
+    }
+
+    #[test]
+    fn reference_stills_skip_ngx_but_live_presets_and_overrides_keep_it() {
+        let demo = "app();\n// threert:reconstruction {\"upscaler\":\"auto\",\"referenceStill\":true}\n";
+        assert!(!launch(&["--frames", "1"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1"]).allow_dlss(AUTO));
+        assert!(launch(&["--offscreen-bench"]).allow_dlss(demo));
+        assert!(launch(&["--live"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1", "--quality", "high"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1", "--upscaler", "dlss"]).allow_dlss(demo));
+        assert!(launch(&["--frames", "1", "--denoiser", "dlss-rr"]).allow_dlss(demo));
     }
 
     #[test]

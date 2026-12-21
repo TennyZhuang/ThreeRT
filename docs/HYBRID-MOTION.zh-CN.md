@@ -9,7 +9,7 @@
 在已有构建依赖的 Windows x64 开发机上，从仓库根目录执行。`--out` 可指向其他目录。
 
 ```powershell
-node tools/build.ts --renderer hybrid --entry webgpu/sample/prism-wing.ts --out out/prism-wing --quality balanced --render-scale 1 --reflection-samples 4 --ray-sampling sobol --denoiser temporal --reflection-mode hardware --effects world --bounces 1
+node tools/build.ts --renderer hybrid --entry webgpu/sample/prism-wing.ts --out out/prism-wing --quality medium --render-scale 1 --reflection-samples 4 --ray-sampling sobol --denoiser temporal --reflection-mode hardware --effects world --bounces 1
 .\out\prism-wing\threert-hybrid.exe
 ```
 
@@ -113,11 +113,11 @@ node tools/check-hybrid.ts --app out/prism-wing --size 1280x720 --frames 12 --re
 
 ```powershell
 node tools/build.ts --renderer hybrid --entry webgpu/sample/astral-tide.ts --out out/old-whale --render-scale 1 --effects world
-$common = @('--frames','30','--size','1280x720','--mode','hybrid','--quality','quality','--reflection-mode','hardware','--ray-sampling','sobol','--bounces','1')
-$test = @('--balanced','--reflection-samples','4','--denoiser','temporal')
+$common = @('--frames','30','--size','1280x720','--mode','hybrid','--quality','high','--upscaler','off','--reflection-mode','hardware','--ray-sampling','sobol','--bounces','1')
+$test = @('--ray-scale','0.5','--reflection-samples','4','--denoiser','temporal')
 .\out\old-whale\threert-hybrid.exe @common @test --sequence out/old-frames
 .\out\new-whale\threert-hybrid.exe @common @test --sequence out/new-frames
-.\out\old-whale\threert-hybrid.exe @common --reflection-samples 32 --denoiser off --sequence out/ref-frames
+.\out\old-whale\threert-hybrid.exe @common --ray-scale 1 --reflection-samples 32 --denoiser off --sequence out/ref-frames
 node tools/compare-hybrid-motion.ts --before out/old-frames --after out/new-frames --reference out/ref-frames --start 10 --frames 20
 node tools/compare-hybrid-motion.ts --before out/old-frames --after out/new-frames --reference out/ref-frames --start 10 --frames 20 --from-y 0.58 --margin 5
 ```

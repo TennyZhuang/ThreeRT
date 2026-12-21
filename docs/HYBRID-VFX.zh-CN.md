@@ -9,7 +9,7 @@
 在仓库根目录构建 Windows 桌面版。硬件验证使用支持 Vulkan Ray Query 的显卡。如果设备缺少光追扩展，主画面仍可走 Three 的 WebGPU 光栅路径。启动日志中的 `hardware ray queries: true` 表示设备能力，另查主视图输出的 `active` 和实际倒影确认当前画面确实用了光追。
 
 ```powershell
-node cli/threert.ts build webgpu/sample/frostfire.ts --renderer hybrid --effects world --quality balanced --reflection-samples 4 --ray-sampling sobol --reflection-mode hardware --denoiser off --render-scale 1 --out out/frostfire
+node cli/threert.ts build webgpu/sample/frostfire.ts --renderer hybrid --effects world --quality medium --reflection-samples 4 --ray-sampling sobol --reflection-mode hardware --denoiser off --render-scale 1 --out out/frostfire
 ./out/frostfire/threert-hybrid.exe --window --size 1280x720
 ```
 

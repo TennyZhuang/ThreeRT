@@ -11,7 +11,7 @@
 在仓库根目录使用 Node 24 和[桌面原生构建环境](../webgpu/HYBRID.md)。以下命令会生成 Windows 程序和四帧的 `compatibility.html`。
 
 ```powershell
-node cli/threert.ts build webgpu/sample/nightline.ts --renderer hybrid --quality balanced --reflection-samples 4 --ray-sampling sobol --render-scale 1 --out out/nightline --analyze-frames 4
+node cli/threert.ts build webgpu/sample/nightline.ts --renderer hybrid --quality medium --reflection-samples 4 --ray-sampling sobol --render-scale 1 --out out/nightline --analyze-frames 4
 .\out\nightline\threert-hybrid.exe --window --size 1280x720
 ```
 
