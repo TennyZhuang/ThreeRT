@@ -197,6 +197,20 @@ export function reflectionResponse(material: T.Material) {
   return coat ? base.add(coat) : base;
 }
 
+// Three's EnvironmentNode accumulates the base and clearcoat separately.
+// Both need the traced incident light, before Three evaluates either BRDF.
+// At thin silhouettes keep each lobe's own environment fallback.
+export function replaceRadiance(builder: T.NodeBuilder, incoming: T.Node<"vec3">, coverage?: T.Node<"float">) {
+  const ctx = builder.context as {
+    radiance: T.Node<"vec3">;
+    lightingModel?: { clearcoatRadiance?: T.Node<"vec3"> | null };
+  };
+  const replace = (target: T.Node<"vec3">) => target.assign(coverage ? mix(target, incoming, coverage) : incoming);
+  replace(ctx.radiance);
+  const coat = ctx.lightingModel?.clearcoatRadiance;
+  if (coat) replace(coat);
+}
+
 // One incoming radiance estimate is shared by the two layers. Preserve a
 // pure lobe exactly. For a mixture use the relative peak response to guide
 // its direction and spread. Never use rounded half-floats to prove a zero.

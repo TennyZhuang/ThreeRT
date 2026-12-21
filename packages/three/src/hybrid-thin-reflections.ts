@@ -1,5 +1,6 @@
 import type * as THREE from "three/webgpu";
-import { Fn, cameraNear, float, ivec2, mix, positionView, screenCoordinate, textureLoad, vec2, vec3 } from "three/tsl";
+import { Fn, cameraNear, float, ivec2, positionView, screenCoordinate, textureLoad, vec2, vec3 } from "three/tsl";
+import { replaceRadiance } from "./hybrid-receiver.ts";
 
 // A second depth buffer keeps alpha-blended geometry out of the opaque
 // motion history, the irradiance cache and the screen-space shadow mask.
@@ -82,7 +83,6 @@ export function replaceThinRadiance(
   target: THREE.StorageTexture, half: boolean, ortho: boolean, visible: THREE.Node<"float">
 ) {
   return Fn((builder) => {
-    const ctx = builder.context as unknown as {radiance: THREE.Node<"vec3">};
     const range = (ortho ? positionView.z.negate().sub(cameraNear) : positionView.length()).toVar();
     const coord = screenCoordinate.xy.mul(half ? 0.5 : 1).sub(0.5).toVar();
     const base = coord.floor().toVar(), delta = coord.fract().toVar();
@@ -97,7 +97,7 @@ export function replaceThinRadiance(
       mass.addAssign(w);
     }
     const radiance = sum.div(mass.max(0.0001)).max(0).mul(visible);
-    ctx.radiance.assign(mix(ctx.radiance,radiance,mass.mul(5).saturate()));
+    replaceRadiance(builder, radiance, mass.mul(5).saturate());
     return vec3(0);
   })();
 }

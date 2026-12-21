@@ -430,7 +430,20 @@ if (!log.includes("hardware ray queries: true")) {
         name+" shadow layer at "+x+" "+channel+"="+level);
     }
   }
+  function sampleRGB(name: string, x = 0.5) {
+    const p = PNG.sync.read(readFileSync(file(name)));
+    const pos = 4 * (Math.floor(p.height / 2) * p.width + Math.floor(p.width * x));
+    return [...p.data.subarray(pos, pos + 3)];
+  }
   await runFixture("receiver", /reflection surface checks passed/);
+  for (const name of ["receiver-paint", "receiver-paint-thin"]) {
+    const [r, g, b] = sampleRGB(name);
+    const sky = sampleRGB(name, 0.63);
+    assert.ok(r < 15 && g > 30 && b > 40, name + " missed the cyan panel " + [r, g, b]);
+    assert.ok(sky[0] > 40 && sky[1] < 5 && sky[2] < 5, name + " missed the red sky " + sky);
+  }
+  assert.ok(Math.max(...sampleRGB("receiver-paint-hidden")) < 5, "clearcoat leaked hidden specular");
+  assert.ok(sampleRGB("receiver-paint-local")[0] > 40, "clearcoat lost its material environment");
   for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "output", "callback", "wrapped", "function"]) {
     equivalent("receiver-scalar", "receiver-" + name);
   }
@@ -543,11 +556,6 @@ if (!log.includes("hardware ray queries: true")) {
   for (const name of ["left","right","tint","bypass"]) compare("shadow-base","shadow-"+name);
   equivalent("shadow-bypass","shadow-lit");
   equivalent("shadow-mirror-plain","shadow-mirror-shifted");
-  const sampleRGB=(name:string,x=.5)=>{
-    const p=PNG.sync.read(readFileSync(file(name)));
-    const pos=4*(Math.floor(p.height/2)*p.width+Math.floor(p.width*x));
-    return [...p.data.subarray(pos,pos+3)];
-  };
   for (const scope of ["shadow-scope-", "shadow-scope-local-"]) {
     equivalent(scope + "off", scope + "return");
     assert.deepEqual(sampleRGB(scope + "off", .45), sampleRGB(scope + "on", .45));
