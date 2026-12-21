@@ -2,6 +2,7 @@
 // hosted catalog sidecars (android/catalog/games/*/threert.json), UI, and runtime.
 // Pure TypeScript with no Node fs imports so both build tools and JSC guests share it.
 import { validateInput, type TitleInput } from "./capabilities.ts";
+import { hybridSettingError } from "../../packages/three/src/hybrid-settings.ts";
 
 export const RESOLUTIONS = [540, 720, 900, 1080] as const;
 export type ResolutionHeight = typeof RESOLUTIONS[number];
@@ -302,12 +303,6 @@ const KNOWN_FIELDS = new Set([
   "input", "limits", "controls", "guide", "companion", "quality", "trial", "pgo",
   "description", "root", "html", "renderer", "hybrid", "poster", "web", "package",
 ]);
-const HYBRID_FIELDS = new Set([
-  "quality", "effects", "raySampling", "denoiser", "upscaler", "renderScale", "reflectionMode", "reflectionSamples",
-  "reflectionBounces", "diffuseBounces", "maxShadowLights", "maxTransparentLayers", "maxTransmissionCrossings", "ambientOcclusion", "reflections", "globalIllumination",
-  "coverageRepair", "irradianceProbes",
-]);
-
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -503,14 +498,8 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
     else {
       if (m.renderer !== "hybrid") problems.push('hybrid needs renderer "hybrid"');
       for (const [key, value] of Object.entries(m.hybrid)) {
-        if (!HYBRID_FIELDS.has(key)) problems.push(`unknown field hybrid.${key}`);
-        else if ((key === "coverageRepair" || key === "irradianceProbes") && typeof value !== "boolean")
-          problems.push(`hybrid.${key} must be a boolean`);
-        else if (key === "diffuseBounces" && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 4))
-          problems.push("hybrid.diffuseBounces must be an integer from 1 to 4");
-        else if (key === "maxShadowLights" && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 11))
-          problems.push("hybrid.maxShadowLights must be an integer from 1 to 11");
-        else if (!["string", "number", "boolean"].includes(typeof value)) problems.push(`hybrid.${key} must be a string, number or boolean`);
+        const error = hybridSettingError(key, value, "hybrid." + key);
+        if (error) problems.push(error);
       }
     }
   }

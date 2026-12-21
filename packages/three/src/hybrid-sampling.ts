@@ -4,13 +4,6 @@ import { record as count, type SamplingCounters } from "./hybrid-counters.ts";
 // the same budgets. Adaptive treats those budgets as per-effect ceilings.
 export type RaySampling = "fixed" | "sobol" | "adaptive";
 
-export function checkRaySampling(value: RaySampling = "fixed") {
-  if (value !== "fixed" && value !== "sobol" && value !== "adaptive") {
-    throw new RangeError("raySampling must be fixed, sobol or adaptive");
-  }
-  return value;
-}
-
 // A 2×2 group of ray cells covers all four rows and columns of its 4×4
 // footprint on every frame. Each individual cell still visits all four
 // of its pixels over a cycle. No random texture or extra rays are needed.

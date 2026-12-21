@@ -32,7 +32,7 @@ final class HybridProfile {
         JSONObject hybrid = game.optJSONObject("hybrid");
         hybrid = hybrid == null ? new JSONObject() : parse(hybrid.toString());
         boolean high = device != null && device.isHigh();
-        put(hybrid, "quality", "performance");
+        put(hybrid, "quality", "low");
         put(hybrid, "ambientOcclusion", false);
         put(hybrid, "globalIllumination", false);
         put(hybrid, "reflections", false);

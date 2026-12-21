@@ -28,7 +28,7 @@ interface Timing {
 
 function run(scene: string, mode: ReflectionMode, probe: Query) {
   const flag = { counts: "--reflection-counters", frame: "--bench", gpu: "--gpu-profile" }[probe];
-  const args = ["--scene", scene, "--reflection-mode", mode, "--size", size, "--balanced", "--bounces", "1",
+  const args = ["--scene", scene, "--reflection-mode", mode, "--size", size, "--live", "--ray-scale", "0.5", "--upscaler", "off", "--bounces", "1",
     "--frames", String(frames), "--at", scene === "kaleido" ? "4.2" : "0", "--duration", String(frames/60),
     "--fps", "1000", "--timeout", "120", flag];
   const r = spawnSync(exe, args, { cwd: root, encoding: "utf8", timeout: 150_000, maxBuffer: 32 << 20, windowsHide: true });

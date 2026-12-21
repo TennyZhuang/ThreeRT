@@ -77,6 +77,7 @@ if (application) {
   process.exit(0);
 }
 for (const [flag, ...value] of [["--ray-sampling"],["--ray-sampling","random"],
+                                    ["--quality","balanced"],["--quality","invalid"],["--ray-scale","0.75"],
                                     ["--shadow-ray-scale","0"],["--diffuse-ray-scale","0.75"],["--reflection-ray-scale"],["--reflection-samples"],
                                     ["--transparent-layers","0"],["--transparent-layers","17"],["--transmission-crossings","2.5"],["--bounces","5"],
                                     ["--reflection-samples","-1"],["--reflection-samples","1.5"],["--reflection-samples","65"]]) {
@@ -202,7 +203,7 @@ if (!log.includes("hardware ray queries: true")) {
 } else {
   const coverage = join(out, "test/material-coverage.js");
   writeFileSync(coverage, await bundleHybridEntry(join(root, "webgpu/tests/entries/material-coverage.ts"),
-    { defaults: { quality: "performance" } }));
+    { defaults: { quality: "medium", upscaler: "off" } }));
   const reportLog = run(["--script",coverage,"--analyze","--analyze-all","--mode","hybrid","--frames","3",
     "--shot",file("material-coverage")],true);
   const reports = Array.from(reportLog.matchAll(/^\[log\] threeRT-coverage (\{[^\n]+\})/gm));
@@ -228,7 +229,7 @@ if (!log.includes("hardware ray queries: true")) {
   async function analyzeSamples(name:string) {
     const script = join(out,"test/"+name+".js");
     writeFileSync(script,await bundleHybridEntry(join(root,"webgpu/tests/entries/"+name+".ts"),
-      { defaults:{quality:"balanced",effects:"world",reflectionSamples:1} }));
+      { defaults:{quality: "medium", upscaler: "off",effects:"world",reflectionSamples:1} }));
     const log = run(["--script",script,"--analyze","--mode","hybrid","--frames","2"],true);
     return JSON.parse(log.match(/^\[log\] threeRT-coverage (\{[^\n]+\})/m)![1]);
   }
@@ -356,7 +357,7 @@ if (!log.includes("hardware ray queries: true")) {
   for (const prewarm of [false, true]) {
     const script = join(out, "test/loop-compile-" + prewarm + ".js");
     writeFileSync(script, "__native.sys.backgroundCompile = 1;\n" + await bundleHybridEntry(
-      join(root, "webgpu/tests/entries/loop-compile.ts"), { defaults: { quality: "balanced", reflectionSamples: 1, prewarm } }));
+      join(root, "webgpu/tests/entries/loop-compile.ts"), { defaults: { quality: "medium", upscaler: "off", reflectionSamples: 1, prewarm } }));
     const states = readings(run(["--script", script, "--frames", "2", "--mode", "hybrid",
       "--shot", file("loop-compile-" + prewarm)], true));
     assert.equal(states[0].active, prewarm);
@@ -474,7 +475,7 @@ if (!log.includes("hardware ray queries: true")) {
   compare("pass-automatic","pass-optout");
   const outputEntry=join(out,"test/pass-output.js");
   writeFileSync(outputEntry,await bundleHybridEntry(join(root,"webgpu/tests/entries/pass-output.ts"),
-    {defaults:{quality:"balanced",reflectionSamples:1}}));
+    {defaults:{quality: "medium", upscaler: "off",reflectionSamples:1}}));
   const inspectOutput = (name:string,hw:boolean,mode:string,...options:string[]) =>
     run(["--script",outputEntry,"--frames","2","--mode",mode,"--shot",file("entry-"+name),...options],hw);
   const viaPass=readings(inspectOutput("auto",true,"hybrid"));
@@ -1281,7 +1282,7 @@ if (!log.includes("hardware ray queries: true")) {
 
   const views = join(out, "test/hdr-views.js");
   writeFileSync(views, await bundleHybridEntry(join(root, "webgpu/tests/entries/hdr-views.ts"),
-    { defaults: { quality: "performance" } }));
+    { defaults: { quality: "low", upscaler: "off" } }));
   const logViews = run(["--script", views, "--frames", "7", "--shot", file("hdr-views")], true);
   assert.ok(readings(logViews).every(f => f.active && f.renderWidth === 320 && f.renderHeight === 200),
     "only the flagged full-size HDR view should be traced");
@@ -1298,7 +1299,7 @@ if (!log.includes("hardware ray queries: true")) {
   // The same Three.js application runs once with an overridden transform
   // getter (always recompute) and once with ordinary cached instances.
   const history = await bundleHybridEntry(join(root, "webgpu/tests/entries/instance-history.ts"),
-    { defaults: { quality: "balanced" } });
+    { defaults: { quality: "medium", upscaler: "off" } });
   const frames = 32;
   const baseline: Buffer[] = [];
   for (const readThrough of [true, false]) {
@@ -1344,7 +1345,7 @@ if (!log.includes("hardware ray queries: true")) {
     mkdirSync(dir, { recursive: true });
     const source = dir + ".js";
     const entry = join(root, "webgpu/tests/entries/retained-prepass.ts");
-    writeFileSync(source, await bundleHybridEntry(entry, { defaults: { quality: "balanced", retainedPrepass } }));
+    writeFileSync(source, await bundleHybridEntry(entry, { defaults: { quality: "medium", upscaler: "off", retainedPrepass } }));
     const paths = Array.from({ length: prepassFrames }, (_, i) => join(dir, String(i).padStart(5, "0") + ".png"));
     for (const p of paths) if (existsSync(p)) unlinkSync(p);
     const samples = readings(run(["--script", source, "--frames", String(prepassFrames), "--sequence", dir], true));
@@ -1426,6 +1427,17 @@ if (!log.includes("hardware ray queries: true")) {
     assert.equal(stats.normalUploadBytes, 0, name + " re-uploaded normals after warmup");
     return stats;
   }
+  // Pin the provider so these checks use the requested size on every adapter.
+  for (const [quality, scale, rays] of [["low", 0.5, 0.5], ["medium", 2/3, 0.5],
+    ["high", 0.87, 0.5], ["ultra", 1, 1]] as const) {
+    const log = run(["--scene", "studio", "--live", "--frames", "2", "--quality", quality,
+      "--upscaler", "temporal"], true);
+    assert.partialDeepStrictEqual(readings(log).at(-1), {
+      active: true, bounce: quality !== "low", upscaler: "temporal",
+      renderWidth: Math.ceil(641*scale), renderHeight: Math.ceil(401*scale),
+      rayWidth: Math.ceil(641*scale*rays), rayHeight: Math.ceil(401*scale*rays),
+    });
+  }
   capture("circuit", "circuit");
   capture("circuit", "repeat", "--ray-sampling", "fixed");
   compare("circuit", "repeat", true);
@@ -1442,7 +1454,7 @@ if (!log.includes("hardware ray queries: true")) {
 
   // Both probes can be enabled with the largest binding layout. Reading
   // them must not change the image or the requested cap.
-  const traced = ["--scene","orrery","--balanced","--frames","6","--ray-sampling","adaptive",
+  const traced = ["--scene","orrery","--live","--ray-scale","0.5","--upscaler","off","--frames","6","--ray-sampling","adaptive",
     "--reflection-samples","3","--reflection-mode","screen-first","--at","0","--duration","0.1"];
   run([...traced,"--shot",file("uncounted")],true);
   const diagnostic = run([...traced,"--sampling-counters","--reflection-counters","--shot",file("counted")],true);
@@ -1485,7 +1497,7 @@ if (!log.includes("hardware ray queries: true")) {
   writeFileSync(main, 'import "./maps/test.ts";\n' + readFileSync(join(root, "webgpu/sample/loader-test.ts"), "utf8"));
   copyFileSync(join(root, "showcase/museum/assets/horse_statue_01_1k.glb"), join(assets, "Horse sculpture.glb"));
   const cli = spawnSync(process.execPath, [join(root, "cli/threert.ts"), "build", "--renderer", "hybrid",
-    "--project", project, "--assets", "assets", "--entry", "src/main.ts", "--quality", "balanced",
+    "--project", project, "--assets", "assets", "--entry", "src/main.ts", "--quality", "medium",
     "--upscaler", "fsr", "--reflection-mode", "hit-reuse", "--ray-sampling", "adaptive",
     "--reflection-samples", "3", "--render-scale", "0.75", "--js-only"], { encoding: "utf8", cwd: root });
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);
@@ -1522,7 +1534,7 @@ if (!log.includes("hardware ray queries: true")) {
     assert.match(changed, /presented 18 application frames/);
   }
 
-  const sr = ["--quality", "balanced", "--render-scale", "0.6666666666666666", "--frames", "8"];
+  const sr = ["--quality", "medium", "--render-scale", "0.6666666666666666", "--frames", "8"];
   const capped = capture("studio", "capped", "--frames", "8", "--max-render-pixels", "64000", "--denoiser", "off");
   assert.partialDeepStrictEqual(capped, {
     upscaler: "temporal", reconstructionFallback: null, outputWidth: 641, outputHeight: 401,

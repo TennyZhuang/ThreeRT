@@ -3,7 +3,7 @@
 在已有的 Three.js WebGPURenderer 项目里，给混合渲染构建命令加 `--ray-sampling adaptive` 即可试用，Three.js 和游戏入口都可以保持原样。应用窗口按 **F9** 切换采样，**F8** 独立切换反射路径。默认仍用 `fixed`。这两项开关回答不同问题，前者决定发几个样本，后者决定从哪里取反射信息。
 
 ```sh
-node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality balanced --ray-sampling adaptive --reflection-samples 4 --out out/hybrid-app
+node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality medium --ray-sampling adaptive --reflection-samples 4 --out out/hybrid-app
 ```
 
 下面的数字来自最初版自适应采样。新增的材质反射预算和可选的世界空间间接光缓存，见[实现、验证和限制](HYBRID-RADIANCE.zh-CN.md)。
@@ -12,7 +12,7 @@ node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts
 
 在下述笔记本的四个场景里，自适应相对固定 4 的 GPU 中位耗时下降 **4.0%–16.5%**，串行整帧中位耗时下降 **5.0%–13.5%**。20 组配对里，GPU 计时 20 组更快，串行整帧 18 组更快。星轨仪省得最多，霓虹赛道省得最少。与固定 1 比，画廊和万花筒的 GPU 时间非常接近。赛道固定 1 或 2 更快。
 
-- **交互预览**可以先用 `balanced` 和 `adaptive`。观察反射边缘和暗处的稳定性，再比较整帧时间。没有硬件光线查询时继续光栅绘制。
+- **交互预览**可以先用 `medium` 和 `adaptive`。观察反射边缘和暗处的稳定性，再比较整帧时间。没有硬件光线查询时继续光栅绘制。
 - **追求稳定画质**可以保留 `fixed`，也可以用 `sobol` 在相同样本数下比较噪声分布。对运行时间敏感时，把固定 1 和固定 2 一起测。便宜的基线同样有价值。
 - **应用耗时主要在 JS 或光栅**时，减少射线通常难以显著提高窗口帧率。这里保留画外硬件求交，动态实例仍需更新，TLAS 构建也仍在。
 

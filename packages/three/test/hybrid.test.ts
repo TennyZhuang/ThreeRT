@@ -471,11 +471,11 @@ test("hit normals share geometry, retain pending updates and upload only the edi
 
 test("quality presets share sample counts, explicit effect switches take precedence", () => {
   assert.equal(rayTracingOptions().rayScale, 0.5);
-  assert.equal(rayTracingOptions({ quality: "performance" }).renderScale, 0.5);
+  assert.equal(rayTracingOptions({ quality: "low" }).renderScale, 0.5);
   assert.equal(rayTracingOptions({ quality: "ultra" }).reflectionBounces, 2);
-  assert.equal(rayTracingOptions({ quality: "quality" }).rayScale, 1);
+  assert.equal(rayTracingOptions({ quality: "high" }).rayScale, 0.5);
   const opts = rayTracingOptions({ quality: "ultra", reflections: false, reflectionSamples: 8,
-    ambientOcclusion: false, globalIllumination: false, shadows: false, denoise: false, rayScale: 0.5 });
+    ambientOcclusion: false, globalIllumination: false, shadows: false, denoiser: "off", rayScale: 0.5 });
   assert.deepEqual([opts.reflectionSamples, opts.aoSamples, opts.diffuseSamples, opts.shadows, opts.denoiser,
     opts.rayScale], [0, 0, 0, false, "off", 0.5]);
   assert.throws(() => rayTracingOptions({ quality: "__proto__" as never }), RangeError);

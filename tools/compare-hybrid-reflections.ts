@@ -36,7 +36,7 @@ if (!analysis) {
       const file = shot(scene,mode,i);
       if (existsSync(file)) unlinkSync(file);
     }
-    const args = ["--scene",scene, "--reflection-mode",mode, "--size",size, "--balanced", "--bounces",String(timings.bounces),
+    const args = ["--scene",scene, "--reflection-mode",mode, "--size",size, "--live", "--ray-scale", "0.5", "--upscaler", "off", "--bounces",String(timings.bounces),
       "--at",scene === "kaleido" ? "4.2" : "0", "--duration",String(frames / timings.fps), "--sequence",path,
       "--fps","1000", "--frames",String(frames), "--timeout","180"];
     const r = spawnSync(exe, args, { encoding: "utf8", timeout: 200_000, cwd: root, windowsHide: true, maxBuffer: 8 << 20 });

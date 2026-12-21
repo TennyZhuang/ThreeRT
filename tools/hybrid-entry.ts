@@ -9,30 +9,10 @@ import { fileURLToPath } from "node:url";
 import { rayTracingOptions } from "../packages/three/src/hybrid-options.ts";
 import { checkScriptOutput, entryRoot, viteProject, withViteEntry, type EntryBundler, type ViteEntry } from "./hybrid-vite.ts";
 
-export interface HybridBuildDefaults {
-  prewarm?: boolean;
-  retainedPrepass?: boolean;
-  effects?: string;
-  radianceCache?: boolean;
-  diffuseBounces?: number;
-  maxShadowLights?: number;
-  coverageRepair?: boolean;
-  raySampling?: string;
-  reflectionSamples?: number;
-  reflectionBounces?: number;
-  maxTransparentLayers?: number;
-  maxTransmissionCrossings?: number;
-  reflectionMode?: string;
-  quality?: string;
-  upscaler?: string;
-  denoiser?: string;
-  renderScale?: number;
-  targetFps?: number;
-  maxRenderPixels?: number;
-  shadowRayScale?: 0.5 | 1;
-  diffuseRayScale?: 0.5 | 1;
-  reflectionRayScale?: 0.5 | 1;
-}
+import type { HybridSetting } from "../packages/three/src/hybrid-settings.ts";
+import type { RayTracingOptions } from "../packages/three/src/hybrid-options.ts";
+
+export type HybridBuildDefaults = Pick<RayTracingOptions, HybridSetting | "retainedPrepass">;
 
 // Vulkan extensions are negotiated before the host can run the script.
 // Keep the two launch defaults with the bundle when it is copied or renamed.

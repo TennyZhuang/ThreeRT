@@ -30,7 +30,7 @@ For three.js **r187** applications using `three/webgpu`, the optional `@threert/
 import { enableHybridRayTracing } from "@threert/three/hybrid";
 
 await renderer.init();
-const hybrid = enableHybridRayTracing(renderer, { quality: "balanced", denoiser: "temporal" });
+const hybrid = enableHybridRayTracing(renderer, { quality: "medium", denoiser: "temporal" });
 await renderer.compileAsync(scene, camera);
 renderer.setAnimationLoop(() => renderer.render(scene, camera));
 // Set hybrid.enabled = false to bypass the pass, or call hybrid.dispose() to detach it.

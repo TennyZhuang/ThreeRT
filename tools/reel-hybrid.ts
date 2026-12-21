@@ -10,10 +10,10 @@ import { join } from "node:path";
 const out = join(import.meta.dirname, "../out/hybrid");
 const exe = join(out, "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
 const clips = [
-  { scene: "circuit", frames: 360, live: "--live" },
-  { scene: "gallery", frames: 420, live: "--balanced" },
-  { scene: "kaleido", frames: 468, live: "--live" },
-  { scene: "orrery", frames: 456, live: "--balanced" },
+  { scene: "circuit", frames: 360, rayScale: "1" },
+  { scene: "gallery", frames: 420, rayScale: "0.5" },
+  { scene: "kaleido", frames: 468, rayScale: "1" },
+  { scene: "orrery", frames: 456, rayScale: "0.5" },
 ];
 const fps = 60;
 const work = process.env.THREERT_FILM_DIR || join(out,"film");
@@ -41,7 +41,7 @@ if (!analyze) {
 const program = reconstruction ? join(out, "../hybrid-vendor", "threert-hybrid" + (process.platform === "win32" ? ".exe" : "")) : exe;
 for (const mode of reconstruction ? methods.map(m => m.mode) : ["maps", "hybrid", "live"]) {
   const method = methods.find(m => m.mode === mode);
-  for (const { scene, frames: duration, live } of clips) {
+  for (const { scene, frames: duration, rayScale } of clips) {
     const frames = method ? cropFrames : duration;
     const dir = folder(scene, mode);
     if (!analyze && !process.argv.includes("--reuse")) {
@@ -49,8 +49,8 @@ for (const mode of reconstruction ? methods.map(m => m.mode) : ["maps", "hybrid"
       console.log("[hybrid] recording", scene, mode, frames);
       const args = ["--scene", scene, "--size", "1920x1080", "--mode", mode === "maps" ? "maps" : "hybrid",
         "--sequence", dir, "--frames", String(frames), "--fps", "1000", "--duration", String(frames / fps),
-        "--timeout", "900", ...(mode === "live" ? [live] : []), ...(mode === "hybrid" ? ["--denoiser","temporal"] : [])];
-      if (method) args.push("--live", "--render-scale", String(2/3), ...method.args);
+        "--timeout", "900", ...(mode === "live" ? ["--live", "--quality", "medium", "--upscaler", "off", "--ray-scale", rayScale] : []), ...(mode === "hybrid" ? ["--denoiser","temporal"] : [])];
+      if (method) args.push("--live", "--quality", "medium", "--ray-scale", "1", "--render-scale", String(2/3), ...method.args);
       const run = spawnSync(program, args, { timeout: 930_000, encoding: "utf8", maxBuffer: 8 << 20 });
       if (run.error) throw run.error;
       const log = run.stderr + run.stdout;
@@ -99,14 +99,14 @@ function summary(samples: ReturnType<typeof difference>[]) {
 // compositing labels or encoding. The live preset varies by scene.
 if (analyze) {
   const analysis: object[] = [];
-  for (const { scene, frames, live } of clips) {
+  for (const { scene, frames, rayScale } of clips) {
     const samples: ReturnType<typeof difference>[] = [];
     for (let i = 0; i < frames; i++) {
       const [hq, test] = await Promise.all(["hybrid", "live"].map(mode => read(frame(scene, mode, i))));
       if (hq.length !== W * H * 3 || test.length !== hq.length) throw new Error("Unexpected frame size");
       samples.push(difference(hq, test));
     }
-    const result = { scene, live, ...summary(samples) };
+    const result = { scene, rayScale, ...summary(samples) };
     console.log("[hybrid]", result);
     analysis.push({ ...result, samples });
   }

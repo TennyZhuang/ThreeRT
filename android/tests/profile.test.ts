@@ -1,8 +1,25 @@
-import {approximateMaterials,initialRasterQuality,reducedAttributes} from '../runtime/policy.ts';
+import {approximateMaterials,hybridLaunchOptions,initialRasterQuality,reducedAttributes} from '../runtime/policy.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installProfileBridge, initialGpuPrior, initialCpuPrior, type ProfileState } from '../runtime/profile.ts';
 import { findUniform } from '../../raster/js/tone.ts';
+
+test('mobile hybrid launches default to low and keep Sobol when indirect effects are enabled', () => {
+  const mobile = {effects:'world', quality:'low', raySampling:'sobol'};
+  assert.deepEqual(hybridLaunchOptions(), mobile);
+  assert.deepEqual(hybridLaunchOptions({game:{}}), mobile);
+  const hybrid = {reflections:true, globalIllumination:true, coverageRepair:false};
+  assert.deepEqual(hybridLaunchOptions({game:{hybrid}}), {...mobile, ...hybrid});
+});
+
+test('hybrid launch defaults leave desktop profiles and explicit sampling choices intact', () => {
+  const hybrid = {quality:'medium', raySampling:'fixed', effects:'marked', reflectionSamples:0} as const;
+  assert.deepEqual(hybridLaunchOptions({game:{hybrid}}), hybrid);
+  for (const desktop of ['windows','macos']) {
+    assert.deepEqual(hybridLaunchOptions({desktop}), {effects:'world'});
+    assert.deepEqual(hybridLaunchOptions({desktop,game:{hybrid}}), hybrid);
+  }
+});
 
 test('device reports the admitted scheme even when it differs from the preferred mode', () => {
   for (const scheme of ['keyboard', 'touch', 'gamepad']) {

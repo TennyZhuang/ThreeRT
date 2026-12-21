@@ -9,7 +9,7 @@
 在已经完成[原生构建准备](../webgpu/HYBRID.md)的开发环境中执行以下命令。示例采用 Windows PowerShell。
 
 ```powershell
-node tools/build.ts --renderer hybrid --entry webgpu/sample/tidal-flight.ts --out out/tidal-flight --quality quality --render-scale 1 --effects world --reflection-mode hardware --reflection-samples 4 --ray-sampling sobol --denoiser temporal
+node tools/build.ts --renderer hybrid --entry webgpu/sample/tidal-flight.ts --out out/tidal-flight --quality high --ray-scale 1 --render-scale 1 --effects world --reflection-mode hardware --reflection-samples 4 --ray-sampling sobol --denoiser temporal
 .\out\tidal-flight\threert-hybrid.exe
 ```
 

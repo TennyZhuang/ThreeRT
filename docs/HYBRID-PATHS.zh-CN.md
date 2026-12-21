@@ -9,7 +9,7 @@
 在已安装仓库依赖和原生编译工具的 Windows 开发机上，从仓库根目录运行。
 
 ```powershell
-node cli/threert.ts build webgpu/sample/astral-tide.ts --renderer hybrid --out out/astral --quality balanced --render-scale 1 --reflection-samples 4 --ray-sampling sobol --reflection-mode hardware --denoiser temporal --effects world
+node cli/threert.ts build webgpu/sample/astral-tide.ts --renderer hybrid --out out/astral --quality medium --render-scale 1 --reflection-samples 4 --ray-sampling sobol --reflection-mode hardware --denoiser temporal --effects world
 out/astral/threert-hybrid.exe --window --size 1280x720
 ```
 
@@ -19,7 +19,7 @@ out/astral/threert-hybrid.exe --window --size 1280x720
 
 ```powershell
 out/astral/threert-hybrid.exe --mode raster --size 1600x900 --frames 53 --shot out/astral/raster.png
-out/astral/threert-hybrid.exe --mode hybrid --size 1600x900 --frames 53 --quality quality --render-scale 1 --reflection-samples 6 --shot out/astral/hybrid.png
+out/astral/threert-hybrid.exe --mode hybrid --size 1600x900 --frames 53 --quality high --ray-scale 1 --render-scale 1 --reflection-samples 6 --shot out/astral/hybrid.png
 ```
 
 ## 画面对照
@@ -51,9 +51,9 @@ out/astral/threert-hybrid.exe --mode hybrid --size 1600x900 --frames 53 --qualit
 
 ## 路径预算
 
-| API | 构建和运行参数 | 范围 | performance / balanced / quality / ultra |
+| API | 构建和运行参数 | 范围 | low / medium / high / ultra |
 | --- | --- | --- | --- |
-| `reflectionBounces` | `--bounces` | 1 至 4 | 1 / 1 / 2 / 2 |
+| `reflectionBounces` | `--bounces` | 1 至 4 | 1 / 1 / 1 / 2 |
 | `maxTransparentLayers` | `--transparent-layers` | 1 至 16 | 4 / 4 / 8 / 12 |
 | `maxTransmissionCrossings` | `--transmission-crossings` | 1 至 16 | 4 / 4 / 8 / 8 |
 

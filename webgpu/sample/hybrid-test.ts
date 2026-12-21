@@ -21,7 +21,7 @@ async function main() {
   const { renderer, scene, camera, knot, floor, key, rim } = await createStudio();
   const original = renderer.contextNode;
   const pass = createHybridPass(renderer, { lightRadius: 0.08, aoRadius: 1.6 });
-  const shadows = createHybridPass(renderer, { lightRadius: 0, aoRadius: 0, denoise: false });
+  const shadows = createHybridPass(renderer, { lightRadius: 0, aoRadius: 0, denoiser: "off" });
   const ao = createHybridPass(renderer, { shadows: false, aoRadius: 1.6 });
   const diffuse = createHybridPass(renderer, { shadows: false, aoRadius: 0, diffuseSamples: 8 });
   const reflections = createHybridPass(renderer, { shadows: false, aoRadius: 0, reflectionSamples: 4 });
@@ -358,7 +358,7 @@ async function main() {
     },
     () => {
       const render = renderer.render;
-      const handle = enableHybridRayTracing(renderer, { quality: "balanced", upscaler: "fsr", denoiser: "temporal" });
+      const handle = enableHybridRayTracing(renderer, { quality: "medium", upscaler: "fsr", denoiser: "temporal" });
       check(handle.available, "installed renderer lost ray capability");
       const target = new THREE.RenderTarget(120, 90);
       renderer.setRenderTarget(target);
