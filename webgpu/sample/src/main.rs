@@ -250,7 +250,7 @@ fn main() {
         #[cfg(feature = "hybrid")]
         extra_features: (match std::env::var("THREERT_HWRT").as_deref() {
             Ok("0") => wgpu::Features::empty(),
-            _ => webgpu::ray::FEATURES | wgpu::Features::TIMESTAMP_QUERY,
+            _ => webgpu::ray::FEATURES | wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
         }) | if o.demo.profile {
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         } else { wgpu::Features::empty() },

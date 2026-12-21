@@ -76,7 +76,7 @@ test("missing GPU timestamps preserve both successful reconstruction and real fa
   } as unknown as THREE.WebGPURenderer;
   const fsr: ReturnType<ReconstructionAPI["reconstruct"]> = { method: "fsr", reason: null, input: [320, 200] };
   const native: ReconstructionAPI = {
-    hasOidn: false, timestampPeriod: 0, denoiseHdr: () => false,
+    hasOidn: false, denoiseHdr: () => false,
     prepareReconstruction: () => fsr,
     reconstruct: () => fsr,
   };
@@ -106,68 +106,42 @@ test("fixed ray budgets survive overload and resizing respects the view ceiling"
   assert.deepEqual(b.size(),[300,150]);
 });
 
-test("GPU timing bounds outstanding maps, rejects late results and shuts down on read errors", async t => {
-  for (const [key, value] of Object.entries({
-    GPUBufferUsage: { QUERY_RESOLVE: 512, COPY_SRC: 4, COPY_DST: 8, MAP_READ: 1 },
-    GPUMapMode: { READ: 1 },
-  })) {
-    if (!(key in globalThis)) {
-      Reflect.set(globalThis, key, value);
-      t.after(() => { Reflect.deleteProperty(globalThis, key); });
-    }
-  }
+test("GPU timing bounds outstanding samples, rejects late results and stops on read errors", () => {
   const budget = new ViewBudget({ targetFps: 60 }, 1);
   budget.resize(800, 600);
-  function readback() {
-    let resolve!: () => void, reject!: (reason: Error) => void;
-    const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
-    return { promise, resolve, reject };
-  }
-  let maps = 0, destroyed = 0;
-  let pending = readback();
-  const destroy = () => { destroyed++; };
-  const device = {
-    createQuerySet: () => ({ destroy }),
-    createBuffer: () => ({
-      destroy,
-      mapAsync() { maps++; return pending.promise; },
-      getMappedRange: () => new BigUint64Array([10n, 6000010n]).buffer,
-      unmap() {},
-    }),
-    createCommandEncoder: () => ({
-      beginComputePass: () => ({ end() {} }),
-      resolveQuerySet() {}, copyBufferToBuffer() {}, finish() {},
-    }),
-    queue: { submit() {} },
-  } as unknown as GPUDevice;
-  const timer = new ViewTimer(device, 2);
+  let samples = 0, ends = 0;
+  let result: number | null = null;
+  const timer = new ViewTimer({
+    begin() { samples++; return true; },
+    end() { ends++; },
+    readMs() { const ms = result; result = null; return ms; },
+  });
   const stats = emptyStats();
-  const frame = () => {
+  const frame = (complete = true) => {
     timer.update(budget, stats);
-    if (timer.begin(budget)) timer.end(true);
+    if (timer.begin(budget)) timer.end(complete ? true : undefined);
   };
   for (let i = 0; i < 25; i++) frame();
-  assert.equal(maps, 1);
+  assert.equal(samples, 1);
   budget.resize(900, 600);
-  pending.resolve();
-  await pending.promise;
+  result = 18;
   frame();
   assert.equal(stats.viewGpuMs, null);
-  pending = readback();
+  for (let i = 0; i < 10; i++) frame(false);
+  assert.equal(samples, 2);
+  result = 100;
+  frame();
+  assert.equal(stats.viewGpuMs, null);
   for (let i = 0; i < 10; i++) frame();
-  assert.equal(maps, 2);
-  pending.resolve();
-  await pending.promise;
+  result = 12;
   frame();
   assert.equal(stats.viewGpuMs, 12);
-  pending = readback();
   for (let i = 0; i < 10; i++) frame();
-  pending.reject(new Error("device lost"));
-  await pending.promise.catch(() => {});
+  result = -1;
   frame();
   assert.equal(stats.dynamicResolution, false);
-  timer.dispose();
-  assert.equal(destroyed, 3);
+  assert.equal(stats.viewGpuMs, null);
+  assert.equal(ends, samples);
 });
 
 test("MRT reconstruction owns its depth and preserves attachment order including nonzero beauty slots", () => {

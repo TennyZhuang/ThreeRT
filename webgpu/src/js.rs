@@ -82,13 +82,25 @@ fn invalid(c: Ctx, msg: String) -> NativeResult {
 #[cfg(feature = "ray-query")]
 fn install_reconstruction(c: Ctx, o: Value) {
     use crate::reconstruction;
-    // Native timestamps are raw ticks. Keep them private to the ray scene
-    // on queues with a known counter width and period.
     if let Some(g) = gpu::get() {
-        if g.device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
-            && crate::timing::vulkan_timestamp_bits() >= 40
-        {
-            o.set(c, "rayTimestampPeriod", c.num(g.queue.get_timestamp_period() as f64));
+        let markers = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        if g.device.features().contains(markers) && crate::timing::vulkan_timestamp_bits() >= 40 {
+            use crate::timing::view;
+            o.set(c, "beginViewSample", c.function(|c, _, a| {
+                let g = gpu()?;
+                let id = u(c,a,0);
+                Ok(with(|st| view::begin(st, g.as_ref(), id)).map_or_else(|| c.null(), |v| c.bool(v)))
+            }));
+            o.set(c, "endViewSample", c.function(|c, _, a| {
+                let g = gpu()?;
+                let id = u(c,a,0);
+                with(|st| view::end(st, g.as_ref(), id));
+                Ok(c.null())
+            }));
+            o.set(c, "readViewSample", c.function(|c, _, a| {
+                let id = u(c,a,0);
+                Ok(with(|st| view::read_ms(st, id)).map_or_else(|| c.null(), |ms| c.num(ms)))
+            }));
         }
     }
     o.set(c, "prepareReconstruction", c.function(|c, _, a| {

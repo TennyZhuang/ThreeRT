@@ -3,7 +3,7 @@ import { ivec2, screenCoordinate, textureLoad } from "three/tsl";
 import type { HybridOptions, HybridStats } from "./hybrid.ts";
 import type { TemporalFilter } from "./hybrid-temporal.ts";
 import { viewUpscaler } from "./hybrid-options.ts";
-import { ViewBudget, ViewTimer } from "./hybrid-resolution.ts";
+import { ViewBudget, ViewTimer, type ViewTiming } from "./hybrid-resolution.ts";
 import { TemporalUpscale } from "./hybrid-upscale.ts";
 import { AttachmentResolve, canResolveAttachments } from "./hybrid-attachments.ts";
 
@@ -13,7 +13,7 @@ type Status = { method: Exclude<Upscaler, "auto" | "off"> | Joint; version?: str
 
 export interface ReconstructionAPI {
   readonly hasOidn: boolean;
-  readonly timestampPeriod?: number;
+  readonly viewTiming?: ViewTiming;
   prepareReconstruction(mode: string, iw: number, ih: number, w: number, h: number): Status;
   reconstruct(color: GPUTexture, output: GPUTexture, depth: GPUTexture, normals: GPUTexture,
     velocity: GPUTexture | undefined, movement: GPUBuffer | undefined, specular: GPUTexture | undefined, camera: Float32Array): Status;
@@ -53,8 +53,6 @@ export class Reconstruction {
   private readonly dynamic: boolean;
   private readonly output = new THREE.StorageTexture();
   private readonly size = new THREE.Vector2();
-  private readonly lastView = new THREE.Matrix4();
-  private readonly lastProjection = new THREE.Matrix4();
   private readonly projection = new THREE.Matrix4();
   private readonly inverse = new THREE.Matrix4();
   private readonly params = new Float32Array(35);
@@ -81,10 +79,7 @@ export class Reconstruction {
     const ceiling = this.mode === "off" ? 1 : options.renderScale ?? (options.targetFps || options.maxRenderPixels ? 1 : 2/3);
     this.budget = new ViewBudget(options, ceiling);
     this.dynamic = !!options.targetFps && this.mode !== "off";
-    if (this.dynamic) {
-      const period = native.timestampPeriod ?? (device.features?.has("timestamp-query") ? 1 : 0);
-      if (period > 0) this.timer = new ViewTimer(device, period);
-    }
+    if (this.dynamic && native.viewTiming) this.timer = new ViewTimer(native.viewTiming);
     this.output.type = THREE.HalfFloatType;
     this.output.generateMipmaps = false;
     this.material.fragmentNode = textureLoad(this.mode === "off" ? this.single.texture : this.output, ivec2(screenCoordinate));
@@ -189,56 +184,55 @@ export class Reconstruction {
       temporal.joint = this.prepared?.method === "dlss-rr" || this.prepared?.method === "metalfx-denoised";
     }
     const measuring = this.timer?.begin(this.budget);
+    let completed = false;
     try {
-      if (jitter) {
-        camera.projectionMatrix.elements[8] += 2 * dx / iw;
-        camera.projectionMatrix.elements[9] -= 2 * dy / ih;
-        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+      try {
+        if (jitter) {
+          camera.projectionMatrix.elements[8] += 2 * dx / iw;
+          camera.projectionMatrix.elements[9] -= 2 * dy / ih;
+          camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        }
+        renderer.setRenderTarget(input);
+        // The G-buffer and ray dispatch complete before the main draw clears
+        // this target. Its last linear HDR color can be sampled in place.
+        draw(this.frame ? get(source) : undefined);
+      } finally {
+        camera.projectionMatrix.copy(this.projection);
+        camera.projectionMatrixInverse.copy(this.inverse);
+        renderer.setRenderTarget(target);
+        if (temporal) { temporal.jitter.set(0,0); temporal.joint = false; }
       }
-      renderer.setRenderTarget(input);
-      // The G-buffer and ray dispatch complete before the main draw clears
-      // this target. Its last linear HDR color can be sampled in place.
-      draw(this.frame ? get(source) : undefined);
+      const color = get(source);
+      if (this.offline && native.hasOidn) {
+        if (native.denoiseHdr(color, Math.max(renderer.toneMappingExposure, 1e-5))) stats.denoiser = "oidn";
+        else stats.reconstructionFallback = "OIDN did not return an image";
+      }
+      if (this.prepared) {
+        camera.matrixWorldInverse.toArray(params);
+        this.projection.toArray(params,16);
+        params[32] = dx;
+        params[33] = dy;
+        params[34] = this.frame === 0 || stats.historyFrames <= 1 ? 1 : 0;
+        renderer.initTexture(output);
+        if (this.prepared.method !== "temporal") {
+          this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
+            temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
+        }
+        // A failed native dispatch leaves the packed input available this frame.
+        if (this.prepared.method === "temporal") {
+          this.upscale ??= new TemporalUpscale(this.device);
+          this.upscale.resolve(color,temporal!.velocity!,get(output),dx,dy,params[34] !== 0);
+        }
+        const { method, reason } = this.prepared;
+        stats.upscalerVersion = this.prepared.version ?? null;
+        if (method === "dlss-rr" || method === "metalfx-denoised") stats.denoiser = method;
+        stats.upscaler = method;
+        if (reason) stats.reconstructionFallback = reason;
+      }
+      completed = true;
     } finally {
-      camera.projectionMatrix.copy(this.projection);
-      camera.projectionMatrixInverse.copy(this.inverse);
-      renderer.setRenderTarget(target);
-      if (temporal) { temporal.jitter.set(0,0); temporal.joint = false; }
+      if (measuring) this.timer!.end(completed ? stats.raySampling === "adaptive" : undefined);
     }
-    const color = get(source);
-    if (this.offline && native.hasOidn) {
-      if (native.denoiseHdr(color, Math.max(renderer.toneMappingExposure, 1e-5))) stats.denoiser = "oidn";
-      else stats.reconstructionFallback = "OIDN did not return an image";
-    }
-    if (this.prepared) {
-      camera.matrixWorldInverse.toArray(params);
-      this.projection.toArray(params,16);
-      params[32] = dx;
-      params[33] = dy;
-      params[34] = this.frame === 0 || stats.historyFrames <= 1 ? 1 : 0;
-      renderer.initTexture(output);
-      if (this.prepared.method !== "temporal") {
-        this.prepared = native.reconstruct(color, get(output), get(gbuffer.depthTexture!), get(gbuffer.texture),
-          temporal?.velocity, temporal?.motion.rows.buffer, outputs[2], params);
-      }
-      // A failed native dispatch leaves the packed input available this frame.
-      if (this.prepared.method === "temporal") {
-        this.upscale ??= new TemporalUpscale(this.device);
-        const stationary = !stats.movingInstances && !stats.instanceUpdates && !stats.localLightRegions &&
-          !stats.localMotionRegions && !stats.deformedVertices && !stats.materialUploadBytes &&
-          !stats.computedParticles && !stats.effectInstances &&
-          this.lastView.equals(camera.matrixWorldInverse) && this.lastProjection.equals(this.projection);
-        this.upscale.resolve(color,temporal!.velocity!,get(output),dx,dy,params[34] !== 0,stationary);
-        this.lastView.copy(camera.matrixWorldInverse);
-        this.lastProjection.copy(this.projection);
-      }
-      const { method, reason } = this.prepared;
-      stats.upscalerVersion = this.prepared.version ?? null;
-      if (method === "dlss-rr" || method === "metalfx-denoised") stats.denoiser = method;
-      stats.upscaler = method;
-      if (reason) stats.reconstructionFallback = reason;
-    }
-    if (measuring) this.timer!.end(stats.raySampling === "adaptive");
     this.frame++;
     if (attachments) attachments.present(renderer);
     else this.quad.render(renderer);
@@ -246,7 +240,6 @@ export class Reconstruction {
 
   dispose() {
     this.single.dispose();
-    this.timer?.dispose();
     this.attachments?.dispose();
     this.upscale?.dispose();
     this.output.dispose();

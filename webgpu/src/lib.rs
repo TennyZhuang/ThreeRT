@@ -314,6 +314,7 @@ pub(crate) struct State {
     pub pipeline_cache: Option<wgpu::PipelineCache>,
     pub compiler: Option<pipelines::Compiler>,
     pub timer: Option<timing::Timer>,
+    pub view_scope: Option<timing::ViewScope>,
     /// Compatibility for unscoped callers. Hybrid scenes own their own transform histories.
     pub world: world::RetainedWorld,
     /// the encoder a submit replays into (writes queued before it, then its command buffers)
@@ -487,7 +488,9 @@ fn flush_inline(st: &mut State, g: &Gpu, end_frame: bool) -> Option<wgpu::Submis
             }
         }
         st.writes.clear();
-        if !st.pending_uploads && !(end_frame && st.timer.is_some()) {
+        if !st.pending_uploads && !(end_frame && st.timer.is_some())
+            && !st.view_scope.as_ref().is_some_and(|v| v.ending)
+        {
             return None;
         }
     }
@@ -505,6 +508,7 @@ fn flush_inline(st: &mut State, g: &Gpu, end_frame: bool) -> Option<wgpu::Submis
         st.finished.push(enc.finish());
     }
     let has_commands = st.pending_uploads || !st.finished.is_empty();
+    let read_view = st.view_scope.as_mut().is_some_and(|v| v.timer.mark(g, &mut st.finished, v.ending, &st.stats));
     let read_timer = st.timer.as_mut().is_some_and(|timer| timer.mark(g, &mut st.finished, end_frame, &st.stats));
     let mut submission = None;
     if st.pending_uploads || !st.finished.is_empty() {
@@ -524,6 +528,9 @@ fn flush_inline(st: &mut State, g: &Gpu, end_frame: bool) -> Option<wgpu::Submis
         }
         st.stats.submits += has_commands as u64;
         st.stats.submit_ns += t0.elapsed().as_nanos() as u64;
+    }
+    if read_view {
+        st.view_scope.as_mut().unwrap().timer.read_async(g);
     }
     if read_timer {
         if let Some(f) = trace { f("timer.read"); }

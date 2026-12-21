@@ -80,53 +80,45 @@ export class ViewBudget {
   }
 }
 
-// Sample one in six views. The query resolves on the GPU. Only two ticks
-// are mapped and there is never more than one outstanding asynchronous read.
+// Device time is the sum of actual queue batches. A pair of JS submits
+// cannot distinguish GPU work from the time the CPU spends recording it.
+export interface ViewTiming {
+  /** A nested sample returns null. False means timing is unavailable. */
+  begin(): boolean | null;
+  end(): void;
+  /** null while pending, zero for an incomplete sample, negative on failure. */
+  readMs(): number | null;
+}
+
 export class ViewTimer {
-  private readonly queries: GPUQuerySet;
-  private readonly resolve: GPUBuffer;
-  private readonly read: GPUBuffer;
   private pending = false;
   private closed = false;
   private interval = 0;
   private time: number | null = null;
   private epoch = -1;
-  private result?: { epoch: number; ms: number; adaptive: boolean };
+  private adaptive = false;
+  private readonly source: ViewTiming;
 
-  private readonly device: GPUDevice;
-  private readonly period: number;
-  constructor(device: GPUDevice, period: number) {
-    this.device = device;
-    this.period = period;
-    this.queries = device.createQuerySet({ type: "timestamp", count: 2 });
-    this.resolve = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-    this.read = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  constructor(source: ViewTiming) {
+    this.source = source;
   }
 
   update(plan: ViewBudget, stats: HybridStats) {
-    if (this.result) {
-      if (this.result.epoch === plan.generation) {
-        this.time = this.result.ms;
-        plan.sample(this.time, this.result.epoch, this.result.adaptive);
+    if (this.pending) {
+      const ms = this.source.readMs();
+      if (ms !== null) {
+        this.pending = false;
+        if (ms < 0) this.closed = true;
+        if (this.epoch === plan.generation && ms > 0 && ms < 1000) {
+          this.time = ms;
+          plan.sample(ms, this.epoch, this.adaptive);
+        }
       }
-      this.result = undefined;
     }
     if (this.closed || this.epoch !== plan.generation) this.time = null;
     stats.dynamicResolution = !this.closed;
     stats.viewGpuMs = this.time;
     stats.rayBudgetLevel = plan.level;
-  }
-
-  private mark(end: boolean) {
-    const encoder = this.device.createCommandEncoder();
-    const timestampWrites = end ? { querySet: this.queries, endOfPassWriteIndex: 1 } :
-      { querySet: this.queries, beginningOfPassWriteIndex: 0 };
-    encoder.beginComputePass({timestampWrites}).end();
-    if (end) {
-      encoder.resolveQuerySet(this.queries, 0, 2, this.resolve, 0);
-      encoder.copyBufferToBuffer(this.resolve, 0, this.read, 0, 16);
-    }
-    this.device.queue.submit([encoder.finish()]);
   }
 
   begin(plan: ViewBudget) {
@@ -136,30 +128,18 @@ export class ViewTimer {
       this.interval = 4; // skip compilation and cold lighting history
     }
     if (this.interval-- > 0) return false;
+    const started = this.source.begin();
+    if (started === false) this.closed = true;
+    if (!started) return false;
     this.interval = 5;
-    this.mark(false);
     return true;
   }
 
-  end(adaptive: boolean) {
-    this.mark(true);
+  end(adaptive?: boolean) {
+    this.source.end();
     this.pending = true;
-    const epoch = this.epoch;
-    this.read.mapAsync(GPUMapMode.READ).then(() => {
-      if (this.closed) return;
-      const ticks = new BigUint64Array(this.read.getMappedRange());
-      const ms = Number(ticks[1]! - ticks[0]!) * this.period / 1e6;
-      this.read.unmap();
-      if (ms > 0 && ms < 1000) this.result = {epoch, ms, adaptive};
-      this.pending = false;
-    }, () => this.dispose());
-  }
-
-  dispose() {
-    if (this.closed) return;
-    this.closed = true;
-    this.queries.destroy();
-    this.resolve.destroy();
-    this.read.destroy();
+    // Always close the scope after an exception, but reject its partial work.
+    if (adaptive === undefined) this.epoch = -1;
+    this.adaptive = !!adaptive;
   }
 }

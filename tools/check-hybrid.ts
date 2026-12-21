@@ -1202,6 +1202,7 @@ if (!log.includes("hardware ray queries: true")) {
   assert.ok(measureLight("relit-1").red > 0.7 * referenceLight, "delayed response on a dark receiver");
   assert.ok(Math.abs(measureLight("relit").red / referenceLight - 1) < 0.05, "black cells stayed dark after relighting");
 
+  await runFixture("reconstruction", /reconstruction checks passed/);
   await runFixture("ray-grid", /ray grid checks passed/);
   equivalent("grid-1-1", "grid-1-0.5");
   equivalent("grid-0.5-1", "grid-0.5-0.5");

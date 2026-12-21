@@ -41,6 +41,74 @@ pub(crate) struct Timer {
     stats: crate::Stats,
 }
 
+/// Only one synchronous draw scope owns the queue at a time. Move the
+/// timer back to its scene while the readback is in flight so other views
+/// can sample independently and the threaded replay path can resume.
+pub(crate) struct ViewScope {
+    pub timer: Box<Timer>,
+    pub ending: bool,
+}
+
+#[cfg(feature = "ray-query")]
+pub(crate) mod view {
+    use super::{ERROR, IDLE, Ordering, Timer, ViewScope};
+    use crate::{Gpu, State, flush_writes_now, res::Res};
+
+    pub fn begin(st: &mut State, g: &Gpu, id: u32) -> Option<bool> {
+        if st.view_scope.is_some() {
+            return None; // A nested view is already included in the outer sample.
+        }
+        let Some(Res::RayScene(scene)) = st.slab.get_mut(id) else {
+            return Some(false);
+        };
+        let mut timer = match scene.view_timer.take() {
+            Some(timer) => timer,
+            None => {
+                let bits = threert_gpu::vulkan_timestamp_bits(&g.device);
+                let Some(timer) = Timer::new(g, bits, false) else { return Some(false) };
+                Box::new(timer)
+            }
+        };
+        if timer.state.load(Ordering::Acquire) != IDLE {
+            scene.view_timer = Some(timer);
+            return None;
+        }
+        // Exclude previously recorded uploads, builds and draws. Actual
+        // submissions inside the scope each get their own timestamp pair.
+        flush_writes_now(st, g);
+        timer.armed = true;
+        timer.overflow = false;
+        timer.token = id.into();
+        st.view_scope = Some(ViewScope { timer, ending: false });
+        Some(true)
+    }
+
+    pub fn end(st: &mut State, g: &Gpu, id: u32) {
+        let Some(scope) = st.view_scope.as_mut() else { return };
+        if scope.timer.token != i64::from(id) {
+            return;
+        }
+        scope.ending = true;
+        flush_writes_now(st, g);
+        let scope = st.view_scope.take().unwrap();
+        if let Some(Res::RayScene(scene)) = st.slab.get_mut(id) {
+            scene.view_timer = Some(scope.timer);
+        }
+    }
+
+    /// None is pending. Zero drops empty or incomplete samples and a failed
+    /// mapping disables feedback. Never turn an idle gap into a cost sample.
+    pub fn read_ms(st: &mut State, id: u32) -> Option<f64> {
+        let Some(Res::RayScene(scene)) = st.slab.get_mut(id) else { return Some(-1.0) };
+        let Some(timer) = scene.view_timer.as_mut() else { return Some(-1.0) };
+        match timer.state.load(Ordering::Acquire) {
+            ERROR => Some(-1.0),
+            IDLE => Some(0.0),
+            _ => timer.take().map(|s| s.ns.unwrap_or(0) as f64 / 1e6),
+        }
+    }
+}
+
 /// A sampled queue interval and optional per-render-pass observations. Timestamps
 /// come from the device. Never substitute the host time of a submit or a frame.
 pub struct Sample {

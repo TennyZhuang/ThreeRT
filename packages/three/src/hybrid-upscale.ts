@@ -43,13 +43,10 @@ fn upscale(@builtin(global_invocation_id) gid: vec3u) {
   mean /= 9.0;
   let now = sum / total;
   var result = now.rgb;
-  // At exactly 2x, each phase samples one of four output pixel centres.
-  // On an unchanged view those samples can be kept between visits. A
-  // changing view instead uses per-surface validation and motion vectors.
-  let interleaved = all(outputSize == textureDimensions(scene) * 2u);
-  let still = interleaved && params.w > 0.0;
-  if (params.z > 0.0 && (still || v.z > 1.0) && all(oldUV >= vec2f(0)) && all(oldUV < vec2f(1))) {
-    let old = textureSampleLevel(history,linearSampler,select(oldUV,uv,still),0.0);
+  // Every phase needs fresh radiance. Even with no object motion, a video
+  // or a material shader can change independently of the scene transforms.
+  if (params.z > 0.0 && v.z > 1.0 && all(oldUV >= vec2f(0)) && all(oldUV < vec2f(1))) {
+    let old = textureSampleLevel(history,linearSampler,oldUV,0.0);
     let sigma = sqrt(max(second / 9.0 - mean*mean, vec3f(0)));
     let speed = saturate(length(v.xy) * 0.12);
     let width = sigma * mix(2.0,1.25,speed) + 0.003;
@@ -59,12 +56,11 @@ fn upscale(@builtin(global_invocation_id) gid: vec3u) {
     let distance = length(pos - (vec2f(center) + 0.5));
     let nearSample = 1.0 - smoothstep(0.05,0.5,distance);
     let trust = min(1.0-1.0/v.z, mix(0.95,0.62,speed)) * (1.0-reactive);
-    result = mix(now.rgb,bounded,trust * (1.0 - 0.35*nearSample));
-    if (still) {
-      // Refresh every pixel within four frames, including thin silhouette
-      // features that fail a nearest low-resolution depth comparison.
-      result = select(old.rgb,mix(now.rgb,old.rgb,0.32*(1.0-reactive)),nearSample > 0.99);
-    }
+    // At exactly 2x, one of four phases lands on an output pixel centre.
+    // Prefer this observation, but keep validation and clipping on all four.
+    let exact = all(outputSize == textureDimensions(scene) * 2u);
+    let fresh = select(0.35, 0.68, exact) * nearSample;
+    result = mix(now.rgb,bounded,trust * (1.0 - fresh));
   }
   textureStore(outputImage, gid.xy, vec4f(result,now.a));
 }
@@ -92,7 +88,7 @@ export class TemporalUpscale {
     this.sampler = device.createSampler({minFilter:"linear",magFilter:"linear"});
   }
 
-  resolve(color: GPUTexture, motion: GPUTexture, output: GPUTexture, dx: number, dy: number, reset: boolean, stationary: boolean) {
+  resolve(color: GPUTexture, motion: GPUTexture, output: GPUTexture, dx: number, dy: number, reset: boolean) {
     const {device, params} = this;
     const {width,height} = output;
     if (output !== this.output) {
@@ -114,7 +110,6 @@ export class TemporalUpscale {
     params[0] = dx;
     params[1] = dy;
     params[2] = reset ? 0 : 1;
-    params[3] = stationary ? 1 : 0;
     device.queue.writeBuffer(this.constants, 0, params);
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();

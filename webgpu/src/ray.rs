@@ -72,6 +72,7 @@ pub struct Scene {
     geometries: HashMap<Geometry, GeometryEntry>,
     tlas: Option<RayScene>,
     pub(crate) view: Option<threert_reconstruction::hybrid::View>,
+    pub(crate) view_timer: Option<Box<crate::timing::Timer>>,
 }
 
 impl Scene {
