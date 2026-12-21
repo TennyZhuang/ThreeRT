@@ -85,6 +85,25 @@ async function main() {
   lamp.rotation.y=0;
   await shot("back");
 
+  // Only the reflected panel sees this light. It never enters the scene list.
+  const privateLight=new T.AmbientLight(0xffffff,.2);
+  lit.lightsNode=lights([privateLight]);
+  lit.needsUpdate=true;
+  const temporal=createHybridPass(r,{reflectionSamples:1,aoSamples:0,rayScale:.5,
+    reflectionMode:"hardware",denoiser:"temporal"});
+  async function history(expected:number) {
+    await next();
+    temporal.render(scene,camera);
+    check(temporal.stats.active && temporal.stats.historyFrames===expected,
+      "material light history expected "+expected+", got "+temporal.stats.historyFrames);
+  }
+  await history(1);
+  await history(2);
+  privateLight.intensity=1;
+  await history(1);
+  await history(2);
+  temporal.dispose();
+
   // No alpha test or transparency hint. A discard hidden in a TSL Fn
   // requires non-opaque BLAS sections and a matching depth/normal pass.
   scene.clear().add(mirror);

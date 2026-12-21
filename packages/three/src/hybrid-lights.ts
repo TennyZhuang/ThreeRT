@@ -112,12 +112,16 @@ export class MaterialLights {
   private readonly row = new Float32Array(16);
   private readonly axes = new T.Matrix4();
   private next = 1;
+  private materialBytes = 0;
+  private bindings?: WeakMap<T.Material, number>;
+  materialChanged = false;
   readonly scene: T.Light[] = [];
   sceneMissing: string[] = [];
   sceneArea = false;
 
   begin() {
     this.lists.clear();
+    this.materialChanged = false;
     this.sceneArea = false;
     this.scene.length = this.sceneMissing.length = 0;
     this.rows.begin();
@@ -128,6 +132,11 @@ export class MaterialLights {
   // Otherwise the same list format handles all analytic scene lights, even
   // ones which contribute illumination without casting a primary shadow.
   finishScene(selected: readonly T.Light[], params: Float32Array) {
+    // Material lists precede the scene list. Check this prefix before adding
+    // scene rows, whose finite lights already have local invalidation.
+    // Removing the last list can change the binding without writing a row.
+    this.materialChanged ||= this.rows.bytes !== this.materialBytes || this.rows.changed;
+    this.materialBytes = this.rows.bytes;
     // Keep the secondary reduction and its history invariant to traversal.
     if (this.scene.length > 1) this.scene.sort((a,b) => a.id-b.id);
     let sky: T.HemisphereLight | undefined;
@@ -154,6 +163,18 @@ export class MaterialLights {
     }
     params[52] += r; params[53] += g; params[54] += b;
     params[56] += r; params[57] += g; params[58] += b;
+  }
+
+  // A material can switch between two already packed lists without a row edit.
+  bind(material: T.Material, node?: T.LightsNode | null) {
+    const list = node ? this.add(node) : undefined;
+    const offset = list?.offset ?? 0;
+    if (offset !== (this.bindings?.get(material) ?? 0)) {
+      this.materialChanged = true;
+      if (offset) (this.bindings ??= new WeakMap()).set(material, offset);
+      else this.bindings?.delete(material);
+    }
+    return list;
   }
 
   add(node: T.LightsNode): List {

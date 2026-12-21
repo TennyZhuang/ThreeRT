@@ -846,14 +846,20 @@ export class VisibilityPass {
     const emission = this.hits.emissions?.finish() ?? false;
     if (!resolveIrradiance) this.radiance?.invalidate();
     else if (this.radiance!.lightingChanged(params, scene.environment, emission || this.hits.lightListsChanged)) {
-      this.temporal!.invalidateLighting();
+      // This cache compares packed light rows, including shadow routing.
+      // The temporal filter tracks scene lights separately from material lists.
+      this.radiance!.invalidate();
     }
-    // A shadows-only pass has no secondary light list. Still track cuts
-    // in the extra layers and restart their rotating half-resolution grid.
+    // A material can reference lights outside the scene, with no bounds
+    // in the scene's local light history.
+    if (this.hits.materialLightsChanged) this.temporal?.invalidateLighting();
+    // Shadows-only views have no secondary list. Include all candidates
+    // even when the view budget selects a different subset this frame.
+    const candidates = this.draws.shadowCandidates;
     stats.historyFrames = this.temporal?.prepare(
       params, scene, camera, renderer.getRenderTarget(),
       lights.length > 3 ? lights.slice(0, 3) : lights,
-      !this.bounce && lights.length > 3 ? lights : this.hits.sceneLights,
+      this.bounce ? this.hits.sceneLights : candidates.length ? candidates : lights,
       emission
     ) ?? 0;
     stats.localLightRegions = params[regionStart]-params[regionStart+3];

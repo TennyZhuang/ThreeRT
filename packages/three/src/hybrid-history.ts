@@ -52,6 +52,11 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
       if ((flags & FULL_REFLECTION) == 0u) { flags &= ~SECOND_REFLECTION; }
     }
   }
+  // A different lamp must receive its first full budget even in a
+  // stationary region. The old channel describes a different shadow.
+  for (var i = 0u; i < min(3u, u32(params.sampling.x)); i++) {
+    if (params.historyValid[i] == 0.0) { flags |= 1u << i; }
+  }
   return flags;
 }
 `;
@@ -66,14 +71,17 @@ fn residual2(current: vec3f, previous: vec3f) -> f32 {
   let e = saturate(dot(abs(current-previous),weights) / (0.06 + magnitude));
   return e*e;
 }
-fn encodeResidual(p: vec2i, q: vec2i, specQ: vec2i, age: f32) -> f32 {
+fn encodeResidual(p: vec2i, q: vec2i, specQ: vec2i, age: f32, risk: f32) -> f32 {
   if (age < 2.0) { return 1023.0; }
   let old = textureLoad(previousDiffuse,q,0);
   let packed = u32(old.w);
   let rms = vec2f(f32(packed & 31u),f32(packed >> 5u)) / 31.0;
   let e = vec2f(residual2(textureLoad(diffuseIn,p,0).rgb, old.rgb),
     residual2(textureLoad(specularIn,p,0).rgb, textureLoad(previousSpecular,specQ,0).rgb));
-  let value = vec2u(round(31.0 * sqrt(mix(rms*rms, e, max(0.25,1.0/(age-1.0))))));
+  // Reuse the high five bits. Newly disoccluded or unstable highlights
+  // should not have to wait for the residual moving average to catch up.
+  let error = sqrt(mix(rms*rms,e,max(0.25,1.0/(age-1.0))));
+  let value = vec2u(round(31.0 * max(error,vec2f(0.0,risk))));
   return f32(value.x | (value.y << 5u));
 }
 

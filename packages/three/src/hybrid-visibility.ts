@@ -144,7 +144,7 @@ ${direct ? `    if (traceShadow) {
   ${recovery ? `if (repair) {
     // Store resolved irradiance and roughness rather than raw tap support.
     let value = ${filterIrradiance ? "limitRadiance(radiance[0].rgb,6.0*PI)" : "radiance[0].rgb"};
-    radiance[0] = vec4f(value,material.w);
+    radiance[0] = vec4f(value,${guide ? "reflectionLobe(pixel,material).w" : "material.w"});
   }` : ""}
   // The unfiltered diffuse alpha also carries the reflection sample weight.
   if (traceDiffuse || (traceReflection${recovery ? " && !repair" : ""})) {

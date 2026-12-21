@@ -24,8 +24,17 @@ fn packMoments(m: ReflectionMoments) -> u32 {
 }
 `;
 
+export const reflectionWeights = /* wgsl */ `
+fn reflectionBaseWeight(count: f32, reconstructed: bool, stable: f32, supported: f32, limit: f32) -> f32 {
+  // Neither a still camera nor a good match makes a newly visible sample warm.
+  let extra = select(0.0,0.5,reconstructed)*max(stable,supported)*smoothstep(4.0,10.0,count);
+  return min(limit,1.0-(1.0-extra)/max(count,1.0));
+}
+`;
+
 export const reflectionTemporal = /* wgsl */ `
 ${reflectionMoments}
+${reflectionWeights}
 @group(0) @binding(${reflectionStateBinding}) var oldMoments: texture_2d<u32>;
 @group(0) @binding(${reflectionStateBinding+1}) var newMoments: texture_storage_2d<r32uint,write>;
 
@@ -53,12 +62,23 @@ fn hitConfidence(hit: f32, old: f32, rough: f32) -> f32 {
   return mix(1.0-smoothstep(0.08,0.28,gap),1.0,broad);
 }
 
-fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, speed: f32) -> ReflectionHistory {
+// The signal may include negative environment corrections. Use relative
+// distance so a bright emitter doesn't swamp every other comparison.
+fn reflectionMismatch(a: vec3f, b: vec3f) -> f32 {
+  return length(a-b)/(0.03+length(a)+length(b));
+}
+
+fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, motion: vec2f) -> ReflectionHistory {
   var history: ReflectionHistory;
   history.pixel = q;
   if (mirror.z <= 0.0 || rough < 0.0 || age < 2.0) { return history; }
-  let hit = textureLoad(specularIn,p,0).w;
-  let surface = textureLoad(previousSpecular,q,0);
+  let size = textureDimensions(specularIn);
+  let reconstructed = any(p != gridPixel(p/reflectionStride,size,reflectionStride));
+  let current = textureLoad(specularIn,p,0);
+  let hit = current.w;
+  let speed = length(motion);
+  let coord = vec2f(p)+motion+params.jitter.xy-params.jitter.zw;
+  let surface = previousReflection(coord,q,textureLoad(previousSpecular,q,0));
   let receiver = unpackMoments(textureLoad(oldMoments,q,0).x);
   let valid = hitConfidence(hit,surface.w,rough)*step(1.0,receiver.age);
   var confidence = valid;
@@ -72,9 +92,20 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, spe
     let image = previousReflection(mirror.xy,k,textureLoad(previousSpecular,k,0));
     let other = unpackMoments(textureLoad(oldMoments,k,0).x);
     let support = hitConfidence(hit,image.w,rough)*step(1.0,other.age);
-    let preference = 1.0-smoothstep(MIRROR_WIDTH,0.20,rough);
-    let a = valid*(1.0-preference);
-    let b = support*preference;
+    // A bright reflected feature and the receiver rarely have the same
+    // velocity. Compare both validated estimates to the local footprint.
+    var local = current.rgb;
+    for (var i = 0; i < 4; i++) {
+      let d = array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1))[i];
+      local += textureLoad(specularIn,clamp(p+d,vec2i(0),vec2i(size)-1),0).rgb;
+    }
+    let gapToSurface = reflectionMismatch(local*0.2,surface.rgb);
+    let gapToImage = reflectionMismatch(local*0.2,image.rgb);
+    let disagreement = gapToSurface-gapToImage;
+    let geometric = 1.0-smoothstep(MIRROR_WIDTH,0.20,rough);
+    let preference = mix(geometric,step(0.0,disagreement),smoothstep(0.05,0.4,abs(disagreement)));
+    let a = valid*select(1.0-preference,1.0,support == 0.0);
+    let b = support*select(preference,1.0,valid == 0.0);
     confidence = a+b;
     let t = b/max(confidence,1e-6);
     history.color = mix(surface,image,t);
@@ -87,11 +118,15 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, spe
   // for many frames. Keep the existing subpixel allowance for a warm grid.
   let count = min(age,history.moments.age+1.0);
   let stable = 1.0-smoothstep(0.2,5.0,speed);
-  let extra = select(0.0,0.5,reflectionStride==2)*stable*smoothstep(4.0,10.0,count);
+  // Interpolated pixels contain fewer independent observations. A
+  // validated moving receiver can still borrow its previous footprint.
+  let agreement = 1.0-smoothstep(0.08,0.55,reflectionMismatch(current.rgb,history.color.rgb));
+  let supported = agreement*smoothstep(1.0,4.0,count)*confidence;
   history.confidence = confidence;
   let noise = smoothstep(0.04,0.35,sqrt(history.moments.variance));
   let allowance = smoothstep(MIRROR_WIDTH,0.18,rough)*stable*noise*smoothstep(3.0,8.0,count);
-  let base = min(mirror.z,1.0-(1.0-extra)/max(count,1.0));
+  let limit = mix(mirror.z,0.96,supported);
+  let base = reflectionBaseWeight(count,reconstructed,stable,supported,limit);
   // Limit the extension to one additional history window. For a short
   // user-selected history, keep convergence fast even with noisy input.
   let ceiling = min(0.98,1.0-0.25/count);
@@ -99,16 +134,27 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, spe
   return history;
 }
 
-fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, rough: f32) {
+// Estimate uncertainty in stops, attenuated near black. A history lost
+// to a moving lobe may be cold while the receiver is still warm.
+fn reflectionRisk(m: ReflectionMoments) -> f32 {
+  let visible = smoothstep(0.0,2.0,m.mean);
+  let noise = smoothstep(0.15,1.0,sqrt(m.variance));
+  return visible*max(noise,1.0-m.confidence);
+}
+
+fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, rough: f32) -> ReflectionMoments {
   // Resolve clears all four channels for unlit objects as well as sky.
   // Zero roughness alone also occurs on valid custom mirrors.
   if (rough < 0.0 || (rough == 0.0 && (textureLoad(depth,p,0) >= 1.0 || receiver(p).w < 0.0))) {
     textureStore(newMoments,p,vec4u(0));
-    return;
+    return ReflectionMoments();
   }
   let energy = reflectionEnergy(textureLoad(specularIn,p,0).rgb);
   let confidence = h.confidence*acceptance;
-  let weight = h.weight*acceptance;
+  // Keep a slower energy reference for display stabilization. Never
+  // accumulate through rejection or extend the configured history limit.
+  let inertia = confidence*(1.0-1.0/max(1.0,min(age,h.moments.age+1.0)));
+  let weight = max(h.weight*acceptance,inertia);
   let diff = energy-h.moments.mean;
   // Weighted central second moment. The between-means term keeps changes
   // visible without subtracting nearly equal squares in bright highlights.
@@ -116,6 +162,7 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
   let count = min(age,1.0+round(h.moments.age*confidence));
   let m = ReflectionMoments(mix(energy,h.moments.mean,weight),variance,count,confidence);
   textureStore(newMoments,p,vec4u(packMoments(m)));
+  return m;
 }
 `;
 
@@ -123,6 +170,22 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
 // copied into history before this dispatch, so the footprint cannot grow
 // through feedback. The guide and moments now refer to the current frame.
 export const reflectionSpatial = (guide: boolean) => /* wgsl */ `
+// Limit the log-luminance excursion of a noisy display estimate. Scale
+// all signed channels together, and never turn a miss into a reflection.
+fn stabilizeReflection(value: vec3f, state: ReflectionMoments, strength: f32, neighborhood: vec3f) -> vec3f {
+  let energy = reflectionEnergy(value);
+  let sigma = sqrt(state.variance);
+  let mean = neighborhood.x / neighborhood.z;
+  let spread = sqrt(max(neighborhood.y / neighborhood.z - mean*mean,0.0));
+  let radius = max(0.08,1.5*spread);
+  let reference = clamp(state.mean,mean-radius,mean+radius);
+  let delta = clamp(reference-energy,-0.5,0.5);
+  let support = smoothstep(1.0,4.0,state.age)*state.confidence;
+  let inlier = 1.0-smoothstep(1.5,3.0,abs(energy-state.mean)/max(sigma,0.05));
+  let gain = exp2(delta*support*inlier*strength);
+  return value*gain;
+}
+
 @compute @workgroup_size(8,8)
 fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   let size = textureDimensions(previousSpecular);
@@ -131,10 +194,11 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   let center = textureLoad(previousSpecular,p,0);
   let rough = textureLoad(diffuseIn,p,0).a;
   let state = unpackMoments(textureLoad(oldMoments,p,0).x);
-  let broad = smoothstep(MIRROR_WIDTH,0.30,rough);
+  let broad = smoothstep(MIRROR_WIDTH,0.16,rough);
   let cold = 1.0-smoothstep(1.0,5.0,state.age);
   let noise = smoothstep(0.035,0.35,sqrt(state.variance));
   let strength = broad*max(cold,noise*(1.0-0.20*state.confidence));
+  let repair = cold*broad;
   if (strength < 0.02 || state.age == 0.0 || (center.w <= 0.0 && rough < 0.2)) {
     textureStore(specularOut,p,center);
     return;
@@ -144,16 +208,21 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   let face = decodeOct(unpack2x16snorm(surface.y));
   let pos = unproject(p,size,bitcast<f32>(surface.x));
   let tolerance = max(1e-5,abs(pos.w)*length(params.worldFromClip[1].xyz)/f32(size.y));
-  var sum = center.rgb;
-  var total = 1.0;
+  var sum = vec3f(0);
+  var total = 0.0;
+  var neighborhood = vec3f(0);
+  var peak = 0.0;
   // The initial resolve has already averaged adjacent ray cells. Sample
   // across a cell for high-variance rough lobes, within it for glossy ones.
   // Keep the tap positions stable as estimated variance fluctuates.
-  let span = 1+i32(round(broad*f32(reflectionStride)));
-  let taps = select(4,8,strength > 0.35);
+  let span = 1+i32(round(smoothstep(0.12,0.45,rough)*f32(reflectionStride)));
+  // On a cold half-rate footprint several adjacent pixels can share
+  // a single ray. Reach the next cell only until the history recovers.
+  let taps = select(select(4,8,strength > 0.35),12,repair > 0.20 && reflectionStride == 2);
   for (var i = 0; i < taps; i++) {
-    let d = array<vec2i,8>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1),
-      vec2i(-1,1),vec2i(1,1),vec2i(-1,-1),vec2i(1,-1))[i];
+    let d = array<vec2i,12>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1),
+      vec2i(-1,1),vec2i(1,1),vec2i(-1,-1),vec2i(1,-1),
+      vec2i(-2,0),vec2i(2,0),vec2i(0,-2),vec2i(0,2))[i];
     let q = p+d*span;
     if (any(q < vec2i(0)) || any(q >= vec2i(size))) { continue; }
     let other = textureLoad(oldGuide,q,0);
@@ -170,15 +239,30 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
     let hitGap = select(0.0,abs(center.w-c.w)/max(0.01,max(center.w,c.w)),bothHit);
     if (gap > 0.08 || hitGap > 0.3) { continue; }
     let support = select(smoothstep(0.20,0.34,rough),1.0,bothHit);
+    // Estimate the local range without the centre, so that a single
+    // sparkling texel cannot validate itself. Only count compatible hits.
+    if (bothHit) {
+      let energy = reflectionEnergy(c.rgb);
+      neighborhood += vec3f(energy,energy*energy,1.0);
+      peak = max(peak,energy);
+    }
     // Measure chromatic contrast in the signed signal. Never clamp away
     // negative corrections to the environment, or smooth away a hard edge.
     let contrast = length(center.rgb-c.rgb)/(0.03+length(center.rgb)+length(c.rgb));
-    let range = 1.0-smoothstep(0.10,0.40+0.35*noise,contrast);
-    let kernel = select(0.60,0.30*smoothstep(0.35,0.8,strength),i >= 4);
+    let range = 1.0-smoothstep(0.10,0.40+0.35*noise+0.25*repair,contrast);
+    let kernel = select(select(0.60,0.30*smoothstep(0.2,0.6,strength),i >= 4),0.24*repair,i >= 8);
     let w = strength*support*range*kernel*exp2(-250.0*gap*gap-32.0*hitGap*hitGap);
     total += w;
     sum += c.rgb*w;
   }
-  textureStore(specularOut,p,vec4f(sum/total,center.w));
+  var value = (sum + center.rgb) / (total+1.0);
+  if (neighborhood.z >= 3.0) {
+    // Limit isolated flashes only in unstable glossy footprints. Retain
+    // the centre's hue and never invent light when the neighbours miss.
+    let excursion = clamp(reflectionEnergy(value)-peak-0.5,0.0,1.5);
+    value *= exp2(-excursion*strength);
+    value = stabilizeReflection(value,state,broad*noise,neighborhood);
+  }
+  textureStore(specularOut,p,vec4f(value,center.w));
 }
 `;
