@@ -558,7 +558,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   ${guide ? `let surface = textureLoad(reflectionSurface,px,0);
   let tag = reflectionTag(surface);` : ""}
   let id = select(0u, u32(row.info.x), z < 1.0);
-  ${adaptive ? "var flags = 255u;" : ""}
+  ${adaptive ? "var flags = FULL_BUDGET;" : ""}
   var age = 1u;
   var velocity = vec2f(0);
   if (params.history.y > 0.0 && id > 0u) {
@@ -585,13 +585,15 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
           abs(dot(delta,normal)) < tolerance && length(delta) < tolerance * 10.0) {
         let previousAge = prev.w & 255u;
         age = localAge(w.xyz, min(previousAge + 1u, u32(abs(params.history.z))));
-        ${adaptive ? `if (all(px == sourcePixel(px/stride,size))) {
+        ${adaptive ? `// Geometry may still match after a local lighting reset. Only trust the
+        // old budget when the lighting accumulator can use the same history.
+        if (age > 1u && all(px == sourcePixel(px/stride,size))) {
           let dir = normalize(params.eye.xyz-w.xyz*params.eye.w);
           ${guide ? `let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));
           let info = vec4f(row.info.x,lobe.w,row.info.zw);
-          flags = budgetFlags(q,length(velocity),info,dot(dir,lobe.xyz),select(-1.0,surface.w,surface.z >= 0.0),previousAge >= 2u);
-          if (!sameReflection(tag,prev.w)) { flags |= 96u; }` :
-          "flags = budgetFlags(q, length(velocity), row.info, dot(dir,decodeOct(attr.xy)), -1.0, previousAge >= 2u);"}
+          flags = budgetFlags(q,length(encoded),info,dot(dir,lobe.xyz),select(-1.0,surface.w,surface.z >= 0.0),previousAge >= 2u);
+          if (!sameReflection(tag,prev.w)) { flags |= FULL_REFLECTION | SECOND_REFLECTION; }` :
+          "flags = budgetFlags(q, length(encoded), row.info, dot(dir,decodeOct(attr.xy)), -1.0, previousAge >= 2u);"}
         }` : ""}
       }
     }
@@ -796,6 +798,12 @@ export class TemporalFilter {
     this.accumulateLighting = accumulateLighting;
   }
 
+  // Motion guides may exist without a lighting history. A joint provider
+  // takes ownership only for views where it actually runs.
+  get usesLightingHistory() {
+    return this.accumulateLighting && !this.joint;
+  }
+
   reset() {
     this.frame = 0;
     this.probes?.invalidate();
@@ -807,7 +815,7 @@ export class TemporalFilter {
   invalidateLighting() { this.historyFrames = 0; }
 
   prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false) {
-    const scoped = params.length >= regionStart + regionFloats && this.accumulateLighting && !this.joint;
+    const scoped = params.length >= regionStart + regionFloats && this.usesLightingHistory;
     const regions = scoped ? this.regions : undefined;
     const overflow = regions?.update(params,sceneLights ?? lights,this.lighting.writer,emission);
     const cut = this.lighting.update(params, scene, lights, sceneLights, regions) || overflow || (!scoped && emission);
@@ -842,7 +850,7 @@ export class TemporalFilter {
     params[144] = this.accumulateLighting ? (this.frame * 0.61803398875) % 1 : 0;
     params[145] = this.historyFrames > 0 ? 1 : 0;
     // Negative means guides are available without our lighting accumulation.
-    params[146] = this.joint || !this.accumulateLighting ? -this.limit : this.limit;
+    params[146] = !this.usesLightingHistory ? -this.limit : this.limit;
     this.jitter.toArray(params, 148);
     this.previousJitter.toArray(params, 150);
     this.previousJitter.copy(this.jitter);
@@ -881,7 +889,7 @@ export class TemporalFilter {
         { binding: 31, resource: this.velocity.createView() },
       ] });
     }
-    if (!this.accumulateLighting || this.joint) return outputs;
+    if (!this.usesLightingHistory) return outputs;
     const mirror = outputs.length > 1;
     const entries: GPUBindGroupEntry[] = mirror ? [...shared] : [shared.find(e => e.binding === 4)!];
     entries.push({ binding: 32, resource: this.velocity.createView() });
@@ -912,13 +920,13 @@ export class TemporalFilter {
   }
 
   bindProbes(uniform: GPUBuffer, outputs: GPUTexture[]) {
-    if (this.accumulateLighting && !this.joint && this.history[1])
+    if (this.usesLightingHistory && this.history[1])
       this.probes?.bind(uniform,this.guides,this.history[1],outputs[1]);
     else this.probes?.invalidate();
   }
 
   encode(encoder: GPUCommandEncoder, outputs: GPUTexture[], reprojected = false) {
-    if (reprojected && (!this.accumulateLighting || this.joint)) {
+    if (reprojected && !this.usesLightingHistory) {
       this.parity = 1 - this.parity;
       return;
     }
@@ -930,10 +938,10 @@ export class TemporalFilter {
       compute.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
     };
     if (!reprojected) dispatch(this.reproject!, this.groups[this.parity]!);
-    if (this.accumulateLighting && !this.joint) dispatch(this.accumulate!, this.blends[this.parity]!);
+    if (this.usesLightingHistory) dispatch(this.accumulate!, this.blends[this.parity]!);
     compute.end();
     this.parity = 1 - this.parity;
-    if (!this.accumulateLighting || this.joint) return;
+    if (!this.usesLightingHistory) return;
     for (const [i, texture] of outputs.entries()) {
       encoder.copyTextureToTexture({ texture }, { texture: this.history[i]! }, [width, height]);
     }

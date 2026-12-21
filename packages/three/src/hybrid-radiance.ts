@@ -184,7 +184,7 @@ export function irradianceTrace(adaptive: boolean, probe: boolean) {
     let guide = ${adaptive ? "motion" : "textureLoad(velocity,pixel,0)"};
     var prior = vec4f(0);
     var age = 0u;
-    if (slot != NO_CELL && guide.z >= 2.0 && length(guide.xy) < 12.0${adaptive ? " && (flags & 16u) == 0u" : ""}) {
+    if (slot != NO_CELL && guide.z >= 2.0 && length(guide.xy) < 12.0${adaptive ? " && (flags & FULL_DIFFUSE) == 0u" : ""}) {
       age = irradiance[slot].age;
       let light = irradiance[slot].light;
       if (age < 3u && (irradiance[slot].dark == 0u || all(light.rgb == vec3f(0)))) {

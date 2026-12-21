@@ -366,6 +366,49 @@ export function checkHybridOptions(options: HybridOptions) {
   }
 }
 
+// Resolve pass-lifetime resource requirements once. A joint reconstruction
+// provider can fall back to our temporal filter on any given view, so keep
+// the fallback resources even when it handles the current frame.
+export function planSampling(options: HybridOptions) {
+  const requested = checkRaySampling(options.raySampling);
+  const reflections = (options.reflectionSamples ?? 0) >= 1;
+  const reuseMode = reflections && options.reflectionMode !== "hardware" ? options.reflectionMode : undefined;
+  const reuse = !!reuseMode;
+  const diffuse = (options.diffuseSamples ?? 0) >= 1;
+  const bounces = diffuse ? options.diffuseBounces : undefined;
+  const cache = !!options.radianceCache && diffuse;
+  const denoiser = options.denoiser ??
+    (options.denoise === false ? "off" : requested === "adaptive" || cache ? "temporal" : "spatial");
+  const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
+  const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
+  const upscale = options.upscaler ?? "off";
+  const half = options.rayScale === 0.5;
+  const adaptive = requested === "adaptive" && accumulate;
+  const feedback = adaptive || (cache && accumulate);
+  return {
+    half,
+    filter: accumulate ? "temporal" : denoiser === "off" ? "off" : "spatial",
+    resolve: half || denoiser !== "off",
+    reconstruct: reuse || upscale !== "off" || denoiser === "oidn" || joint,
+    motion: reuse || accumulate || (upscale !== "off" && upscale !== "fsr"),
+    validateColor: reuse || feedback,
+    bounces,
+    trackEmission: !!bounces || cache,
+    probes: !!bounces && accumulate && !joint && !cache && (options.irradianceProbes ?? bounces >= 2),
+    classifyReflections: adaptive && reflections,
+    // Velocity and previous HDR use two sampled slots together. Adaptive
+    // feedback and the diffuse cache share just the velocity slot.
+    historyTextures: reuse ? 2 : Number(feedback),
+    reuseMode,
+    accumulate,
+    requested,
+  } as const;
+}
+
+export function effectiveSampling(requested: RaySampling, lightingHistory: boolean): RaySampling {
+  return requested === "adaptive" && !lightingHistory ? "sobol" : requested;
+}
+
 const profiles = {
   performance: [4, 4, 1, 2, 1, 0.5, 0.5],
   balanced: [6, 8, 3, 4, 1, 0.5, 2 / 3],
