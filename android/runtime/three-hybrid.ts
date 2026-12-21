@@ -1,16 +1,16 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { createExposureMeter, createMotionResolve, enableHybridRayTracing, type RayTracingOptions } from '../../packages/three/src/hybrid.ts';
+import { createExposureMeter, createMotionResolve, enableHybridRayTracing } from '../../packages/three/src/hybrid.ts';
+import {hybridLaunchOptions} from './policy.ts';
 
-// The three.js a desktop client gives a project that asks for hybrid ray
+// The three.js a client gives a project that asks for hybrid ray
 // tracing (threert.json "renderer": "hybrid"). It is three.js r187's own
 // WebGPURenderer with ThreeRT's ray-traced lighting enabled on it
 // (webgpu/HYBRID.md): three.js still draws the picture; the GPU's ray queries
 // supply shadows, ambient occlusion, indirect light and reflections. Without
 // ray queries the extension stands aside and the renderer draws raster.
 const host=globalThis as any;
-const options:RayTracingOptions={effects:'world',
-  ...(host.__boot?.game?.hybrid??{})};
+const options=hybridLaunchOptions(host.__boot);
 // Read now: player.js deletes __boot before the game makes its renderer.
 const diagnostic=!!host.__boot?.diagnostic;
 // The person's ray tracing preference (docs/RAY-TRACING-SWITCH.md): off starts the project raster.
