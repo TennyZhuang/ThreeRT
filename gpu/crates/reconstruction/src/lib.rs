@@ -269,6 +269,12 @@ pub struct JointGuides<'a> {
 
 /// Replaces the upscale stage; reads ThreeRT's denoised image. ThreeRT still denoises and runs its post chain.
 pub trait UpscaleProvider: Send {
+    /// Accept a new input extent only if the current context and its history
+    /// can serve it. Leave the provider unchanged on failure.
+    fn resize_input(&mut self, _size: ReconstructionSize) -> bool {
+        false
+    }
+
     /// Display name reported by the selected runtime, when available.
     fn version(&self) -> Option<&str> {
         None

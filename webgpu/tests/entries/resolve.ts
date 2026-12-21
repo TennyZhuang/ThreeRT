@@ -1,11 +1,12 @@
 // No game assets. One moving occluder, one hard cut and a change of render scale.
 import * as T from "three/webgpu";
 import {mrt,output,pass,positionWorld,uniform,vec4,velocity} from "three/tsl";
-import type {createMotionResolve} from "@threert/three/hybrid";
+import type {createMotionResolve,HybridStats} from "@threert/three/hybrid";
 import {NormalMaterials} from "../../../packages/three/src/hybrid-prepass.ts";
 declare const __native:{sys:{shot(path:string):void}};
 const renderer=new T.WebGPURenderer({antialias:false}) as T.WebGPURenderer & {
   createMotionResolve: typeof createMotionResolve;
+  getHybridStats: ()=>HybridStats|null;
 };
 document.body.appendChild(renderer.domElement);
 await renderer.init();
@@ -23,8 +24,8 @@ scene.add(wall,red);
 const base=pass(scene,cam);
 base.setResolutionScale(.75);
 base.setMRT(mrt({output,velocity}));
-const resolve=renderer.createMotionResolve(base.getTextureNode(),base.getTextureNode("depth"),
-  base.getTextureNode("velocity"),cam);
+const inputs=[base.getTextureNode(),base.getTextureNode("depth"),base.getTextureNode("velocity")] as const;
+const resolve=renderer.createMotionResolve(...inputs,cam);
 const source=resolve.getTextureNode();
 const pipeline=new T.RenderPipeline(renderer,vec4(source.r,source.b,source.a,1));
 const options=(globalThis as typeof globalThis & {resolveTest?:string}).resolveTest;
@@ -55,8 +56,29 @@ for(let x=-204;x<=204;x+=7){
 }
 scene.add(grille);
 grille.visible=false;
+const pressure=(globalThis as typeof globalThis & {resolvePressure?:boolean}).resolvePressure;
+let previousWidth=0,cutNext=false;
 let frame=0;
 await renderer.setAnimationLoop(()=>{
+  if(pressure){
+    if(cutNext)resolve.reset();
+    pipeline.render();
+    const stats=renderer.getHybridStats();
+    if(!stats?.active || stats.outputWidth!==innerWidth || stats.outputHeight!==innerHeight)
+      throw Error("Missing reconstructed view");
+    if(cutNext && stats.historyFrames!==1)throw Error("Explicit cut retained resized history");
+    cutNext=false;
+    if(!stats.dynamicResolution){
+      if(frame===0)console.log("View timing unavailable");
+    }else if(previousWidth && previousWidth!==stats.renderWidth){
+      if(stats.historyFrames<=1)throw Error("Budget step dropped valid lighting");
+      console.log("Transferred lighting history",previousWidth,stats.renderWidth);
+      cutNext=true;
+    }
+    previousWidth=stats.renderWidth;
+    frame++;
+    return;
+  }
   const i=frame%12;
   const original=cam.projectionMatrix.clone(),inverse=cam.projectionMatrixInverse.clone();
   if(frame>=12){
@@ -76,6 +98,17 @@ await renderer.setAnimationLoop(()=>{
     }
     if(i===8)base.setResolutionScale(1);
     pipeline.render();
+    const stats=renderer.getHybridStats?.();
+    if(options && stats?.active && stats.upscaler==="temporal"){
+      const w=i<8?192:256,h=i<8?108:144;
+      if(stats.outputWidth!==256 || stats.outputHeight!==144 || stats.renderWidth!==192 || stats.renderHeight!==108)
+        throw Error("Scaled the intermediate pass twice: "+JSON.stringify(stats));
+      for(const node of inputs){
+        if(node.value.width!==w || node.value.height!==h)throw Error("Resized a pass attachment");
+      }
+      if(i===6 && stats.historyFrames!==1)throw Error("History survived a camera cut");
+      console.log("Verified display resolve",i);
+    }
     if(!original.equals(cam.projectionMatrix)||!inverse.equals(cam.projectionMatrixInverse))
       throw Error("Projection leaked beyond the temporal pass");
   } else {

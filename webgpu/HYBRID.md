@@ -163,6 +163,10 @@ A local medium uses an ordinary object in the scene. Its transform places a unit
 
 The native entry renderer and the ThreeRT project client expose `renderer.rayTracingEnabled` for the current switch setting before drawing. A project can use it to budget a conventional shadow map while tracing is off. It does not guarantee hardware support. Read `renderer.getHybridStats()?.active` and `rasterReason` after rendering to inspect actual coverage. Both wrappers also expose `createExposureMeter`, `createMotionResolve`, `setIndirectDiffuseVisible` and `setIndirectSpecularVisible`. Feature-test these optional methods for older clients and standard Three.js.
 
+When a render pipeline passes the same view's HDR output, depth, velocity and perspective camera to `createMotionResolve`, one temporal upscaler reconstructs to the drawing buffer. `renderScale` and the dynamic pixel budget apply to that final size once. The scene pass keeps its declared attachment sizes, including alpha, depth and motion. An independent resolve or a view with upscaling disabled keeps the standalone motion filter. Call `reset()` on the resolve for a camera cut.
+
+An internal resolution change can preserve the display history if the provider accepts both sizes. Lighting samples move with their surface guides and pass the normal visibility checks again. A camera cut, a new output size, an incompatible provider or an invalid history restarts accumulation.
+
 Use the same profile to exercise the native renderer on any Three scene.
 
 ```sh

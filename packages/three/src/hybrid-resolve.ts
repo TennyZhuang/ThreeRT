@@ -1,7 +1,7 @@
 // Optional HDR resolve for a WebGPU RenderPipeline with colour, depth and
 // unjittered three/tsl velocity. The ray lighting history remains separate.
 import * as T from "three/webgpu";
-import { Fn, OnBeforeRenderPipeline, OnAfterRenderPipeline, context, float, int, ivec2, luminance, mix,
+import { Fn, OnBeforeFrameUpdate, OnAfterRenderPipeline, context, float, int, ivec2, luminance, mix,
   passTexture, texture, uniform, uv, vec2, vec3, vec4, velocity } from "three/tsl";
 
 export interface ResolveOptions {
@@ -27,6 +27,26 @@ export const offsets=[[0,0],[-3,1],[3,-1],[1,3],[-1,-3],[-1,1],[1,-1],[3,3],[-3,
 
 const hdrTarget=()=>new T.RenderTarget(1,1,{type:T.HalfFloatType,depthBuffer:false,generateMipmaps:false});
 
+// A temporal scene pass can satisfy the display resolve directly. Only
+// cooperate for the exact attachments of this pipeline invocation.
+interface ResolveRequest {
+  camera:T.Camera;
+  projection:T.Matrix4;
+  depth:T.Texture;
+  vectors:T.Texture;
+  display:T.RenderTarget;
+  reset:boolean;
+  complete:boolean;
+}
+const pending=new WeakMap<T.Texture,ResolveRequest>();
+
+export function displayResolve(target:T.RenderTarget,camera:T.Camera) {
+  const color=target.textures.find(t=>t.name==="output");
+  const request=color && pending.get(color);
+  if(request && request.camera===camera && request.depth===target.depthTexture &&
+    request.vectors!==color && target.textures.includes(request.vectors) && !request.complete) return request;
+}
+
 export class MotionResolve extends T.Node<"vec4"> {
   private readonly image:T.TextureNode;
   private readonly depth:T.TextureNode;
@@ -46,7 +66,8 @@ export class MotionResolve extends T.Node<"vec4"> {
   private readonly inverse=new T.Matrix4();
   private index=0;
   private initialized=false;
-  private started=false;
+  private registered?:T.Texture;
+  private readonly request:ResolveRequest;
   private saved?:T.RendererUtils.RendererState;
   private readonly result=passTexture(this as unknown as T.PassNode,this.current.texture);
 
@@ -57,6 +78,8 @@ export class MotionResolve extends T.Node<"vec4"> {
     this.vectors=vectors;
     this.camera=camera;
     this.settings=resolveSettings(options);
+    this.request={camera,projection:this.projection,depth:depth.value,vectors:vectors.value,
+      display:this.current,reset:true,complete:false};
     this.updateBeforeType=T.NodeUpdateType.FRAME;
     this.current.texture.name="Motion resolve";
     this.material.name="Motion resolve";
@@ -65,12 +88,19 @@ export class MotionResolve extends T.Node<"vec4"> {
   getTextureNode():T.TextureNode{return this.result;}
 
   reset(){
+    this.request.reset=true;
     this.index=0;
     this.initialized=false;
   }
 
-  private begin(){
+  private begin(renderer:T.NodeBuilder["renderer"]){
     const camera=this.camera;
+    if(camera.coordinateSystem!==renderer.coordinateSystem){
+      camera.coordinateSystem=renderer.coordinateSystem;
+      camera.updateProjectionMatrix();
+    }
+    renderer.getDrawingBufferSize(this.screen);
+    this.current.setSize(this.screen.x,this.screen.y);
     const w=Math.max(1,this.image.value.width),h=Math.max(1,this.image.value.height);
     const [dx,dy]=offsets[this.index];
     const span=this.settings.jitter/3;
@@ -81,30 +111,38 @@ export class MotionResolve extends T.Node<"vec4"> {
     camera.projectionMatrix.elements[8]+=2*dx*span/w;
     camera.projectionMatrix.elements[9]-=2*dy*span/h;
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-    this.started=true;
+    this.request.complete=false;
+    this.request.depth=this.depth.value;
+    this.request.vectors=this.vectors.value;
+    this.registered=this.image.value;
+    pending.set(this.registered,this.request);
   }
   private end(){
-    if(!this.started)return;
+    if(!this.registered)return;
+    if(pending.get(this.registered)===this.request)pending.delete(this.registered);
+    this.registered=undefined;
     this.camera.projectionMatrix.copy(this.projection);
     this.camera.projectionMatrixInverse.copy(this.inverse);
     velocity.setProjectionMatrix(null);
     this.index=this.index===offsets.length-1 ? 1 : this.index+1;
-    this.started=false;
   }
 
   override setup(builder:T.NodeBuilder):T.TextureNode{
-    this.image.build(builder);
-    this.depth.build(builder);
-    this.vectors.build(builder);
     const pipeline=(builder.context as {renderPipelineState?:{viewOffsetOwner?:unknown}}).renderPipelineState;
     if(builder.renderPipeline&&pipeline) {
       if(pipeline.viewOffsetOwner&&pipeline.viewOffsetOwner!==this)throw new Error("Projection already owned by a temporal pass");
       if(!pipeline.viewOffsetOwner){
         pipeline.viewOffsetOwner=this;
-        OnBeforeRenderPipeline(()=>this.begin());
+        // Pipeline callbacks have already run on the frame that builds the
+        // graph. Register before the source nodes, including that first frame.
+        const renderer=builder.renderer;
+        OnBeforeFrameUpdate(()=>this.begin(renderer)).build(builder);
         OnAfterRenderPipeline(()=>this.end());
       }
     }
+    this.image.build(builder);
+    this.depth.build(builder);
+    this.vectors.build(builder);
     const shared=context((builder as T.NodeBuilder & {getSharedContext():Record<string,unknown>}).getSharedContext());
     this.material.contextNode=shared;
     const {current,motion}=this.settings;
@@ -190,9 +228,15 @@ export class MotionResolve extends T.Node<"vec4"> {
   }
 
   override updateBefore(frame:T.NodeFrame){
+    if(this.registered && this.request.complete){
+      this.request.reset=false;
+      this.initialized=false;
+      return;
+    }
+    this.request.reset=true;
     const renderer=frame.renderer!;
     renderer.getDrawingBufferSize(this.screen);
-    if(this.screen.x!==this.current.width||this.screen.y!==this.current.height) {
+    if(this.screen.x!==this.last.width||this.screen.y!==this.last.height) {
       this.current.setSize(this.screen.x,this.screen.y);
       this.last.setSize(this.screen.x,this.screen.y);
       this.initialized=false;

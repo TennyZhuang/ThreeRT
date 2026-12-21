@@ -4,6 +4,7 @@ import * as THREE from "three/webgpu";
 import { AttachmentResolve, canResolveAttachments } from "../src/hybrid-attachments.ts";
 import { emptyStats, planSampling, rayTracingOptions, viewUpscaler } from "../src/hybrid-options.ts";
 import { Reconstruction, type ReconstructionAPI } from "../src/hybrid-reconstruction.ts";
+import { TemporalFilter } from "../src/hybrid-temporal.ts";
 import { ViewBudget, ViewTimer, primarySize } from "../src/hybrid-resolution.ts";
 
 test("screen percentage rounds odd dimensions up and observes an absolute pixel ceiling", () => {
@@ -95,6 +96,55 @@ test("missing GPU timestamps preserve both successful reconstruction and real fa
     pass.dispose();
   }
   gbuffer.dispose();
+});
+
+test("a budget step transfers valid history but cuts and output resizes restart it", () => {
+  const camera = new THREE.PerspectiveCamera();
+  const size = new THREE.Vector2(1280,720);
+  const renderer = {
+    autoClear: true, autoClearColor: true, autoClearDepth: true, coordinateSystem: camera.coordinateSystem,
+    getRenderTarget: () => null, getMRT: () => null, getDrawingBufferSize: () => size,
+    setRenderTarget() {}, initTexture() {}, render() {},
+  } as unknown as THREE.WebGPURenderer;
+  let status: ReturnType<ReconstructionAPI["reconstruct"]>;
+  let reset = -1;
+  const native: ReconstructionAPI = {
+    hasOidn:false, denoiseHdr:()=>false,
+    viewTiming: { begin:()=>true, end() {}, readMs:()=>24 },
+    prepareReconstruction(_mode,w,h) {
+      return status = {method:"fsr",reason:null,input:[w,h]};
+    },
+    reconstruct(_color,_output,_depth,_normals,_velocity,_movement,_specular,params) {
+      reset = params[34];
+      return status;
+    },
+  };
+  const gbuffer = new THREE.RenderTarget();
+  const pass = new Reconstruction(renderer, {} as GPUDevice, native, () => ({} as GPUTexture),
+    {targetFps:60,upscaler:"fsr",renderScale:0.75});
+  const temporal = new TemporalFilter(12);
+  const stats = emptyStats();
+  const frame = (age:number) => {
+    stats.historyFrames = age;
+    let transfer = false;
+    pass.render(camera,gbuffer,temporal,[],stats,previous=>{
+      transfer = temporal.dynamicResize;
+      if (transfer) assert.equal(previous,undefined,"resized color has no prior contents");
+    },false);
+    assert.equal(temporal.dynamicResize,false);
+    return [status.input[0],transfer,reset];
+  };
+  assert.deepEqual(frame(1),[960,false,1]);
+  for (let i=1;i<11;i++) assert.deepEqual(frame(i+1),[960,false,0]);
+  assert.deepEqual(frame(12),[720,true,0]);
+  assert.deepEqual(frame(1),[720,false,1]);
+  size.set(640,360);
+  assert.deepEqual(frame(12),[480,false,1]);
+  pass.reset();
+  assert.deepEqual(frame(12),[480,false,1]);
+  temporal.dispose();
+  gbuffer.dispose();
+  pass.dispose();
 });
 
 test("fixed ray budgets survive overload and resizing respects the view ceiling", () => {

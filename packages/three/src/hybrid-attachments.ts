@@ -31,12 +31,17 @@ export class AttachmentResolve {
   private readonly material = new T.NodeMaterial();
   private readonly quad = new T.QuadMesh(this.material);
 
+  private readonly displaySize = uniform(new T.Vector2());
+  private readonly output: T.StorageTexture;
+  private display?: { material:T.NodeMaterial; quad:T.QuadMesh };
+
   constructor(target: T.RenderTarget, output: T.StorageTexture) {
+    this.output = output;
     const input = this.input = target.clone();
     this.color = input.textures.find(t => t.name === "output") ?? input.texture;
     const coord = ivec2(screenUV.mul(this.size));
     const colors = input.textures.map(t => t === this.color
-      ? vec4(textureLoad(output,ivec2(screenCoordinate)).rgb,textureLoad(t,coord).a)
+      ? vec4(textureLoad(output,ivec2(screenUV.mul(this.displaySize))).rgb,textureLoad(t,coord).a)
       : textureLoad(t,coord));
     const material = this.material;
     material.fragmentNode = colors.length === 1 ? colors[0] : outputStruct(...colors);
@@ -53,18 +58,37 @@ export class AttachmentResolve {
       input.textures.every((t,i) => t.name === target.textures[i].name && t.type === target.textures[i].type);
   }
 
-  present(renderer: T.WebGPURenderer) {
+  present(renderer: T.WebGPURenderer, display?: T.RenderTarget) {
+    this.displaySize.value.set(this.output.width,this.output.height);
     this.size.value.set(this.input.width,this.input.height);
     const mrt = renderer.getMRT();
     try {
       renderer.setMRT(null);
       this.quad.render(renderer);
+      if (display) {
+        // Keep the application's MRT and depth at their requested size.
+        // Providers reconstruct RGB only. Alpha still comes from the scene.
+        if (!this.display) {
+          const material = new T.NodeMaterial();
+          material.fragmentNode = vec4(textureLoad(this.output,ivec2(screenCoordinate)).rgb,
+            textureLoad(this.color,ivec2(screenUV.mul(this.size))).a);
+          this.display = { material, quad: new T.QuadMesh(material) };
+        }
+        const target = renderer.getRenderTarget();
+        try {
+          renderer.setRenderTarget(display);
+          this.display.quad.render(renderer);
+        } finally {
+          renderer.setRenderTarget(target);
+        }
+      }
     } finally {
       renderer.setMRT(mrt);
     }
   }
 
   dispose() {
+    this.display?.material.dispose();
     this.material.dispose();
     this.input.dispose();
   }
