@@ -265,7 +265,11 @@ pub struct Stats {
 #[cfg(feature = "ray-query")]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct BridgeStats {
+    /// Command buffer streams plus newly recorded render bundle streams.
     pub command_bytes: u64,
+    /// Subset of command_bytes. Executing a retained bundle sends only its ID.
+    pub bundle_bytes: u64,
+    pub bundle_work_ns: u64,
     pub write_capture_ns: u64,
     pub submit_bytes: u64,
     pub submit_read_ns: u64,

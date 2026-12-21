@@ -5,6 +5,8 @@ import { checkReflectionMode, type ReflectionMode } from "./hybrid-reflections.t
 import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
 
 export interface HybridOptions {
+  /** Reuse native render bundles for rigid opaque G-buffer draws when supported. */
+  retainedPrepass?: boolean;
   /** Opt in to preparing hidden and offscreen node materials on first use of a view. */
   prewarm?: boolean;
   /** Amortized milliseconds per view for staging off-camera deformation
@@ -175,6 +177,10 @@ export interface HybridStats {
   instanceUpdates: number;
   /** Live instances carried forward without rebuilding their world transforms. */
   reusedInstances: number;
+  /** Native G-buffer command bundles recorded this frame. */
+  prepassBundleBuilds: number;
+  /** Draws replayed from a previous frame's G-buffer bundles. */
+  prepassReusedDraws: number;
   tlasBuilt: boolean;
   /** True for an in-place TLAS update, false for a full build or no work. */
   tlasRefit: boolean;
@@ -306,6 +312,8 @@ export const emptyStats = (): HybridStats => ({
   blasReused: 0,
   instanceUpdates: 0,
   reusedInstances: 0,
+  prepassBundleBuilds: 0,
+  prepassReusedDraws: 0,
   tlasBuilt: false,
   tlasRefit: false,
   triangles: 0,
@@ -349,7 +357,7 @@ export function checkHybridOptions(options: HybridOptions) {
     throw new TypeError("irradianceProbes must be a boolean");
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
-  for (const name of ["radianceCache", "reflectionGuide", "materialBinning"] as const) {
+  for (const name of ["radianceCache", "reflectionGuide", "materialBinning", "retainedPrepass"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
   }

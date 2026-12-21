@@ -31,6 +31,7 @@ pub fn sample(c: Ctx, sys: Value, frame: u32, callback: Duration, turn: Duration
         "uploadBytes": stats.upload_bytes, "uploadOps": stats.upload_ops,
         "stageNs": stats.write_ns - b.write_capture_ns,
         "commandBytes": b.command_bytes, "commandReadNs": stats.finish_ns,
+        "bundleBytes": b.bundle_bytes, "bundleWorkNs": b.bundle_work_ns,
         "submitBytes": b.submit_bytes, "submitReadNs": b.submit_read_ns,
         "submitWorkNs": b.submit_work_ns, "rayBytes": b.ray_bytes,
         "asyncCallbacks": stats.async_callbacks,

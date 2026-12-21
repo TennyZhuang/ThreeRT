@@ -38,6 +38,7 @@ import { DeformationWarmup } from "./hybrid-deformation-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
 import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT, paneMRT } from "./hybrid-prepass.ts";
+import { RetainedPrepass, rigidReceiver } from "./hybrid-retained-prepass.ts";
 import { depthTransform } from "./hybrid-depth.ts";
 import { RadianceCache } from "./hybrid-radiance.ts";
 import { ReflectionPass } from "./hybrid-reflections.ts";
@@ -99,6 +100,7 @@ export class VisibilityPass {
   private origins = false;
   private guide = false;
   private vertexMotion = false;
+  private readonly retainedPrepass?: RetainedPrepass;
   private readonly normals = new NormalMaterials();
   private readonly paneNormals = new NormalMaterials(true);
   private paneGuide?: ReturnType<typeof normalTarget>;
@@ -173,6 +175,7 @@ export class VisibilityPass {
   private dataContext?: Context;
   private dataSource?: Context;
   private dataVersion = -1;
+  private standardCoordinates = false;
   private previousContext?: Context;
   private lightKey = "";
 
@@ -185,6 +188,7 @@ export class VisibilityPass {
     inspector?: HybridInspector
   ) {
     this.inspector = inspector;
+    if (rays.prepassBundles && options.retainedPrepass !== false) this.retainedPrepass = new RetainedPrepass(renderer);
     this.warmup = options.prewarm ? new MaterialWarmup() : undefined;
     const budget = options.materialWarmupMs ?? (options.prewarm ? 2 : 0);
     if (budget > 0) this.staged = new DeformationWarmup(budget);
@@ -631,6 +635,14 @@ export class VisibilityPass {
     const deformed = this.deformations.has(object);
     const normal = this.normalFor(object, geometry, material, deformed);
     this.staged?.drawn(object, normal);
+    const retained = this.retainedPrepass;
+    if (retained?.active) {
+      if (!deformed && !group && !this.hits.discards.has(material) && rigidReceiver(object, geometry, material)) {
+        retained.draw(object as THREE.Mesh, scene, camera, geometry, normal, lights, clipping, id, this.temporal?.motion);
+        return;
+      }
+      retained.flush();
+    }
     const restore = mutePrepassCallbacks(object);
     try {
       if (deformed) {
@@ -705,6 +717,9 @@ export class VisibilityPass {
     const { autoClear, autoClearColor, autoClearDepth, contextNode } = renderer;
     if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version) {
       const { getOutput, getShadow, getAO, getGI, ...coordinates } = flow(contextNode);
+      // A custom coordinate context can move camera-dependent uniforms
+      // into the object group, including high-precision model-view matrices.
+      this.standardCoordinates = Object.keys(coordinates).length === 0;
       this.dataContext = context(coordinates);
       this.dataSource = contextNode;
       this.dataVersion = contextNode.version;
@@ -722,8 +737,15 @@ export class VisibilityPass {
       renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.guide));
       renderer.setRenderTarget(gbuffer);
       this.normals.begin(this.origins, this.vertexMotion, this.guide ? this.draws.reflectionSurfaces : undefined, true);
-      renderer.setRenderObjectFunction(this.stage(scene, camera, stats, this.drawNormals, false));
-      renderer.render(scene, camera);
+      const draw = this.stage(scene, camera, stats, this.drawNormals, false);
+      renderer.setRenderObjectFunction(draw);
+      if (this.retainedPrepass && this.standardCoordinates && !this.inspector?.visual && !scene.overrideMaterial &&
+          !(camera as THREE.ArrayCamera).isArrayCamera) {
+        this.retainedPrepass.render(draw, stats, () => renderer.render(scene, camera));
+      } else {
+        this.retainedPrepass?.clear();
+        renderer.render(scene, camera);
+      }
       if (this.thinReflections) {
         const guide = this.paneGuide ??= normalTarget();
         guide.setSize(size.x,size.y);
@@ -1298,6 +1320,7 @@ export class VisibilityPass {
   }
 
   resetHistory() {
+    this.retainedPrepass?.clear();
     this.draws.invalidateHistory();
     this.resetAccumulation();
   }
@@ -1327,6 +1350,7 @@ export class VisibilityPass {
     this.draws.dispose();
     this.rays.destroy();
     this.gbuffer.dispose();
+    this.retainedPrepass?.clear();
     this.normals.dispose();
     for (const t of this.outputs) t.dispose();
     this.uniform.destroy();
