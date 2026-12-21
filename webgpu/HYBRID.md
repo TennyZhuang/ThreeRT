@@ -480,6 +480,18 @@ For single-surface pools of at least 32 copies, an unchanged run can advance ray
 
 `stats.reusedInstances` counts live slots carried forward. `stats.instanceUpdates` counts individual slot updates, including direct moves and removals. A material change may update hit data without changing a transform. Motion rows return to identity on the first stationary frame. Sparse ordered [storage writes](../packages/three/src/hybrid-surface.ts) skip gaps of at least 4 KiB. Disordered edits can coalesce into a wider write.
 
+## Retained G-buffer commands
+
+The [native prepass](../packages/three/src/hybrid-retained-prepass.ts) reuses the existing [render bundle backend](src/cmd.rs) on supported r187 hosts. Set `retainedPrepass: false` in the hybrid options to compare with direct submission. The main color draw, thin-surface pass and ray scene remain independent.
+
+Three still selects and sorts each view's receivers. The first draw supplies the exact prepass pipeline, bind groups, vertex and index buffers, draw range and instance count. A consecutive run of eligible rigid meshes must repeat in the same order before it becomes a native bundle. The renderer submits that bundle at its original position in the pass. An intervening cutout or custom draw flushes the run first. After execution, the backend binds fresh state for the next ordinary draw.
+
+The pass checks resource identities and refreshes dynamic uniforms using Three's render objects. A simple indexed mesh with static attributes can also reuse unchanged object uniforms. Camera bindings refresh separately from world transforms, roughness and motion row offsets. Custom coordinate contexts, application bundles, callbacks, grouped materials, deformation and custom node graphs retain their ordinary drawing paths. A scoped list hook is restored even when rendering throws.
+
+`stats.prepassBundleBuilds` counts newly recorded bundles. `stats.prepassReusedDraws` counts draws in previously recorded bundles. Draws and instances have different units. The GPU still rasterizes the G-buffer every frame. For CPU comparisons sum the exclusive `prepass`, `prepass.list` and `prepass.draw` JS scopes, including work at the end of each list.
+
+CPU samples include new render bundle streams in `commandBytes`. The fields `bundleBytes` and `bundleWorkNs` isolate that subset of command traffic and its native validation and recording time across all passes. On replay the command stream carries bundle IDs. The actual bundle execution is part of normal render pass replay. The separate `read` and `bulk` timers exclude bundle recording. When comparing prepass costs, also check recording and replay time, especially if camera motion changes the order frequently.
+
 ## Measure CPU transfer and ray cost
 
 Run the CPU profiler on a continuously animated application. It records exactly the requested callbacks, so a static entry will time out. The host's `--cpu-profile` and `--gpu-profile` are separate to keep timestamp readback out of the CPU samples. On Metal, `--gpu-profile` reads the device's 64-bit timestamps. Compute pass intervals are usable. Render pass intervals overlap on Apple GPUs and do not add up, so take whole-frame GPU time from an Instruments Metal System Trace (`xcrun xctrace record --template 'Metal System Trace'`).

@@ -1,7 +1,7 @@
 // Translate native build and command-line flags using the public quality profiles.
 import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@threert/three/hybrid";
 
-export type LightingFlags = Pick<RayTracingOptions, "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "diffuseBounces" | "irradianceProbes" | "coverageRepair" | "maxShadowLights" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
+export type LightingFlags = Pick<RayTracingOptions, "retainedPrepass" | "prewarm" | "effects" | "quality" | "radianceCache" | "raySampling" | "diffuseBounces" | "irradianceProbes" | "coverageRepair" | "maxShadowLights" | "reflectionSamples" | "reflectionBounces" | "maxTransparentLayers" | "maxTransmissionCrossings" | "reflectionMode" | "upscaler" | "denoiser" | "renderScale">;
 declare const __THREERT_HYBRID_OPTIONS__: LightingFlags;
 declare const __native: { sys: LightingFlags & {
   mode: string; balanced: number; live: number; interactive: number; samplingCounters?: number; reflectionCounters?: number; bounces?: 1 | 2 | 3 | 4;
@@ -39,7 +39,7 @@ export function lightingOptions(defaultsForView?: Pick<HybridOptions, "lightRadi
     reflections: !!full || mode === "reflection",
   });
   return {
-    ...preset, prewarm, effects: defaults.effects,
+    ...preset, prewarm, effects: defaults.effects, retainedPrepass: defaults.retainedPrepass,
     raySampling: sys.raySampling ?? defaults.raySampling,
     radianceCache,
     samplingCounters: !!sys.samplingCounters,

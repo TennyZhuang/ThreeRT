@@ -72,6 +72,7 @@ interface Point {
   frame: number; frameNs: number; callbackNs: number; turnNs: number;
   rayBytes: number; raySectionBytes?: number; rayBatchBytes?: number; rayRetainedUpdates?: number;
   writeBytes: number; commandBytes: number; submitBytes: number; uploadBytes: number;
+  bundleBytes?: number; bundleWorkNs?: number;
   rayReadNs: number; writeReadNs: number; commandReadNs: number; submitReadNs: number;
   stageNs: number; submitWorkNs: number; rayWorkNs: number; rayStagingNs: number;
   asyncSubmits?: number; asyncCallbacks?: number; replayNs?: number; replayWaitNs?: number; replayStageNs?: number; replayQueueNs?: number;
@@ -102,6 +103,7 @@ function metrics(s: Point) {
     submitWork: s.submitWorkNs / 1e6, drawItems: s.js.draws ?? 0, renderLists: s.js.lists ?? 0,
     writeRead: s.writeReadNs / 1e6, commandRead: (s.commandReadNs + s.submitReadNs) / 1e6,
     bytes: s.rayBytes + s.commandBytes + s.writeBytes + s.submitBytes,
+    bundleBytes: s.bundleBytes ?? 0, bundleWork: (s.bundleWorkNs ?? 0) / 1e6,
     rayBytes: s.rayBytes, raySectionBytes: s.raySectionBytes ?? 0,
     rayBatchBytes: s.rayBatchBytes ?? 0, rayRetainedUpdates: s.rayRetainedUpdates ?? 0,
     writeBytes: s.writeBytes, commandBytes: s.commandBytes + s.submitBytes,

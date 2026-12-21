@@ -1274,6 +1274,35 @@ if (!log.includes("hardware ray queries: true")) {
   assert.deepEqual(movement.map(f => f.rayRetainedUpdates), [0, 0, 1, 0, 36, 0]);
   assert.deepEqual(movement.map(f => f.rayBatchBytes), [0, 0, 4, 0, 4, 0]);
   assert.equal(movement[4].rayBytes, 4, "parent motion resent per-copy ray packets");
+  if (movement[0].bundleBytes !== undefined) {
+    assert.ok(movement.some(f => f.bundleBytes > 0 && f.bundleWorkNs > 0), "missing native bundle recording");
+    assert.ok(movement.every(f => f.bundleBytes <= f.commandBytes));
+    assert.equal(movement[4].bundleBytes, 0, "stable commands were recorded again after parent motion");
+  }
+
+  // Compare full native G-buffer replay against the same scene and shaders
+  // with retention disabled. Counters prevent an all-fallback false positive.
+  const prepassFrames = 24;
+  const reference: Buffer[] = [];
+  for (const retainedPrepass of [false, true]) {
+    const dir = join(out, "test", retainedPrepass ? "prepass-retained" : "prepass-direct");
+    mkdirSync(dir, { recursive: true });
+    const source = dir + ".js";
+    const entry = join(root, "webgpu/tests/entries/retained-prepass.ts");
+    writeFileSync(source, await bundleHybridEntry(entry, { defaults: { quality: "balanced", retainedPrepass } }));
+    const paths = Array.from({ length: prepassFrames }, (_, i) => join(dir, String(i).padStart(5, "0") + ".png"));
+    for (const p of paths) if (existsSync(p)) unlinkSync(p);
+    const samples = readings(run(["--script", source, "--frames", String(prepassFrames), "--sequence", dir], true));
+    assert.ok(samples.every(s => s.active));
+    assert.equal(samples[0].prepassReusedDraws, 0);
+    assert.equal(samples.at(-1)!.prepassReusedDraws, retainedPrepass ? 3 : 0);
+    for (const [i, path] of paths.entries()) {
+      const data = PNG.sync.read(readFileSync(path)).data;
+      if (!retainedPrepass) reference.push(data);
+      else assert.ok(data.equals(reference[i]), "retained prepass mismatch at frame " + i);
+    }
+  }
+  console.log("[hybrid] Native bundle and direct G-buffer images match for", prepassFrames, "frames");
   assert.match(run(["--script", adapted, "--frames", "4", "--shot", file("auto")], true), /entry .*"active":true/);
   compare("original", "auto");
   run(["--script", script], false);
