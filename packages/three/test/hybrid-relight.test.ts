@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three/webgpu";
-import { LightWriter } from "../src/hybrid-lights.ts";
+import { lights } from "three/tsl";
+import { LightWriter, MaterialLights } from "../src/hybrid-lights.ts";
 import { historyControl, LightRegions, regionStart, regionFloats, regionCapacity } from "../src/hybrid-relight.ts";
 import { TemporalFilter } from "../src/hybrid-temporal.ts";
 
@@ -55,6 +56,43 @@ test("a finite lamp does not discard distant history, unbounded changes and over
   assert.equal(tick(),1);
   assert.equal(filter.regions.overflow,true);
   assert.equal(tick(),2);
+});
+
+test("only material light edits cut history when scene and material rows share a buffer", t => {
+  if (!("GPUBufferUsage" in globalThis)) {
+    Reflect.set(globalThis, "GPUBufferUsage", { STORAGE: 128, COPY_DST: 8 });
+    t.after(() => { Reflect.deleteProperty(globalThis, "GPUBufferUsage"); });
+  }
+  const device = {
+    limits: { maxStorageBufferBindingSize: 4096 },
+    createBuffer: ({size}: {size: number}) => ({size}),
+    queue: { writeBuffer() {} },
+  } as unknown as GPUDevice;
+  const lists = new MaterialLights();
+  const p = new Float32Array(regionStart + regionFloats);
+  const lamp = new T.PointLight(0xffffff, 10, 5);
+  const privateLight = new T.AmbientLight();
+  const a = lights([privateLight]), b = lights([]);
+  const panel = new T.MeshStandardNodeMaterial();
+  function tick(node?: T.LightsNode, sceneLight = true) {
+    lists.begin();
+    if (node) { lists.add(a); lists.add(b); }
+    lists.bind(panel, node);
+    if (sceneLight) lists.scene.push(lamp);
+    lists.finishScene([], p);
+    const bytes = lists.rows.bytes ? lists.rows.upload(device) : 0;
+    return [lists.materialChanged, bytes > 0];
+  }
+  assert.deepEqual(tick(a), [true, true]);
+  assert.deepEqual(tick(a), [false, false]);
+  lamp.position.x = 2;
+  assert.deepEqual(tick(a), [false, true]);
+  privateLight.intensity = 2;
+  assert.deepEqual(tick(a), [true, true]);
+  assert.deepEqual(tick(b), [true, false]);
+  assert.deepEqual(tick(b, false), [false, false]);
+  assert.deepEqual(tick(undefined, false), [true, false]);
+  assert.deepEqual(tick(undefined, false), [false, false]);
 });
 
 test("shadow routing only rejects replaced channels, lighting cuts keep geometric motion", () => {

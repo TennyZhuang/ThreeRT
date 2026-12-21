@@ -55,6 +55,7 @@ export class Rows {
     }
   }
   get bytes() { return this.count * 4; }
+  get changed() { return this.dirty < this.count; }
   upload(device: GPUDevice) {
     if (!this.buffer || this.buffer.size < this.bytes) {
       this.buffer?.destroy();

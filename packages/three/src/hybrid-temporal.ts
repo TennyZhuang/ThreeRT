@@ -862,13 +862,15 @@ export class TemporalFilter {
 
   reset() {
     this.frame = 0;
-    this.probes?.invalidate();
     this.invalidateLighting();
   }
 
   // A light edit invalidates old radiance. Preserve the sample sequence so
   // an animated light cannot pin a half-resolution pass to one subpixel.
-  invalidateLighting() { this.historyFrames = 0; }
+  invalidateLighting() {
+    this.probes?.invalidate();
+    this.historyFrames = 0;
+  }
 
   prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false) {
     const scoped = params.length >= regionStart + regionFloats && this.usesLightingHistory;
@@ -888,10 +890,10 @@ export class TemporalFilter {
     // world surface can still be valid when the camera turns back.
     if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target) this.reset();
     else {
-      if (cut) { this.probes?.invalidate(); this.invalidateLighting(); }
+      if (cut) this.invalidateLighting();
       if (
         Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
-        Math.abs(1 - scale / this.projectionScale) > 0.18) { this.frame = 0; this.invalidateLighting(); }
+        Math.abs(1 - scale / this.projectionScale) > 0.18) { this.frame = this.historyFrames = 0; }
     }
     for (let i = 0; i < this.shadowIds.length; i++) {
       const id = lights[i]?.id ?? -1;

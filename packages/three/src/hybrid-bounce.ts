@@ -279,8 +279,8 @@ export class BounceMaterials {
     inverse.toArray(props,56);
     const box = new THREE.Matrix4().makeScale(shape.half.x,shape.half.y,shape.half.z).setPosition(shape.center);
     inverse.premultiply(box.invert());
-    if (m.lightsNode) {
-      const list = this.lists().add(m.lightsNode);
+    const list = this.materialLights(m, m.lightsNode);
+    if (list) {
       if (!list.offset) return bad("custom volume lighting");
       props[72]=list.offset;
       row?.compiled.push("lightsNode");
@@ -346,7 +346,12 @@ export class BounceMaterials {
     return this.lightLists ??= new MaterialLights(this.evaluateLight, this.shadowLayers, this.lightWriter);
   }
 
+  private materialLights(material: THREE.Material, node?: THREE.LightsNode | null) {
+    return (node ? this.lists() : this.lightLists)?.bind(material, node);
+  }
+
   get sceneLights() { return this.lightLists?.scene; }
+  get materialLightsChanged() { return this.lightLists?.materialChanged ?? false; }
 
   sceneLight(light: THREE.Light) {
     this.lists().scene.push(light);
@@ -640,9 +645,7 @@ export class BounceMaterials {
     const uv = !!(extended.uv || (model==="phong" && props[97]) || alpha || row[12] || row[13] || row[14] || row[15] || props[42] || props[54] || props[55] ||
       fn?.inputs.uv || fn?.inputs.tangentFrame);
     const lit = !this.visibilityOnly && !unlit && model !== "matcap" && model !== "normal";
-    const selectedLights = selected ?? mat.lightsNode;
-    const lights = lit && selectedLights
-      ? this.lists().add(selectedLights) : undefined;
+    const lights = lit ? this.materialLights(mat, selected ?? mat.lightsNode) : undefined;
     if (lights) row[23] |= lights.offset << 10;
     const missingMap = !this.visibilityOnly && !props[97] && (model === "toon" || modelMap(model,mat));
     if ((!fn && (entry.failure || entry.fn)) || (!this.visibilityOnly && model === "fallback")) this.dropped++;
@@ -868,7 +871,7 @@ export class BounceMaterials {
     const before = lists?.buffer;
     const a = rows.buffer, b = materials.buffer, c = normals.buffer, d = corners.buffer, e = groups.buffer, f = attributes.buffer;
     const lightBytes = listed ? lists!.upload(device) : 0;
-    this.lightListsChanged = lightBytes !== 0;
+    this.lightListsChanged = lightBytes !== 0 || this.materialLightsChanged;
     this.uploadBytes = lightBytes + rows.upload(device) + materials.upload(device) + textures.upload() +
       corners.upload(device) + attributes.upload(device) + (this.parts ? groups.upload(device) : 0);
     const bytes = this.visibilityOnly && !this.coverageSlots.size && !normals.bytes ? 0 : this.gpuNormals ?? normals.upload(device);

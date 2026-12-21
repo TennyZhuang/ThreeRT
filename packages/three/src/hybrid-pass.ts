@@ -847,9 +847,12 @@ export class VisibilityPass {
     if (!resolveIrradiance) this.radiance?.invalidate();
     else if (this.radiance!.lightingChanged(params, scene.environment, emission || this.hits.lightListsChanged)) {
       // This cache compares packed light rows, including shadow routing.
-      // The temporal filter checks scene lights independently.
+      // The temporal filter tracks scene lights separately from material lists.
       this.radiance!.invalidate();
     }
+    // A material can reference lights outside the scene, with no bounds
+    // in the scene's local light history.
+    if (this.hits.materialLightsChanged) this.temporal?.invalidateLighting();
     // Shadows-only views have no secondary list. Include all candidates
     // even when the view budget selects a different subset this frame.
     const candidates = this.draws.shadowCandidates;
