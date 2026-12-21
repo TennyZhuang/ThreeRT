@@ -35,6 +35,11 @@ test("desktop builds forward the project entry, staged assets and render options
   assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--qualities", "ultra"])), /desktop/);
 });
 
+test("desktop builds forward the primary pixel ceiling and dynamic resolution controls", () => {
+  const flags = ["--renderer", "hybrid", "--upscaler", "temporal", "--target-fps", "60", "--max-render-pixels", "2073600"];
+  assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...flags])), flags);
+});
+
 test("a desktop build can opt into a world-space irradiance cache", () => {
   const opts = ["build", "game.ts", "--renderer", "hybrid"];
   assert.ok(!desktopArgs(parseArgs(opts)).includes("--radiance-cache"));

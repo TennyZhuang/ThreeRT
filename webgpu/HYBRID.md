@@ -422,7 +422,7 @@ The [benchmark](../tools/bench-hybrid-reflections.ts) runs all six orderings on 
 
 ## Quality and reconstruction
 
-The four `--quality` presets match `rayTracingOptions`. The per-instance API defaults to `balanced`. The CLI can also bake `--upscaler`, `--denoiser` and `--render-scale` into the JS bundle. Executable flags take priority over build defaults.
+The four `--quality` presets match `rayTracingOptions`. The per-instance API defaults to `balanced`. The CLI can also bake `--upscaler`, `--denoiser`, `--render-scale`, `--target-fps` and `--max-render-pixels` into the JS bundle. Executable flags take priority over build defaults.
 
 | Preset | Shadow / light | AO | Diffuse | Specular | Reflection segments | Ray dimensions | Render scale with reconstruction |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -449,9 +449,25 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 | `rayScale`, `historyLength` | Ray dimensions of 1 or 0.5 relative to the primary input. History cap of 2–32 frames, default 12 |
 | `shadowRayScale`, `diffuseRayScale`, `reflectionRayScale` | Optional [per-effect overrides](#independent-ray-resolutions) of 1 or 0.5. Shadows and AO share a grid. |
 | `denoiser` | `off`, `spatial`, `temporal`, `auto`, `dlss-rr`, `metalfx-denoised` or `oidn`. Auto uses temporal filtering. A half grid still needs a spatial resolve |
-| `upscaler`, `renderScale` | `off` by default, or `auto`, `fsr`, `dlss`, `metalfx`. Scale is ⅓–1 when reconstruction is active. DLSS at native size requests DLAA. Joint methods choose the reconstruction provider themselves |
+| `upscaler`, `renderScale` | `off` by default, or `auto`, `temporal`, `fsr`, `dlss`, `metalfx`. Scale is ⅓–1 when reconstruction is active. DLSS at native size requests DLAA. Joint methods choose the reconstruction provider themselves |
 
-FSR 1 runs on the shared GPU. The selected native provider can negotiate its input dimensions. An unsupported provider falls back to FSR and reports a reason. Motion and guide textures use the primary render resolution. Vendor temporal modes jitter a full perspective view and restore the camera before post-processing. Reconstruction bypasses depth-texture outputs, partial or XR views and preserved backgrounds that need an existing target. OIDN is an explicit, blocking offline operation on the final HDR image. Its hybrid path currently uses color alone.
+### Primary resolution and GPU budget
+
+```sh
+./out/hybrid/threert-hybrid --window --mode hybrid --target-fps 60 --max-render-pixels 2073600
+```
+
+The output stays at the requested size. The optional `maxRenderPixels` ceiling limits the requested primary pixel count before the ray-grid scales apply. For example, 3840 × 2160 output with a 2,073,600 pixel ceiling requests a 1920 × 1080 primary view. A half-rate diffuse grid then traces at 960 × 540. Use `renderWidth` and `renderHeight` for the actual provider input and `outputWidth` and `outputHeight` for the final view.
+
+Either budget option defaults to the built-in `temporal` upscaler with a scale ceiling of 1. An explicit `renderScale` lowers that ceiling. An explicit `upscaler: "off"` disables primary scaling. The built-in resolve uses jittered HDR samples, validated motion, local color bounds and output-resolution history. Exactly 2× magnification can reuse four sample phases on stationary views. Camera cuts and size changes restart history.
+
+`targetFps` enables GPU feedback and defaults to adaptive ray sampling. The controller uses asynchronous timestamp pairs on supported devices. It samples roughly every six views and reserves 8% of the frame interval for other work. Sustained overload lowers the scale in steps of 1/16 to half size, or to a lower explicit ceiling. At the floor, `rayBudgetLevel` 1 reduces AO and diffuse samples on stable receivers. Level 2 also limits shadow and secondary reflection promotions. Explicit fixed or Sobol sampling keeps the configured ray budgets. Recovery restores ray quality before raising the primary scale.
+
+`viewGpuMs` is the last completed sample from the primary GPU draw through reconstruction. It excludes earlier scene preparation and acceleration builds, final compositing, application postprocessing and presentation. The target is a quality hint. CPU cost and swapchain waits can still limit frame rate. Without timestamp support the chosen scale stays fixed, `dynamicResolution` is false and `reconstructionFallback` reports the reason.
+
+Supported complete perspective passes can reconstruct the named linear RGBA16F `output` of an MRT while restoring alpha, auxiliary linear RGBA attachments and sampled depth by nearest texel. Auxiliary buffers retain their output dimensions but lose subpixel detail at lower scales. Stencil, multisampled MRT, integer attachments and comparison depth textures keep the original direct draw.
+
+FSR 1 runs on the shared GPU. The selected native provider can negotiate its input dimensions. An unsupported provider falls back to FSR and reports a reason. Motion and guide textures use the primary render resolution. Temporal modes jitter a full perspective view and restore the camera before post-processing. Partial or XR views and preserved backgrounds that need an existing target bypass reconstruction. OIDN is an explicit, blocking offline operation on the final HDR image. Its hybrid path currently uses color alone.
 
 For an enhanced local build, provision the platform SDKs and run the following commands. On the tested Windows host `DLSS_SDK` points to the [NVIDIA SDK](https://github.com/NVIDIA/DLSS/tree/v310.9.16), `VULKAN_SDK` to Vulkan headers, `LIBCLANG_PATH` to libclang and `OIDN_DIR` to the unpacked [Open Image Denoise SDK](https://github.com/RenderKit/oidn/releases/tag/v2.5.0). Each switch is optional. The helper stages the selected Windows runtime libraries into the enhanced directory. Keep that build local and review SDK terms before sharing. Set `THREERT_DLSS=0` to exercise the fallback. MetalFX is compiled on supported Apple targets. Its hybrid behavior still needs hardware verification.
 
@@ -471,7 +487,7 @@ npm run check:hybrid -- --require-rt --require-dlss --require-oidn --window
 
 | Coverage | Current behavior |
 | --- | --- |
-| View | A full canvas or a 2D color target. MRT requires a named `output` attachment and a corresponding MRT output. Three writes the remaining attachments. Single-color reconstruction is bypassed on MRT. Scissor, partial viewports, array cameras, custom render hooks, override materials, log/reversed depth and cube or mip rendering use the ordinary draw |
+| View | A full canvas or a 2D color target. MRT requires a named `output` attachment and a corresponding MRT output. Compatible color and depth attachments resolve together before application postprocessing. Scissor, partial viewports, array cameras, custom render hooks, override materials, log/reversed depth and cube or mip rendering use the ordinary draw |
 | Geometry | Indexed and non-indexed triangle lists, Mesh and InstancedMesh, groups, partial ranges and standard alpha testing. Selected local vertex programs and displacement maps share a computed GPU buffer. BatchedMesh, indirect draws, absolute and color instance morphs, and arbitrary vertex/depth programs have limitations. Wireframe coverage is approximate. The camera keeps its transparent sorting. Mark projected decals explicitly |
 | Secondary materials | Color, emission, vertex RGBA, instance tint, roughness, metalness, tangent normals, clearcoat, UV0 transforms, a subset of TSL, cube and equirectangular environments and approximate dielectric transmission. Unsupported slots can fall back to conventional material fields |
 | Shadow layers | Mesh casters follow each light's shadow camera layers. A camera-invisible proxy only casts shadows for matching lights. Up to three distinct shadow camera layer masks can share one TLAS. Additional masks select raster with `shadow-layers`. The [GPU test](sample/shadow-layers-test.ts) checks individual light channels and a mirrored receiver |

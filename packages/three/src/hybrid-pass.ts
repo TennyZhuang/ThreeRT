@@ -223,7 +223,7 @@ export class VisibilityPass {
     this.settings = this.params.subarray(36, 40);
     this.bounceSamples = this.params.subarray(68, 72);
     if (plan.reconstruct) {
-      this.reconstruction = new Reconstruction(renderer, rays, t => backend.get(t).texture, options);
+      this.reconstruction = new Reconstruction(renderer, device, rays, t => backend.get(t).texture, options);
     }
     if (plan.motion) {
       this.temporal = new TemporalFilter(
@@ -780,7 +780,12 @@ export class VisibilityPass {
     const { main: pipeline, indirectLight, resolveIrradiance, thinHorizontal, thinVertical, coverageRepair } = batch;
     const repair = coverageRepair ? this.repair : undefined;
     const adaptive = stats.raySampling === "adaptive";
+    if (!adaptive) stats.rayBudgetLevel = 0;
     const earlyMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
+    if (!stats.outputWidth) {
+      stats.outputWidth = size.x;
+      stats.outputHeight = size.y;
+    }
     stats.renderWidth = size.x;
     stats.renderHeight = size.y;
     const { grid } = this.samplingPlan;
@@ -848,6 +853,9 @@ export class VisibilityPass {
       this.matrix
         .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
         .toArray(this.projectedParams, params.length);
+    // history.y is zero after a reset. Positive values carry the current
+    // quality level to the validated-history classifier only.
+    if (adaptive && params[145] > 0) params[145] = 1 + stats.rayBudgetLevel;
     device.queue.writeBuffer(uniform, 0, lights.length > 3 ? this.projectedParams : projected ? this.withProjection : params);
     // A joint provider receives noisy lighting and handles its own history.
     // Half-rate tracing still needs the edge-aware expansion to render size.

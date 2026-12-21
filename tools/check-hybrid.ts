@@ -469,12 +469,29 @@ if (!log.includes("hardware ray queries: true")) {
     assert.equal(readings(delayed)[0].pipelineSource,"compileAsync");
   }
   assert.ok(viaPass[0].pipelineSource==="compileAsync" && viaPass.every(s=>s.active && s.instances===2));
-  // A single-color upscaler may not replace the game's multi-attachment target.
+  // Orthographic cameras retain the original application targets.
   const preserved=readings(inspectOutput("mrt-upscale",true,"hybrid","--upscaler","fsr","--render-scale","0.67"));
   for (const state of preserved) assert.partialDeepStrictEqual(state,{
     active:true, upscaler:"off", reconstructionFallback:"multiple-render-targets", renderWidth:641, renderHeight:401,
   });
   equivalent("entry-auto","entry-mrt-upscale");
+  const attachments = join(out,"test/pass-attachments.js");
+  writeFileSync(attachments,await bundleHybridEntry(join(root,"webgpu/tests/entries/pass-attachments.ts")));
+  for (const method of ["temporal","fsr",...(requireDLSS ? ["dlss"] : [])]) {
+    const image = file("attachments-" + method);
+    const calls = readings(run(["--script",attachments,"--frames","8","--shot",image,
+      "--live","--upscaler",method,"--render-scale","0.5"],true));
+    assert.partialDeepStrictEqual(calls.at(-1), {
+      active:true, upscaler:method, reconstructionFallback:null, renderWidth:321, renderHeight:201,
+      outputWidth:641, outputHeight:401,
+    });
+    const {data,width,height} = PNG.sync.read(readFileSync(image));
+    assert.deepEqual([width,height],[641,401]);
+    const at = (x:number,y:number,channel:number) => data[(y*width+x)*4+channel];
+    assert.ok(at(100,100,0)>210 && at(100,100,1)<20,"missing beauty");
+    assert.ok(at(320,100,1)>240 && at(320,300,1)<10,"missing or inverted mask");
+    assert.ok(at(540,100,2)>240 && at(540,300,2)>240,"depth attachment changed");
+  }
   // Both shortcuts can read resolved HDR from PassNode without redirecting
   // its depth or its second output. This emitter is outside the main view.
   for (const mode of ["hit-reuse", "screen-first"]) {
@@ -1478,6 +1495,18 @@ if (!log.includes("hardware ray queries: true")) {
   }
 
   const sr = ["--quality", "balanced", "--render-scale", "0.6666666666666666", "--frames", "8"];
+  const capped = capture("studio", "capped", "--frames", "8", "--max-render-pixels", "64000", "--denoiser", "off");
+  assert.partialDeepStrictEqual(capped, {
+    upscaler: "temporal", reconstructionFallback: null, outputWidth: 641, outputHeight: 401,
+    renderWidth: 319, renderHeight: 200, dynamicResolution: false, viewGpuMs: null,
+  });
+  const dynamic = capture("studio", "dynamic", "--frames", "24", "--target-fps", "60", "--render-scale", "0.5");
+  assert.partialDeepStrictEqual(dynamic, {
+    upscaler: "temporal", raySampling: "adaptive", outputWidth: 641, outputHeight: 401,
+    renderWidth: 321, renderHeight: 201,
+  });
+  if (dynamic.dynamicResolution) assert.ok(dynamic.viewGpuMs > 0);
+  else assert.equal(dynamic.reconstructionFallback, "gpu-timestamps-unavailable");
   const fsr = capture("studio", "fsr", ...sr, "--upscaler", "fsr");
   assert.partialDeepStrictEqual(fsr, { upscaler: "fsr", reconstructionFallback: null, renderWidth: 428, renderHeight: 268 });
   if (process.platform !== "darwin") {
