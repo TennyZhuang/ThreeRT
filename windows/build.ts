@@ -93,6 +93,7 @@ if (!flag("--skip-js")) {
   }
 }
 if (!existsSync(join(page, "runtime.js"))) throw new Error(`${page} is missing: run without --skip-js`);
+run("node", [join(root, "tools/check-package-compat.ts"), join(page, "three-hybrid.js")]);
 cpSync(page, join(R, "page"), { recursive: true });
 const shared = join(root, "macos/ThreeRT/Resources");
 cpSync(join(shared, "fonts"), join(R, "fonts"), { recursive: true });

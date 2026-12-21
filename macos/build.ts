@@ -52,6 +52,8 @@ if (!flag("--skip-js")) {
   });
 }
 
+run("node", [join(root, "tools/check-package-compat.ts"), join(page, "three-hybrid.js")]);
+
 // 2. The native page: a static library for Apple silicon.
 const lib = join(out, "lib");
 if (!flag("--skip-cargo")) {
@@ -80,6 +82,8 @@ const icns = join(out, "AppIcon.icns");
 // The clients' admission (macos/ThreeRT/Input.swift) against the fixtures every implementation reads (android/INPUT.md).
 run("swiftc", ["-parse-as-library", "macos/ThreeRT/Input.swift", "macos/tests/admission.swift", "-o", join(out, "admission-test")]);
 run(join(out, "admission-test"), ["android/catalog/test/admission.tsv"]);
+run("swiftc", ["-parse-as-library", "macos/ThreeRT/PackageFiles.swift", "macos/tests/packages.swift", "-o", join(out, "package-test")]);
+run(join(out, "package-test"), []);
 run("xcodegen", ["generate", "--spec", join(here, "project.yml"), "--project", here], { cwd: here });
 const derived = join(out, "dd");
 const env = { ...process.env, THREERT_VERSION: version, THREERT_BUILD: buildNumber };

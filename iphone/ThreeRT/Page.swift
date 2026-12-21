@@ -213,7 +213,7 @@ private final class Engine: NSObject {
         case "abort":
             if let id = m["id"] as? Int { main { $0.abort(id) } }
         case "storage":
-            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { UserDefaults.standard.set(value, forKey: storageKey) }
+            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { Paths.savePageStorage(value, for: storageKey) }
         case "error":
             let reason = (m["message"] as? String) ?? "The game stopped"
             main { $0.fail(reason) }
@@ -487,7 +487,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "preset": "original",
             "frameLatency": 2,
             "tune": hybrid ? "stock" : "handheld",
-            "storage": UserDefaults.standard.string(forKey: storageKey) ?? "{}",
+            "storage": Paths.pageStorage(storageKey),
             "companion": false,
             "lang": pageLanguage(),
             "input": ["capabilities": device.capabilities.sorted(), "mode": device.mode.rawValue, "scheme": scheme.rawValue],

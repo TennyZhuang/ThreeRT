@@ -24,47 +24,6 @@ struct Manifest: Decodable {
     var input: InputDeclaration?
 }
 
-/// A package's files.json: what to download, and the plan the page runs.
-struct PackageFiles: Decodable {
-    struct File: Decodable { let sha256: String; let bytes: Int64 }
-    var format: Int
-    var name: String?
-    var version: String?
-    var renderer: String?
-    var entry: String
-    var html: String?
-    var resolution: Int?
-    var files: [String: File]
-    /// The page's module plan (android/runtime/modules.ts), kept as JSON.
-    var modules: [String: Any] = [:]
-    var hybrid: [String: Any]?
-
-    enum Keys: String, CodingKey { case format, name, version, renderer, entry, html, resolution, files }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Keys.self)
-        format = try c.decode(Int.self, forKey: .format)
-        name = try c.decodeIfPresent(String.self, forKey: .name)
-        version = try c.decodeIfPresent(String.self, forKey: .version)
-        renderer = try c.decodeIfPresent(String.self, forKey: .renderer)
-        entry = try c.decode(String.self, forKey: .entry)
-        html = try c.decodeIfPresent(String.self, forKey: .html)
-        resolution = try c.decodeIfPresent(Int.self, forKey: .resolution)
-        files = try c.decode([String: File].self, forKey: .files)
-    }
-
-    static func parse(_ data: Data) throws -> PackageFiles {
-        var files = try JSONDecoder().decode(PackageFiles.self, from: data)
-        let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        files.modules = raw["modules"] as? [String: Any] ?? [:]
-        files.hybrid = raw["hybrid"] as? [String: Any]
-        guard files.format == 1 else { throw Failure("This package needs a newer ThreeRT (format \(files.format))") }
-        guard let entry = files.modules[files.entry] as? [String: Any], entry["sha256"] is String else { throw Failure("The package's files.json has no plan for \(files.entry)") }
-        return files
-    }
-
-    var total: Int64 { files.values.reduce(0) { $0 + $1.bytes } }
-}
-
 /// What a package costs: the bytes a download moves and the bytes it keeps. Servers often compress a package's files
 /// on the way (EdinburghRT's are stored brotli-compressed: 643 MB of files, 206 MB over the network), so the files.json
 /// sizes overstate the download. Library.probe asks the server: a HEAD request per file with the encodings URLSession
@@ -87,12 +46,6 @@ struct PackageSize: Codable, Hashable {
     var download: String { (exact ? "" : "≈") + bytes(transfer) }
 }
 
-struct Failure: LocalizedError {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var errorDescription: String? { text }
-}
-
 /// A project from GitHub.
 struct Project: Codable, Hashable, Identifiable {
     var repo: String
@@ -106,6 +59,8 @@ struct Project: Codable, Hashable, Identifiable {
     var resolution: Int?
     /// The digest of the files.json installed, and its size on disk.
     var installed: String?
+    /// A later GitHub manifest may point to another folder before that update can run.
+    var installedURL: URL?
     var bytes: Int64?
     /// The published package's download and disk sizes (Library.measure).
     var size: PackageSize?
@@ -179,6 +134,7 @@ final class Library: ObservableObject {
     private init() {
         loadCatalog()
         loadProjects()
+        if Hooks.installedOnly { return }
         Task {
             await refresh()
             for p in projects where !installed(p) { await measure(p.id) }
@@ -250,6 +206,9 @@ final class Library: ObservableObject {
             if list[i].input == nil { list[i].input = Project.edinburgh.input }
         }
         else { list.insert(Project.edinburgh, at: 0) }
+        for i in list.indices where list[i].installed != nil && list[i].installedURL == nil {
+            list[i].installedURL = list[i].filesURL
+        }
         projects = list
         if let url = Bundle.main.url(forResource: "edinburghrt", withExtension: "webp", subdirectory: "featured"), let image = PlatformImage(contentsOfFile: url.path) {
             covers[Project.edinburgh.id] = image
@@ -351,14 +310,18 @@ final class Library: ObservableObject {
     func installed(_ p: Project) -> Bool { p.installed != nil && FileManager.default.fileExists(atPath: Library.filesCopy(p).path) }
 
     /// Downloads the project's package: files.json, then every file it lists (checked against its digest).
-    func install(_ id: String) async throws {
+    func install(_ id: String, candidate: Data? = nil) async throws {
         guard let p = project(id), let filesURL = p.filesURL else { throw Failure("This project has not published a ThreeRT package yet") }
         installs[id] = Install()
         do {
-            var request = URLRequest(url: filesURL)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure("No package at \(filesURL.absoluteString)") }
+            let data: Data
+            if let candidate { data = candidate }
+            else {
+                let request = URLRequest(url: filesURL, cachePolicy: .reloadIgnoringLocalCacheData)
+                let (body, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure("No package at \(filesURL.absoluteString)") }
+                data = body
+            }
             let files = try PackageFiles.parse(data)
             let digest = sha256Hex(data)
             // Progress counts bytes over the network: each file's compressed length where its server compresses it.
@@ -403,19 +366,23 @@ final class Library: ObservableObject {
                     next()
                 }
             }
-            for file in files.files.values where !Blobs.has(file.sha256) { throw Failure("The package lists a file outside its own site") }
-            let copy = Library.filesCopy(p)
-            try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: copy, options: .atomic)
+            try Task.checkCancellation()
+            guard let current = project(id), current.filesURL == filesURL, current.installed == p.installed else {
+                throw Failure("The project changed during this download. Please try again.")
+            }
+            try files.commit(to: Library.filesCopy(p), hasBlob: Blobs.has)
             if let i = projects.firstIndex(where: { $0.id == id }) {
                 projects[i].installed = digest
+                projects[i].installedURL = filesURL
                 projects[i].bytes = files.total
                 if let v = files.version { projects[i].version = v }
             }
             saveProjects()
             installs[id] = nil
         } catch {
-            installs[id]?.failure = error.localizedDescription
+            installs[id]?.failure = installed(p)
+                ? "Playing the installed copy. " + error.localizedDescription
+                : error.localizedDescription
             throw error
         }
     }
@@ -486,9 +453,14 @@ final class Library: ObservableObject {
         guard let p = project(id), installed(p), let filesURL = p.filesURL else { return }
         let request = URLRequest(url: filesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200, sha256Hex(data) != p.installed,
-              (try? PackageFiles.parse(data)) != nil else { return }
-        try? await install(id)
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let current = project(id), current.filesURL == filesURL, current.installed == p.installed else { return }
+        if sha256Hex(data) == p.installed {
+            if installs[id]?.failure != nil { installs[id] = nil }
+            return
+        }
+        // Commit exactly the plan just checked, even if the server changes mid-update.
+        try? await install(id, candidate: data)
     }
 
     /// Removes a project's downloaded files (blobs no other package lists stay until the cache is cleared).
@@ -496,13 +468,15 @@ final class Library: ObservableObject {
         guard let i = projects.firstIndex(where: { $0.id == id }) else { return }
         try? FileManager.default.removeItem(at: Library.filesCopy(projects[i]))
         projects[i].installed = nil
+        projects[i].installedURL = nil
         projects[i].bytes = nil
+        installs[id] = nil
         saveProjects()
     }
 
     /// What the page needs to open an installed project.
     func launch(_ p: Project) throws -> Launch {
-        guard let filesURL = p.filesURL, let data = try? Data(contentsOf: Library.filesCopy(p)) else { throw Failure("\(p.name) is not installed") }
+        guard let filesURL = p.installedURL ?? p.filesURL, let data = try? Data(contentsOf: Library.filesCopy(p)) else { throw Failure("\(p.name) is not installed") }
         let files = try PackageFiles.parse(data)
         guard let index = URL(string: files.html ?? "index.html", relativeTo: filesURL)?.absoluteURL else { throw Failure("Invalid package") }
         var pins: [URL: String] = [:]
@@ -517,8 +491,9 @@ final class Library: ObservableObject {
             "renderer": files.renderer ?? p.renderer,
             "revision": ["modules": files.modules],
         ]
-        if let input = p.input { game["input"] = input.json }
+        if let input = files.input ?? p.input?.json { game["input"] = input }
         if let hybrid = files.hybrid { game["hybrid"] = hybrid }
+        if let hybridV2 = files.hybridV2 { game["hybridV2"] = hybridV2 }
         var origin = URLComponents()
         origin.scheme = "https"
         origin.host = filesURL.host
@@ -534,7 +509,7 @@ final class Library: ObservableObject {
     func clearCache() {
         Blobs.clear()
         URLCache.shared.removeAllCachedResponses()
-        for i in projects.indices { projects[i].installed = nil; projects[i].bytes = nil }
+        for i in projects.indices { projects[i].installed = nil; projects[i].installedURL = nil; projects[i].bytes = nil }
         try? FileManager.default.removeItem(at: Paths.support.appendingPathComponent("packages"))
         saveProjects()
     }

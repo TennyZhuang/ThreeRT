@@ -31,3 +31,27 @@ const ultra = {
 export const qualityProfiles = { low, medium, high, ultra } as const;
 export type RayTracingQuality = keyof typeof qualityProfiles;
 export const qualityNames = Object.freeze(Object.keys(qualityProfiles));
+
+/** Shared by the runtime and the format-1 package writer. Keep this
+ * calculation independent of Three.js, GPU and DOM types. */
+export function qualitySamples(preset: typeof qualityProfiles[RayTracingQuality], options: {
+  ambientOcclusion?: boolean; reflections?: boolean; globalIllumination?: boolean;
+  diffuseBounces?: number; aoSamples?: number; diffuseSamples?: number; reflectionSamples?: number;
+}) {
+  const { ambientOcclusion, reflections, globalIllumination } = options;
+  // A positive switch can enable a lobe omitted by a cheap profile. A zero
+  // sample override is intentional, and an explicit disable always wins.
+  const diffuse = globalIllumination === false ? 0 :
+    options.diffuseSamples ?? (globalIllumination && !preset.diffuseSamples ? 1 : preset.diffuseSamples);
+  const specular = reflections === false ? 0 :
+    options.reflectionSamples ?? (reflections && !preset.reflectionSamples ? 2 : preset.reflectionSamples);
+  // When both indirect lobes trace their own visibility, a separate AO
+  // pass counts local blockers twice. An explicit AO request still wins.
+  const complete = options.diffuseBounces && diffuse >= 1 && specular >= 1;
+  const skipAO = ambientOcclusion === false || (complete && ambientOcclusion !== true && options.aoSamples === undefined);
+  return {
+    aoSamples: skipAO ? 0 : options.aoSamples ?? preset.aoSamples,
+    diffuseSamples: diffuse,
+    reflectionSamples: specular,
+  };
+}

@@ -132,6 +132,7 @@ for(const game of hosted) {
 writeFileSync(join(assets,'catalog.json'),JSON.stringify(catalog));
 }
 if (flags.has('--js-only')) process.exit(0);
+if (!app) exec(process.execPath,join(root,'../tools/check-package-compat.ts'),join(assets,'three-hybrid.js'));
 if (!flags.has('--reuse-native')) {
   exec('cargo','build','--locked','--profile',profile,'--manifest-path',join(root,'native/Cargo.toml'),'--target','aarch64-linux-android');
 }

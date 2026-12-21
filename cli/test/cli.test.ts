@@ -277,7 +277,12 @@ test("package bundles one module, keeps assets under the site root and lists eve
   const plan = JSON.parse(readFileSync(join(result.out, "files.json"), "utf8"));
   assert.deepEqual(Object.keys(plan.files).sort(), ["game.js", "index.html", "scene/a.bin"]);
   assert.equal(plan.renderer, "hybrid");
-  assert.deepEqual(plan.hybrid, { quality: "medium" });
+  assert.deepEqual(plan.hybrid, {
+    renderScale: 2 / 3, rayScale: 0.5, shadowSamples: 6, aoSamples: 8,
+    diffuseSamples: 3, reflectionSamples: 4, reflectionBounces: 1,
+    maxTransparentLayers: 4, maxTransmissionCrossings: 4,
+  });
+  assert.equal(plan.hybridV2, undefined);
   assert.equal(plan.files["scene/a.bin"].sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   const code = readFileSync(join(result.out, "game.js"), "utf8");
   assert.equal(plan.modules["game.js"].length, code.length);

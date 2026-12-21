@@ -32,6 +32,14 @@ final class HybridProfile {
         JSONObject hybrid = game.optJSONObject("hybrid");
         hybrid = hybrid == null ? new JSONObject() : parse(hybrid.toString());
         boolean high = device != null && device.isHigh();
+        // A format-1 package may have expanded a desktop preset into explicit
+        // fields. Those take precedence over "low" in the renderer. Keep the
+        // handheld budget even with those packages and optional refinements.
+        out.remove("hybridV2");
+        for (String key : new String[]{"renderScale", "rayScale", "shadowRayScale", "diffuseRayScale",
+                "reflectionRayScale", "maxTransparentLayers", "maxTransmissionCrossings", "targetFps", "maxRenderPixels"}) {
+            hybrid.remove(key);
+        }
         put(hybrid, "quality", "low");
         put(hybrid, "ambientOcclusion", false);
         put(hybrid, "globalIllumination", false);

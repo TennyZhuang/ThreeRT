@@ -9,50 +9,6 @@ using System.Text.RegularExpressions;
 
 namespace ThreeRT;
 
-public static class J
-{
-    public static string? S(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-    public static int? I(JsonNode? n) => n is JsonValue v ? v.TryGetValue<int>(out var x) ? x : v.TryGetValue<double>(out var d) ? (int)d : null : null;
-    public static long L(JsonNode? n) => n is JsonValue v ? v.TryGetValue<long>(out var x) ? x : v.TryGetValue<double>(out var d) ? (long)d : 0 : 0;
-    public static bool B(JsonNode? n) => n is JsonValue v && v.TryGetValue<bool>(out var b) && b;
-}
-
-/// A package's files.json: what to download, and the plan the page runs.
-public sealed class PackageFiles
-{
-    public sealed record File(string Sha256, long Bytes);
-    public int Format;
-    public string? Name, Version, Renderer, Html;
-    public string Entry = "";
-    public int? Resolution;
-    public Dictionary<string, File> Files = new();
-    /// The page's module plan (android/runtime/modules.ts), kept as JSON.
-    public JsonObject Modules = new();
-    public JsonObject? Hybrid;
-
-    public long Total => Files.Values.Sum(f => f.Bytes);
-
-    public static PackageFiles Parse(byte[] data)
-    {
-        if (JsonNode.Parse(data) is not JsonObject o) throw new Failure("The package's files.json is not valid");
-        var f = new PackageFiles
-        {
-            Format = J.I(o["format"]) ?? 0,
-            Name = J.S(o["name"]), Version = J.S(o["version"]), Renderer = J.S(o["renderer"]), Html = J.S(o["html"]),
-            Entry = J.S(o["entry"]) ?? "",
-            Resolution = J.I(o["resolution"]),
-            Modules = o["modules"]?.DeepClone() as JsonObject ?? new(),
-            Hybrid = o["hybrid"]?.DeepClone() as JsonObject,
-        };
-        if (f.Format != 1) throw new Failure($"This package needs a newer ThreeRT (format {f.Format})");
-        if (o["files"] is JsonObject files)
-            foreach (var (path, v) in files)
-                if (J.S(v?["sha256"]) is { } sha) f.Files[path] = new File(sha, J.L(v?["bytes"]));
-        if (f.Modules[f.Entry] is not JsonObject entry || J.S(entry["sha256"]) == null) throw new Failure($"The package's files.json has no plan for {f.Entry}");
-        return f;
-    }
-}
-
 /// What a package costs: the bytes a download moves and the bytes it keeps. Servers often compress a package's files on
 /// the way (EdinburghRT's are stored brotli-compressed: 643 MB of files, 206 MB over the network), so the files.json
 /// sizes overstate the download. Library.Probe asks the server: a HEAD request per file with the encodings the app
@@ -90,6 +46,7 @@ public sealed class Project
     public int? Resolution { get; set; }
     /// The digest of the files.json installed, and its size on disk.
     public string? Installed { get; set; }
+    public Uri? InstalledUrl { get; set; }
     public long? Bytes { get; set; }
     /// The published package's download and disk sizes (Library.Measure).
     public PackageSize? Size { get; set; }
@@ -260,6 +217,7 @@ public sealed class Library
         var edinburgh = ThreeRT.Project.Edinburgh();
         var i = list.FindIndex(p => p.Id.Equals(edinburgh.Id, StringComparison.OrdinalIgnoreCase));
         if (i >= 0) { list[i].Featured = true; list[i].Input ??= edinburgh.Input; } else list.Insert(0, edinburgh);
+        foreach (var p in list) if (p.Installed != null) p.InstalledUrl ??= p.FilesUrl;
         Projects = list;
         var featured = Path.Combine(Program.Resources, "featured", "edinburghrt.jpg");
         if (File.Exists(featured)) Covers[edinburgh.Id] = featured;
@@ -384,15 +342,19 @@ public sealed class Library
             using var response = await Http.Client.SendAsync(request, cancel.Token);
             if ((int)response.StatusCode != 200) return;
             var data = await response.Content.ReadAsByteArrayAsync(cancel.Token);
-            if (Hash.Hex(data) == p.Installed) return;
-            PackageFiles.Parse(data);
+            if (Project(id) is not { } current || current.FilesUrl != filesUrl || current.Installed != p.Installed) return;
+            if (Hash.Hex(data) == p.Installed)
+            {
+                if (Installs.TryGetValue(id, out var old) && old.Failure != null) { Installs.Remove(id); Notify(); }
+                return;
+            }
+            await Install(id, data);
         }
-        catch { return; }
-        try { await Install(id); } catch { }
+        catch { /* Offline or rejected update. The installed plan is still playable. */ }
     }
 
     /// Downloads the project's package: files.json, then every file it lists (checked against its digest).
-    public async Task Install(string id)
+    public async Task Install(string id, byte[]? candidate = null)
     {
         var p = Project(id);
         if (p?.FilesUrl is not { } filesUrl) throw new Failure("This project has not published a ThreeRT package yet");
@@ -401,11 +363,15 @@ public sealed class Library
         Notify();
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
-            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-            using var response = await Http.Client.SendAsync(request);
-            if ((int)response.StatusCode != 200) throw new Failure($"No package at {filesUrl.AbsoluteUri}");
-            var data = await response.Content.ReadAsByteArrayAsync();
+            var data = candidate;
+            if (data == null)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, filesUrl);
+                request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+                using var response = await Http.Client.SendAsync(request);
+                if ((int)response.StatusCode != 200) throw new Failure($"No package at {filesUrl.AbsoluteUri}");
+                data = await response.Content.ReadAsByteArrayAsync();
+            }
             var files = PackageFiles.Parse(data);
             var digest = Hash.Hex(data);
             // Progress counts bytes over the network: each file's compressed length where its server compresses it.
@@ -451,13 +417,15 @@ public sealed class Library
             }
             try { await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(Worker))); }
             catch { cancel.Cancel(); throw; }
-            if (files.Files.Values.Any(f => !Blobs.Has(f.Sha256))) throw new Failure("Some of the package's files did not arrive");
-            await File.WriteAllBytesAsync(FilesCopy(p), data);
+            if (Project(id) is not { } current || current.FilesUrl != filesUrl || current.Installed != p.Installed)
+                throw new Failure("The project changed during this download. Please try again.");
+            files.Commit(FilesCopy(p), Blobs.Has);
             var i = Projects.FindIndex(q => q.Id == id);
             if (i >= 0)
             {
                 var q = Projects[i].Copy();
                 q.Installed = digest;
+                q.InstalledUrl = filesUrl;
                 q.Bytes = files.Total;
                 if (files.Version != null) q.Version = files.Version;
                 Projects[i] = q;
@@ -468,7 +436,7 @@ public sealed class Library
         }
         catch (Exception e)
         {
-            install.Failure = e.Message;
+            install.Failure = IsInstalled(p) ? "Playing the installed copy. " + e.Message : e.Message;
             Notify();
             throw;
         }
@@ -532,7 +500,9 @@ public sealed class Library
         try { File.Delete(FilesCopy(Projects[i])); } catch { }
         var q = Projects[i].Copy();
         q.Installed = null;
+        q.InstalledUrl = null;
         q.Bytes = null;
+        Installs.Remove(id);
         Projects[i] = q;
         SaveProjects();
         Notify();
@@ -543,7 +513,7 @@ public sealed class Library
     {
         byte[] data;
         try { data = File.ReadAllBytes(FilesCopy(p)); } catch { throw new Failure($"{p.Name} is not installed"); }
-        if (p.FilesUrl is not { } filesUrl) throw new Failure($"{p.Name} is not installed");
+        if ((p.InstalledUrl ?? p.FilesUrl) is not { } filesUrl) throw new Failure($"{p.Name} is not installed");
         var files = PackageFiles.Parse(data);
         if (!Uri.TryCreate(filesUrl, files.Html ?? "index.html", out var index)) throw new Failure("Invalid package");
         var pins = new Dictionary<Uri, string>();
@@ -558,8 +528,9 @@ public sealed class Library
             ["renderer"] = renderer,
             ["revision"] = new JsonObject { ["modules"] = files.Modules.DeepClone() },
         };
-        if (p.Input != null) game["input"] = p.Input.DeepClone();
+        if ((files.Input ?? p.Input) is { } input) game["input"] = input.DeepClone();
         if (files.Hybrid != null) game["hybrid"] = files.Hybrid.DeepClone();
+        if (files.HybridV2 != null) game["hybridV2"] = files.HybridV2.DeepClone();
         var origin = new Uri($"https://{filesUrl.Host}/");
         return new Launch(p.Id, p.Name, game, index, renderer, new Resources.Scope.Package(origin, new Uri(filesUrl, ".")), pins, files.Resolution ?? p.Resolution ?? 0)
         {
@@ -574,7 +545,7 @@ public sealed class Library
     {
         Blobs.Clear();
         Http.ClearCache();
-        Projects = Projects.Select(p => { var q = p.Copy(); q.Installed = null; q.Bytes = null; return q; }).ToList();
+        Projects = Projects.Select(p => { var q = p.Copy(); q.Installed = null; q.InstalledUrl = null; q.Bytes = null; return q; }).ToList();
         try { Directory.Delete(Paths.Packages, true); } catch { }
         SaveProjects();
         Notify();

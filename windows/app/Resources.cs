@@ -207,8 +207,6 @@ public static class Http
     }
 }
 
-public sealed class Failure(string text) : Exception(text);
-
 /// One page's view of the network: what it may read, which bytes are pinned.
 public sealed class Resources
 {

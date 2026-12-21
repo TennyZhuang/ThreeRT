@@ -12,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../app/Input.cs" />
+    <Compile Include="../app/PackageFiles.cs" />
+    <Compile Include="PackageTest.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

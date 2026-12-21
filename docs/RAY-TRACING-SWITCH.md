@@ -4,6 +4,10 @@ Every ThreeRT client (macOS, Windows, iPhone, Android phones, Android handhelds 
 person the same control over ray tracing, in the same words, with the same states. This is that design; the clients
 implement it in their own toolkit.
 
+[Package compatibility](HYBRID-PACKAGES.md) covers how the player reads lighting
+settings before it creates a renderer. An unknown optional setting must leave
+the switch usable.
+
 ## What it switches
 
 A project with `"renderer": "hybrid"` (docs/PROJECTS.md) draws three.js and traces shadows, reflections and bounce

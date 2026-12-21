@@ -2,6 +2,7 @@
 //
 //   THREERT_OPEN=<id>          open a title (a catalog slug) or a GitHub project
 //                              (github.com/owner/repo; installed first if needed) at launch
+//   THREERT_INSTALLED=1        with THREERT_DATA, play the cached package without refreshing it first
 //   THREERT_DRIVE='[[ms,{…}]]' events to the page at times after its first frame
 //                              (the shell's own: key, hover, touch, button, axis, rayTracing…;
 //                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title,
@@ -18,7 +19,7 @@
 //                              can't run (the iOS Simulator): on, off, switching-on, switching-off, no-hardware,
 //                              locked-on, waiting-on, waiting-off; `+notice` adds the notice, `+explainer` the
 //                              explainer (e.g. `off+notice`)
-//   THREERT_DATA=<folder>      keeps the library, downloads and caches there instead of Application Support / Caches
+//   THREERT_DATA=<folder>      keeps the library, downloads, game saves and caches there
 //                              (a fresh download without touching the person's own); settings are read from UserDefaults
 //                              but no change is saved: set them for a run with launch arguments, e.g. `--args -rayTracing NO`
 //
@@ -31,10 +32,16 @@ import AppKit
 
 @MainActor
 enum Hooks {
+    static let installedOnly = !Preferences.saves && ProcessInfo.processInfo.environment["THREERT_INSTALLED"] == "1"
+
     static func start() {
         let env = ProcessInfo.processInfo.environment
         if let open = env["THREERT_OPEN"], !open.isEmpty {
             if Library.shared.titles.contains(where: { $0.id == open }) { AppState.shared.play(open) }
+            else if installedOnly, let repo = Library.repo(from: open) {
+                // Open through the real launch path. An old fixture must not silently become today's package.
+                AppState.shared.play("github.com/" + repo)
+            }
             else if let repo = Library.repo(from: open) {
                 Task {
                     do {
