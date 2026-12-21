@@ -60,7 +60,6 @@ pub(crate) struct Fsr {
     native: Option<Arc<Native>>,
     version: String,
     last: Option<Instant>,
-    output: Option<wgpu::Texture>,
 }
 
 impl UpscaleProvider for Fsr {
@@ -108,7 +107,6 @@ impl UpscaleProvider for Fsr {
         self.version = unsafe { CStr::from_ptr(provider) }
             .to_string_lossy()
             .into_owned();
-        self.output = None;
         self.last = None;
         Ok(Prepared::ready(size))
     }
@@ -140,31 +138,6 @@ impl UpscaleProvider for Fsr {
             .map_or(1000. / 60., |t| (now - t).as_secs_f32() * 1000.);
         let [w, h] = frame.size.input;
         let [dx, dy] = frame.jitter;
-        // wgpu cannot see an external storage write. Register a partial copy
-        // before first use to trigger its lazy clear here, not at first sampling.
-        // This also keeps initialization safe if the caller drops the commands.
-        let output = frame.output.texture();
-        if self.output.as_ref() != Some(output) {
-            let zero = frame.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("FSR output initialization"),
-                size: 8,
-                usage: wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            encoder.copy_buffer_to_texture(
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &zero,
-                    layout: Default::default(),
-                },
-                output.as_image_copy(),
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.output = Some(output.clone());
-        }
         encoder.transition_resources(
             std::iter::empty(),
             views
