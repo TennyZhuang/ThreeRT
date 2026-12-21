@@ -786,11 +786,11 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   var prior = textureLoad(previousSpecular,specQ,0);
   if (sharp > 0.0 && mirror.z > 0.0) { prior = previousReflection(mirror.xy,specQ,prior); }
   let trustWeight = mirror.z;`}
-  ${adaptive ? `let residual = encodeResidual(p,q,specQ,v.z);
-  textureStore(diffuseOut,p,vec4f(diffuse.rgb,residual));` : "textureStore(diffuseOut,p,diffuse);"}
   let radiance = bounded(specularIn,previousSpecular,p,specQ,prior,
     trustWeight,0.006,broad,sharp,false,REFLECTION_SIGNAL,reflectionStride);
-  ${independent ? "updateReflection(p,history,v.z,select(0.0,radiance.w,trustWeight>0.0),rough);" : ""}
+  ${independent ? "let moments = updateReflection(p,history,v.z,select(0.0,radiance.w,trustWeight>0.0),rough);" : ""}
+  ${adaptive ? `let residual = encodeResidual(p,q,specQ,v.z,${independent ? "reflectionRisk(moments)" : "0.0"});
+  textureStore(diffuseOut,p,vec4f(diffuse.rgb,residual));` : "textureStore(diffuseOut,p,diffuse);"}
   // Reprojection needs the current hit distance, never a trail of old depths.
   textureStore(specularOut,p,vec4f(radiance.rgb,textureLoad(specularIn,p,0).w));` : ""}
 }

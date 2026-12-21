@@ -126,12 +126,20 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, mot
   return history;
 }
 
-fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, rough: f32) {
+// Estimate uncertainty in stops, attenuated near black. A history lost
+// to a moving lobe may be cold while the receiver is still warm.
+fn reflectionRisk(m: ReflectionMoments) -> f32 {
+  let visible = smoothstep(0.0,2.0,m.mean);
+  let noise = smoothstep(0.15,1.0,sqrt(m.variance));
+  return visible*max(noise,1.0-m.confidence);
+}
+
+fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, rough: f32) -> ReflectionMoments {
   // Resolve clears all four channels for unlit objects as well as sky.
   // Zero roughness alone also occurs on valid custom mirrors.
   if (rough < 0.0 || (rough == 0.0 && (textureLoad(depth,p,0) >= 1.0 || receiver(p).w < 0.0))) {
     textureStore(newMoments,p,vec4u(0));
-    return;
+    return ReflectionMoments();
   }
   let energy = reflectionEnergy(textureLoad(specularIn,p,0).rgb);
   let confidence = h.confidence*acceptance;
@@ -146,6 +154,7 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
   let count = min(age,1.0+round(h.moments.age*confidence));
   let m = ReflectionMoments(mix(energy,h.moments.mean,weight),variance,count,confidence);
   textureStore(newMoments,p,vec4u(packMoments(m)));
+  return m;
 }
 `;
 
@@ -155,10 +164,14 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
 export const reflectionSpatial = (guide: boolean) => /* wgsl */ `
 // Limit the log-luminance excursion of a noisy display estimate. Scale
 // all signed channels together, and never turn a miss into a reflection.
-fn stabilizeReflection(value: vec3f, state: ReflectionMoments, strength: f32) -> vec3f {
+fn stabilizeReflection(value: vec3f, state: ReflectionMoments, strength: f32, neighborhood: vec3f) -> vec3f {
   let energy = reflectionEnergy(value);
   let sigma = sqrt(state.variance);
-  let delta = clamp(state.mean-energy,-0.5,0.5);
+  let mean = neighborhood.x / neighborhood.z;
+  let spread = sqrt(max(neighborhood.y / neighborhood.z - mean*mean,0.0));
+  let radius = max(0.08,1.5*spread);
+  let reference = clamp(state.mean,mean-radius,mean+radius);
+  let delta = clamp(reference-energy,-0.5,0.5);
   let support = smoothstep(1.0,4.0,state.age)*state.confidence;
   let inlier = 1.0-smoothstep(1.5,3.0,abs(energy-state.mean)/max(sigma,0.05));
   let gain = exp2(delta*support*inlier*strength);
@@ -187,8 +200,10 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   let face = decodeOct(unpack2x16snorm(surface.y));
   let pos = unproject(p,size,bitcast<f32>(surface.x));
   let tolerance = max(1e-5,abs(pos.w)*length(params.worldFromClip[1].xyz)/f32(size.y));
-  var sum = center.rgb;
-  var total = 1.0;
+  var sum = vec3f(0);
+  var total = 0.0;
+  var neighborhood = vec3f(0);
+  var peak = 0.0;
   // The initial resolve has already averaged adjacent ray cells. Sample
   // across a cell for high-variance rough lobes, within it for glossy ones.
   // Keep the tap positions stable as estimated variance fluctuates.
@@ -216,6 +231,13 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
     let hitGap = select(0.0,abs(center.w-c.w)/max(0.01,max(center.w,c.w)),bothHit);
     if (gap > 0.08 || hitGap > 0.3) { continue; }
     let support = select(smoothstep(0.20,0.34,rough),1.0,bothHit);
+    // Estimate the local range without the centre, so that a single
+    // sparkling texel cannot validate itself. Only count compatible hits.
+    if (bothHit) {
+      let energy = reflectionEnergy(c.rgb);
+      neighborhood += vec3f(energy,energy*energy,1.0);
+      peak = max(peak,energy);
+    }
     // Measure chromatic contrast in the signed signal. Never clamp away
     // negative corrections to the environment, or smooth away a hard edge.
     let contrast = length(center.rgb-c.rgb)/(0.03+length(center.rgb)+length(c.rgb));
@@ -225,7 +247,14 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
     total += w;
     sum += c.rgb*w;
   }
-  let stable = stabilizeReflection(sum/total,state,broad*noise);
-  textureStore(specularOut,p,vec4f(stable,center.w));
+  var value = (sum + center.rgb) / (total+1.0);
+  if (neighborhood.z >= 3.0) {
+    // Limit isolated flashes only in unstable glossy footprints. Retain
+    // the centre's hue and never invent light when the neighbours miss.
+    let excursion = clamp(reflectionEnergy(value)-peak-0.5,0.0,1.5);
+    value *= exp2(-excursion*strength);
+    value = stabilizeReflection(value,state,broad*noise,neighborhood);
+  }
+  textureStore(specularOut,p,vec4f(value,center.w));
 }
 `;
