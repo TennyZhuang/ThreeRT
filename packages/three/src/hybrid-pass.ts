@@ -42,11 +42,10 @@ import { depthTransform } from "./hybrid-depth.ts";
 import { RadianceCache } from "./hybrid-radiance.ts";
 import { ReflectionPass } from "./hybrid-reflections.ts";
 import { counterBinding, RayProbe } from "./hybrid-counters.ts";
-import { checkRaySampling, type RaySampling } from "./hybrid-sampling.ts";
 import type { DirectLight as Light } from "./hybrid-lights.ts";
 import { BounceMaterials } from "./hybrid-bounce.ts";
 import type { SurfaceDispatch } from "./hybrid-programs.ts";
-import { clamp, emptyStats, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
+import { clamp, effectiveSampling, emptyStats, planSampling, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
 import { SceneDraws, type Preview, type TraceEstimate } from "./hybrid-gather.ts";
 
 export type Draw = NonNullable<ReturnType<THREE.WebGPURenderer["getRenderObjectFunction"]>>;
@@ -125,7 +124,7 @@ export class VisibilityPass {
   private readonly secondaryDistance?: number;
   readonly reflections?: ReflectionPass;
   readonly probe?: RayProbe;
-  private readonly raySampling: RaySampling;
+  private readonly samplingPlan: ReturnType<typeof planSampling>;
   private readonly radiance?: RadianceCache;
   private readonly size = new THREE.Vector2();
   private readonly viewport = new THREE.Vector4();
@@ -144,12 +143,9 @@ export class VisibilityPass {
   private readonly pipelines: VisibilityPipelines;
   private current?: { features: string; dispatch: SurfaceDispatch };
   private resolve?: GPUComputePipeline;
-  private readonly denoise: boolean;
-  private readonly half: boolean;
   private readonly repair?: CoverageRepair;
   private repairBytes = 0;
   private readonly temporal?: TemporalFilter;
-  private readonly filter: "off" | "spatial" | "temporal";
   private readonly reconstruction?: Reconstruction;
   private readonly outputTextures: GPUTexture[] = [];
   private readonly bounce?: BounceMaterials;
@@ -212,45 +208,31 @@ export class VisibilityPass {
     const maxShadowLights = options.maxShadowLights ?? 3;
     if (!Number.isInteger(maxShadowLights) || maxShadowLights < 1 || maxShadowLights > 3 + extraShadowCapacity)
       throw new RangeError("maxShadowLights must be an integer from 1 to 11");
-    this.half = options.rayScale === 0.5;
-    if (this.half && options.coverageRepair) this.repair = new CoverageRepair();
-    this.raySampling = checkRaySampling(options.raySampling);
+    const plan = planSampling(options);
+    this.samplingPlan = plan;
+    if (plan.half && options.coverageRepair) this.repair = new CoverageRepair();
     if (options.radianceCache) this.radiance = new RadianceCache(rays.radianceLibrary);
     const countRays = (options.reflectionSamples ?? 0) >= 1 && !!options.reflectionCounters;
     if (options.samplingCounters || countRays) this.probe = new RayProbe(device, !!options.samplingCounters, countRays);
-    const mode = options.reflectionMode ?? "hardware";
-    if ((options.reflectionSamples ?? 0) >= 1 && mode !== "hardware") {
-      this.reflections = new ReflectionPass(device, mode);
-    }
-    const reuse = this.reflections?.reuse;
+    if (plan.reuseMode) this.reflections = new ReflectionPass(device, plan.reuseMode);
     this.sampling = this.params.subarray(32, 36);
     this.settings = this.params.subarray(36, 40);
     this.bounceSamples = this.params.subarray(68, 72);
-    const diffuseCache = !!this.radiance && (options.diffuseSamples ?? 0) >= 1;
-    const denoiser =
-      options.denoiser ??
-      (options.denoise === false ? "off" : this.raySampling === "adaptive" || diffuseCache ? "temporal" : "spatial");
-    this.denoise = this.half || denoiser !== "off";
-    const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
-    const upscale = options.upscaler ?? "off";
-    if (reuse || upscale !== "off" || denoiser === "oidn" || joint) {
+    if (plan.reconstruct) {
       this.reconstruction = new Reconstruction(renderer, rays, t => backend.get(t).texture, options);
     }
-    const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
-    this.filter = accumulate ? "temporal" : denoiser === "off" ? "off" : "spatial";
-    if (reuse || accumulate || (upscale !== "off" && upscale !== "fsr")) {
+    if (plan.motion) {
       this.temporal = new TemporalFilter(
         Math.floor(clamp(options.historyLength ?? 12, 2, 32)),
-        accumulate,
-        reuse || this.raySampling === "adaptive" || diffuseCache,
+        plan.accumulate,
+        plan.validateColor,
         // Native reconstruction guides also read the two unsigned digits.
         // Preserve their storage layout across existing host versions.
         !this.reconstruction
       );
-      this.temporal.motion.classifyReflections =
-        this.raySampling === "adaptive" && accumulate && (options.reflectionSamples ?? 0) >= 1;
+      this.temporal.motion.classifyReflections = plan.classifyReflections;
     }
-    this.pipelines = new VisibilityPipelines(device, this.denoise, this.temporal, rays.prepareShader?.bind(rays));
+    this.pipelines = new VisibilityPipelines(device, plan.resolve, this.temporal, rays.prepareShader?.bind(rays));
     if ((options.diffuseSamples ?? 0) >= 1 || (options.reflectionSamples ?? 0) >= 1) {
       this.bounce = new BounceMaterials(
         renderer,
@@ -260,11 +242,10 @@ export class VisibilityPass {
         countRays
       );
       this.bounceSamples[0] = Math.floor(clamp(options.diffuseSamples ?? 0, 0, 64));
-      if (this.bounceSamples[0]) this.diffuseBounces = options.diffuseBounces;
-      if ((this.diffuseBounces || diffuseCache) && this.temporal) {
+      this.diffuseBounces = plan.bounces;
+      if (plan.trackEmission && this.temporal) {
         this.bounce.emissions = new EmissionHistory();
-        if (this.diffuseBounces && accumulate && !joint && !options.radianceCache && (options.irradianceProbes ?? this.diffuseBounces >= 2))
-          this.temporal.probes = new IrradianceProbes(device);
+        if (plan.probes) this.temporal.probes = new IrradianceProbes(device);
       }
       this.bounceSamples[1] = Math.floor(clamp(options.reflectionSamples ?? 0, 0, 64));
       this.bounceSamples[2] = options.reflectionBounces ?? 1;
@@ -324,7 +305,7 @@ export class VisibilityPass {
       if (buffer !== motion.rows.buffer) this.group = undefined;
       stats.movingInstances = motion.moving;
     }
-    stats.denoiser = this.filter;
+    stats.denoiser = this.samplingPlan.filter;
     const prev = bounce?.version;
     stats.normalUploadBytes = bounce?.upload(device) ?? 0;
     if (bounce) {
@@ -387,15 +368,14 @@ export class VisibilityPass {
     const materialBinning = (stats.materialBinning = bounce.materialBinning);
     const split = materialBinning || (!!bounceCode && (this.splitVisibility ?? bounce.separateCoverage));
     const colored = (stats.coloredShadows = bounce.tintedShadows && stats.lights > 0);
-    const sampling = (stats.raySampling =
-      this.raySampling === "adaptive" && (!this.temporal?.accumulateLighting || this.temporal.joint)
-        ? "sobol"
-        : this.raySampling);
+    const history = !!this.temporal?.usesLightingHistory;
+    const sampling = effectiveSampling(this.samplingPlan.requested, history);
+    stats.raySampling = sampling;
     // Visibility-only programs have no indirect entry. Use the same optional
     // module for the pipeline key, WGSL, binding layout and resolve dispatch.
     stats.radianceCacheReason = this.radiance?.blocker(
       bounceCode ? this.bounceSamples[0] : 0,
-      !!this.temporal?.accumulateLighting && !this.temporal.joint,
+      history,
       this.traceBuffers(bounce, groups),
       this.device.limits
     ) ?? null;
@@ -403,7 +383,7 @@ export class VisibilityPass {
     const radianceCache = (stats.radianceCache = !!radianceLibrary);
     const scattering = stats.fogScattering = !!this.bounce && bounce.media.scattering &&
       this.device.limits.maxStorageTexturesPerShaderStage >= 4 + Number(colored || stats.lights>3);
-    const filterIrradiance = !!this.diffuseBounces && this.filter === "temporal" && !this.temporal?.joint;
+    const filterIrradiance = !!this.diffuseBounces && history;
     const coverageRepair = !!this.repair && !!bounceCode &&
       this.traceBuffers(bounce, groups) + Number(radianceCache) < this.device.limits.maxStorageBuffersPerShaderStage &&
       fieldBinding + 2 * bounce.textures.volumes <= repairBinding;
@@ -427,7 +407,7 @@ export class VisibilityPass {
       const options = {
         bounce: bounceCode,
         coverage,
-        half: this.half,
+        half: this.samplingPlan.half,
         coverageRepair,
         temporal: !!this.temporal,
         filterIrradiance,
@@ -451,7 +431,7 @@ export class VisibilityPass {
         code: wgsl,
         ...(split && traceLayout(this.device, bounce, options, groups)),
         radianceCache,
-        thin: stats.thinReflections && this.denoise,
+        thin: stats.thinReflections && this.samplingPlan.resolve,
       };
     };
     return { key, code, features, coverageRepair };
@@ -479,7 +459,7 @@ export class VisibilityPass {
     if (hits.dispersive) return "dispersion";
     const target = this.renderer.getRenderTarget();
     const { width, height } = target ?? this.renderer.getDrawingBufferSize(this.queueSize);
-    const stride = this.half ? 2 : 1;
+    const stride = this.samplingPlan.half ? 2 : 1;
     return this.queue.blocker(
       buffers, slots, Math.ceil(width / stride), Math.ceil(height / stride), this.materialBinning === undefined
     );
@@ -565,8 +545,7 @@ export class VisibilityPass {
       const count = 2 + Number(origins) + Number(vertexMotion);
       // Two sampled slots in the normal texture budget already cover motion
       // and the previous HDR view. Split and single-pass layouts use the same budget.
-      const history = this.reflections?.reuse ? 2 : Number(this.raySampling === "adaptive" || !!this.radiance);
-      const extra = history + Number(origins) + 1 - 2;
+      const extra = this.samplingPlan.historyTextures + Number(origins) + 1 - 2;
       if (count > limits.maxColorAttachments || count * 8 > limits.maxColorAttachmentBytesPerSample) {
         stats.reflectionGuideReason = "attachment-limit";
       } else if (extra > 0 && !view.hits.textures.reserveGuides(extra)) {
@@ -581,7 +560,7 @@ export class VisibilityPass {
     stats.thinReflections &&= this.traceGloss && !this.reflections && !this.temporal?.joint &&
       !scene.environmentNode &&
       this.device.limits.maxStorageTexturesPerShaderStage >= 4 + extra + Number(view.hits.media.scattering) &&
-      view.hits.textures.reserveGuides(Number(origins) + Number(guide) + Number(this.raySampling === "adaptive" || !!this.radiance));
+      view.hits.textures.reserveGuides(Number(origins) + Number(guide) + this.samplingPlan.historyTextures);
     if (!preview && this.thinReflections !== stats.thinReflections) {
       this.thinReflections = stats.thinReflections;
       this.group = undefined;
@@ -780,8 +759,8 @@ export class VisibilityPass {
     const earlyMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
     stats.renderWidth = size.x;
     stats.renderHeight = size.y;
-    stats.rayWidth = this.half ? Math.ceil(size.x / 2) : size.x;
-    stats.rayHeight = this.half ? Math.ceil(size.y / 2) : size.y;
+    stats.rayWidth = this.samplingPlan.half ? Math.ceil(size.x / 2) : size.x;
+    stats.rayHeight = this.samplingPlan.half ? Math.ceil(size.y / 2) : size.y;
     depthTransform(camera, this.matrix).toArray(params);
     for (const [i, light] of lights.entries()) {
       if (i >= 3) {
@@ -842,7 +821,7 @@ export class VisibilityPass {
     // A joint provider receives noisy lighting and handles its own history.
     // Half-rate tracing still needs the edge-aware expansion to render size.
     const joint = !!this.temporal?.joint;
-    const resolve = joint && !this.half ? undefined : this.resolve;
+    const resolve = joint && !this.samplingPlan.half ? undefined : this.resolve;
     if (!this.group || rays.version !== this.sceneVersion || joint !== this.joint) {
       this.joint = joint;
       const depth = backend.get(gbuffer.depthTexture!).texture;
@@ -1027,7 +1006,7 @@ export class VisibilityPass {
       const hooks = flow(original);
       const visibility = this.diffuseVisibility;
       const fogLight = this.scattering ? this.scattered : undefined;
-      const half = this.half;
+      const half = this.samplingPlan.half;
       // Shadows-only views allocate the visibility mask alone.
       const reflection = this.bounce ? specular.rgb.mul(this.specularVisibility) : vec3(0);
       const pane = this.thinReflections ? this.paneRadiance : undefined;

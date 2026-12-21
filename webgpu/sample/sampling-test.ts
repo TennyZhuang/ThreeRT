@@ -203,6 +203,42 @@ async function main() {
   pass.dispose();
   check(await pass.readSamplingCounters() === null,"stale after dispose");
 
+  // A finite light can invalidate lighting without invalidating geometry.
+  // Only the covered pixels need to return to the full budget.
+  const lamp = new THREE.PointLight(0xffffff, 8, 40);
+  lamp.position.set(0, 2, 0);
+  scene.add(lamp);
+  const local = setup();
+  await local.draw(true);
+  for (let i = 0; i < 4; i++) await local.draw();
+  const settled = await local.draw();
+  check(settled.cold < settled.receivers / 10 && !full(settled), "local light never settled");
+  lamp.intensity *= 3;
+  const changed = await local.draw();
+  check(local.pass.stats.localLightRegions === 1 && local.pass.stats.historyFrames > 1,
+    "finite light edit should leave the view history intact");
+  check(changed.cold === changed.receivers && full(changed),
+    "rejected lighting still used a reduced budget " + JSON.stringify(changed));
+  lamp.distance = 4;
+  await local.draw();
+  for (let i = 0; i < 4; i++) await local.draw();
+  lamp.intensity /= 3;
+  const patchLight = await local.draw();
+  check(patchLight.cold > 0 && patchLight.cold < patchLight.receivers && !full(patchLight),
+    "local lighting change reset unrelated receivers");
+  check(patchLight.aoRays >= patchLight.cold * defaults.aoSamples!, "cold receivers lost AO samples");
+  // Panning across the same glossy receiver preserves motion history,
+  // but its old reflection can no longer represent the entire ray cell.
+  const originalX = camera.position.x;
+  camera.position.x += 0.3;
+  const panned = await local.draw();
+  check(panned.cold < panned.receivers / 4 && panned.reflectionSamples === panned.reflectionLimit,
+    "moving glossy receiver lost its reflection budget " + JSON.stringify(panned));
+  camera.position.x = originalX;
+  local.pass.dispose();
+  scene.remove(lamp);
+  lamp.dispose();
+
   // The receiving surface stays still while the source suddenly goes
   // black. Broad lobes should settle without leaving a persistent image.
   target.position.y = 3.5;

@@ -12,12 +12,12 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
     if (occlusion > 0.025 && occlusion < 0.975) { flags |= 1u << i; }
   }
   let ao = (1.0 - mask.w) / max(params.settings.y,1e-4);
-  if (ao > 0.08 && ao < 0.92) { flags |= 8u; }
+  if (ao > 0.08 && ao < 0.92) { flags |= FULL_AO; }
   ${bounce ? `let residual = u32(textureLoad(previousDiffuse,q,0).a);
   let diffuse = f32(residual & 31u) / 31.0;
   let specular = f32(residual >> 5u) / 31.0;
-  if (diffuse * (1.0-saturate(info.w)) > 0.36) { flags |= 16u; }
-  if (info.w < 0.92) { flags |= 128u; }
+  if (diffuse * (1.0-saturate(info.w)) > 0.36) { flags |= FULL_DIFFUSE; }
+  if (info.w < 0.92) { flags |= SECOND_DIFFUSE; }
   // A mirror's lobe has very little directional variance. Glossy surfaces
   // can show a fast-moving light even when their own motion is zero.
   let rough = saturate(info.y);
@@ -25,9 +25,12 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
   let estimate = (1.0-rough) * mix(max(0.1,info.w),1.0,grazing*grazing);
   let contribution = select(estimate,response,response >= 0.0);
   // A cold frame stores a maximum residual before it has a comparison.
-  // Give sharp mirrors a single warm tap until a real measurement exists.
+  // A stationary mirror can use one warm tap before its first residual.
+  // After moving a whole ray cell, the previous footprint can miss narrow
+  // highlights even when reprojection still finds the same receiver.
   let sharp = rough <= MIRROR_WIDTH;
-  if (!sharp || measured) {
+  let moved = speed >= f32(stride);
+  if (!sharp || measured || moved) {
     let risk = specular * (0.65 + contribution) + min(speed * 0.015,0.19);
     // Low-contrast broad lobes need extra samples chiefly when moving or
     // changing. Preserve the full budget on high residuals and cold pixels.
@@ -36,8 +39,8 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
     // or a high-frequency pattern can still promote it via its residual.
     let second = select(risk > 0.08 || (!sharp && contribution > 0.16),
                         risk > 0.2 || speed > 3.0, broad);
-    if (second) { flags |= 32u; }
-    if (risk > 0.34) { flags |= 64u; }
+    if (second) { flags |= SECOND_REFLECTION; }
+    if (risk > 0.34 || (moved && !broad)) { flags |= FULL_REFLECTION; }
   }` : ""}
   return flags;
 }

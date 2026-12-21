@@ -84,19 +84,25 @@ fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
 }
 `;
 
-// History is classified in the existing reprojection dispatch. All nine
-// bits of the control word fit exactly in velocity.w (binary16).
 const adaptiveWGSL = /* wgsl */ `
+// velocity.w stores a 9-bit mask exactly in binary16. The low three bits
+// select shadow lights. A missing history restores every contributing lobe.
+const FULL_AO = 1u << 3u;
+const FULL_DIFFUSE = 1u << 4u;
+const SECOND_REFLECTION = 1u << 5u;
+const FULL_REFLECTION = 1u << 6u;
+const SECOND_DIFFUSE = 1u << 7u;
 const SKIP_REFLECTION = 1u << 8u;
+const FULL_BUDGET = 7u | FULL_AO | FULL_DIFFUSE | SECOND_DIFFUSE | FULL_REFLECTION | SECOND_REFLECTION;
 fn shadowCount(limit: u32, flags: u32, light: u32) -> u32 {
   return select(min(limit, 1u), limit, (flags & (1u << light)) != 0u);
 }
 fn sampleCountsFor(limit: vec3u, flags: u32) -> vec3u {
-  let ao = select(min(limit.x, 2u), limit.x, (flags & 8u) != 0u);
-  let base = select(1u, 2u, (flags & 128u) != 0u);
-  let diffuse = select(min(limit.y, base), limit.y, (flags & 16u) != 0u);
-  let spec = select(select(min(limit.z, 1u), min(limit.z, 2u), (flags & 32u) != 0u),
-    limit.z, (flags & 64u) != 0u);
+  let ao = select(min(limit.x, 2u), limit.x, (flags & FULL_AO) != 0u);
+  let base = select(1u, 2u, (flags & SECOND_DIFFUSE) != 0u);
+  let diffuse = select(min(limit.y, base), limit.y, (flags & FULL_DIFFUSE) != 0u);
+  let spec = select(select(min(limit.z, 1u), min(limit.z, 2u), (flags & SECOND_REFLECTION) != 0u),
+    limit.z, (flags & FULL_REFLECTION) != 0u);
   return vec3u(ao, diffuse, select(spec, 0u, (flags & SKIP_REFLECTION) != 0u));
 }
 `;
