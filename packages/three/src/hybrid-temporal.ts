@@ -578,10 +578,15 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   let id = select(0u, u32(row.info.x), z < 1.0);
   ${adaptive ? "var flags = FULL_BUDGET;" : ""}
   var age = 1u;
+  var relit = false;
   var velocity = vec2f(0);
   let hasMotion = params.historyValid.w > 0.0 && id > 0u;
   if (hasMotion) {
     let w = vec4f(unproject(px, size, z).xyz, 1.0);
+    // A light switch can affect both sides of a subpixel edge. Test its
+    // region even where the old ray guide hit a different surface.
+    let localLimit = localAge(w.xyz, 255u);
+    relit = localLimit == 1u;
     let pose = previousPose(px,w.xyz);
     let prevWorld = vec4f(dot(row.x,pose), dot(row.y,pose), dot(row.z,pose), 1.0);
     let prevClip = params.prevClipFromWorld * prevWorld;
@@ -603,7 +608,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
       if (prev.z == id && dot(normal, decodeOct(attr.xy)) > 0.87 &&
           abs(dot(delta,normal)) < tolerance && length(delta) < tolerance * 10.0) {
         let previousAge = prev.w & 255u;
-        age = localAge(w.xyz, min(previousAge + 1u, u32(abs(params.history.z))));
+        age = min(localLimit, min(previousAge + 1u, u32(abs(params.history.z))));
         ${adaptive ? `// Geometry may still match after a local lighting reset. Only trust the
         // old budget when the lighting accumulator can use the same history.
         if (age > 1u && all(px == sourcePixel(px/stride,size))) {
@@ -622,7 +627,10 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
   // Only a projected position includes jitter. Subtracting it from an
   // absent vector moves the sky and samples outside the history image.
   let unjittered = select(vec2f(0), velocity + params.jitter.zw - params.jitter.xy, hasMotion);
-  textureStore(velocityOut, px, vec4f(unjittered, f32(age), ${adaptive ? "f32(flags)" : "z"}));
+  // Zero marks a hard shading change for native reconstruction. Like age
+  // one it has no lighting history. Keep the new guide's actual age above.
+  let lightingAge = select(f32(age), 0.0, relit);
+  textureStore(velocityOut, px, vec4f(unjittered, lightingAge, ${adaptive ? "f32(flags)" : "z"}));
 }
 
 @group(0) @binding(32) var velocity: texture_2d<f32>;

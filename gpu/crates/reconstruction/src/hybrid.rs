@@ -452,6 +452,34 @@ impl View {
     ) -> Result<Option<CommandBuffer>> {
         let temporal = !matches!(self.provider, Provider::Fallback);
         t.check(self.size, temporal)?;
+        // wgpu cannot see an external storage write. Register a partial copy
+        // before first use to trigger its lazy clear here, not at first sampling.
+        // This also keeps initialization safe if the caller drops the commands.
+        if temporal
+            && self
+                .inputs
+                .as_ref()
+                .is_none_or(|prev| prev.output != t.output)
+        {
+            let zero = g.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("reconstruction output initialization"),
+                size: 8,
+                usage: wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &zero,
+                    layout: Default::default(),
+                },
+                t.output.as_image_copy(),
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         if self.inputs.as_ref() != Some(&t) {
             if !self.resized
                 || self

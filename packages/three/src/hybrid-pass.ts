@@ -15,7 +15,7 @@ import {
 import { Fn, uniform, context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
 import type { ReflectionDebugView } from "./hybrid-reflection-debug.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
-import { cameraReflection, reflectionResponse, untracedEnvironment } from "./hybrid-receiver.ts";
+import { cameraReflection, reflectionResponse, replaceRadiance, untracedEnvironment } from "./hybrid-receiver.ts";
 import { visibilityWGSL, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
 import { HitQueue } from "./hybrid-hit-queue.ts";
 import { traceLayout } from "./hybrid-trace-layout.ts";
@@ -1101,12 +1101,12 @@ export class VisibilityPass {
                 // replacement until the environment has registered its lobes.
                 const traced = gi;
                 gi = Fn((b) => {
-                  const ctx = b.context as unknown as { iblIrradiance: THREE.Node<"vec3">; radiance: THREE.Node<"vec3"> };
+                  const ctx = b.context as { iblIrradiance: THREE.Node<"vec3"> };
                   ctx.iblIrradiance.assign(traced);
                   // Hits and misses now sample the same lobe. Subtracting
                   // unfiltered sky from a different PMREM lobe leaves bright
                   // seams. Let Three apply its material BRDF once, here.
-                  if (traceSpecular) ctx.radiance.assign(reflection.max(0));
+                  if (traceSpecular) replaceRadiance(b, reflection.max(0));
                   return vec3(0);
                 })();
               }

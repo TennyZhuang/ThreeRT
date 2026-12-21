@@ -372,6 +372,35 @@ async function main() {
   slide.value = 0;
   await draw("cutout-restored", layered, true, combined);
   combined.dispose();
+
+  // A black metal base isolates the dielectric coat. The centre sees a
+  // cyan strip behind the camera, while the gap to its right sees red sky.
+  const data = new Uint8Array(64 * 32 * 4);
+  for (let i = 0; i < data.length; i += 4) data[i] = data[i + 3] = 255;
+  const sky = new T.DataTexture(data, 64, 32);
+  sky.mapping = T.EquirectangularReflectionMapping;
+  sky.needsUpdate = true;
+  scene.environment = sky;
+  const traced = createHybridPass(renderer, { ...settings, diffuseSamples: 1, diffuseBounces: 1 });
+  const paint = new T.MeshPhysicalMaterial({
+    color: 0, metalness: 1, roughness: 0.06, clearcoat: 1, clearcoatRoughness: 0.06,
+  });
+  await draw("paint", paint, true, traced);
+  check(traced.stats.tracedSky, "missing traced environment");
+  traced.setIndirectSpecularVisible(false);
+  await draw("paint-hidden", paint, true, traced);
+  const local = paint.clone();
+  local.envMap = sky;
+  await draw("paint-local", local, false, traced);
+  traced.setIndirectSpecularVisible(true);
+  const pane = paint.clone();
+  pane.transparent = true;
+  pane.opacity = 0.85;
+  pane.userData.threeRTThinReflection = true;
+  await draw("paint-thin", pane, false, traced);
+  check(traced.stats.thinReflections, "missing thin reflection");
+  traced.dispose();
+  sky.dispose();
   console.log("reflection surface checks passed", JSON.stringify({ dark, bright, split: c }));
   __native.sys.exit(0);
 }

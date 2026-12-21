@@ -933,14 +933,31 @@ impl CommandBufferMutable {
 
     pub(crate) fn set_acceleration_structure_dependencies(&self, snatch_guard: &SnatchGuard) {
         profiling::scope!("CommandEncoder::[submission]::set_acceleration_structure_dependencies");
-        let mut dependencies = Vec::new();
+        // In wgpu 31 only Metal uses the residency list.
+        if self.as_actions.is_empty() || self.encoder.device.backend() != wgt::Backend::Metal {
+            return;
+        }
+        // A BLAS can appear in the build, several TLASes and repeated binds.
+        let mut dependencies = crate::FastHashMap::default();
+        let mut keep = |blas: &Arc<Blas>| {
+            dependencies
+                .entry(Arc::as_ptr(blas))
+                .or_insert_with(|| Arc::clone(blas));
+        };
         for action in &self.as_actions {
             match action {
                 AsAction::Build(build) => {
-                    dependencies.extend(build.blas_s_built.iter().map(|entry| entry.blas.clone()));
+                    for entry in &build.blas_s_built {
+                        keep(&entry.blas);
+                    }
+                    // Each indirect build reads its own snapshot, including
+                    // unchanged meshes. A later bind can be in another submit.
+                    for top in &build.tlas_s_built {
+                        top.dependencies.iter().for_each(&mut keep);
+                    }
                 }
                 AsAction::BindTlas(tlas) => {
-                    dependencies.extend(tlas.dependencies.read().iter().map(Arc::clone));
+                    tlas.dependencies.read().iter().for_each(&mut keep);
                 }
                 // Any tlas traced against must also be bound.
                 AsAction::TraceTlas(..) => {}
@@ -948,7 +965,7 @@ impl CommandBufferMutable {
         }
 
         let raw_dependencies = dependencies
-            .iter()
+            .values()
             .flat_map(|blas| blas.raw(snatch_guard))
             .collect::<Vec<_>>();
 

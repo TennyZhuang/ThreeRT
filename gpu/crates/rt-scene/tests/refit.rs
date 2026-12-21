@@ -143,6 +143,44 @@ fn rejected(gpu: &GpuContext, why: &str, submit: impl FnOnce()) {
 }
 
 #[test]
+fn rebuilding_with_one_pose_keeps_the_other_meshes_visible() {
+    let Some(g) = common::gpu() else { return };
+    let wall = mesh(&g.device, MeshUsage::Static);
+    let pose = mesh(&g.device, MeshUsage::Deforming);
+    let a = vertices(&g, 0.);
+    let b = vertices(&g, 1.);
+    let mut scene = RayScene::new(&g.device, 32, Flags::PREFER_FAST_TRACE);
+    scene.place(0, wall.handle(), WORLD, 41, 1);
+    scene.place(1, pose.handle(), WORLD, 42, 1);
+    let mut far = WORLD;
+    far[3] = 3.;
+    scene.place(9, wall.handle(), far, 43, 1);
+    let input = |vertices| TriangleBuffers {
+        vertices,
+        first_vertex: 0,
+        vertex_stride: 12,
+        indices: None,
+        first_index: 0,
+    };
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    scene.encode(
+        &mut encoder,
+        &[wall.entry(input(&a)), pose.entry(input(&b))],
+    );
+    g.queue.submit([encoder.finish()]);
+    assert_eq!(hits(&g, &scene), [41, 42, 0, 43]);
+
+    // No instance edits. The build reads the unchanged wall indirectly.
+    // A separate trace submission cannot supply residency for that build.
+    move_vertices(&g, &b, 2.);
+    g.queue
+        .submit([encode(&g, &pose, &b, 12, Update, Some((&scene, Build)))]);
+    assert_eq!(hits(&g, &scene), [41, 0, 42, 43]);
+    g.queue.submit([top_only(&g, &scene, Build)]);
+    assert_eq!(hits(&g, &scene), [41, 0, 42, 43]);
+}
+
+#[test]
 fn pose_refits_move_real_hits_and_sparse_tlas_edits_recover() {
     let Some(g) = common::gpu() else { return };
     let d = &g.device;

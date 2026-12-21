@@ -430,7 +430,20 @@ if (!log.includes("hardware ray queries: true")) {
         name+" shadow layer at "+x+" "+channel+"="+level);
     }
   }
+  function sampleRGB(name: string, x = 0.5) {
+    const p = PNG.sync.read(readFileSync(file(name)));
+    const pos = 4 * (Math.floor(p.height / 2) * p.width + Math.floor(p.width * x));
+    return [...p.data.subarray(pos, pos + 3)];
+  }
   await runFixture("receiver", /reflection surface checks passed/);
+  for (const name of ["receiver-paint", "receiver-paint-thin"]) {
+    const [r, g, b] = sampleRGB(name);
+    const sky = sampleRGB(name, 0.63);
+    assert.ok(r < 15 && g > 30 && b > 40, name + " missed the cyan panel " + [r, g, b]);
+    assert.ok(sky[0] > 40 && sky[1] < 5 && sky[2] < 5, name + " missed the red sky " + sky);
+  }
+  assert.ok(Math.max(...sampleRGB("receiver-paint-hidden")) < 5, "clearcoat leaked hidden specular");
+  assert.ok(sampleRGB("receiver-paint-local")[0] > 40, "clearcoat lost its material environment");
   for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "output", "callback", "wrapped", "function"]) {
     equivalent("receiver-scalar", "receiver-" + name);
   }
@@ -545,11 +558,6 @@ if (!log.includes("hardware ray queries: true")) {
   for (const name of ["left","right","tint","bypass"]) compare("shadow-base","shadow-"+name);
   equivalent("shadow-bypass","shadow-lit");
   equivalent("shadow-mirror-plain","shadow-mirror-shifted");
-  const sampleRGB=(name:string,x=.5)=>{
-    const p=PNG.sync.read(readFileSync(file(name)));
-    const pos=4*(Math.floor(p.height/2)*p.width+Math.floor(p.width*x));
-    return [...p.data.subarray(pos,pos+3)];
-  };
   for (const scope of ["shadow-scope-", "shadow-scope-local-"]) {
     equivalent(scope + "off", scope + "return");
     assert.deepEqual(sampleRGB(scope + "off", .45), sampleRGB(scope + "on", .45));
@@ -1573,6 +1581,49 @@ if (!log.includes("hardware ray queries: true")) {
     assert.equal(fallback.upscaler, "temporal");
     assert.ok(fallback.reconstructionFallback);
     compare("temporalSR", "fallbackSR", true);
+  } else {
+    const dir = join(out, "test", "coverage-history");
+    const entry = join(dir, "coverage.js");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(entry, await bundleHybridEntry(join(root, "webgpu/tests/entries/coverage-history.ts"),
+      { defaults: { quality: "medium", effects: "world", upscaler: "metalfx", renderScale: .75 } }));
+    const view = readings(run(["--script", entry, "--live", "--size", "320x180",
+      "--frames", "41", "--sequence", dir], true)).at(-1);
+    assert.ok(view?.active);
+    if (view.upscaler === "metalfx") {
+      const frame = (i: number) => PNG.sync.read(readFileSync(join(dir, String(i).padStart(5, "0") + ".png")));
+      // Measure the settled grille. A blank or blurred image is stable too,
+      // so check both adjacent-frame error and retained spatial contrast.
+      let previous = frame(16);
+      const { width, height } = previous;
+      let delta = 0, sum = 0, square = 0, count = 0;
+      for (let i = 17; i < 32; i++) {
+        const current = frame(i);
+        for (let y = 20; y < height - 20; y++) for (let x = 24; x < width - 24; x++) {
+          const p = (y * width + x) * 4;
+          const value = current.data[p];
+          delta += Math.abs(value - previous.data[p]);
+          sum += value;
+          square += value * value;
+          count++;
+        }
+        previous = current;
+      }
+      const contrast = Math.sqrt(square / count - (sum / count) ** 2);
+      console.log("[hybrid] MetalFX grille, adjacent-frame MAE and contrast", delta / count, contrast);
+      assert.ok(delta / count < 5, "Unstable static coverage: " + delta / count);
+      assert.ok(contrast > 20, "Lost fine detail");
+      const centre = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+      const wall = frame(32).data;
+      for (let p = 0; p < wall.length; p += 4)
+        assert.ok(wall[p] >= 160, "Grille left a trail on the uncovered wall");
+      assert.ok(frame(36).data[centre] > wall[centre] + 30, "Light switch was delayed");
+      assert.ok(Math.abs(frame(40).data[centre] - wall[centre]) < 5, "Lamp left a trail");
+    } else {
+      assert.equal(view.upscaler, "temporal");
+      assert.ok(view.reconstructionFallback);
+      console.log("[hybrid] MetalFX unavailable:", view.reconstructionFallback);
+    }
   }
   if (requireDLSS) {
     assert.partialDeepStrictEqual(capture("studio", "dlss", ...sr, "--upscaler", "dlss", "--denoiser", "off"),
