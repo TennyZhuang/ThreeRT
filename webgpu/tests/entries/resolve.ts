@@ -106,7 +106,11 @@ await renderer.setAnimationLoop(()=>{
       for(const node of inputs){
         if(node.value.width!==w || node.value.height!==h)throw Error("Resized a pass attachment");
       }
-      if(i===6 && stats.historyFrames!==1)throw Error("History survived a camera cut");
+      // The scene pass must complete before the display node runs. A
+      // second resolve would request another reset on the next frame.
+      const age = i < 6 ? i + 1 : i - 5;
+      if(stats.historyFrames !== age)
+        throw Error("Unexpected history age at frame " + i + ": " + stats.historyFrames + " vs " + age);
       console.log("Verified display resolve",i);
     }
     if(!original.equals(cam.projectionMatrix)||!inverse.equals(cam.projectionMatrixInverse))
