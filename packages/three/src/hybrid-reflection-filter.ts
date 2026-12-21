@@ -53,12 +53,23 @@ fn hitConfidence(hit: f32, old: f32, rough: f32) -> f32 {
   return mix(1.0-smoothstep(0.08,0.28,gap),1.0,broad);
 }
 
-fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, speed: f32) -> ReflectionHistory {
+// The signal may include negative environment corrections. Use relative
+// distance so a bright emitter doesn't swamp every other comparison.
+fn reflectionMismatch(a: vec3f, b: vec3f) -> f32 {
+  return length(a-b)/(0.03+length(a)+length(b));
+}
+
+fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, motion: vec2f) -> ReflectionHistory {
   var history: ReflectionHistory;
   history.pixel = q;
   if (mirror.z <= 0.0 || rough < 0.0 || age < 2.0) { return history; }
-  let hit = textureLoad(specularIn,p,0).w;
-  let surface = textureLoad(previousSpecular,q,0);
+  let size = textureDimensions(specularIn);
+  let reconstructed = any(p != gridPixel(p/reflectionStride,size,reflectionStride));
+  let current = textureLoad(specularIn,p,0);
+  let hit = current.w;
+  let speed = length(motion);
+  let coord = vec2f(p)+motion+params.jitter.xy-params.jitter.zw;
+  let surface = previousReflection(coord,q,textureLoad(previousSpecular,q,0));
   let receiver = unpackMoments(textureLoad(oldMoments,q,0).x);
   let valid = hitConfidence(hit,surface.w,rough)*step(1.0,receiver.age);
   var confidence = valid;
@@ -72,9 +83,20 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, spe
     let image = previousReflection(mirror.xy,k,textureLoad(previousSpecular,k,0));
     let other = unpackMoments(textureLoad(oldMoments,k,0).x);
     let support = hitConfidence(hit,image.w,rough)*step(1.0,other.age);
-    let preference = 1.0-smoothstep(MIRROR_WIDTH,0.20,rough);
-    let a = valid*(1.0-preference);
-    let b = support*preference;
+    // A bright reflected feature and the receiver rarely have the same
+    // velocity. Compare both validated estimates to the local footprint.
+    var local = current.rgb;
+    for (var i = 0; i < 4; i++) {
+      let d = array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1))[i];
+      local += textureLoad(specularIn,clamp(p+d,vec2i(0),vec2i(size)-1),0).rgb;
+    }
+    let gapToSurface = reflectionMismatch(local*0.2,surface.rgb);
+    let gapToImage = reflectionMismatch(local*0.2,image.rgb);
+    let disagreement = gapToSurface-gapToImage;
+    let geometric = 1.0-smoothstep(MIRROR_WIDTH,0.20,rough);
+    let preference = mix(geometric,step(0.0,disagreement),smoothstep(0.05,0.4,abs(disagreement)));
+    let a = valid*select(1.0-preference,1.0,support == 0.0);
+    let b = support*select(preference,1.0,valid == 0.0);
     confidence = a+b;
     let t = b/max(confidence,1e-6);
     history.color = mix(surface,image,t);
@@ -87,11 +109,16 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, spe
   // for many frames. Keep the existing subpixel allowance for a warm grid.
   let count = min(age,history.moments.age+1.0);
   let stable = 1.0-smoothstep(0.2,5.0,speed);
-  let extra = select(0.0,0.5,reflectionStride==2)*stable*smoothstep(4.0,10.0,count);
+  // Interpolated pixels contain fewer independent observations. A
+  // validated moving receiver can still borrow its previous footprint.
+  let agreement = 1.0-smoothstep(0.08,0.55,reflectionMismatch(current.rgb,history.color.rgb));
+  let supported = agreement*smoothstep(1.0,4.0,count)*confidence;
+  let extra = select(0.0,0.5,reconstructed)*max(stable,supported);
   history.confidence = confidence;
   let noise = smoothstep(0.04,0.35,sqrt(history.moments.variance));
   let allowance = smoothstep(MIRROR_WIDTH,0.18,rough)*stable*noise*smoothstep(3.0,8.0,count);
-  let base = min(mirror.z,1.0-(1.0-extra)/max(count,1.0));
+  let limit = mix(mirror.z,0.96,supported);
+  let base = min(limit,1.0-(1.0-extra)/max(count,1.0));
   // Limit the extension to one additional history window. For a short
   // user-selected history, keep convergence fast even with noisy input.
   let ceiling = min(0.98,1.0-0.25/count);

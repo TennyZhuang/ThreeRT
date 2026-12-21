@@ -779,7 +779,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   // rejected guide always starts at age one with zero weight.
   let trust = select(0.0,0.5,reflectionStride==2)*stable*smoothstep(4.0,10.0,v.z);
   let mirror = mirrorHistory(p,q,size,weight+(1.0-weight)*trust,speed);
-  ${independent ? `let history = reflectionSample(p,q,mirror,rough,v.z,speed);
+  ${independent ? `let history = reflectionSample(p,q,mirror,rough,v.z,v.xy);
   let specQ = history.pixel;
   let prior = history.color;
   let trustWeight = history.weight;` : `let specQ = vec2i(floor(mirror.xy+0.5));
