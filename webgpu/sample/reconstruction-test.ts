@@ -40,6 +40,7 @@ async function main() {
   const timer = scene.viewTiming;
   if (timer) {
     if (!timer.begin()) throw Error("unable to start view timing");
+    if (timer.readMs() !== null || timer.begin() !== null) throw Error("nested timing disturbed the outer sample");
     const clear = () => {
       const enc = device.createCommandEncoder();
       enc.clearBuffer(read);

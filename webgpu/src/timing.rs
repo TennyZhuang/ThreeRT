@@ -100,7 +100,9 @@ pub(crate) mod view {
     /// mapping disables feedback. Never turn an idle gap into a cost sample.
     pub fn read_ms(st: &mut State, id: u32) -> Option<f64> {
         let Some(Res::RayScene(scene)) = st.slab.get_mut(id) else { return Some(-1.0) };
-        let Some(timer) = scene.view_timer.as_mut() else { return Some(-1.0) };
+        // During recording the timer belongs to the active queue scope.
+        // A read from a nested draw must leave the outer sample pending.
+        let timer = scene.view_timer.as_mut()?;
         match timer.state.load(Ordering::Acquire) {
             ERROR => Some(-1.0),
             IDLE => Some(0.0),
