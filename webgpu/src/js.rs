@@ -82,6 +82,15 @@ fn invalid(c: Ctx, msg: String) -> NativeResult {
 #[cfg(feature = "ray-query")]
 fn install_reconstruction(c: Ctx, o: Value) {
     use crate::reconstruction;
+    // Native timestamps are raw ticks. Keep them private to the ray scene
+    // on queues with a known counter width and period.
+    if let Some(g) = gpu::get() {
+        if g.device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+            && crate::timing::vulkan_timestamp_bits() >= 40
+        {
+            o.set(c, "rayTimestampPeriod", c.num(g.queue.get_timestamp_period() as f64));
+        }
+    }
     o.set(c, "prepareReconstruction", c.function(|c, _, a| {
         let g = gpu()?;
         let id = u(c,a,0);

@@ -175,6 +175,7 @@ function sceneWorld(scene: number, updates: RayUpdates) {
 /** Native extension. Each geometry borrows the page actual draw buffers. */
 class GPURayScene extends GPUObjectBase {
   private updates = new RayUpdates();
+  get timestampPeriod(): number | undefined { return N.rayTimestampPeriod; }
   get hasOidn(): boolean { return !!N.denoiseHdr; }
   get library(): string { return N.rayLibrary; }
   get radianceLibrary(): string | undefined { return N.rayRadianceLibrary; }

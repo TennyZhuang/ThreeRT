@@ -71,6 +71,8 @@ pub struct Demo {
     reflection_mode: Option<String>,
     reflection_counters: bool,
     render_scale: Option<f64>,
+    target_fps: Option<u32>,
+    max_render_pixels: Option<u32>,
     shadow_ray_scale: Option<f64>,
     diffuse_ray_scale: Option<f64>,
     reflection_ray_scale: Option<f64>,
@@ -145,7 +147,7 @@ impl Demo {
                 "oidn",
             ],
         );
-        let upscaler = choice("--upscaler", &["auto", "off", "dlss", "metalfx", "fsr"]);
+        let upscaler = choice("--upscaler", &["auto", "off", "dlss", "metalfx", "fsr", "temporal"]);
         let reflection_mode = choice("--reflection-mode", &REFLECTION_MODES);
         let ray_sampling = choice("--ray-sampling", &RAY_SAMPLING);
         let budget = |flag: &str, min: u8, max: u8| {
@@ -165,6 +167,14 @@ impl Demo {
             let value = get(flag).and_then(|s| s.parse::<f64>().ok());
             if args.iter().any(|s| s == flag) && !matches!(value, Some(0.5 | 1.0)) {
                 eprintln!("expected {flag} 0.5 or 1");
+                std::process::exit(1);
+            }
+            value
+        };
+        let positive = |flag: &str| {
+            let value = get(flag).and_then(|s| s.parse::<u32>().ok()).filter(|&n| n > 0);
+            if args.iter().any(|s| s == flag) && value.is_none() {
+                eprintln!("expected a positive integer for {flag}");
                 std::process::exit(1);
             }
             value
@@ -236,6 +246,8 @@ impl Demo {
             reflection_mode,
             reflection_counters: args.iter().any(|s| s == "--reflection-counters"),
             render_scale,
+            target_fps: positive("--target-fps"),
+            max_render_pixels: positive("--max-render-pixels"),
             shadow_ray_scale: ray_scale("--shadow-ray-scale"),
             diffuse_ray_scale: ray_scale("--diffuse-ray-scale"),
             reflection_ray_scale: ray_scale("--reflection-ray-scale"),
@@ -304,6 +316,8 @@ impl Demo {
         }
         for (name, value) in [
             ("renderScale", self.render_scale),
+            ("targetFps", self.target_fps.map(f64::from)),
+            ("maxRenderPixels", self.max_render_pixels.map(f64::from)),
             ("shadowRayScale", self.shadow_ray_scale),
             ("diffuseRayScale", self.diffuse_ray_scale),
             ("reflectionRayScale", self.reflection_ray_scale),

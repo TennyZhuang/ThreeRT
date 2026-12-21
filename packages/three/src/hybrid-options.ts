@@ -60,9 +60,13 @@ export interface HybridOptions {
   upscaler?: Upscaler;
   /** Render resolution relative to display when using a reconstruction method. */
   renderScale?: number;
+  /** Optional internal pixel budget. Applies before the effect-specific ray grids. */
+  maxRenderPixels?: number;
+  /** Enable feedback from GPU timestamps. renderScale is the upper limit. */
+  targetFps?: number;
   /** Cap for temporal accumulation, 2 to 32 frames. */
   historyLength?: number;
-  /** Trace at full or half width and height. The primary view stays full size.
+  /** Trace at full or half the primary view dimensions.
    * Half resolution always uses the depth/normal-aware resolve. */
   rayScale?: 1 | 0.5;
   /** Overrides relative to the primary view. Shadows and AO share one visibility mask. */
@@ -232,6 +236,13 @@ export interface HybridStats {
   denoiser: Exclude<NonNullable<HybridOptions["denoiser"]>, "auto">;
   upscaler: Exclude<Upscaler, "auto"> | "dlss-rr" | "metalfx-denoised";
   reconstructionFallback: string | null;
+  outputWidth: number;
+  outputHeight: number;
+  /** Latest sampled GPU time for the primary view, excluding presentation. */
+  viewGpuMs: number | null;
+  dynamicResolution: boolean;
+  /** Adaptive sampling budget level at the lower resolution limit. */
+  rayBudgetLevel: number;
   renderWidth: number;
   renderHeight: number;
   historyFrames: number;
@@ -287,6 +298,11 @@ export const emptyStats = (): HybridStats => ({
   upscaler: "off",
   rasterReason: null,
   reconstructionFallback: null,
+  outputWidth: 0,
+  outputHeight: 0,
+  viewGpuMs: null,
+  dynamicResolution: false,
+  rayBudgetLevel: 0,
   renderWidth: 0,
   renderHeight: 0,
   denoiser: "off",
@@ -372,6 +388,15 @@ export function checkHybridOptions(options: HybridOptions) {
     throw new TypeError("coverageRepair must be a boolean");
   if (options.irradianceProbes !== undefined && typeof options.irradianceProbes !== "boolean")
     throw new TypeError("irradianceProbes must be a boolean");
+  for (const key of ["maxRenderPixels", "targetFps"] as const) {
+    const n = options[key];
+    if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 0xffffffff))
+      throw new RangeError(key + " must be a positive 32-bit integer");
+  }
+  if (options.upscaler !== undefined && !["off", "auto", "temporal", "fsr", "dlss", "metalfx"].includes(options.upscaler))
+    throw new RangeError("Unknown upscaler " + options.upscaler);
+  if (options.renderScale !== undefined && !(Number.isFinite(options.renderScale) && options.renderScale >= 1/3 && options.renderScale <= 1))
+    throw new RangeError("renderScale must be between 1/3 and 1");
   checkReflectionMode(options.reflectionMode);
   checkRaySampling(options.raySampling);
   for (const key of ["shadowRayScale", "diffuseRayScale", "reflectionRayScale"] as const) {
@@ -418,11 +443,14 @@ export function planRayGrid(options: HybridOptions) {
 
 export type RayGrid = ReturnType<typeof planRayGrid>;
 
-// Resolve pass-lifetime resource requirements once. A joint reconstruction
-// provider can fall back to our temporal filter on any given view, so keep
-// the fallback resources even when it handles the current frame.
+export function viewUpscaler(options: HybridOptions) {
+  return options.upscaler ?? (options.targetFps || options.maxRenderPixels ? "temporal" : "off");
+}
+
+// A joint provider can fall back per view. Keep the fallback resources
+// available even when the provider handles the current frame.
 export function planSampling(options: HybridOptions) {
-  const requested = checkRaySampling(options.raySampling);
+  const requested = checkRaySampling(options.raySampling ?? (options.targetFps ? "adaptive" : undefined));
   const reflections = (options.reflectionSamples ?? 0) >= 1;
   const reuseMode = reflections && options.reflectionMode !== "hardware" ? options.reflectionMode : undefined;
   const reuse = !!reuseMode;
@@ -433,7 +461,7 @@ export function planSampling(options: HybridOptions) {
     (options.denoise === false ? "off" : requested === "adaptive" || cache ? "temporal" : "spatial");
   const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
   const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
-  const upscale = options.upscaler ?? "off";
+  const upscale = viewUpscaler(options);
   const grid = planRayGrid(options);
   const adaptive = requested === "adaptive" && accumulate;
   const feedback = adaptive || (cache && accumulate);
@@ -486,7 +514,7 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
     shadows: true,
     shadowSamples,
     rayScale,
-    renderScale,
+    renderScale: options.targetFps || options.maxRenderPixels ? 1 : renderScale,
     reflectionBounces,
     maxTransparentLayers: quality === "ultra" ? 12 : quality === "quality" ? 8 : 4,
     maxTransmissionCrossings: quality === "quality" || quality === "ultra" ? 8 : 4,
