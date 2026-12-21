@@ -23,7 +23,7 @@ type Query = "counts" | "frame" | "gpu";
 interface Profile { frame: number; ns: number; passes: { labels: string[]; ns: number }[] }
 interface Timing {
   scene: string; mode: ReflectionMode; trial: number; probe: "frame" | "gpu";
-  samples: number[]; trace?: number[]; reduce?: number[];
+  samples: number[]; trace?: number[]; reduce?: number[]; denoise?: number[];
 }
 
 function run(scene: string, mode: ReflectionMode, probe: Query) {
@@ -116,6 +116,8 @@ for (const [trial, order] of orders.entries()) {
           return f.ns / 1e6;
         });
         record = { scene, mode, trial, probe, samples, trace: pass("ThreeRT visibility"),
+          denoise: gpu.some(f => f.passes.some(p => p.labels.includes("ThreeRT reflection denoise")))
+            ? pass("ThreeRT reflection denoise") : undefined,
           reduce: mode === "screen-first" ? pass("ThreeRT reflection depth") : undefined };
       }
       timings.push(record);
@@ -136,6 +138,7 @@ const results = counters.map(({ scene, mode, samples }) => {
     return distribution(r.samples).p50 - distribution(control.samples).p50;
   });
   return { scene, mode, counts, frame: distribution(frame.flatMap(r=>r.samples)), gpu: distribution(gpu.flatMap(r=>r.samples)),
+    reflectionDenoise: gpu.every(r => r.denoise) ? distribution(gpu.flatMap(r=>r.denoise!)) : null,
     trace: distribution(gpu.flatMap(r=>r.trace!)), reduce: mode === "screen-first" ? distribution(gpu.flatMap(r=>r.reduce!)) : null,
     pairedGpuDeltas: deltas(gpu), pairedFrameDeltas: deltas(frame) };
 });

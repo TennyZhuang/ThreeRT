@@ -93,7 +93,7 @@ fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
 }
 `;
 
-const adaptiveWGSL = /* wgsl */ `
+export const adaptiveWGSL = /* wgsl */ `
 // velocity.w stores a 9-bit mask exactly in binary16. The low three bits
 // select shadow lights. A missing history restores every contributing lobe.
 const FULL_AO = 1u << 3u;

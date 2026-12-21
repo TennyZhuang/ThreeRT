@@ -90,6 +90,8 @@ export interface HybridOptions {
   /** Use per-pixel material inputs for reflection rays when available.
    * Set false to use geometric normals and scalar roughness without the extra attachment. */
   reflectionGuide?: boolean;
+  /** Track reflection history separately in the temporal lighting filter. */
+  reflectionDenoising?: boolean;
   /** First specular segment. Both reuse paths fall back to hardware. */
   reflectionMode?: ReflectionMode;
   /** Enable diagnostic GPU atomics. Call readReflectionCounters() explicitly. */
@@ -157,6 +159,8 @@ export interface HybridStats {
   reflectionMode: ReflectionMode | null;
   /** Per-pixel camera material inputs in the existing normal prepass. */
   reflectionGuide: boolean;
+  /** GPU bytes for the two packed reflection histories at render resolution. */
+  reflectionDenoisingBytes: number;
   reflectionGuideReason: "attachment-limit" | "texture-limit" | null;
   /** A validated previous color view is available. Per-hit validation still applies. */
   reflectionHistory: boolean;
@@ -291,6 +295,7 @@ export const emptyStats = (): HybridStats => ({
   radianceCacheReason: null,
   reflectionMode: null,
   reflectionGuide: false,
+  reflectionDenoisingBytes: 0,
   reflectionGuideReason: null,
   reflectionHistory: false,
   reflectionHistoryReason: null,
@@ -395,7 +400,7 @@ export function checkHybridOptions(options: RayTracingOptions) {
     if (budget !== undefined && (!Number.isFinite(budget) || budget < 0))
       throw new RangeError(name + " must be a finite nonnegative number");
   }
-  for (const name of ["reflectionGuide", "materialBinning", "retainedPrepass"] as const) {
+  for (const name of ["reflectionGuide", "reflectionDenoising", "materialBinning", "retainedPrepass"] as const) {
     if (options[name] !== undefined && typeof options[name] !== "boolean")
       throw new TypeError(name + " must be a boolean");
   }

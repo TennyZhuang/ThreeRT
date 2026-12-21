@@ -26,6 +26,7 @@ export interface VisibilityOptions {
   bounce?: string;
   coverage?: string;
   temporal?: boolean;
+  reflectionDenoising?: boolean;
   filterIrradiance?: boolean;
   grid?: RayGrid;
   filterFull?: boolean;
@@ -297,7 +298,10 @@ ${recovery ? coverageWGSL : ""}
 ${bounce}
 ${temporal || guide || options.thinReflections ? decodeNormal : ""}
 ${guide ? reflectionGuide : ""}
-${temporal ? decodeMotion + temporalWGSL(!!bounce, reuse, sampler.adaptive, deformed, !!cache, guide, filterIrradiance) : rawReceiver}
+${temporal ? decodeMotion + temporalWGSL({
+  bounce: !!bounce, reuse, adaptive: sampler.adaptive, deformed, cache: !!cache, guide, filterIrradiance,
+  independent: !!bounce && !!options.reflectionDenoising,
+}) : rawReceiver}
 
 // The same mapping is used when generating and when filtering the rays.
 const stride = ${grid.dispatch}i;

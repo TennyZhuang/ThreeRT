@@ -40,7 +40,7 @@ async function main(){
   const submit:number[]=[];
   const entries:string[]=[];
   let ready=0,scheduled=0;
-  // Measure only the four device calls. JS planning, module translation
+  // Measure only the device calls. JS planning, module translation
   // and the total time spent waiting for readiness are separate costs.
   GPUDevice.prototype.createComputePipelineAsync=function(desc) {
     if (!desc.label?.startsWith("ThreeRT ")) return native.call(this,desc);
@@ -61,7 +61,7 @@ async function main(){
     GPUDevice.prototype.createComputePipelineAsync=native;
   }
   const compileMS=performance.now()-start;
-  check(entries.join(",")==="main,resolve,reproject,accumulate","device entries "+entries);
+  check(entries.join(",")==="main,resolve,reproject,accumulate,filterReflections","device entries "+entries);
   console.log("compile timings",JSON.stringify({submit:submit.reduce((a,b)=>a+b,0),max:Math.max(...submit),
     ready:ready-scheduled,total:compileMS}));
   check(reported>0 && reported===total && callbacks===1 && r.initialized,"init or progress "+JSON.stringify([reported,total,callbacks]));

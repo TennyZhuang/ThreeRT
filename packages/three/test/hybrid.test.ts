@@ -516,6 +516,7 @@ test("reflection shortcuts and GPU diagnostics are opt-in and independent", asyn
     const pass = createHybridPass(renderer, opts);
     assert.equal(pass.available, false);
     assert.equal(await pass.readReflectionCounters(), null);
+    assert.equal(await pass.readReflectionDebug("variance"), null);
     pass.dispose();
     const plain = reflectionWGSL(mode, false);
     assert.doesNotMatch(Object.values(plain).join(""), /atomic/);

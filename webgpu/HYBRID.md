@@ -424,6 +424,29 @@ npm run reel:hybrid:reflections
 
 The [benchmark](../tools/bench-hybrid-reflections.ts) runs all six orderings on a Vulkan ray-query adapter. It separates diagnostic counts, GPU timestamps and offscreen frame durations. The [comparison](../tools/compare-hybrid-reflections.ts) uses that same build, runs a 41-pose visibility test and writes `out/hybrid/reflections.html`, original stills and JSON measurements. Set `THREERT_FILM_DIR` to a volume with several GiB free before recording. Use the same location for the optional [movie](../tools/reel-hybrid-reflections.ts) and provide `FFMPEG` with libx264. The [Chinese measurements](../docs/HYBRID-COSTS.zh-CN.md) explain the tradeoffs.
 
+## Reflection filtering and diagnostics
+
+The built-in temporal lighting filter tracks reflections separately when reflection rays are enabled and the device supports four storage textures and thirteen sampled textures per stage. Set `reflectionDenoising: false` on the pass to compare with the shared history. Joint ray reconstruction owns its own lighting history. A display upscaler can still run after the built-in filter.
+
+The filter combines the validated surface and virtual image samples using roughness and hit-distance agreement. History age starts over on a rejected sample. The existing radiance bounds still protect moving highlights and lighting cuts. Two `r32uint` textures store the mean and standard deviation of log energy, age and acceptance. `stats.reflectionDenoisingBytes` reports this allocation, eight bytes per internal pixel at steady state. A dynamic resize transfers the current record with the same nearest sample as its guide and radiance.
+
+The final spatial pass uses four or eight nearby samples for noisy or newly exposed glossy receivers. It checks surface identity, plane separation, normals, lobe width and hit distance. Misses can contribute to a broad lobe. Sharp mirrors bypass this pass. The next frame reads the temporal result, preserving the signed environment correction and the current hit distance.
+
+Call `await hybrid.readReflectionDebug(view)` after an active draw. The native entry renderer exposes the same method. It returns `null` when no independent history is available, or `{ width, height, pixels }` with tightly packed RGBA8 data in render resolution, top row first. Only an explicit request compiles the diagnostic kernel and reads back a frame. Capture diagnostics separately from timing.
+
+| View | Display |
+| --- | --- |
+| `motion` | Current-to-previous displacement without jitter. Red and green encode ±16 render pixels, blue shows magnitude. |
+| `hit-distance` | Logarithmic distance, black for misses, white at 255 world units and beyond. |
+| `roughness` | Resolved receiver roughness from zero to one. |
+| `history-age` | Reflection age divided by the configured history limit. |
+| `confidence` | Fraction of history accepted before the age and motion caps. |
+| `disocclusion` | Red marks cold surface history, including resets. Amber marks a fresh reflection on a retained surface. |
+| `variance` | Standard deviation of log energy, saturated at one stop. |
+| `ray-budget` | Scheduled primary reflection samples per ray cell divided by the configured ceiling. Excludes coverage repair. Use reflection counters for executed queries. |
+
+`reflectionDebugViews` lists the names. With `--gpu-profile`, inspect `ThreeRT reproject`, `ThreeRT accumulate` and `ThreeRT reflection denoise`. A combined region carries more than one label and counts once. The last label measures the spatial pass. Accumulation also includes other lighting signals.
+
 ## Quality and reconstruction
 
 `enableHybridRayTracing`, `rayTracingOptions` and bundled applications use the same presets. The default is `high`. The profile sets a starting value for each field. An executable flag overrides the corresponding build flag, which overrides `threert.json` → `hybrid`. A change to `quality` only affects fields with no explicit value.
