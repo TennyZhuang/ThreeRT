@@ -64,6 +64,38 @@ async function main() {
       pass.dispose();
     }
   }
+  // Move the view across the priority boundary of two fixed lamps.
+  // A warm frame must show the new shadow exactly, without cutting the
+  // rest of the view. A hard point source removes sampling noise.
+  scene.remove(...lights);
+  const pair = [-1.6, 1.6].map(x => {
+    const lamp = new T.PointLight(0xffffff, 8, 12);
+    lamp.position.set(x,0,3);
+    lamp.castShadow = true;
+    scene.add(lamp);
+    return lamp;
+  });
+  const motion = createHybridPass(renderer, {
+    shadows: true, maxShadowLights: 1, shadowSamples: 1, lightRadius: 0,
+    aoSamples: 0, diffuseSamples: 0, reflectionSamples: 0, rayScale: 1,
+    denoiser: "temporal", raySampling: "adaptive",
+  });
+  for (let i = 0; i < 6; i++) {
+    camera.position.x = i < 3 ? -0.8 : 0.8;
+    if (i === 5) {
+      // Force the right light independently of the automatic ranking.
+      pair[0]!.castShadow = false;
+      motion.resetHistory();
+    }
+    await next();
+    motion.render(scene,camera);
+    if (!motion.stats.active || motion.stats.historyFrames !== (i === 5 ? 1 : i + 1))
+      throw Error("Unexpected view history on shadow reassignment " + JSON.stringify(motion.stats));
+    if (i === 2 || i === 3 || i === 5)
+      __native.sys.shot(__THREERT_SHOT_DIR__ + "/slots-motion-" + i + ".png");
+  }
+  await next();
+  motion.dispose();
   console.log("shadow slot checks passed");
   __native.sys.exit(0);
 }
