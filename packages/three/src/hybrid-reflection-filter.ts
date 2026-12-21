@@ -135,7 +135,10 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
   }
   let energy = reflectionEnergy(textureLoad(specularIn,p,0).rgb);
   let confidence = h.confidence*acceptance;
-  let weight = h.weight*acceptance;
+  // Keep a slower energy reference for display stabilization. Never
+  // accumulate through rejection or extend the configured history limit.
+  let inertia = confidence*(1.0-1.0/max(1.0,min(age,h.moments.age+1.0)));
+  let weight = max(h.weight*acceptance,inertia);
   let diff = energy-h.moments.mean;
   // Weighted central second moment. The between-means term keeps changes
   // visible without subtracting nearly equal squares in bright highlights.
@@ -150,6 +153,18 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
 // copied into history before this dispatch, so the footprint cannot grow
 // through feedback. The guide and moments now refer to the current frame.
 export const reflectionSpatial = (guide: boolean) => /* wgsl */ `
+// Limit the log-luminance excursion of a noisy display estimate. Scale
+// all signed channels together, and never turn a miss into a reflection.
+fn stabilizeReflection(value: vec3f, state: ReflectionMoments, strength: f32) -> vec3f {
+  let energy = reflectionEnergy(value);
+  let sigma = sqrt(state.variance);
+  let delta = clamp(state.mean-energy,-0.5,0.5);
+  let support = smoothstep(1.0,4.0,state.age)*state.confidence;
+  let inlier = 1.0-smoothstep(1.5,3.0,abs(energy-state.mean)/max(sigma,0.05));
+  let gain = exp2(delta*support*inlier*strength);
+  return value*gain;
+}
+
 @compute @workgroup_size(8,8)
 fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   let size = textureDimensions(previousSpecular);
@@ -158,10 +173,11 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   let center = textureLoad(previousSpecular,p,0);
   let rough = textureLoad(diffuseIn,p,0).a;
   let state = unpackMoments(textureLoad(oldMoments,p,0).x);
-  let broad = smoothstep(MIRROR_WIDTH,0.30,rough);
+  let broad = smoothstep(MIRROR_WIDTH,0.16,rough);
   let cold = 1.0-smoothstep(1.0,5.0,state.age);
   let noise = smoothstep(0.035,0.35,sqrt(state.variance));
   let strength = broad*max(cold,noise*(1.0-0.20*state.confidence));
+  let repair = cold*broad;
   if (strength < 0.02 || state.age == 0.0 || (center.w <= 0.0 && rough < 0.2)) {
     textureStore(specularOut,p,center);
     return;
@@ -176,11 +192,14 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   // The initial resolve has already averaged adjacent ray cells. Sample
   // across a cell for high-variance rough lobes, within it for glossy ones.
   // Keep the tap positions stable as estimated variance fluctuates.
-  let span = 1+i32(round(broad*f32(reflectionStride)));
-  let taps = select(4,8,strength > 0.35);
+  let span = 1+i32(round(smoothstep(0.12,0.45,rough)*f32(reflectionStride)));
+  // On a cold half-rate footprint several adjacent pixels can share
+  // a single ray. Reach the next cell only until the history recovers.
+  let taps = select(select(4,8,strength > 0.35),12,repair > 0.20 && reflectionStride == 2);
   for (var i = 0; i < taps; i++) {
-    let d = array<vec2i,8>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1),
-      vec2i(-1,1),vec2i(1,1),vec2i(-1,-1),vec2i(1,-1))[i];
+    let d = array<vec2i,12>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1),
+      vec2i(-1,1),vec2i(1,1),vec2i(-1,-1),vec2i(1,-1),
+      vec2i(-2,0),vec2i(2,0),vec2i(0,-2),vec2i(0,2))[i];
     let q = p+d*span;
     if (any(q < vec2i(0)) || any(q >= vec2i(size))) { continue; }
     let other = textureLoad(oldGuide,q,0);
@@ -200,12 +219,13 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
     // Measure chromatic contrast in the signed signal. Never clamp away
     // negative corrections to the environment, or smooth away a hard edge.
     let contrast = length(center.rgb-c.rgb)/(0.03+length(center.rgb)+length(c.rgb));
-    let range = 1.0-smoothstep(0.10,0.40+0.35*noise,contrast);
-    let kernel = select(0.60,0.30*smoothstep(0.35,0.8,strength),i >= 4);
+    let range = 1.0-smoothstep(0.10,0.40+0.35*noise+0.25*repair,contrast);
+    let kernel = select(select(0.60,0.30*smoothstep(0.2,0.6,strength),i >= 4),0.24*repair,i >= 8);
     let w = strength*support*range*kernel*exp2(-250.0*gap*gap-32.0*hitGap*hitGap);
     total += w;
     sum += c.rgb*w;
   }
-  textureStore(specularOut,p,vec4f(sum/total,center.w));
+  let stable = stabilizeReflection(sum/total,state,broad*noise);
+  textureStore(specularOut,p,vec4f(stable,center.w));
 }
 `;
