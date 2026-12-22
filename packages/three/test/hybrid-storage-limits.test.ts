@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import * as T from "three/webgpu";
-import { attribute, instanceIndex, lights, positionLocal, storage, texture, uv, vec3 } from "three/tsl";
+import { attribute, context, instanceIndex, lights, positionLocal, storage, texture, uv, vec3 } from "three/tsl";
 import { createHybridPass, type HybridOptions } from "../src/hybrid.ts";
 import { emitterBinding } from "../src/hybrid-emitter-feedback.ts";
 
@@ -90,6 +90,7 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
     backend: { device, get: () => ({ texture, buffer: {} }) },
     _attributes: { update() {}, delete() {} },
     initTexture() {},
+    contextNode: context(),
     shadowMap: { transmitted: false },
     getScissorTest: () => false,
     getRenderObjectFunction: () => null,

@@ -40,7 +40,7 @@ import {
   InstanceTracker,
   WORLD_SYNC_STRIDE,
 } from "./hybrid-instances.ts";
-import { ShadowSet } from "./hybrid-shadow-set.ts";
+import { ShadowSet, temporalShadows } from "./hybrid-shadow-set.ts";
 import { isDirectLight, type DirectLight as Light } from "./hybrid-lights.ts";
 import { reflectionInput, supportsAlbedo, untracedEnvironment, usesShadowMask } from "./hybrid-receiver.ts";
 import { type BounceMaterials, missingCoverage } from "./hybrid-bounce.ts";
@@ -133,6 +133,8 @@ interface View extends ScenePrograms {
   lights: Light[];
   params: Float32Array;
   inspector?: HybridInspector;
+  // Shadow layers are selected by a uniform, so lamps may change order.
+  routed?: boolean;
   origins: boolean;
   customOrigin?: boolean;
   projection?: MeshletView;
@@ -220,7 +222,7 @@ export class SceneDraws {
 
   collect(scene: THREE.Scene, camera: THREE.Camera, view: View) {
     const { renderer, rays, motion } = this.input;
-    const { hits, effects, particles, lights, params, inspector, stats, preview } = view;
+    const { hits, effects, particles, lights, params, inspector, stats, preview, routed } = view;
     const target = renderer.getRenderTarget();
     if (!preview) {
       this.abort();
@@ -378,15 +380,17 @@ export class SceneDraws {
 
     // Secondary hits can use the compact uniform for at most three
     // lights. A fourth light already selects the full scene list.
+    const { shadows, maxShadowLights } = this.input;
+    const ranked = shadows && routed && lights.length > temporalShadows;
     if (!preview) {
       const pool = this.shadowCandidates;
       pool.length = 0;
-      if (this.input.shadows && lights.length > this.input.maxShadowLights) {
+      if (shadows && (ranked || lights.length > maxShadowLights)) {
         for (const light of lights) pool.push(light);
         pool.sort((a, b) => a.id - b.id);
       }
     }
-    this.selection.select(lights, camera, this.input.maxShadowLights, !!preview);
+    this.selection.select(lights, camera, maxShadowLights, !!preview, ranked);
     for (const [i,light] of lights.entries()) {
       if (light.constructor !== THREE.DirectionalLight && light.constructor !== THREE.PointLight &&
           light.constructor !== THREE.SpotLight) params[59] = 1;

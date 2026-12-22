@@ -116,8 +116,10 @@ test("shadow routing only rejects replaced channels, lighting cuts keep geometri
   assert.deepEqual(frame(sun,spot,bulb), [1,0,0,0,0]);
   assert.deepEqual(frame(sun,spot,bulb), [2,1,1,1,1]);
   assert.deepEqual(frame(sun,other,bulb), [3,1,0,1,1]);
-  assert.deepEqual(frame(spot,other), [4,0,1,0,1]);
-  assert.deepEqual(frame(spot,other,bulb), [5,1,1,0,1]);
+  assert.deepEqual(frame(spot,other), [4,0,0.5,0,1]);
+  // A lamp that just took over a channel must not weigh its first noisy
+  // frame like the long history of the receiver it falls on.
+  assert.deepEqual(frame(spot,other,bulb), [5,0.5,Math.fround(2/3),0,1]);
   // A previously unselected source can change on the same frame it enters.
   sun.intensity = 8;
   assert.deepEqual(frame(sun,other,bulb), [1,0,0,0,1]);

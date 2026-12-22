@@ -754,7 +754,7 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   // signed shift, with an independent footprint and scale per channel.
   if (masks) {
     // A reassigned channel has no history. AO and unchanged lights survive.
-    let maskWeight = vec4f(params.historyValid.xyz,1.0) * weight;
+    let maskWeight = min(vec4f(weight),vec4f(params.historyValid.xyz,1.0));
     if (!reactive) { return mix(value,old,maskWeight); }
     let shift = max(vec4f(0),sign(value-filtered)*change*0.25);
     let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,signalStride==2)*(hi-lo);
@@ -878,6 +878,7 @@ export class TemporalFilter {
   private frame = 0;
   private historyFrames = 0;
   private readonly shadowIds = [-1, -1, -1];
+  private readonly shadowAges = [0, 0, 0];
   private readonly sky = new SkyHistory();
   velocity?: GPUTexture;
 
@@ -953,7 +954,13 @@ export class TemporalFilter {
     }
     for (let i = 0; i < this.shadowIds.length; i++) {
       const id = lights[i]?.id ?? -1;
-      params[historyControl+i] = Number(this.historyFrames > 0 && id >= 0 && this.shadowIds[i] === id);
+      const kept = this.historyFrames > 0 && id >= 0 && this.shadowIds[i] === id;
+      // A receiver can be older than its lamp's place in this channel. Cap
+      // the weight at a plain average of the frames the lamp has been here.
+      // After a full reset the receiver's own age already does the same.
+      const age = this.shadowAges[i] = kept ? Math.min(this.shadowAges[i]! + 1, this.limit)
+        : this.historyFrames > 0 ? 0 : this.limit;
+      params[historyControl+i] = !kept ? 0 : age < this.limit ? age / (age + 1) : 1;
       this.shadowIds[i] = id;
     }
     // A radiance change doesn't invalidate geometric motion.
