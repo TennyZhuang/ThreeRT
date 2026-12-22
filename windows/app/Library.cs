@@ -77,7 +77,7 @@ public sealed class Project
         Repo = "threert/EdinburghRT", Name = "EdinburghRT",
         Summary = "Walk the Royal Mile past St Giles' Cathedral, ray traced: 3.95 million triangles of Edinburgh's Old Town, with hardware ray-traced shadows, reflections and indirect light.",
         Renderer = "hybrid", Package = "https://edinburgh.threert.app/threert/", Web = "https://edinburgh.threert.app/play/",
-        Poster = "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/royal-mile.webp", Resolution = 1080, Featured = true,
+        Poster = "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/after-rain.webp", Resolution = 1080, Featured = true,
         Input = new JsonObject
         {
             ["touch"] = new JsonObject { ["needs"] = new JsonArray("input.touch"), ["controls"] = "page" },
