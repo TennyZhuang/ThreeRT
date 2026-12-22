@@ -16,7 +16,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     env:
-      BUILD_RUN: "51030796412"
+      BUILD_RUN: "51034650587"
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Download
@@ -52,26 +52,42 @@ jobs:
             $env:THREERT_STATE = "$out\state.json"; $env:THREERT_OPEN = 'github.com/threert/EdinburghRT'; $env:THREERT_INSTALLED = '1'; $env:THREERT_DRIVE = $drive
             $script:p = Start-Process -FilePath C:\smoke\zip\ThreeRT\ThreeRT.exe -PassThru
           }
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          function Press($name) {
+            try {
+              $w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64](State).window)
+              $c = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), $name
+              $e = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+              Write-Host "button ${name}: offscreen=$($e.Current.IsOffscreen) at $($e.Current.BoundingRectangle)"
+              $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            } catch { Write-Host "button ${name}: $_" }
+          }
+          function Close-App($what) {
+            $t = Get-Date; $asked = $p.CloseMainWindow(); $gone = $p.WaitForExit(60000)
+            Write-Host "$what close: asked=$asked exited=$gone after $([int]((Get-Date) - $t).TotalSeconds) s"
+            Get-ChildItem $kept -Filter *.json | Sort-Object Name | Select-Object -Last 1 | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; Write-Host "$what LAST $($r.id) closed=$($r.closed)" }
+            if (-not $gone) { Stop-Process -Id $p.Id -Force; Start-Sleep 3 }
+          }
+          $kept = Join-Path $env:LOCALAPPDATA 'ThreeRT\reports'
+          $c = [System.Windows.Forms.SystemInformation]::VirtualScreen
           Start-App '[[30000,{"type":"compatibilityReport"}]]'
           WaitFor 'drawn' 420 { param($s) $s.drawn }
           Start-Sleep 40; Shot '1-report'
-          $c = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          [Input]::Wheel([int]($c.Width / 2), [int]($c.Height / 2), -120); Start-Sleep 5; Shot '2-report-down'
-          (State).report | Select-Object level, title, reasons | ConvertTo-Json | Write-Host
-          (State).report.text | Write-Host
+          Press 'Copy'; Start-Sleep 5; Shot '2-copied'
+          Write-Host "CLIPBOARD"; Get-Clipboard -Raw | Write-Host
+          for ($i = 0; $i -lt 3; $i++) { [Input]::Wheel([int]($c.Width / 2), [int]($c.Height / 2), -120); Start-Sleep 2 }
+          Shot '3-report-end'
           Copy-Item "$out\state.json" "$out\state-1.json"
           Stop-Process -Id $p.Id -Force; Start-Sleep 3
           Start-App '[[20000,{"type":"settings"}]]'
           WaitFor 'drawn again' 240 { param($s) $s.drawn }
-          Start-Sleep 30; [Input]::Wheel([int]($c.Width / 2), [int]($c.Height / 2), -120); Start-Sleep 5; Shot '3-settings'
-          $kept = Join-Path $env:LOCALAPPDATA 'ThreeRT\reports'
-          Get-ChildItem $kept | Format-Table Name, Length
+          Start-Sleep 25; Shot '4-settings'
+          Close-App 'with a dialog'
+          Start-App '[]'
+          WaitFor 'drawn a third time' 240 { param($s) $s.drawn }
+          Start-Sleep 5; Close-App 'plain'
           Get-ChildItem $kept -Filter *.json | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; Write-Host "KEPT $($r.id) closed=$($r.closed) failure=$($r.failure) $($r.page.verdict.title)" }
           Copy-Item -Recurse $kept "$out\reports"
-          # The title bar's close button's own path: the session closes.
-          $p.CloseMainWindow() | Out-Null; $p.WaitForExit(20000) | Out-Null
-          Write-Host "closed by its window: $($p.HasExited)"
-          Get-ChildItem $kept -Filter *.json | Sort-Object Name | Select-Object -Last 1 | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; Write-Host "LAST closed=$($r.closed)" }
           Get-Process ThreeRT -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Content "$env:LOCALAPPDATA\ThreeRT\Logs\client.log" | Select-Object -Last 40
       - uses: actions/upload-artifact@v7
