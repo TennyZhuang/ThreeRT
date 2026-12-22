@@ -1,4 +1,4 @@
-// The physics' determinism check (ROADMAP § 6 step 7): physics-core run natively and as a wasm32 module, the browser's
+// The physics' determinism check: physics-core run natively and as a wasm32 module, the browser's
 // target. Both must end in the same bits:
 //   - the script (renderer/physics-core/src/check.rs: a tower of boxes hit by a ball, a hinged door, a rope, a ball
 //     joint and a motor-driven slider, 600 ticks): the two hashes are compared with each other and the recorded one;
@@ -13,7 +13,7 @@
 // Then the renderer's dependency graph, built for wasm32 (renderer/examples/physics_bits.rs), against the recorded
 // hashes: the engine's library in a browser.
 // Then Rapier's parallel solver (physics-core's `parallel` feature: what the renderer's native build steps the world
-// with, ROADMAP § 6 step 8), on 2 and on 4 threads: the script and every one of the random worlds against the
+// with), on 2 and on 4 threads: the script and every one of the random worlds against the
 // sequential native build's, which the steps above hold to wasm32 and the recorded hashes. So native parallel =
 // native sequential = wasm32 = recorded: a native build steps as a browser does.
 // `--without` builds without Rapier's `enhanced-determinism` instead and reports (the hashes differ; no exit code).
@@ -92,7 +92,7 @@ if (!without) {
   const [script, cases] = [hex((bits.instance.exports.physics_script as () => bigint)()), hex((bits.instance.exports.physics_cases as () => bigint)())];
   console.log(`physics determinism (the renderer's graph, wasm32): script ${script}, cases ${cases}`);
   failed ||= script !== constant("EXPECTED") || cases !== constant("EXPECTED_CASES");
-  // The voxel bodies' script (renderer/src/voxel.rs `VoxelWorld::check_script`: ROADMAP § 6 step 8): the adapter between
+  // The voxel bodies' script (renderer/src/voxel.rs `VoxelWorld::check_script`): the adapter between
   // the voxels and the physics. The native side is the renderer's test `voxel_bodies_step_to_the_recorded_bits`.
   const voxel = hex((bits.instance.exports.voxel_bodies_script as () => bigint)());
   const recorded = /EXPECTED_SCRIPT: u64 = 0x([0-9a-f_]+);/.exec(readFileSync(join(renderer, "src/voxel.rs"), "utf8"))![1].replaceAll("_", "").padStart(16, "0");

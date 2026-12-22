@@ -1,4 +1,4 @@
-// Step 1a's acceptance (docs/ROADMAP.md § 0): Tokyo's time of day in the live view, measured.
+// Step 1a's acceptance: Tokyo's time of day in the live view, measured.
 //   node tools/tokyo/accept-1a.ts [--only flight,drive,poses,inplace] [--times 15:30,sunset,civil-dusk,night]
 //                                 [--spp 4096] [--json out.json] [--settle 200] [--after 128]
 // (The 20 truths of `poses` take ~2 h at 4096 spp: --times runs some of the times; each result is kept in the JSON.)

@@ -1,5 +1,5 @@
 // The benchmark level by day (games/voxel-level/level-native.game.ts) with a fountain of stateful GPU particles ahead of
-// the camera (ROADMAP § 6 step 5a's acceptance, tools/bench-gpu-particles.ts): `count` particles alive at once (born at
+// the camera (tools/bench-gpu-particles.ts): `count` particles alive at once (born at
 // count / 4 a second, each living 4 s), thrown up in a cone, falling under gravity onto the level's voxels and the
 // ground, lit (their colour the material function's `i.custom`). Every particle is updated, collided and placed each
 // frame, and the dynamic BLAS of all of them rebuilt.

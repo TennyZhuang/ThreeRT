@@ -1,4 +1,4 @@
-// A density grid's data changed at run time (ROADMAP § 6 step 5b): volume/box-transmittance's scene with a grid of
+// A density grid's data changed at run time: volume/box-transmittance's scene with a grid of
 // zeros, which the frame script fills with ones at its third frame (`needsUpdate`: uploaded in place, no rebuild). The
 // box then reads as the uniform absorber does: 2 e^-1 = 0.7358 nits. (Not uploaded: 2.)
 import { BoxGeometry, DensityGrid, Mesh, MeshStandardMaterial, VolumeMesh } from "@threert/scene";

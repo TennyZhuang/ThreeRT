@@ -1,4 +1,4 @@
-//! The voxel engine's objects (docs/VOXEL.md, "Voxel data"; ROADMAP § 6 step 2c-4): a sparse grid of 8³ bricks with a
+//! The voxel engine's objects (docs/VOXEL.md, "Voxel data"): a sparse grid of 8³ bricks with a
 //! byte per voxel, its layout as procedural geometry data (the words `VOXEL_BRICKS` reads, packages/voxel/src/grid.ts),
 //! greedy meshing (the same faces as packages/voxel `greedyMesh`), and the level: objects in one world lattice, edits in
 //! fixed point (carve, paint, add), connectivity to the anchors, loose parts falling (`level`).

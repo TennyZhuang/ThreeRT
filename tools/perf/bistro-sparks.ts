@@ -1,5 +1,5 @@
 // Bistro night in the rain plus a SparkBurst firing every 1.5 s on the street ahead of the camera, so sparks are always
-// in the air: the perf suite's "bistro rain + sparks" lines (ROADMAP § 5 item 6.2's worst case).
+// in the air: the perf suite's "bistro rain + sparks" lines (the sparks' worst case).
 import { SparkBurst } from "@threert/scene";
 import { AHEAD, rainyBistro } from "./bistro-rain.ts";
 

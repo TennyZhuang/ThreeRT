@@ -1,5 +1,5 @@
 //! Units: what software traversal can add, move and remove without rebuilding the scene (docs/RUNTIME.md "Software
-//! traversal with units"; ROADMAP § 6 step 7b). A unit is a model instance, as under hardware traversal: its mesh's
+//! traversal with units"). A unit is a model instance, as under hardware traversal: its mesh's
 //! triangles once, in model space; a tree over them (a mesh tree, the software BLAS); its kernel record with the
 //! tree's root in it; and a leaf of the top tree (the software TLAS), which is over the units' world boxes. The
 //! kernel's walk is shaders/trace_units.wgsl. This module builds the trees, says where they go in the node buffer,

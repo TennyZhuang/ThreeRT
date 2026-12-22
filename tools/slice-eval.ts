@@ -1,5 +1,5 @@
-// Layer C (docs/ROADMAP.md § 3): the Bistro C slice's 60 s shot, ThreeRT live against our unbiased offline render, per
-// segment (ROADMAP "How we are judged": UE audits at milestones, our offline render is the day-to-day truth).
+// Layer C: the Bistro C slice's 60 s shot, ThreeRT live against our unbiased offline render, per
+// segment (docs/WORKFLOW.md "Measuring": UE audits at milestones, our offline render is the day-to-day truth).
 //
 //   node tools/slice-eval.ts [--spp 1024] [--times 5,20,41,46,55]
 //

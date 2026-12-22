@@ -1,4 +1,4 @@
-"""UE 5.8 reference for a burst of sparks and debris (ROADMAP § 5 item 6.2): UE's own SimpleExplosion Niagara template
+"""UE 5.8 reference for a burst of sparks and debris: UE's own SimpleExplosion Niagara template
 ("a sprite core, velocity aligned sparks, and oriented meshes"), unchanged, over a grey floor in the dark, captured
 with Movie Render Queue at 60 fps.
 

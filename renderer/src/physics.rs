@@ -1,4 +1,4 @@
-//! Physics in the renderer (ROADMAP § 6 step 7): the game session's physics world, owned and stepped by the engine at
+//! Physics in the renderer: the game session's physics world, owned and stepped by the engine at
 //! a fixed tick. Everything about it is `physics_core::bridge::Bridge` (the world on Rapier, scene code's calls, the
 //! objects that bodies drive; it has no GPU in it and builds for wasm32); here is the scene it drives, the renderer's
 //! `World`, and the frame's timing. Scene code reaches it through `__engine.physics(op, args)` and reads the driven
@@ -165,7 +165,7 @@ impl PhysicsWorld {
 /// 0, or "off") is sequential: the solver on one thread, which costs what the sequential build does. Measured
 /// (docs/VOXEL.md "Voxel bodies"): 4 threads take a third of the sequential step's time, 8 gain nothing on the frame,
 /// and with little moving the pool costs 0.03 ms. The bits do not depend on the count (the recorded hashes at 1 to
-/// 15 threads on this machine: ROADMAP § 6 step 8 says what was checked and what was not). wasm32 has no threads
+/// 15 threads; docs/VOXEL.md says what was not checked). wasm32 has no threads
 /// here: there the world is stepped where it is called.
 /// None when the threads could not be made: the world is then stepped on the calling thread (sequential, the same
 /// bits), said once.

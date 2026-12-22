@@ -1,4 +1,4 @@
-// InstancedMesh (ROADMAP § 6 step 2e): two copies of one plane, one shared mesh, each its own matrix and colour
+// InstancedMesh: two copies of one plane, one shared mesh, each its own matrix and colour
 // (`setColorAt` multiplies the material's base colour). White Lambert material, colours 0.2 and 0.5, under the same
 // sky and seen straight on: right / left = 2.5.
 import { Color, InstancedMesh, Matrix4, PlaneGeometry } from "@threert/scene";

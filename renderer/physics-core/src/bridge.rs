@@ -1,4 +1,4 @@
-//! Between scene code and the world (ROADMAP § 6 step 7): the calls a game's binding makes (bodies, colliders, joints,
+//! Between scene code and the world: the calls a game's binding makes (bodies, colliders, joints,
 //! impulses, forces, queries, contacts; JSON in, JSON out), and the scene objects the bodies drive. The engine owns a
 //! `Bridge`, steps it at the fixed tick and lets it place the objects of the bodies that moved; scene code never steps
 //! it and never sees the world. The scene is whatever implements `Scene` (the renderer's world natively; the browser's
@@ -21,7 +21,7 @@ pub const MAX_HULL_POINTS: usize = 4096;
 pub const MAX_TICKS: u32 = 5;
 /// The most hits one ray reports.
 pub const MAX_HITS: usize = 256;
-/// Ids from here up are the engine's own bodies and colliders (the voxel world's: ROADMAP § 6 step 8). Scene code
+/// Ids from here up are the engine's own bodies and colliders (the voxel world's). Scene code
 /// cannot make or remove one, and can name one wherever a call takes a body or a collider (an impulse, a velocity, a
 /// joint's end, a query's `skip`); hits and contacts report them like any other.
 pub const ENGINE_IDS: u32 = 1 << 30;

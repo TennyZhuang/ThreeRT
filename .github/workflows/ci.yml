@@ -108,7 +108,7 @@ jobs:
       # open a device say "skipped" and return, the rest (scene, world, script, voxel, physics, the merged layout's
       # naga checks, the kernel's source switches) run as on a Mac.
       - run: cd renderer && cargo test --release --locked
-      # The voxel bodies and the physics on the CPU, through the engine's own path (ROADMAP § 6 step 8), on the
+      # The voxel bodies and the physics on the CPU, through the engine's own path, on the
       # physics' own threads as the renderer steps (src/physics.rs `in_pool`; tools/physics-determinism.ts steps from
       # outside any pool, which is not that path): the recorded hashes at 2 and 4 threads (native parallel = native
       # sequential = wasm32 = recorded), then 10 runs of a fuzz of edits and calls with its checks and a small world
@@ -300,7 +300,7 @@ jobs:
           workspaces: renderer/voxel-core
       # The voxel engine's core builds for the browser (wasm32: players run the game there) and passes its tests.
       - run: cd renderer/voxel-core && cargo build --release --locked --target wasm32-unknown-unknown && cargo test --release --locked
-      # Its edits are deterministic: the same script natively and in wasm32 leaves the same voxels (ROADMAP § 6 step 6).
+      # Its edits are deterministic: the same script natively and in wasm32 leaves the same voxels.
       - run: node tools/voxel-determinism.ts
 
   physics:
@@ -330,7 +330,7 @@ jobs:
             renderer/physics-core
             renderer
       # The physics core (Rapier) builds for the browser too, passes its tests, and steps to the same bits natively and
-      # in wasm32 (ROADMAP § 6 step 7).
+      # in wasm32.
       - run: cd renderer/physics-core && cargo build --release --locked --target wasm32-unknown-unknown && cargo test --release --locked
       - run: node tools/physics-determinism.ts
 

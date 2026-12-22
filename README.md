@@ -136,7 +136,7 @@ npm run build:hybrid
 
 Press **1–5** to switch scenes, **Space** to toggle tracing, **Q** to change ray resolution, **F8** to compare [reflection paths](webgpu/HYBRID.md#reflection-paths), **F9** to compare [ray sampling](webgpu/HYBRID.md#ray-sampling), **P** to pause, and **Esc** to exit. Run `npm run bench:hybrid` then `npm run capture:hybrid` on a ray-query GPU for an offline comparison in `out/hybrid/compare.html`.
 
-To package a single-canvas app, run `node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality medium --out out/hybrid-app`. The [build adapter](webgpu/HYBRID.md#package-an-existing-source-entry) also accepts `--project` and `--assets`. See the [measured results and limits in Chinese](docs/HYBRID-FEASIBILITY.zh-CN.md). Try [Astral Tide](webgpu/sample/astral-tide.ts) to inspect animated wireframe, multi-material instancing, custom blending and their reflections. The [r187 verification notes](docs/HYBRID-PATHS.zh-CN.md) include controls, reproducible benchmarks and known material limits.
+To package a single-canvas app, run `node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality medium --out out/hybrid-app`. The [build adapter](webgpu/HYBRID.md#package-an-existing-source-entry) also accepts `--project` and `--assets`. Try [Astral Tide](webgpu/sample/astral-tide.ts) to inspect animated wireframe, multi-material instancing, custom blending and their reflections. See [hybrid ray tracing](webgpu/HYBRID.md) for the options and limits.
 
 [Knot studio](webgpu/sample/dom-controls.ts) combines a native WebGPU scene with HTML controls. Build it with `node cli/threert.ts build webgpu/sample/dom-controls.ts --renderer hybrid --html webgpu/sample/dom-controls.html --out out/knot`. The [DOM overlay](webgpu/HYBRID.md#desktop-dom-overlay) uses WKWebView on macOS and WebView2 on Windows.
 
@@ -262,8 +262,8 @@ npm run test:render                                                      # the r
 - [`docs/VOXEL.md`](docs/VOXEL.md): the voxel engine, measured on a destructible level
 - [`docs/PORTS.md`](docs/PORTS.md): a game written once for ThreeRT, and ports of it to devices the engine does not run on
 - [`docs/COMPARE.md`](docs/COMPARE.md): three.js at its strongest against ThreeRT, in frame rate and image quality
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/REPORT.md`](docs/REPORT.md): the serverless gameplay and rendering runtime the engine was built for
-- [`docs/ROADMAP.md`](docs/ROADMAP.md): the goal, the plan, and what each step measured
+- [`webgpu/HYBRID.md`](webgpu/HYBRID.md): ray-traced lighting for three.js `WebGPURenderer`, and its [status and reason values](docs/HYBRID-REFERENCE.md)
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the layers of the path tracer, its conventions and its surface BSDF
 - [Scene authoring skill](.claude/skills/threert-scene-authoring/SKILL.md): photo-referenced scenes with a coding agent
 - [Standalone examples](https://github.com/threert/examples): independent native macOS apps built directly with `--renderer path` and `--renderer webgpu` (see also [Desktop apps](https://threert.dev/docs/desktop/))
 
@@ -271,7 +271,7 @@ npm run test:render                                                      # the r
 
 Issues and pull requests are welcome. [`docs/WORKFLOW.md`](docs/WORKFLOW.md) covers how work lands: one PR per item, the merge gate by tier, and CI. PRs are squash-merged.
 
-The project started inside another repository and was extracted on 2026-11-10; PR numbers #1 to #139 in the docs, and the `cloud/` and `render-node/` directories some of them mention, refer to that one.
+The project started inside another repository and was extracted on 2026-11-10; PR numbers #1 to #139 in the docs refer to that one.
 
 ## Licence and credits
 

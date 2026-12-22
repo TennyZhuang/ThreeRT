@@ -1,4 +1,4 @@
-// Density grids changed on the GPU (gpu.rs `GridsGpu`; ROADMAP § 6 step 5b): a `DensityGrid` with a grid program holds
+// Density grids changed on the GPU (gpu.rs `GridsGpu`): a `DensityGrid` with a grid program holds
 // two fields of four numbers a cell, A (what the volume function reads with `vgrid`: e.g. density, temperature) and B
 // (the program's own: e.g. a velocity). Every frame the program runs once per cell and gives the cell's next A and B
 // from the fields as they were: a cellular update, so advection, diffusion, forces and sources are all the program's.

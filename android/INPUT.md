@@ -12,7 +12,7 @@ Every ThreeRT client is such a device: the Android handhelds and phones, ThreeRT
 | Ids, schemes, admission and the words the library shows | [`catalog/capabilities.ts`](catalog/capabilities.ts) |
 | The same rules on the device | [`Admission.java`](app/src/dev/threert/play/Admission.java), [`Capabilities.java`](app/src/dev/threert/play/Capabilities.java) |
 | Shared fixtures for both | [`catalog/test/admission.tsv`](catalog/test/admission.tsv) |
-| What each title declares | `input` in [`catalog/profiles.ts`](catalog/profiles.ts) (Meshy Land, copied into `land.json`) or [`catalog/sources.json`](catalog/sources.json) |
+| What each title declares | `input` in the title's `threert.json` under [`catalog/games`](catalog/games), or [`catalog/sources.json`](catalog/sources.json) |
 | The same rules in the other clients | [`macos/ThreeRT/Input.swift`](../macos/ThreeRT/Input.swift) (Mac and iPhone, checked by `macos/tests/admission.swift`), [`windows/app/Input.cs`](../windows/app/Input.cs) (checked by `windows/tests`) |
 | What each client detects | [`Capabilities.java`](app/src/dev/threert/play/Capabilities.java) (Android), [`macos/ThreeRT/Controls.swift`](../macos/ThreeRT/Controls.swift) (Mac and iPhone), `Page.Capabilities` in [`windows/app/Page.cs`](../windows/app/Page.cs) |
 | Reference devices and the static matrix | [`catalog/devices.json`](catalog/devices.json), [`catalog/admit.ts`](catalog/admit.ts) |

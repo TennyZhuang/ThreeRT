@@ -181,10 +181,10 @@ export default defineGame({
   is synced, the event's handler and the next tick run all the same, and the error is in the event's log.
 - **In a room:** they do not run. A node that follows a room gets committed state, not events; an event with a world
   handler only, sent to a room, is an error there that says so. Who owns the physics when a room is the authority is
-  not decided (ROADMAP § 6 step 9); today world handlers are for a node that is its own authority.
+  not decided; today world handlers are for a node that is its own authority.
 - **What they add is not in the game state.** A state restored on another node (`setState`, a render of a room's
   state, `f.snap`) does not bring it back. Every change they make passes through the scene binding, which is where it
-  will be logged and replayed from (step 9); until then, keep in the state what must survive a restore.
+  will be logged and replayed from; until then, keep in the state what must survive a restore.
 - **Queries and the scene's queue** (this holds for the frame script too):
   - What a script changes in the scene (`scene.add`, a move, `physics = ...`, an impulse) reaches the engine when the
     script returns. A query in the same handler asks the engine as it was before: it does not see the box the handler
@@ -196,7 +196,7 @@ export default defineGame({
 
 ## Physics
 
-Scene code describes bodies on objects, three.js style; the engine owns the world (ROADMAP § 6 step 7).
+Scene code describes bodies on objects, three.js style; the engine owns the world.
 
 ```ts
 const crate = new Mesh(new BoxGeometry(0.5, 0.5, 0.5), wood);
@@ -261,7 +261,7 @@ crate.position.set(0, 5, 0);                     // a write moves the body there
   the scene is synced as the script left it, and that frame's physics ticks and commit are made all the same (so the
   next frame reads the bodies' new poses). A `serve` job with frames fails with the error.
 - A call the engine refuses changes nothing (an impulse with a torque whose point is out of bounds applies neither).
-- A tick has no time bound yet: thousands of bodies made at one point take seconds (ROADMAP § 6 step 7, Open).
+- A tick has no time bound yet: thousands of bodies made at one point take seconds.
 - Queries: `Raycaster.intersectPhysics({ exclude })` (every body the ray passes through, nearest first, with the
   surface's normal) and `Shapecaster` (`overlap()`, `sweep(direction)`) for a box, sphere or capsule. They see the
   world as the engine has it, with or without a tick since the last change; what the running script itself changed
@@ -272,17 +272,17 @@ crate.position.set(0, 5, 0);                     // a write moves the body there
   scene with bodies has the node host run every frame.
 - Cost: a body moves its object in the engine; no script runs for it. Poses reach the script only when read: the first
   read of a frame fetches one typed array of every body's pose, each object then takes its seven numbers on its own
-  first read. Numbers: ROADMAP § 6 step 7.
+  first read.
 - The engine call under it is `__engine.physics(op, args)` (JSON; `renderer/physics-core/src/bridge.rs` lists the
   calls, `faults` and `state`'s `{ removed }` among them) and `__engine.physicsPoses()`.
-- **Voxels** (ROADMAP § 6 step 8; docs/VOXEL.md "Voxel bodies"): a voxel level collides without a `physics` on
+- **Voxels** (docs/VOXEL.md "Voxel bodies"): a voxel level collides without a `physics` on
   anything. Its objects are fixed colliders of their voxels and what an edit cuts loose is a dynamic body, both of
   the engine's own shape (`physics_core::Shape::Voxels`: parry's voxel shape; a collider's cells are changed where
   it is by `Physics::edit_voxels`, at a cost by the cells that change). Rays, shape casts and contacts report them
   like any collider. They are **the engine's bodies**: their ids are from 2^30 up, scene code cannot make or remove
   one (`body`, `collider` and `remove` refuse those ids, and a `collider` on one of those bodies is refused too: the
   engine edits and splits them by their cells), and can name one in every other call. **A voxel body is an object
-  to scene code** (ROADMAP § 6 step 10 a; docs/VOXEL.md "Voxel bodies as objects"): `voxelBodies()` (`packages/voxel`)
+  to scene code** (docs/VOXEL.md "Voxel bodies as objects"): `voxelBodies()` (`packages/voxel`)
   returns `VoxelBody` objects, the same object for the same body, with the physics methods every body has (sent at
   once), its pose, contacts on request and its own edits; joints take it as one of their objects; a hit of
   `Raycaster.intersectPhysics` or of a `Shapecaster` on it has it for its `object` and carries `collider` and `body`.
@@ -290,19 +290,18 @@ crate.position.set(0, 5, 0);                     // a write moves the body there
   hello world's test for something fixed, `hit.object.physics?.type === "fixed"`, does not find the level: it is
   `hit.object === engineColliders`. A level that collides is in the physics world, and the queries ask it, whether or
   not any scene object has `physics`; contacts with it reach a body's listeners with `other: engineColliders`.
-  `voxelImpulse(body, impulse, point?)` (step 8's call by id) is kept, deprecated. A joint's parameters (limits,
+  `voxelImpulse(body, impulse, point?)` (the call by id) is kept, deprecated. A joint's parameters (limits,
   motor, a rope's length) change in place (`joint_set`); a joint may hold to the voxel level (`engineColliders`: the
   world's anchor, a fixed body with no collider); a joint on a voxel body or the level follows the cell its anchor is
   in when bodies are cut (its `bodyA` / `anchorA`, or `bodyB` / `anchorB`, then name the part it is on), and is
   `broken` (a "broken" event) when that cell is carved or its body goes. An explosion's blast pushes the bodies near
-  it, and kicks the parts it cuts loose (`push`; docs/VOXEL.md "Joints, the level's anchor and the blast", step 10
-  c1). A voxel shape's limits: cells of 1 cm to 100 m, at most 2^24
+  it, and kicks the parts it cuts loose (`push`; docs/VOXEL.md "Joints, the level's anchor and the blast"). A voxel shape's limits: cells of 1 cm to 100 m, at most 2^24
   cells, each within 2^20 cells and 100 km of the shape's origin.
   - Two things the world does itself for voxel shapes, because Rapier 0.36 and parry 0.31 do them wrongly
     (`physics-core/src/world.rs` has the tests): rays are walked cell by cell (parry's ray misses every cell when it
     lies on a plane of the lattice and runs along it), and a ball against voxels goes through parry's general voxel
     contacts (its own function for that pair makes Rapier's solver panic when a contact goes). Neither touches a
-    world without voxel shapes: step 7's worlds end in the bits they did.
+    world without voxel shapes.
   - Cost: asleep, nothing. While they move, Rapier's step on one thread: 1.4 ms a tick for a hundred jagged pieces
     of 200 voxels in a heap, under 0.5 ms for one building part of 96 k voxels landing. On the benchmark level
     (hardware traversal) one thread holds 60 fps to about a hundred large bodies moving at once (the step is then
@@ -312,7 +311,7 @@ crate.position.set(0, 5, 0);                     // a write moves the body there
     sequential. It gives the sequential build's bits (which are wasm32's) at a third of the step's time: about
     450–500 bodies moving in a frame, and a level's cap of 300 voxel bodies (`maxBodies`) by measurement. wasm32
     is sequential. How far "the bits do not depend on the thread count" was checked, and what was not: docs/VOXEL.md
-    "Voxel bodies", ROADMAP § 6 step 8 "Open".
+    "Voxel bodies".
   - **A step is waited for with a kick** (`physics.rs` `in_pool`): Rapier's parallel step, made on a pool's worker,
     can strand a job on that worker's deque and wait for it for good (about once in 10^5 steps when steps are
     microseconds apart). While the step is out, the waiting thread injects an empty job into the pool every 0.5 ms,
@@ -1117,7 +1116,7 @@ Decided by the user on 2026-11-10, with the measurements below.
 
   | layout | what | why not / why |
   | --- | --- | --- |
-  | A | everything in one wasm module: QuickJS compiled in beside the Rust engine | the same structure as native and a sandbox for free; scripts 1.5–1.8× slower than natively, heavy script code 190–478× slower than Rust, a C toolchain in the build; built and run in Node only (below) |
+  | A | everything in one wasm module: QuickJS compiled in beside the Rust engine | the same structure as native and a sandbox for free; scripts 1.5–1.8× slower than natively, heavy script code 190–478× slower than Rust, a C toolchain in the build; built and run in Node only |
   | B | three.js as the runtime in the browser, physics in JS | physics, voxel edits and every later system written twice, and no determinism shared with the native build |
   | **C** | Rust engine in wasm, scripts in the browser's engine | **chosen.** One Rust engine, a pure Rust build, a call across the boundary costs about 1 ns, heavy script code about 3× Rust. The binding's glue is written a second time (wasm exports + thin JS), and isolating the script (a Worker or an iframe) is ours to do |
 - **Heavy computation has standard ways out of the script**, because QuickJS is an interpreter (natively too):
@@ -1128,48 +1127,6 @@ Decided by the user on 2026-11-10, with the measurements below.
   3. a wasm compute module the game brings (arrays in, arrays out): **not built**; it waits for a real need.
 
   A script's time is in the frame log, so an author sees when their TypeScript is the cost.
-
-### The measurements behind it (runtime probe, 2026-11-10)
-
-Conditions: Apple M5 Pro, macOS 26.5, rustc 1.96, release profile as the renderer's; rquickjs 0.12.2 (QuickJS-ng
-0.15.1); **Node 24.21 (V8 13.6) stands in for a browser, and nothing was run in a real browser**; single-threaded,
-medians, on a machine another agent was using (load 3–5): differences under about 10 % are noise, and ratios are worth
-more than the milliseconds. The harness and the full report are not in the repository (a copy of the report is kept
-beside the checkout, `out/runtime-probe/REPORT.md`).
-
-| crossing the boundary | native QuickJS | QuickJS in wasm (in Node) | V8 calling a wasm export |
-| --- | ---: | ---: | ---: |
-| a call with no argument | 18 ns | 26 ns | 1.2 ns (3.0 ns without V8's inlining of the call) |
-| a call with three f64 | 37 ns | 67 ns | 0.9 ns (3.6 ns) |
-| reading 1,000 bodies' poses from one table | 0.096 ms | 0.148 ms | 0.005 ms |
-| reading 10,000 bodies' poses from one table | 0.94 ms | 1.48 ms | 0.051 ms |
-| reading 10,000 poses, a call and a new array per body | 4.24 ms | 4.18 ms | not measured |
-
-One table is 4.5× cheaper than a call per body, which is why poses are a table. Of QuickJS's 0.94 ms for 10,000
-poses, the script's own read loop is 0.97 ms (the same within noise): the interpreter reading the numbers is the
-cost, not the crossing. For orchestration, all three are enough in a 16.67 ms frame.
-
-| the same algorithm, ms (× native Rust) | heightfield 256², mesh | greedy mesh of 64³ voxels |
-| --- | ---: | ---: |
-| Rust, native | 0.58 (1×) | 1.25 (1×) |
-| Rust in wasm32, in Node | 0.65 (1.1×) | 1.92 (1.5×) |
-| JS in V8, warmed up | 1.64 (2.8×) | 4.05 (3.2×) |
-| JS in native QuickJS | 171 (295×) | 135 (108×) |
-| JS in QuickJS in wasm | 273–277 (472–478×) | 237–238 (190×) |
-| JS in Boa (a JS engine in Rust), native | 696 (1,202×) | 696 (557×) |
-
-Every configuration produced the same output hash. A 64³ mesh in QuickJS is 8 to 14 frames: hence the ways out
-above, natively as much as on the web. Authoring is checked natively (QuickJS), so under layout C a script is only
-ever faster for a player than it was for its author.
-
-Building a script engine into the wasm module (layout A), as far as it was taken:
-- rquickjs does not build for `wasm32-unknown-unknown` with plain cargo (no libc headers for the target). It builds
-  for `wasm32-wasip1` (wasi-sdk, fetched by its build script), and into one `wasm32-unknown-unknown` module beside
-  wasm-bindgen with a recipe (QuickJS's C compiled by wasi-sdk's clang, wasi-libc linked, five WASI imports shimmed in
-  JS): 1.2 MB, run in Node, same hashes.
-- Boa builds for `wasm32-unknown-unknown` with one feature (10.4 MB) and is 4–8× slower than QuickJS.
-- Not verified by the probe: a real browser; wgpu in the same module as a script engine; the software BVH traversal's
-  frame rate in a browser (WebGPU has no hardware ray queries: the web's largest unknown, whichever layout).
 
 ## The engine's library in a browser (wasm32)
 
@@ -1207,9 +1164,9 @@ changed: the same sources, the same shaders, byte-identical renders. What runs i
 
 ## The engine in a browser (`renderer/web`)
 
-Layout C's second half: the physics hello world runs in Chrome (2026-11-11), the same game file and the same numbers
+Layout C's second half: the physics hello world runs in Chrome, the same game file and the same numbers
 as natively. Measured on hello world only; larger scenes, and scenes that edit themselves, wait for the two-level
-tree (ROADMAP § 6).
+tree.
 
 - **The module** (`renderer/web`, a `cdylib` for `wasm32-unknown-unknown`, wasm-bindgen): the engine's world, the
   voxels, the physics and the live view. Its exports are of two kinds:
@@ -1281,138 +1238,12 @@ Checked without a GPU:
   one with `hostfn.rs` `ENGINE_FUNCTIONS` (natively, in the page's `__engine`, in the module's exports).
 - The generator's and the guard's tests (naga), the tree walk, the web crate's wasm32 build (CI).
 
-### Measured in a browser (2026-11-11)
-
-This section is the build before units (every instance flattened). With units a frame in which a body moves costs
-the page 0.84 ms and none rebuilds the scene: "Software traversal with units", "Measured", below.
-
-Three things first:
-- **A frame in which a rigid body moves cost the page 16.7 ms, 16.4–16.6 of it rebuilding the scene** (p50; natively
-  under software traversal 9.0 ms, under hardware traversal nothing). The CPU side alone filled a 60 fps frame. It
-  is what the next step, in-place edits under software traversal, was for.
-- **The browser's image is not bit-identical to the native one.** A browser's kernel has the loop guard, and the
-  kernel with the guard differs from the kernel without it in the last bits (rounding: 354 of 43,200 numbers of a
-  one-sample hello world, by at most 2 × 10⁻⁷ of their value). Natively the guard is off by default, so native
-  renders are what they were (the catalog is byte-identical to main). The game's numbers (the physics, the clicks)
-  are the native run's exactly.
-- **The first frame waits about 1.4 s for a kernel the browser has not compiled, and opening the view takes 1.1 s, of
-  which the sky's bake on the page's one thread is 1.09 s.**
-
-Apple M5 Pro, Chrome 157.0.8103.40 driven by Playwright (`node tools/web-hello.ts`; a Chrome of its own profile),
-its WebGPU adapter `apple` / `metal-3`, not a fallback adapter (the machine's GPU). The adapter allows 10 storage
-buffers a stage; the device was asked for 8 and got 8. Loop guard on (65,536; its count 0 in every run below).
-1280 × 720 traced at half (the dynamic resolution's floor), other applications holding 15–40 % of the GPU. The runs
-and their order are in `out/web-probe/gpu-runs.md` (kept beside the checkout).
-
-**The scripted test** (`tools/physics-hello.ts`'s: 822 frames in lockstep, five clicks at the same view
-coordinates through the page's click path, the same checks): passes at 640 × 360 and at 1280 × 720, after a first
-step of 14 frames at 160 × 90. **The report and the clicks' log are the native run's, number for number**: boxes at rest at (−1.0002, 0.2498, −0.3052),
-(−1.0109, 0.7481, −0.2996), (−1.0023, 1.2475, −0.3001), the kicked one at (1.7011, 0.2499, 1.6092), 0.913 m along the
-kick (0.917 predicted), all asleep. The same ticks give the same bits: nothing to explain away. A real mouse click on
-the canvas adds its box 1.1–1.3 cm from where it was aimed (a mouse lands on whole pixels). The canvas against a
-native live snapshot of the same frame count ± 1: 1.2 of 255 a channel, mean.
-
-**Frame times**, ms p50 / p95, the same five clicks in real time, content at 60 fps (two runs; the second's figures):
-
-| | still | a body moves |
-| --- | --- | --- |
-| frame interval | 16.67 / 17.29 | 16.67 / 25.0 |
-| the page's own time in a frame | 0.29 / 0.81 | 16.7 / 18.0 |
-| of it: the node host's `frame` (script) | 0.08 / 0.20 | 0.05 / 0.08 |
-| engine calls made by the script | 1 a frame (not timed apart: the table below) | the same |
-| physics: step and scene sync, in wasm | 0.02 / 0.06 | 0.06 / 0.12 |
-| commit | 0.005 / 0.01 | 16.5 / 17.7 |
-| of it: **rebuilding the scene** (software traversal, every frame a body moves) | 0 | **16.5 / 17.7** |
-| recording the frame (the passes, the canvas) | 0.16 / 0.46 | 0.09 / 0.12 |
-| GPU | 6.6 / 8.2 | 6.1 / 8.1 |
-| of it: the trace | 2.1 / 2.8 | 1.7 / 2.7 |
-
-- Still, a frame is the GPU's 6.6 ms and 0.3 ms of the page. Natively, the same view under software traversal:
-  6.9–8.0 ms of GPU (trace 1.5–1.7), so the browser's frame is the native one within the noise of this machine;
-  hardware traversal 4.7 (1.0).
-- **Every frame in which a body moves spends the whole 16.7 ms rebuilding the scene** in the page (natively under
-  software traversal: 9.0 ms, on every core; hardware traversal: nothing, the body's instance moves in place). The
-  interval holds 60 fps at p50 and slips at p95. This is the cost hello world ships with until software traversal
-  edits in place.
-- A click that adds a box: pick 0.03–0.3 ms, the handler 0.4–1.6 ms, the commit 16.6–24.1 ms (a rebuild; natively
-  under software traversal 8.8–10.7 ms, under hardware traversal 0.2–0.6 ms in place after the first box).
-
-**Opening the view:** the module fetched and instantiated 21–65 ms; `setup` 7.4–8.1 ms (28 engine calls); `start`
-1.13 s, of which **1.08 s is the sky's bake on the page's one thread** (natively 37–40 ms on every core) and 3–4 ms
-the adapter and the device. **The first frame:** its work done on the GPU 26 ms after it was recorded when the
-browser has compiled the kernel before; **1.43–1.44 s** with a kernel it has not (measured by giving the page a guard
-limit it had not had, a new constant in the kernel's source; a fresh browser profile is not enough, the system keeps
-compiled shaders across profiles). The live passes' own first compile was not separated.
-
-**The boundary in Chrome** (`?bench=1`; a world of 10,000 objects with a body each, ticked once), ns a call, the best
-of five runs; beside it the same module in Node 24 (`tools/web-engine.ts --bench`):
-
-| call | Chrome 157 | Node 24 |
-| --- | ---: | ---: |
-| `visible(id, bool)` | 38 | 39 |
-| `power(id, number)` | 39 | 40 |
-| `transform(id, Float32Array(10))` | 54 | 55 |
-| `customData(id, [4])` | 95 | 98 |
-| `material(id, desc)` (JSON) | 1,190–1,200 | 1,410 |
-| `object(id, desc)` (JSON) | 790–800 | 910 |
-| `physics("state", { body })` (JSON both ways) | 1,490–1,520 | 1,590 |
-| `physics("impulse", { body, impulse })` | 590 | 610 |
-| `physics("ray", …)` in that world | 1,700–1,740 | 1,860 |
-| `physicsPoses()` for 10,000 bodies, not read (70,000 floats copied out) | 20,000–21,600 | 25,100 |
-| 1,000 bodies' poses fetched and read | 0.05–0.07 ms | 0.05 ms |
-| 10,000 bodies' poses fetched and read | 0.30–0.32 ms | 0.30 ms |
-
-The runtime probe's "a call costs about 1 ns" was an empty export; these are the engine's own calls, with the work
-they do (a lookup, the change sets, for a descriptor its JSON). A scalar call is 40 ns, a descriptor about a
-microsecond, 10,000 poses 0.3 ms (QuickJS natively: 0.94 ms). One finding beside the boundary: a physics query
-tests every collider added since the last tick one by one, so in a world that has never ticked a ray over 1,000
-bodies costs 42 µs (after a tick: 1.7 µs over 10,000).
-
-**Natively, the merged layout and the guard** (hello world, software traversal): offline, the merged layout's bytes
-are the layout's as written (with the guard in both; and without it in both); live, the scripted test's report in
-the merged layout with the guard is the hardware run's number for number. Their cost on this scene is inside the
-run-to-run spread (GPU ms a frame p50, each twice: as written 8.0, 6.9; merged 6.3, 7.0; as written + guard 7.1,
-6.1; merged + guard 10.2, 6.7): a 106-triangle frame is not where a trace's cost shows.
-
-**Size:** the module 7.34 MiB (gzip 2.28 MiB, brotli 1.51 MiB; no `wasm-opt`), wasm-bindgen's JavaScript and the
-page's 105 KiB (brotli 17 KiB), hello world's bundle 230 KiB (brotli 53 KiB).
-
-**Not measured:** any scene but hello world in a browser; Safari and Firefox (nothing Chrome-only was written:
-WebGPU through wgpu, default limits except buffer sizes, timestamp queries only if the adapter has them). Measured
-since, natively (below, "Software traversal with units"): the merged layout's and the guard's cost on a scene whose
-trace is the frame (Kabukichō, a street demo since removed), and the atomic tests under software traversal as a
-suite, in both layouts.
-
 ## Software traversal with units (in-place edits without ray queries)
 
-ROADMAP § 6 steps 7b and 7c. **Status: runs natively and in Chrome on this machine's GPU** (2026-11-11; every run
-with the loop guard, which stopped nothing). Step 7b brought the edits and the memory; a still frame then paid for
-them (the trace 37 % / 71 % / 16 % longer on the three scenes below), and step 7c took that cost out.
-
-**Where units are used.** Wherever software traversal is (since 2026-11-25): a session, a browser and an offline
-render alike. Until then an offline render flattened every instance into world-space triangles (the line drawn
-on 2026-11-11, to keep its bytes main's while units were new), and `THREERT_UNITS` chose; what follows that names
-the flattened scene or the variable is of that time. Since the same day no triangle is in world space: the tree
-over the scene's own triangles and its walk (the still scene's, in what follows) are gone, and the units are all
-software traversal walks. An instance of a mesh without a tree is no unit and is not
+**Where units are used.** Wherever software traversal is: a session, a browser and an offline render alike. No triangle
+is in world space. An instance of a mesh without a tree is no unit and is not
 drawn: a particle system's (its pass is hardware traversal's), a mesh with a vertex that is not a number (said).
 A scene with more instances than the top tree holds (262,144) draws none of them, and says so.
-
-**What a still frame costs** (software traversal, live, 1280 × 720 traced at half, this machine, guard on in both
-columns; "Measured: the still frame" at the end of this section has every step between the two):
-
-| scene | the trace: units as in step 7b → **now** / flat | frame GPU: 7b → **now** / flat | 60 Hz (16.7 ms) |
-| --- | --- | --- | --- |
-| hello world (natively) | 1.42 → **0.73** / 0.99 ms | 4.60 → **3.92** / 4.33 ms | held |
-| the voxel level (10,459 units) | 7.83 → **4.17** / 4.54 ms | 11.16 → **7.52** / 7.87 ms | held |
-| Kabukichō (352 units) | 13.98 → **11.8** / 12.2 ms | 17.4 → **15.2** / 15.6–15.9 ms | **held again** (a frame every 16.64 ms; step 7b: 17.3) |
-
-With units the trace is now a little below the flattened scene's on these three, and on the catalog's small models;
-on the two largest single models it is 4 % (`bistro`) and 13 % (`zero-day`) above. Most of what was taken out was
-not traversal: it was arrays set to zero for every ray ("The stack", below).
-
-**Not run**: a kernel with units without the guard; a pile of bodies at rest on one another on the GPU (no game
-makes one yet; counted on the CPU, below); anything but hello world in a browser.
 
 **What there was.** Software traversal (a browser's only one) walked one flat tree over every triangle in world
 space. Instances were written out into it (`flatten_instances`), so adding or moving anything rebuilt the scene, and a
@@ -1543,179 +1374,11 @@ hung on 2026-11-11 is not confirmed, the unit walk is new, and no kernel with un
 kernel without units has none unless `THREERT_LOOP_GUARD` says so, as before (its source and every existing byte
 unchanged); whether all of native software traversal gets it is not decided here. Every GPU run of a kernel with
 units so far had it (8,192 or 65,536), and it stopped nothing in any of them. On Kabukichō it costs the flattened
-kernel 1.2 ms of trace a frame (11 %; below). What it does when it stops something is unchanged: an offline render
+kernel 1.2 ms of trace a frame (11 %). What it does when it stops something is unchanged: an offline render
 is an error, a live session counts it in the frame log (`guard`; `null` while the scene's kernel has none, as
 before a scene's first unit), and `tools/test-render.ts` fails a run in which it stopped a live test's frames.
 Under software traversal as written the guard's count has its binding and buffer whether or not the scene's kernel
 names it (not at `THREERT_LOOP_GUARD=0`), so a scene's first unit brings the guard without another layout.
-
-### Measured (step 7b, 2026-11-11)
-
-(As step 7b left it: the top tree by median splits, a stack of the unit walk's own, two nested loops. What a still
-frame costs now is in "Measured: the still frame" after this.)
-
-Apple M5 Pro; natively `THREERT_HWRT=0` with `THREERT_LOOP_GUARD` 65,536 unless said; "flat" is the same build with
-`THREERT_UNITS=0` (every instance flattened: main's kernel, and main's bytes on the catalog); live views 1280 × 720
-traced at half. These runs were made while an offline render had units by default too; the offline figures with units
-below are what `THREERT_UNITS=1` gives now. Run again with the defaults as they are (nothing set but
-`THREERT_HWRT=0`): the last paragraph of this section. The runs, their order and their limits are in
-`out/web-probe/gpu-runs-b.md` (kept beside the checkout). Other applications held part of the GPU throughout; figures
-are p50, two launches where a spread is given.
-
-**Hello world in Chrome** (`tools/web-hello.ts --frames`; Chrome 157, the page's guard), ms p50 / p95:
-
-| | units | flat (the section above) |
-| --- | --- | --- |
-| a frame in which a body moves: the page's time | **0.84 / 1.07** | 16.73 / 17.99 |
-| of it the commit | 0.08 / 0.10 | 16.49 / 17.68 (the rebuild) |
-| frames that rebuilt the scene | 0 of 1,173 | 295 of about 1,180 |
-| a click that adds a box: commit | the first 31.6 (one rebuild, into the kernel with units), then **0.79, 0.73, 0.64** | 18.5–24.1 |
-| the trace, still / a body moves | 2.55 / 2.66 | 2.08 / 1.72 |
-| frame GPU, still / a body moves | 6.59 / 6.73 | 6.60 / 6.15 |
-
-The scripted test passes (640 × 360 and 1280 × 720), its report and clicks the native run's number for number; it
-now checks that no frame rebuilds the scene and that only the first box's click does.
-
-**Hello world natively** (`tools/physics-hello.ts`, merged layout): every check passes, the two that software
-traversal failed among them (the commits `rebuild, in place × 4`; one rebuild). A frame in which a body moves:
-commit 0.02 ms (flat 8.65), frame CPU 4.6 ms (8.9); a click's commit 0.25–0.35 ms in place (9.1–9.6). The trace is
-1.40–1.42 ms where flat's is 1.01–1.04 (**+0.38 ms, 37 %**, the same with one box as with four: every ray reads the
-top tree where the still scene is a ground and a wall).
-
-**The voxel level** (10,459 units of 6,410 meshes; flattened, 13.2 M triangles):
-
-| | units | flat |
-| --- | --- | --- |
-| triangle data (vertices, attributes, nodes) | **310.9 MiB** | 2,098.2 MiB |
-| trees built at load (`bvh_ms`) | 333 ms | 5,378 ms |
-| first frame after | 5.2 s | 11.6 s |
-| an explosion (0.5–4 m; 4–20 chunk meshes placed) | **2.5–4.5 ms, in place** (1.8–2.0 of it the trees) | 6.9–7.9 s (the scene rebuilt) |
-| still frame: the trace | **7.85 ms** | 4.58 ms |
-| still frame: GPU | 11.2 ms | 7.9 ms |
-
-The still frame is where units cost: **+71 % trace**. The level is 10,459 placed chunks side by side and stacked,
-whose boxes touch and overlap, under a top tree built by median splits; flattened they are one SAH tree. Not done:
-a better top tree (SAH), a unit whose transform is the identity walked without transforming the ray. Not measured:
-a pile of debris (boxes that overlap deeply), explosions until the room is full.
-
-**Kabukichō** (352 units of 19 building meshes):
-
-| | units | flat |
-| --- | --- | --- |
-| offline, 320 × 180, 64 spp: the trace (units: `THREERT_UNITS=1`) | 394.8 ms | 336.2 ms (units +17 %) |
-| trees built (`bvh_ms`) | 89 ms | 1,635 ms |
-| triangle data | 55.0 MiB | 634.1 MiB |
-| live, guard on: frame GPU / the trace | 17.18 / 13.88 ms | 15.35 / 12.01 ms (units **+1.87 ms, 16 %**) |
-| the same in the merged layout | 17.44 / 14.10 ms | 15.66 / 12.28 ms |
-| first frame, second launch | 1.55 s | 3.3 s |
-
-With units the view misses 60 Hz on this machine (frame interval 17.2–17.5 ms; flat 16.65). The images are not the
-same bytes as flat's (a unit's ray is intersected in model space, and the emitter table follows the triangles'
-order): at 64 spp the means are 0.69371 and 0.69395, 20-pixel blocks 0.5 % apart (p50), unbiased; hardware
-traversal's image of the same render is as far from both.
-
-**The guard and the merged layout on a scene whose trace is the frame** (Kabukichō flat, main's kernel, live; frame
-GPU / the trace, ms): as written 14.11 / 10.78; merged 14.29 / 10.91; as written with the guard 15.35 / 12.01;
-merged with the guard 15.66 / 12.28. **The guard: +1.23 ms of trace (11 %). The merged layout: +0.13 ms, with the
-guard +0.27.** (On hello world both were inside the spread.) A kernel with units was not run without the guard.
-
-**The atomic tests under software traversal** (170, a family a command, guard on; the first whole run of the suite
-under software traversal on this machine; made while offline tests had units too): 147 pass and 23 fail, as written
-and in the merged layout alike, **and the same 23 fail on main's build, with the same values**:
-- particles, which software traversal does not draw (docs/MATERIAL_FUNCTIONS.md: they need ray queries):
-  `particles/count-zero`, `emissive-spark`, `emissive-spark-nominal`, `emissive-unsampled`, `follow-emitter`,
-  `hidden-in-place-live`, `instance-data`, `lit-normal`, `lit-orientation`, `motion-repose`, `node-custom`,
-  `quad-placement`, `shown-in-place-live` (13; `particles/burst-not-yet` expects nothing drawn and passes);
-  `gpu-particles/beside-particles`, `plane`, `voxels`, `voxels-live`, `voxels-side` (5); `translucent/depth`,
-  `translucent/order`, `translucent/systems` (translucent particles);
-- `volume/lighting`, `volume/lighting-offline` (6 for 1): their subject is one translucent particle in front of a
-  6-nit wall, so these two are the same missing particles: the region reads the wall;
-- `surface/windows` (0.3934 for 0.4234): not explained. Its scene is one plane with the library's facade windows
-  and no instance, so its kernel on this branch is main's source byte for byte.
-The last three are in ROADMAP "Known issues"; they are the other line's to fix. The suite found one fault of units:
-`voxel/cut-falls-live` drew a falling part cut off at the box it had before it fell (a unit kept the bounds its
-mesh had when added; now the box is the tree's, above). Before that the first GPU run found another: a scene of
-units alone drew a mesh's first triangle at the origin (the still leaf, above). Both have CPU tests now.
-
-**How each kind of edit went** (the atomic edit tests one by one, the edit log): instances added, moved and removed,
-a model's second copy, a new mesh, vertex colours, emitters added and removed: in place. A rebuild, with its reason
-in the log: 1,100 specks added to a scene with room for 1,024 records; a procedural object edited or moved.
-
-**With the defaults as they are now** (units live and in a browser, flat offline, the guard with units; run after
-the rule above was built in):
-- Hello world natively with nothing set but `THREERT_HWRT=0` (`tools/physics-hello.ts`): every check; the commits
-  `rebuild, in place × 4`; 812 of 823 frames' kernel has the guard (the eleven before the first box have a kernel
-  without units, and the log's `guard` is `null`), and it stopped nothing.
-- The catalog offline under software traversal, `THREERT_UNITS` not set: **23 of 23 bundles byte-identical to main**
-  (HDR and PNG, 320 × 180, 4 spp). Both builds ran with `THREERT_LOOP_GUARD=65536`, as every GPU run of this step;
-  that the kernel without the guard is main's too is the source hashes' test.
-- `cargo test --release` whole (78 pass), the atomic tests under hardware traversal (170 pass), and the scripted
-  test in Chrome (every check, the guard 0 in 826 frames, no frame rebuilt, the report the native run's): as before.
-- Not run again: the perf smoke and the catalog under hardware traversal (18 of 23 identical; `bistro`,
-  `bistro-slice`, `bistro-district`, `zero-day`, `zero-day-animated` differ from main in 1,884 / 133 / 80 / 9,507 /
-  8,850 of 57,600 pixels, and main from main in 1,782 / 1,095 / 125 / 7,988 / 10,426: ROADMAP "Known issues",
-  hardware traversal's ties). Hardware traversal's sources, layouts and buffers are not touched by the rule.
-
-### Measured: the still frame (step 7c, 2026-11-11)
-
-The same machine, settings and tools as above (software traversal, live, 1280 × 720 traced at half, guard 65,536;
-p50; Kabukichō two launches of `tools/bench-layout.ts`). Each row is a build with one more change; "flat" is the
-last build with `THREERT_UNITS=0`. The runs and their order: `out/web-probe/gpu-runs-c.md` (kept beside the
-checkout).
-
-| the trace, ms | hello world | the voxel level | Kabukichō |
-| --- | --- | --- | --- |
-| flat | 0.99 | 4.54 | 12.2 |
-| step 7b | 1.42 | 7.83 | 13.98, 13.93 |
-| the top tree by surface area | 1.43 | 6.90 | 14.25, 14.21 |
-| + every top node's own box tested when the walk comes to it (taken out again) | 1.42 | 7.43 | 14.34, 14.24 |
-| + a unit placed by a translation alone keeps the ray's direction | 1.41 | 7.39 | 13.94, 14.01 |
-| + the unit walk uses the still walk's stack: one array zeroed a ray, not two | 1.13 | 6.84 | 13.24, 13.17 |
-| + one loop for the top tree and the units' trees | 1.09 | 5.30 | 13.31, 13.02 |
-| + the stack is the module's: none zeroed a ray | **0.73** | **4.17** | **11.83, 11.75** |
-
-Tried and left out: the still tree in the same loop as the other two (the voxel level 5.47 for 5.30, Kabukichō 14.7
-for 13.2); two other forms of the loop guard's count (at most 3 % of hello's trace, nothing on Kabukichō: the
-guard's 1.2 ms there is not its form). In Chrome (`tools/web-hello.ts --frames`) hello's trace is 1.81 ms still and
-1.75 with a body moving (step 7b: 2.55 and 2.66).
-
-**The catalog's scenes with models, live with units** (the last frames of 120 in lockstep compared by
-`threert-render compare`):
-
-| scene (units) | the trace, units / flat | the picture against flat's |
-| --- | --- | --- |
-| `khronos-clearcoat` (1) | 1.84 / 2.11 ms | ΔE 0.01, SSIM 1.0000 |
-| `khronos-metal-rough` (1) | 2.27 / 2.68 | ΔE 0.02, SSIM 1.0000 |
-| `khronos-transmission` (1) | 5.28 / 5.37 | ΔE 0.03, SSIM 0.9999 |
-| `instancing` (1,000, all moving) | 3.39 / 7.89; flat rebuilds the scene every frame (276 ms of CPU a frame; units 6.5) | offline at one instant, 64 spp: ΔE 0.37, SSIM 0.995 |
-| `bistro` (1 unit of 2.83 M triangles) | 23.1 / 22.2 | ΔE 0.69, SSIM 0.990 |
-| `zero-day` (1 unit of 5.87 M) | 14.5 / 12.8 | ΔE 1.20, SSIM 0.963: the scene's own spread, see below |
-| `zero-day-animated` (4,181) | posed in place since 2026-11-20: 16.3 ms at 1280 × 720, half scale, a frame's commit 1.2 ms (before: every frame rebuilt the scene, 2.9 s) | – |
-
-`zero-day`'s picture: two runs of the flat kernel are ΔE 0.11 apart, so units' 1.20 is not noise of one kernel.
-Offline at 1,024 spp the three traversals are as far from one another: units against flat ΔE 0.97, hardware
-traversal against flat 0.87, hardware against units 0.91 (mean luminance within 0.3 %): speckle on the scene's
-fine and coincident geometry (ROADMAP "Known issues"), nothing missing or misplaced.
-
-**The voxel level under edits.** An explosion's commit (0.5–4 m, in place): 2.6–3.9 ms, of it the trees 0.7–1.4
-(step 7b: 2.5–4.5 and 1.8–2.0). An explosion a frame for ten seconds (433 edits) does not fill the default room
-(triangles 2.23 M of 2.36 M, records 10,516 of 13,073). With a fifth of the room it fills four times: each time
-the scene is rebuilt in **0.48–0.64 s** (flattened, every explosion is 7 s), the room is laid out again around the
-scene as it then is, and the edits after it are in place again; the last frame is the never-full run's, identical,
-and against hardware traversal's of the same run ΔE 0.07, SSIM 0.9997.
-
-**Debris as units.** Twenty explosions in a second throw 8,192 voxel cubes, each an instance for 4 s (the `debris`
-game): with all of them in flight the trace is 4.19–4.30 ms against 4.11–4.13 without (**+2–4 %**); the CPU's
-instance updates are 2.2–2.4 ms a frame, about 1.6 of it the top tree (the loose units' tree built each frame; one
-build over all three times in 277 frames). Pieces at rest on one another cost a ray more than pieces in flight;
-counted on the CPU (`units_pile`: lumps of 36 triangles in eight piles on the level): 1,000 pieces +15 % of the bytes
-a pixel reads, 4,000 +43 %, 16,000 +76 %, a ray past a pile entering 2.2 / 2.8 / 4.0 units; the top tree in a frame
-of flight 0.9 / 1.3 / 2.5 ms. **So step 8 has room for a few thousand debris bodies**, and what bounds it first is
-the CPU's update of the instances, not the trace.
-
-**The merge gate**: the catalog offline under software traversal with nothing set, 24 of 24 bundles byte-identical to
-main; `cargo test --release` whole (79 pass); the atomic tests under hardware traversal (170 pass) and the 29 with
-units under software traversal; hello world natively and in Chrome (every check, the guard 0, no frame rebuilt).
 
 ## The kernel's source
 
@@ -2001,7 +1664,7 @@ the pass (why was not measured); what the split costs is the surface written and
 taken only where there is something to resample. Every sampled light in the pass, tried first with the surface as 112
 bytes, cost a sunlit garden 8.8 % of its frame (no such light at all), a house by day 8.6 % (its lamps off) and a
 softbox over glass 5.8 % (one light, summed exactly, its shadow ray through the glass). The same split of all of a
-camera hit's direct light was tried and left on 2026-11-07, when it cost a district of signs 4 % (docs/ROADMAP.md).
+camera hit's direct light was tried and left on 2026-11-07, when it cost a district of signs 4 %.
 
 A pixel on a mirror has the surface the mirror shows. Where the camera hit has a mirror's lobe alone (roughness
 under 0.025, metalness 1, no glass, no coat), `first_hit` follows the reflection, through 8 mirrors at most and all
@@ -2178,7 +1841,7 @@ grids are one and `builtin` runs those passes too. Both run with ray queries and
 What it costs is the guides: a camera ray an output pixel (Bistro at 1280 × 720 and half resolution on an M4: 3.3 ms
 of a frame of 20.5; the output's passes take 1.7 ms where the upscaler's took 0.8), and 60 bytes an output pixel more
 of buffers (the guides 32, the composition 16, the thin things' records 12; 16 more where the scene has media: 55 MB
-at 1280 × 720). docs/ROADMAP.md § 1a has what it gives for that.
+at 1280 × 720).
 
 ### TypeScript
 
@@ -2571,8 +2234,7 @@ the mean distance of the 5 × 5 samples around a traced pixel from the history's
 error (not under 2, in full from 4). A path tracer's sample lies outside that range by its noise; the mean of the
 nine nearest, taken from about one standard error, wrote it into the history wherever the light is sparse (a night
 street with a crowd: the picture's 4 × 4 block means changed 1.39 from a frame to the next where the scene's own
-change is 0.54, now 1.01; docs/ROADMAP.md § 1a, the entry of that date, has the measurements and what the
-thresholds trade against). And while the lighting is live the upscaler's history holds 8 samples for 16 (`UP_LIVE`),
+change is 0.54, now 1.01). And while the lighting is live the upscaler's history holds 8 samples for 16 (`UP_LIVE`),
 as the denoiser's do, but for a thin feature's.
 
 Not covered: a change of the light too small or too noisy for the change chart and the drift, and any change
@@ -2702,8 +2364,7 @@ on the device", and differs where it says so.
   | `THREERT_LIGHT_PICK` | 0 | past the camera hit, the directional lights and one of the other kinds (local lights, emitters, the sky), weighted by their number: two shadow rays a vertex instead of four; unbiased, noisier | a handheld's host sets it with `THREERT_LAST_DIRECT` |
   | `THREERT_LIGHT_TILES` | Android: 0 | a scene with more than `RIS_EXACT` shadow-casting local lights has no light tiles (`F_LISTS`, #87): its lights are resampled unguided, as before the tiles (not a flag of the source: the scene's feature is left off, gpu.rs `light_tiles_on`) | OpenStrikeRT's Foundry, 249 × 140, one bounce, the tables read whole: 48 ms with the tiles, 31 ms without (30 fps, the 0.4 clients' rate); `THREERT_LIGHT_PICK=1` instead: 38 ms |
 
-  The kernel is compiled with wgpu's loop bounding and no other runtime check (ROADMAP § 1a, "The kernel's loops
-  are bounded"). `THREERT_CHECKED` = 0 (none), 1 (every check) or a mask (2 bounds, 4 loop bounding, 8 ray-query
+  The kernel is compiled with wgpu's loop bounding and no other runtime check. `THREERT_CHECKED` = 0 (none), 1 (every check) or a mask (2 bounds, 4 loop bounding, 8 ray-query
   initialization) tells a driver's fault from the kernel's.
 - **The pipeline cache** (`GpuOptions::pipeline_cache`, `THREERT_PIPELINE_CACHE=<directory>`; `pipeline_cache.rs`).
   The driver compiles a kernel variant for about ten seconds. With a directory given, the device has a wgpu
@@ -2814,50 +2475,15 @@ source under ThreeRT for Android 0.4.0, which sets `THREERT_PIPELINE_CACHE` and 
 - Not checked here: the pipeline cache against a driver (Metal has none: its file handling is tested, its wgpu
   calls only compile), and anything on an Adreno.
 
-## Correctness
+## Known issues
 
-Checked when the runtime landed, on the reference scenes and on Kabukichō, the UE-port street demo of the time (since
-removed from the repository).
+As last recorded on 2026-12-15.
 
-* `threert-render edit-check` builds the GPU tables both ways for a list of events: edited in place, and built fresh
-  from the edited world. For Kabukichō (three moods, closing time, the gate, rain) materials, lights, object power, the
-  emitter distribution and wetness / rain were bit-identical, and none of the edits was structural.
-* Every reference scene and Kabukichō rendered from their bundles like they did from the old IR packages (same
-  triangle, light, emitter and texture counts; at 64 spp mean ΔE 0.0 (material-grid, bit-identical) to 0.99, and
-  1.43 for Kabukichō, where the error map is sampling noise only). The six UE cameras (`render --camera`) framed
-  identically.
-* The port still matched every UE actor (2,158 shapes, 0.0000 m).
-* Playground UI test (`threert-playground --uitest`): 14/14, including Play / Stop in Light Room.
-* Cloud: `node cloud/test/e2e-local.ts` and `play-smoke.ts` pass (rooms hold state only; nodes run the game code
-  against the room's state; a cold job fetched code, runtime and the missing asset, then rendered; a warm event →
-  PNG takes 124 ms with 0.5 ms of script).
-* Live temporal bench (`tools/bench-temporal.ts --scale 1` on Kabukichō, same converged references as PR #9):
-  camera motion unchanged (ΔE 5.29–6.25 vs 5.21–6.38); 4 s after closing time ΔE 4.00 vs 3.90. The earlier closing
-  shots differed by design: each sign group then stayed lit until its staggered delay and flickered off, like the UE
-  Director, where before the handler switched every group off at once.
-
-## Measurements (Apple M5, 1280×720, on Kabukichō: 4.0 M triangles, 2,665 objects, 147 lights)
-
-| | IR patches (PR #8) | no IR |
-|---|---:|---:|
-| Scene setup in QuickJS | 345–381 ms (IR + generated GLBs / PNGs) | 255–266 ms (engine calls, no encoding) |
-| Gameplay event → scene updated | patch 0.01–4.8 ms | handler + frame(0) + sync 6–13 ms; commit in place 0.00–0.45 ms |
-| Frame script (a port of the UE level's C++ Director) + sync + commit, per frame | 0.12–1.1 ms (presentation writes) | 0.4–0.8 ms average, 2.1 ms max (7–8 ms before change tracking) |
-| Generated-texture scene setup (glb-asset) | — | 43 ms (732 ms when DataTexture still encoded PNG in JS) |
-| One-shot render of another room state (`serve`, warm, 640×360, 16 spp) | 0.88 s | 1.23 s (3.6 ms script) |
-| Live open (playground) | 5.2 s | 5.8 s (setup 0.26 s, build 3.1 s, texture pages 1.3 s, upload 1.7 s) |
-
-QuickJS is about 8× slower than V8 for this kind of code. It matters for setup-heavy content (large procedural
-geometry in JS), where the runtime could move to V8 (deno_core) behind the same `ScriptHost` interface.
-
-## Next
-
-1. **Movable objects without rebuilds.** Transforms and visibility become TLAS instance updates for objects that
-   scripts move (UE Mobility = Movable), e.g. the UE session's crowd (46 walkers, 14 loiterers) and vehicles. They
-   are structural today: fine for small scenes or occasional changes, not every frame on a big street.
-2. **Warm room sessions on nodes.** `serve` keeps runtimes per room already; a node could also keep the GPU scene of a
-   room between jobs and apply state changes in place, as the live view does.
-3. **Images decoded beside the frames.** A texture or a model that comes in place is decoded on the frame's
-   thread (five 2048 x 2048 images: 0.2 s); the object could wait for a worker instead, as it waits for its kernel.
-4. **UE references for the simple scenes** came from the removed IR adapter (cached in out/ue). New ones need either
-   the scenes rebuilt in UE by hand or an engine-API binding on the UE side (the scene code driving UE actors).
+- **Lamps finer than a pixel lose about half their light while the view moves.** At rest they are right
+  (`upscale/lamps-still-live`).
+- **Software traversal draws no particles.** The `particles/*`, `gpu-particles/*` and `translucent/*` tests that need
+  them fail there, and so does `surface/windows` (7 % dark, cause unknown). Hardware traversal passes them.
+- **Offline renders of Bistro and Zero Day do not repeat to the byte under hardware traversal**, because of ties between
+  coincident surfaces. Compare them under software traversal.
+- **Live renders with emitters differ a little from run to run.** The radiance cache inserts in the order the GPU's
+  threads run. It is noise, not bias; `THREERT_CACHE=0` makes them repeat.

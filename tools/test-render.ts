@@ -1,4 +1,4 @@
-// Atomic rendering tests (layer A of the suite, docs/ROADMAP.md § 3): each tests/render/*.ts module checks one feature
+// Atomic rendering tests (layer A of the suite): each tests/render/*.ts module checks one feature
 // against a known answer (physics, a converged render or UE) and passes, fails or is unsupported. One warm renderer
 // process runs them all; each is sized to ~300 ms; the layer stays under a minute.
 //

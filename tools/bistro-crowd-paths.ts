@@ -1,4 +1,4 @@
-// Paths of games/bistro-crowd (the dynamic-content stress scene, docs/ROADMAP.md § 0): where its vehicles drive and its
+// Paths of games/bistro-crowd (the dynamic-content stress scene): where its vehicles drive and its
 // walkers walk on Bistro's ground, written to games/bistro-crowd/paths.ts (and /tmp/bistro-crowd-paths.json for a look).
 //   node tools/bistro-crowd-paths.ts
 // The walkable ground comes from renderer/examples/walkable.rs (1 m cells: ground height, clear from 0.15 to 2.2 m

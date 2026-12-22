@@ -56,7 +56,7 @@ impl Occupancy {
     }
 }
 
-/// A density grid (`DensityGrid` in packages/scene; ROADMAP § 6 step 5b): `dims` cells over a box `VolumeMesh`, four
+/// A density grid (`DensityGrid` in packages/scene): `dims` cells over a box `VolumeMesh`, four
 /// numbers a cell (field A: what the volume function reads with `vgrid`), given by the game (`data`, x fastest, then y,
 /// then z; None: zeros) and, with a grid program, changed every frame on the GPU (renderer/shaders/grid_sim.wgsl; a
 /// second field B of four numbers is the program's own, e.g. a velocity).
@@ -142,7 +142,7 @@ pub enum Kind {
     /// on the GPU, drawn with `material`.
     /// `emitter_area` (m², 0 = none): a particle's nominal area for light sampling (scene.rs, pathtrace.wgsl emit_mis).
     Particles { count: u32, emitter: String, params: Vec<f32>, material: u32, emitter_area: f32 },
-    /// Stateful GPU particles (`GpuParticles`; ROADMAP § 6 step 5a): up to `capacity`, emitted and updated on the GPU by
+    /// Stateful GPU particles (`GpuParticles`): up to `capacity`, emitted and updated on the GPU by
     /// the particle program `program` (with `params`, 8 vec4), `rate` a second from the node and as the game spawns
     /// them (`World::particle_spawns`), collided (`collide`), drawn with `material` as `Particles` are.
     GpuParticles { capacity: u32, program: String, params: Vec<f32>, material: u32, emitter_area: f32, rate: f32, collide: ParticleCollide },
@@ -248,7 +248,7 @@ impl Object {
     }
 }
 
-/// Rigid wind sway of a plant (ROADMAP § 5 item 6.5; `windSway` in packages/scene/src/effects.ts, which has the same
+/// Rigid wind sway of a plant (`windSway` in packages/scene/src/effects.ts, which has the same
 /// function as `windAngle`; keep in sync). The object leans downwind about its origin, around the horizontal axis across
 /// the wind, by angle(t) = A (0.6 + 0.4 sin(w t + p) + 0.2 sin(2.7 w t + 2 p)) radians: a mean lean of 0.6 A with a
 /// sway and a faster flutter on it, A = strength / (1 + stiffness), w = 2 pi frequency sqrt(1 + stiffness) (stiffer
@@ -684,7 +684,7 @@ impl World {
         // (Movable as the build sees it: the object or any ancestor, `movable`.)
         let static_parent = parent.is_none_or(|p| !self.objects.contains_key(&p) || !self.movable(p));
         let mesh = matches!(kind, Kind::Mesh { .. });
-        // A new instanced mesh or model is placed in place too (ROADMAP § 6 step 5; live/edits.rs `edit_geometry`
+        // A new instanced mesh or model is placed in place too (live/edits.rs `edit_geometry`
         // says when it cannot); changing one still rebuilds, but for an instanced mesh's materials (`rematerialed`).
         let placed_new = !self.objects.contains_key(&id) && matches!(kind, Kind::Instanced { procedural: false, .. } | Kind::Model { .. });
         let fresh = (edits_in_place(&kind) || placed_new)
@@ -986,7 +986,7 @@ impl World {
     }
 
     /// `id` and everything under it, through a `children` index: O(subtree), where `subtree` scans every object (a
-    /// commit moving hundreds of nodes spent ~4.8 ms of a 36 ms frame there: docs/ROADMAP.md § 0, the crowd scene).
+    /// commit moving hundreds of nodes spent ~4.8 ms of a 36 ms frame in the crowd scene).
     pub fn subtree_with(&self, id: u32, children: &std::collections::HashMap<u32, Vec<u32>>) -> Vec<u32> {
         if !self.objects.contains_key(&id) {
             return vec![];
@@ -1791,7 +1791,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "name": "m", "color": [1, 1, 1], "opacity": 1, "metalness": 0, "roughness": 0.5, "emissive": [0, 0, 0], "emissiveIntensity": 1, "doubleSided": false })).unwrap()
     }
 
-    /// What a game adds while it runs (ROADMAP § 6 step 7): a material without textures is added in place; a mesh a
+    /// What a game adds while it runs: a material without textures is added in place; a mesh a
     /// rigid body will drive is placed in place and is movable from the start; its body's moves are moves in place.
     #[test]
     fn driven_objects_and_new_materials_in_place() {

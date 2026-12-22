@@ -3,7 +3,7 @@
 //
 // The emitters carry Falcor's texture values (x 1); `power` scales them to nits, as in scenes/bistro.ts. No sky: the
 // room is closed. The camera is the FBX camera (DynamicCamera2) at the start of its move; the scene holds the first
-// frame of the animation (ROADMAP § 0 step 8 plays it).
+// frame of the animation (games/zero-day plays it).
 // Credits: Mike Winkelmann (Beeple) and Kate Anderson (2019), Open Research Content Archive (ORCA),
 // https://developer.nvidia.com/orca/beeple-zero-day
 import { GLTFModel, PerspectiveCamera, Scene, SkyColor } from "@threert/scene";

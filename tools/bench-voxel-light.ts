@@ -1,4 +1,4 @@
-// Lighting on voxels (ROADMAP § 6 step 4; docs/VOXEL.md, "Measured: lighting on voxels"): the benchmark level at night
+// Lighting on voxels (docs/VOXEL.md): the benchmark level at night
 // (games/voxel-level/level-night.game.ts), its lamps' emissive voxels as the only light besides the night sky's glow,
 // ThreeRT live against our offline render of the same world.
 //
@@ -8,7 +8,7 @@
 //            unbiased offline render (no clamps, no denoiser, 16384 spp: at 4096 it still differs from 16384 by ΔE 0.8
 //            / SSIM 0.97; cached in out/cache/truth): mean ΔE and SSIM over the image and over its 3 x 3 regions; a
 //            second run at the floor beside it (the live view's run-to-run spread: its radiance cache trains in an
-//            order the GPU decides, ROADMAP Known issues).
+//            order the GPU decides).
 //  lamp      the radiance the lamp ahead of shot 0 adds: our offline render with the lamps on and off (and with the lamp
 //            blown up, its glowing pieces in flight, on and off), mean luminance over the ground and the first 3 m
 //            above it around its foot.

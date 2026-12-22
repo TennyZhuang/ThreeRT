@@ -17,7 +17,7 @@
 //     day and fully by night.
 //   - the road's painted symbols (tools/tokyo/decals.ts): arrows, 止まれ, speed numbers, as geometry traced from the
 //     client's atlas (cutouts would cost every ray the renderer's alpha-test loop).
-// Not yet: billboards and screens: ROADMAP § 0 step 1.
+// Not yet: billboards and screens.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,4 +1,4 @@
-// A voxel body held by scene code and carved away by an edit of the level (ROADMAP § 6 step 10 a; the review of #25):
+// A voxel body held by scene code and carved away by an edit of the level (the review of #25):
 // on the real engine, through `@threert/voxel`. voxel/cut-body-live's cut; once the loose part stands on the stump the
 // frame script takes its object, carves it away whole with a level edit (`voxelCarve`), and then calls everything an
 // object has on it: none may throw (a gone body's calls do nothing), and it must be `gone` with reason "carved". Only

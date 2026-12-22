@@ -5,7 +5,7 @@
 #
 # Every skinned character is re-skinned and rebuilt into the dynamic BLAS each frame (wgpu has no BLAS refit), so its
 # cost goes with its triangles: the Bistro C slice's four walkers at 13,744 triangles each were 1.44 ms of the 2.44 ms
-# rebuild (ROADMAP item 3 part 2). Blender's collapse decimation keeps the vertex groups (skin weights interpolated) and
+# rebuild. Blender's collapse decimation keeps the vertex groups (skin weights interpolated) and
 # the UVs; the clips are written back one glTF animation per action, under their own names.
 import sys
 

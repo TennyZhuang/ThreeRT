@@ -1,4 +1,4 @@
-// InstancedMesh instances changed in place (live/edits.rs `update_instanced`; ROADMAP § 6 step 2e): two copies of a dark
+// InstancedMesh instances changed in place (live/edits.rs `update_instanced`): two copies of a dark
 // cover hide the centre of a plane, a third waits behind it. After a few frames the frame script moves the first
 // cover behind the plane (`setMatrixAt`, `needsUpdate`), recolours it, and lowers `count` to hide the last one; the
 // second is hidden by a matrix scaled to 0. In the same frame a `dynamicGeometry` mesh off to the side gets a new

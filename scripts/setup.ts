@@ -92,7 +92,7 @@ if (existsSync(chrome) || existsSync(a("quaternius/ual/UAL1_Standard.glb"))) awa
 else console.log("skipping Quaternius (needs Google Chrome, or CHROME=<binary>): the mannequin scenes and animation/skinned-pose test need it");
 // Bistro and Zero Day (ORCA, FBX + DDS -> glTF; needs Blender, skips itself without it; ~2 GB download once).
 await $`bun scripts/orca.ts`.cwd(root);
-// The voxel benchmark level (games/voxel-level, ROADMAP § 6 step 2): generated, not downloaded (~4 s, ~0.3 GB; skips a
+// The voxel benchmark level (games/voxel-level): generated, not downloaded (~4 s, ~0.3 GB; skips a
 // level already built). Other box granularities: `node tools/voxel-level/generate.ts --granularity brick|object`.
 await $`node tools/voxel-level/generate.ts --granularity region`.cwd(root);
 console.log((await $`du -sh ${store}`.text()).trim());

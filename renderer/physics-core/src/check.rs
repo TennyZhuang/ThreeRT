@@ -1,4 +1,4 @@
-//! A fixed scene stepped for a fixed number of ticks, and the hash of where it ends (ROADMAP § 6 step 7's determinism
+//! A fixed scene stepped for a fixed number of ticks, and the hash of where it ends (the determinism
 //! check): a native binary and a wasm32 module (examples/determinism*.rs) both run it.
 
 use crate::world::*;
@@ -94,8 +94,8 @@ pub const KINDS: [(&str, u32); 5] = [
     ("convex hulls", 400),
     ("bodies of several colliders", 400),
     ("joints with limits and motors", 200),
-    // The rest of what a game's calls reach (docs/ROADMAP.md § 6 step 9 has the upstream list of platform math calls
-    // it is checked against): continuous collision detection, a static triangle mesh, a kinematic body, fixed and ball
+    // The rest of what a game's calls reach (third_party/glamx/PATCH.md has the upstream list of platform math
+    // calls it is checked against): continuous collision detection, a static triangle mesh, a kinematic body, fixed and ball
     // joints, and the answers of rays, overlaps and sweeps (asked with and without a tick since the last change).
     ("ccd on a trimesh with a kinematic body, fixed and ball joints and queries", 200),
     // Step 8's shape: lumps of voxels that tumble onto a ground of voxels and onto each other, a box and a ball among
@@ -371,7 +371,7 @@ mod tests {
     }
 
     /// A triangle mesh is built without the flags that make parry compute pseudo normals, which takes the angles of
-    /// every triangle with the platform's `acos` (parry vector_ext.rs `angle`; upstream's list, ROADMAP § 6 step 9).
+    /// every triangle with the platform's `acos` (parry vector_ext.rs `angle`; upstream's list).
     #[test]
     fn a_trimesh_has_no_pseudo_normals() {
         use rapier3d::prelude::{SharedShape, TriMeshFlags, Vector};

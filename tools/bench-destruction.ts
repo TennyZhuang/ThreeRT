@@ -1,4 +1,4 @@
-// The cost of destruction on the benchmark level (ROADMAP § 6 step 2c-4; docs/VOXEL.md, "Measured: destruction"):
+// The cost of destruction on the benchmark level (docs/VOXEL.md):
 // games/voxel-level/level-destruction*.game.ts live at the 0.5 floor, camera still, triangles (meshes) against object
 // boxes, alternated over rounds with an A/A of each route. Scenarios (the game's events): singles (one explosion of 0.5,
 // 1, 2, 4 m), sustained (7 a second for 10 s), peak (20 within a second), and once per route stress (one every frame for
@@ -13,11 +13,11 @@
 //
 //   node tools/bench-destruction.ts [--rounds 4] [--routes mesh,boxes,batch,debris,dust,smoke] [--scenarios singles,sustained,peak] [--no-stress] [--no-profiled]
 //   node tools/bench-destruction.ts --endurance [--routes batch] [--reserve 1]   one explosion every frame for 60 s
-//     (ROADMAP § 6 step 5): frame start p95, the worst explosion frame, fallbacks, and the edit room over time (frame log
+//    : frame start p95, the worst explosion frame, fallbacks, and the edit room over time (frame log
 //     `room`: in use and held, holes, growths, GPU MB of its buffers and of the live meshes' BLASes) once a second
 //
-// dust: batched, the debris as stateful GPU particles colliding with the ground and the voxels (ROADMAP § 6 step 5a).
-// smoke: batched, every explosion a puff of simulated smoke on a density grid (ROADMAP § 6 step 5b).
+// dust: batched, the debris as stateful GPU particles colliding with the ground and the voxels.
+// smoke: batched, every explosion a puff of simulated smoke on a density grid.
 // The debris route also reports the debris in flight (most at once), what the explosions threw, and the in-place
 // instance updates' CPU per frame (frame log `instanced`; the build they leave is the frame's `build`: between
 // explosions, `between_build_p50`).
@@ -37,7 +37,7 @@ const args = process.argv.slice(2);
 const opt = (k: string, d: string) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const rounds = Number(opt("--rounds", "4"));
 const routes = opt("--routes", "mesh,boxes").split(",") as ("mesh" | "boxes" | "batch" | "debris" | "dust" | "smoke")[];
-// debris: batched, with the voxels too few to make a piece thrown as instances (ROADMAP § 6 step 2e).
+// debris: batched, with the voxels too few to make a piece thrown as instances.
 const GAME: Record<string, string> = { mesh: "level-destruction.game.ts", boxes: "level-destruction-boxes.game.ts", batch: "level-destruction-batch.game.ts", debris: "level-destruction-debris.game.ts", dust: "level-destruction-dust.game.ts", smoke: "level-destruction-smoke.game.ts" };
 const scenarios = opt("--scenarios", "singles,sustained,peak").split(",");
 const SECONDS: Record<string, number> = { singles: 9, sustained: 12.5, peak: 4.5, stress: 11, endurance: 150, topple: 6.5, crater: 4, fell: 5 };

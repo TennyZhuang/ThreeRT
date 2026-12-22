@@ -1,4 +1,4 @@
-// An emitting instanced mesh's copies changed in place (live/edits.rs `update_instanced`; ROADMAP § 6 step 3): the
+// An emitting instanced mesh's copies changed in place (live/edits.rs `update_instanced`): the
 // panel of geometry/emitter-instanced starts with one quad in place, one far away, one scaled to 0 and one past
 // `count`. After a few frames the frame script puts all four in place: their emitters follow in the light list and
 // are weighed again, no rebuild, and the floor below the centre reads the same analytic value.

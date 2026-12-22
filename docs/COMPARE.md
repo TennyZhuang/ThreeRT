@@ -8,8 +8,7 @@ Two questions, two experiments:
    size and leaves every rendering setting at its default, what does each engine show?
 
 The milestone-1 sections (Bistro night, Zero Day; `node tools/milestone1.ts`) are measured against our own unbiased
-offline render (no clamps, no denoiser, 4096 spp), the day-to-day reference since 2026-11-08 (ROADMAP "How we are
-judged"); UE's Path Tracer audits that render at milestones.
+offline render (no clamps, no denoiser, 4096 spp), the day-to-day reference; UE's Path Tracer audits that render at milestones.
 
 Parts 1 and 2 are measured against UE 5.8's path tracer on the same content. Image quality is the mean ΔE76 against
 that reference (lower is closer). Everything runs on one Mac. three.js r187 runs in headless Chrome (WebGL 2 and WebGPU, both on Metal). ThreeRT runs natively (wgpu on Metal).
@@ -46,7 +45,7 @@ three.js includes the 4 lines that create the renderer, size it, attach the canv
 - **The gap we found:** auto exposure lifts the night scene by about 4 stops, as a phone camera would. The image then
   looks like a lit room, and the live view's noise shows. One line, `camera.setManualExposure(6)`, gives ΔE 2.0.
   - UE 5.8 does the same with its defaults, and more: on this scene, built natively in UE, its default auto exposure
-    lands at EV100 −4.7, against our −1.1 (`bun ue5/neon-ae.ts`, `node tools/neon-ae.ts`; ROADMAP, Known parity gaps).
+    lands at EV100 −4.7, against our −1.1 (`bun ue5/neon-ae.ts`, `node tools/neon-ae.ts`).
   - So we leave our default as it is. A night scene states its exposure, as a UE level would. A night-aware default
     (an exposure-compensation curve) would be a feature for both engines, not a parity fix.
 

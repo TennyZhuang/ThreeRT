@@ -1,4 +1,4 @@
-// Stateful GPU particles against a voxel wall (ROADMAP § 6 step 5a): the slab of `gpu-particles/voxels` (x from -0.8 m,
+// Stateful GPU particles against a voxel wall: the slab of `gpu-particles/voxels` (x from -0.8 m,
 // y 0..0.4) and a particle the game spawns at x = -2, y = 0.2 m, thrown at 3 m/s along +x with no gravity and no bounce
 // (voxels only). It stops against the slab's side, its centre its half side (0.15 m) out: the quad spans x -1.1..-0.8.
 // Emitting 5 nits, seen from the front after 1 s: the region inside x -1.02..-0.88 reads 5 nits. Through the side, or

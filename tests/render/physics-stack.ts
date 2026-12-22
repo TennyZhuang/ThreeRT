@@ -1,4 +1,4 @@
-// A stack (ROADMAP § 6 step 7): three boxes of 0.5 m, each a dynamic body, let go one above the other with 5 cm between
+// A stack: three boxes of 0.5 m, each a dynamic body, let go one above the other with 5 cm between
 // them (the lowest 5 cm over the ground), come to rest as a column 1.5 m high: the top box has come down 15 cm. Seen
 // from the side after 2 s, the strip just above the column's top (y 1.56 .. 1.64 m) is empty and the top box below it
 // glows: their ratio is 0 (at the start the top box still fills the strip: 1).

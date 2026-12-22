@@ -1,5 +1,5 @@
 // A voxel object as triangles: its exposed faces (a set voxel next to an empty one), merged greedily into rectangles of
-// one material per face plane, two triangles each (ROADMAP § 6 step 2's meshed design; docs/VOXEL.md). Only faces are
+// one material per face plane, two triangles each (docs/VOXEL.md). Only faces are
 // visited, never the object's volume: full bricks inside full bricks are skipped whole, so the cost follows the surface.
 import { BRICK, type VoxelGrid } from "./grid.ts";
 

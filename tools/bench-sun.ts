@@ -1,4 +1,4 @@
-// Time of day in the live view (docs/ROADMAP.md, the dynamic sky): games/sun-sweep, the sun room with its sun swept by
+// Time of day in the live view: games/sun-sweep, the sun room with its sun swept by
 // the frame script from a 40 deg afternoon sun to 8 deg below the horizon in 8 s, the exposure following it, the lamp
 // switching on at dusk.
 //

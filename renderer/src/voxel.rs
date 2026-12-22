@@ -1,4 +1,4 @@
-//! The voxel engine's objects in the renderer (ROADMAP § 6 steps 2c-4 and 6; docs/VOXEL.md): the level's voxels are a
+//! The voxel engine's objects in the renderer (docs/VOXEL.md): the level's voxels are a
 //! `voxel_core::Level` (objects in one world lattice, edits in fixed point, connectivity to the anchors, loose parts
 //! falling), loaded from a level's procedural geometry files and drawn as world objects. Scene code only sends commands
 //! (`__engine.voxelLevel`, `voxelExplode`, `voxelEdit`, `voxelFrame`); the voxels never pass through QuickJS.
@@ -97,7 +97,7 @@ pub struct LevelDesc {
     /// default). Kept up to date as edits carve and parts land.
     #[serde(default)]
     pub occupancy: f64,
-    /// Physics of the level (ROADMAP § 6 step 8), on unless `false`: every object is a fixed collider of its voxels,
+    /// Physics of the level, on unless `false`: every object is a fixed collider of its voxels,
     /// kept up to date as edits carve it (rays and sweeps of the physics world meet the level, bodies rest on it), and
     /// what an edit leaves hanging on no anchor is a rigid body. `false`: no collider, and loose parts fall straight
     /// down through the lattice as before step 8 (`voxel_core::Level::tick`).
@@ -115,7 +115,7 @@ pub struct PaletteEntry {
     pub color: [f32; 3],
     pub roughness: f32,
     pub metalness: f32,
-    /// Emission, nits (its colour the entry's): voxels that glow, light-sampled as any mesh that emits (ROADMAP § 6 step 4).
+    /// Emission, nits (its colour the entry's): voxels that glow, light-sampled as any mesh that emits.
     #[serde(default)]
     pub emissive: f32,
     /// How far an explosion reaches it: "soft" (the default: the whole radius), "medium" (0.7 of it), "hard" (0.4),
@@ -211,7 +211,7 @@ enum BrickRef<'a> {
     Cells(&'a [u8; 512]),
 }
 
-/// A loose part as a rigid body (ROADMAP § 6 step 8): the level no longer holds it. Its voxels are its own grid, in
+/// A loose part as a rigid body: the level no longer holds it. Its voxels are its own grid, in
 /// the body's space (cell (x, y, z) from (x, y, z) x size); the physics world moves it and the world objects that
 /// draw it follow (`VoxelWorld::sync_bodies`).
 struct VoxelBody {
@@ -349,7 +349,7 @@ pub struct VoxelWorld {
     /// the loose parts that are bodies (by their index in `objects`), each palette entry's density, the cap on
     /// bodies, and how many it retired.
     physics: bool,
-    /// The world's anchor (ROADMAP § 6 step 10 c1): a fixed body with no collider that joints to the level hold to.
+    /// The world's anchor: a fixed body with no collider that joints to the level hold to.
     level_body: Option<u32>,
     colliders: Vec<Option<u32>>,
     bodies: BTreeMap<usize, VoxelBody>,

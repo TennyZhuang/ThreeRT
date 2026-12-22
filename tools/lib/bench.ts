@@ -1,4 +1,4 @@
-// Dev-loop measurement rules (docs/ROADMAP.md § 4): measurements sized to ~300 ms, warm-up dropped, hitches counted
+// Dev-loop measurement rules: measurements sized to ~300 ms, warm-up dropped, hitches counted
 // separately (p95 / p99 / spikes), references cached by scene hash + renderer version, nothing measured while the GPU
 // is busy with something else, and one summary line per benchmark: "<name>: <value> (×N vs baseline)".
 import { createHash } from "node:crypto";

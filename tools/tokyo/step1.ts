@@ -1,4 +1,4 @@
-// ROADMAP § 0 step 1, measured: one city area resident (games/tokyo), night and day.
+// Measured: one city area resident (games/tokyo), night and day.
 //   - counts: tiles, triangles, buildings, windows (lit), emitters, textures; GLB bytes; memory (physical footprint) and
 //     the first frame (load time) of the live viewport;
 //   - the 5 poses: ThreeRT live (the 0.5 floor, 64 frames after a reset) against our unbiased offline render (no clamps,

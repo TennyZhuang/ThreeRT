@@ -1,4 +1,4 @@
-// Transmittance through a density grid that varies (ROADMAP § 6 step 5b): a pure absorber 1 m thick in front of a 2-nit
+// Transmittance through a density grid that varies: a pure absorber 1 m thick in front of a 2-nit
 // wall, its grid (8 x 4 x 16 cells) a ramp along the view (0 at the front to 1 at the back: the cell centres' values
 // are (k + 0.5) / 16, trilinear between them, so the density's integral along a ray is 0.5 m exactly), three times
 // denser in the box's right half. With extinction 1/m x the grid: the left half reads 2 e^-0.5 = 1.2131 nits (this

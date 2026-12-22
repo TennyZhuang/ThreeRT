@@ -1,4 +1,4 @@
-# three.js compatibility set (ROADMAP § 6 step 2f)
+# three.js compatibility set
 
 Snippets of three.js scene code, as official examples and LLM-written code have it, run unchanged against the DSL by
 `node tools/three-compat.ts` (pass rules there; packages/scene's tests run them without the render). Each file:

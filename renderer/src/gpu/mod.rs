@@ -1186,8 +1186,7 @@ impl Gpu {
         // (Software traversal: the trees' leaves, with the edit room's.)
         let b_leaves = buf_room("leaves", bytemuck::cast_slice(&ix.leaves), if self.hwrt { 0 } else { room.tris * crate::indexed::LEAF_BYTES }, edit);
         // What the triangles hold on the GPU besides their BLASes: vertices (48 B each), indices (12 B a triangle), the
-        // rows of those that have one (16 B), and the software BVH: its nodes and its leaves' triangles (48 B each)
-        // (ROADMAP § 6 step 2's table: a meshed representation against voxel data).
+        // rows of those that have one (16 B), and the software BVH: its nodes and its leaves' triangles (48 B each).
         timings.push(("tri_data_mb".into(), (ix.vertices.len() * crate::indexed::VERTEX_BYTES + ix.indices.len() * 12 + ix.leaves.len() * crate::indexed::LEAF_BYTES + nodes.len()) as f64 / (1 << 20) as f64));
         let (words, region_words, proc_room) = self.upload_words(scene, env_cdf, room.proc_words, room.tris, room.records, timings)?;
         let room = EditRoom { proc_words: proc_room, ..room };
@@ -1323,7 +1322,7 @@ impl Gpu {
                     })
                     .collect()
             });
-            // What the procedural BLASes hold on the GPU (each distinct geometry once; ROADMAP § 6 step 2's table).
+            // What the procedural BLASes hold on the GPU (each distinct geometry once).
             timings.push(("proc_blas_mb".into(), kept.values().map(|(_, b)| *b).sum::<u64>() as f64 / (1 << 20) as f64));
             *built = kept;
             drop(built);

@@ -139,7 +139,7 @@ impl FrameTimer {
     }
 }
 
-/// The live kernel's world-space radiance cache (docs/ROADMAP.md § 1, step 1): its buffers and per-frame resolve.
+/// The live kernel's world-space radiance cache: its buffers and per-frame resolve.
 pub(super) struct RadianceCache {
     pub(super) bufs: gpu::CacheBuffers,
     pub(super) resolve: wgpu::ComputePipeline,

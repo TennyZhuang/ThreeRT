@@ -1,4 +1,4 @@
-// Bistro with a sign that switches on (tools/bench-emission.ts; ROADMAP § 6 step 3): a panel beside the street view of
+// Bistro with a sign that switches on (tools/bench-emission.ts): a panel beside the street view of
 // a scene-code material that emits nothing until the "toggle" event, then 20 nits. Before step 3 its first switch-on
 // rebuilt the scene (a material without emitter entries); now its triangles get them in place.
 import { Color, Mesh, MeshStandardMaterial, PlaneGeometry } from "@threert/scene";

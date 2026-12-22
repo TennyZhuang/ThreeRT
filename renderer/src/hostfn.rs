@@ -330,7 +330,7 @@ pub fn engine(s: &State) -> Vec<HostFn> {
         w.borrow_mut().set_particle_data(uint(a, 0)?, uint(a, 1)?, a.f32s(2)?)?;
         Ok(Ret::None)
     }));
-    // Density grids (ROADMAP § 6 step 5b): a grid (its size, channels, program and data), and the sources the game
+    // Density grids: a grid (its size, channels, program and data), and the sources the game
     // gives a volume's grid program.
     let w = s.world.clone();
     fns.push(function("densityGrid", false, move |a| {

@@ -1,4 +1,4 @@
-// Stateful and stateless particles in one scene (ROADMAP § 6 step 5a): `gpu-particles/plane`'s particle resting on the
+// Stateful and stateless particles in one scene: `gpu-particles/plane`'s particle resting on the
 // plane, beside a `Particles` node whose particle function places a quad elsewhere (x = -1.5 m). Both passes run, the
 // stateless one rebuilding the dynamic BLAS for both: the GPU particle still reads 5 nits where it rests.
 import { MeshStandardMaterial, ParticleFunction, Particles } from "@threert/scene";

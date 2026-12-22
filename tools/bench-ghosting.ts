@@ -1,5 +1,5 @@
 // Ghosting, trails and recovery of the live viewport (temporal history): Bistro night's street view (the voxel benchmark
-// level at night, lit by its lamps: --scene voxel-night, ROADMAP § 6 step 4) while the camera turns, strafes and stops. Each shot is compared with a converged frame of the same pose (history reset, then accumulated),
+// level at night, lit by its lamps: --scene voxel-night) while the camera turns, strafes and stops. Each shot is compared with a converged frame of the same pose (history reset, then accumulated),
 // so whatever the moving camera leaves behind (smeared or doubled reflections, trails, history that never catches up)
 // is measured, not just noise. Scene time is frozen (THREERT_FREEZE_TIME: signs and screens hold still), auto exposure
 // snaps to its target every frame (THREERT_EXPOSURE_SNAP: no adaptation lag, which would otherwise read as error on every
@@ -26,7 +26,7 @@
 // the stop pose 0 / 0.1 / 0.3 s after stopping. Per region (the wet street, where reflections are; the sign band;
 // the facades): mean dE, p95, p99, trail_px (p95 over rows of the longest horizontal run of pixels off by dE > 10) and
 // the excess of mean dE / p95 over the settled frame at the start pose (the live noise floor).
-// --check fails when a guarded value exceeds its limit (docs/ROADMAP.md § 2c).
+// --check fails when a guarded value exceeds its limit.
 import { spawn, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
@@ -72,7 +72,7 @@ const SCENES: Record<string, View> = {
     };
   })(),
   // The voxel level at night (games/voxel-level/level-night.game.ts), shot 0: down the first road past a lamp. Judged
-  // against Bistro's limits (the bench's), the step's acceptance (ROADMAP § 6 step 4).
+  // against Bistro's limits (the bench's), the step's acceptance.
   "voxel-night": (() => {
     const k = cameraPath(1)[0];
     const d = k.target.map((v, i) => v - k.pos[i]), n = Math.hypot(...d);
@@ -103,7 +103,7 @@ const refs = join(root, "out/bench-ghosting/refs", key);
 mkdirSync(out, { recursive: true });
 mkdirSync(refs, { recursive: true });
 
-/** Regression limits for --quick (the 0.5 floor; docs/ROADMAP.md § 2c): the excess over the settled frame (mean dE /
+/** Regression limits for --quick (the 0.5 floor): the excess over the settled frame (mean dE /
  *  p95) and the trail length, per shot and region. */
 const REGIONS = view.regions;
 const LIMITS = view.limits;

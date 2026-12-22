@@ -1,4 +1,4 @@
-// Hitches of the live viewport (docs/ROADMAP.md § 4): frame-time p50 / p95 / p99 and spikes (frames over 2x the median)
+// Hitches of the live viewport: frame-time p50 / p95 / p99 and spikes (frames over 2x the median)
 // while a scenario of game events plays, each spike attributed to the event before it (first compile of a kernel
 // variant, a structural rebuild, a heavy handler).
 //

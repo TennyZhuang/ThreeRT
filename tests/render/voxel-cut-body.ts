@@ -1,4 +1,4 @@
-// What a cut leaves hanging on nothing is a rigid body (ROADMAP § 6 step 8). The level of voxel/cut-falls with its
+// What a cut leaves hanging on nothing is a rigid body. The level of voxel/cut-falls with its
 // physics on (the default): the slab and the posts are fixed colliders, and the cut frees the lower post's upper part
 // with the post on it, 416 voxels, as one body of the physics world. It comes down the 0.2 m of the cut onto the
 // stump, stands and sleeps (renderer/src/voxel.rs `the_level_collides_and_loose_parts_are_bodies` has the numbers:

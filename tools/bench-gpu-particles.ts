@@ -1,4 +1,4 @@
-// Stateful GPU particles' cost (ROADMAP § 6 step 5a): the benchmark level by day with 10,000 and 100,000 particles
+// Stateful GPU particles' cost: the benchmark level by day with 10,000 and 100,000 particles
 // alive (tools/perf/voxel-level-particles*.game.ts: a fountain colliding with the voxels and the ground) against the
 // level without them, live at the 0.5 floor, camera still. Per configuration and round: a profiled run
 // (THREERT_PROFILE=1: the GPU time of the particle pass — emit, update, collide, place — and of the dynamic BLAS

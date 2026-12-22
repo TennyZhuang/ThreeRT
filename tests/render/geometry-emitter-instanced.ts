@@ -1,5 +1,5 @@
 // An instanced mesh that emits: each copy is an instance of one mesh, its emitters a run of the light list
-// (ROADMAP § 6 step 3). Four copies of a 4 x 4 m quad of 1 nit tile an 8 x 8 m panel 1 m above a Lambert 0.5 floor; a
+//. Four copies of a 4 x 4 m quad of 1 nit tile an 8 x 8 m panel 1 m above a Lambert 0.5 floor; a
 // fifth is hidden by a matrix scaled to 0, a sixth by `count`: both stay in the list at no weight. As
 // geometry/emitter-instance: the floor below the centre reads 0.5 / pi x 2.989 only when light sampling and the BSDF
 // rays weigh the same entries. A speck of the same material, far away, holds the list's first entries.

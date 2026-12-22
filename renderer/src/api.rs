@@ -205,7 +205,7 @@ pub fn texture(w: &mut World, id: u32, j: &Value, data: Option<&[u8]>) -> Result
     Ok(())
 }
 
-/// Density grids (ROADMAP § 6 step 5b): a grid (its size, channels, program and data).
+/// Density grids: a grid (its size, channels, program and data).
 pub fn density_grid(w: &mut World, id: u32, j: &Value, data: Option<&[f32]>) -> Result<()> {
     let n = |k: usize| j["size"][k].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
     let program = j["program"]["id"].as_str().map(|id| (id.to_string(), j["program"]["params"].as_array().map_or(vec![], |a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect())));

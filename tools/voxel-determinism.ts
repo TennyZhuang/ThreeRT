@@ -1,4 +1,4 @@
-// The voxel engine's determinism check (ROADMAP § 6 step 6): voxel-core's edit script (renderer/voxel-core/src/check.rs:
+// The voxel engine's determinism check: voxel-core's edit script (renderer/voxel-core/src/check.rs:
 // explosions by hardness, cuts, paint, added voxels, parts falling and landing, on a small level) run natively and as a
 // wasm32 module, the browser's target. Both must leave the same level, bit for bit: their hashes are compared with each
 // other and with the recorded one. Exit 1 when they differ.

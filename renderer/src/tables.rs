@@ -325,7 +325,7 @@ impl Tables {
     }
 
     /// Whether a material may emit without a rebuild: it already has emitter entries, or (`emit_in_place`) its
-    /// triangles can get them in place, queued in `started_emitting` (ROADMAP § 6 step 3).
+    /// triangles can get them in place, queued in `started_emitting`.
     /// Materials created since the build (`Changes::new_materials`: no function), as entries after the scene's,
     /// whatever their class: what an edit draws with one is an instance, whose rows say it. Their textures are the
     /// pages' by now (the live view places them first: live/edits.rs `place_textures`). False, and nothing added, if

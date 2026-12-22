@@ -1,4 +1,4 @@
-//! ThreeRT's physics (ROADMAP § 6 step 7): rigid bodies, colliders, joints, contact events and scene queries, on Rapier.
+//! ThreeRT's physics: rigid bodies, colliders, joints, contact events and scene queries, on Rapier.
 //! The world is the engine's: it is stepped at a fixed tick (`TICK`), and game scripts reach it only through the
 //! calls of `bridge::Bridge` (which also places the scene objects that bodies drive), never Rapier itself. Engine code
 //! may extend it with its own collider shapes (`CustomShape`: the voxel shape of step 8).

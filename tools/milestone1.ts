@@ -1,4 +1,4 @@
-// Milestone 1 (docs/ROADMAP.md "How we are judged", § 0): ThreeRT live vs three.js (strongest / tuned) vs our offline
+// Milestone 1 (docs/COMPARE.md): ThreeRT live vs three.js (strongest / tuned) vs our offline
 // render, for Bistro night and Zero Day, in one command.
 //
 //   node tools/milestone1.ts [--scenes bistro,zero-day] [--reuse] [--ref-spp n] [--clip-seconds 6] [--clip-fps 10]

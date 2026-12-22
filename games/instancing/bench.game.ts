@@ -1,4 +1,4 @@
-// 10 k copies of one cube, as one InstancedMesh or as 10 k meshes (ROADMAP § 6 step 2e; tools/bench-instancing.ts):
+// 10 k copies of one cube, as one InstancedMesh or as 10 k meshes (tools/bench-instancing.ts):
 // a 100 x 100 grid on a ground, sun and sky. The "move" event makes every copy bob each frame, written the way three.js
 // code usually is: `dummy.position.set(...); dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix)` and
 // `instanceMatrix.needsUpdate`, or `mesh.position.y = ...` on each mesh (made movable at setup, as it should be).

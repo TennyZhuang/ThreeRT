@@ -1,4 +1,4 @@
-// three.js names scene code reaches for that have no work to do in ThreeRT (ROADMAP § 6 step 2f): the renderer's
+// three.js names scene code reaches for that have no work to do in ThreeRT: the renderer's
 // set-up and its constants, accepted so that three.js code runs unchanged. ThreeRT renders the scene a game returns;
 // shadows are always on (a path tracer's, from every light: the user's choice, a deliberate difference from three.js),
 // tone mapping and colour output are the preset's.

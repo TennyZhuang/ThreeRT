@@ -1,4 +1,4 @@
-// geometry/emitter-added-live with a light tree (ROADMAP § 6 step 4): 160 static emitter specks far below the floor
+// geometry/emitter-added-live with a light tree: 160 static emitter specks far below the floor
 // (320 triangles, over the tree's 256) make the scene sample its emitters by a light tree, which, the scene's geometry
 // being editable, keeps a slot for emitters added in place. The panel added at frame 3 gets that subtree (its entries
 // right after the static ones, codes under the root's right child), and the floor reads 0.5 x 1 = 0.5 as without the

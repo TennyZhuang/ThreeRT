@@ -1,5 +1,5 @@
 // The play window's picture against what it should be, in the shots the window's quality work of 2026-11 was measured
-// by (docs/ROADMAP.md § 1a). Each shot bundles its game, drives one headless live session in lockstep and compares
+// by. Each shot bundles its game, drives one headless live session in lockstep and compares
 // its frames with an offline render of the same moment by the same renderer (rendered once and kept:
 // out/cache/window-truth, keyed by the renderer's binary, the bundle and the shot; --fresh-truth renders them again),
 // or, for the dusk, with the same moment held.

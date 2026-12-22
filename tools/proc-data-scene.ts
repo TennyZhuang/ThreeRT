@@ -1,4 +1,4 @@
-// Procedural data through a rebuild (ROADMAP § 6 step 2a): four procedural boxes carrying `PROC_DATA_MB` of game data
+// Procedural data through a rebuild: four procedural boxes carrying `PROC_DATA_MB` of game data
 // between them (random words: a voxel level's bricks stand-in), lit by a sky that the `sky` event recolours, which
 // rebuilds the GPU scene. `node tools/bench-hitches.ts --bundle out/bundles/proc-data-scene.js --events
 // '[[3,"sky"],[6,"sky"],[9,"sky"]]'` measures the hitch; proc-data-scene-none.ts is the same scene without data.

@@ -1,7 +1,6 @@
-// The benchmark level at night (ROADMAP § 6 step 4; tools/bench-voxel-light.ts): the level's voxels loaded by the
+// The benchmark level at night (tools/bench-voxel-light.ts): the level's voxels loaded by the
 // renderer's native voxel objects as meshes (renderer/src/voxel.rs), the sun below the horizon, the night sky's glow
-// and the lamps' emissive voxels lighting the streets as emitters. What an explosion cuts loose falls (ROADMAP § 6 step
-// 6); a glowing part lights what it passes.
+// and the lamps' emissive voxels lighting the streets as emitters. What an explosion cuts loose falls; a glowing part lights what it passes.
 //
 // `nightGame` options:
 //   shot   the camera: one of three poses on the level's camera path (0: down the first road, past a lamp; 1: the

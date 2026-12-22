@@ -1,4 +1,4 @@
-// Advection by a grid program (ROADMAP § 6 step 5b): a box 4 m wide, its grid 64 x 4 x 4 cells (0.0625 m), holding a
+// Advection by a grid program: a box 4 m wide, its grid 64 x 4 x 4 cells (0.0625 m), holding a
 // block of density 1 in cells 8..19 along x (x -1.5 .. -0.75 m). The program moves the field along +x at 7.5 m/s by
 // semi-Lagrangian advection (each cell takes what was upstream of it: `ga(to_uvw(i.p - v dt))`), which is one cell a
 // half step exactly, so the block is not blurred. After 0.25 s (15 frames, 30 half steps) it lies in cells 38..49

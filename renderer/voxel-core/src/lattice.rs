@@ -1,4 +1,4 @@
-//! Connectivity in the world lattice (ROADMAP § 6 step 6): the occupancy of every destructible static object, in
+//! Connectivity in the world lattice: the occupancy of every destructible static object, in
 //! world bricks of 8³ cells, whatever object a cell belongs to. Each brick keeps its connected components (six-connected
 //! cells), each component the cells it has on the brick's six faces and whether it touches an anchor. Two components of
 //! neighbouring bricks are connected where their facing cells meet. An edit recomputes the bricks it changed; whether a

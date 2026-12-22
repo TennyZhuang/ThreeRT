@@ -1,4 +1,4 @@
-// UE 5.8 reference for a burst of sparks and debris (ROADMAP § 5 item 6.2): UE's SimpleExplosion Niagara template,
+// UE 5.8 reference for a burst of sparks and debris: UE's SimpleExplosion Niagara template,
 // unchanged, in a scratch project (ue5/scripts/ue_burst.py), captured with MRQ at 60 fps.
 //   bun ue5/burst.ts   -> out/ue-burst/frames/0000.png .. (frame 10: the burst fires), manifest.json
 // The scene matches tools/burst-scene.ts (keep in sync): floor, camera, exposure.

@@ -1,4 +1,4 @@
-// ROADMAP § 0 step 1's comparison with the source app: jeantimex/tokyo itself (three.js WebGL) on the same compiled
+// A comparison with the source app: jeantimex/tokyo itself (three.js WebGL) on the same compiled
 // tiles, at the 5 poses of games/tokyo, against our offline render (tools/tokyo/truth.ts, rendered when missing): its
 // frame time, and ΔE / SSIM / luminance. Headless Chrome over the DevTools protocol (tools/three/browser.ts); the app
 // waits until every tile is in (`#loader.done`), then each pose is set on its camera (window.__app) and the tiles round

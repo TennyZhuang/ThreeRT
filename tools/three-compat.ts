@@ -1,4 +1,4 @@
-// three.js compatibility set (ROADMAP § 6 step 2f): tests/three-compat/*.js are snippets of three.js scene code as
+// three.js compatibility set: tests/three-compat/*.js are snippets of three.js scene code as
 // official examples and LLM-written code have it, run unchanged against the DSL (`import * as THREE from
 // "@threert/scene"`). The page around them (DOM, window, requestAnimationFrame, asset loaders) is left out: a ThreeRT
 // game's setup and frame replace it. A snippet's default export builds the scene and returns { scene, camera,

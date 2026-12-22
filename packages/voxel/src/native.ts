@@ -131,7 +131,7 @@ let frameCount = 0;
 const CONTACTS = new Set(["contactstart", "contactend"]);
 
 /**
- * A loose voxel part, a rigid body of the engine's (ROADMAP § 6 step 10), as an object: `voxelBodies()`, `voxelBody(id)`
+ * A loose voxel part, a rigid body of the engine's, as an object: `voxelBodies()`, `voxelBody(id)`
  * and a physics hit on it (`hit.object`) give it, the same object for the same body as long as the body is.
  *
  * - It has the physics methods every body has (`applyImpulse`, `applyForce`, `setLinearVelocity`, ...,

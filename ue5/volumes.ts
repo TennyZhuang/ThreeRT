@@ -1,4 +1,4 @@
-// UE 5.8 reference for the volume presets (ROADMAP § 5 item 6.3, part 3): tools/volume-scene.ts rebuilt in a scratch
+// UE 5.8 reference for the volume presets (part 3): tools/volume-scene.ts rebuilt in a scratch
 // project (ue5/scripts/ue_volumes.py), one Path Tracer and one Lumen still as linear EXR.
 //   bun ue5/volumes.ts [--spp 1024] [--methods pathtracer,lumen] [--no-fog] [--bounces 8] [--out DIR]
 //     -> out/ue-volumes/{pathtracer,lumen}.exr, manifest.json

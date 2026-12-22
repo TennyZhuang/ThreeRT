@@ -1,4 +1,4 @@
-// What a cut leaves hanging on nothing falls (ROADMAP § 6 step 6: connectivity across objects). The native voxel
+// What a cut leaves hanging on nothing falls (connectivity across objects). The native voxel
 // level: a ground slab (an anchor: tests/render/data/voxel-slab.tpg, top at y = 0.4 m) and two glowing posts of 0.4 x
 // 1.6 x 0.4 m (voxel-post.tpg, 5 nits), one standing on the slab, the other on the first: two objects, y 0.4 .. 3.6 m.
 // A saw cut (`voxelCarve`, a box) takes the lower post's layers y 0.8 .. 1.0. Its upper part and the whole second post

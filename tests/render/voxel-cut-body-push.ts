@@ -1,4 +1,4 @@
-// What a ray gives scene code is enough to act on a voxel body (ROADMAP § 6 step 8; step 10: as an object):
+// What a ray gives scene code is enough to act on a voxel body (step 10: as an object):
 // voxel/cut-body-live's cut, and once the loose part stands on the stump the frame script casts two rays at the
 // physics world. One straight down at the slab: a hit on the voxel level, whose `object` is `engineColliders` (no
 // scene object: its `physics` is null) and which has no `body` (the level is fixed). One from the camera's side at

@@ -1,4 +1,4 @@
-// A hinge with a limit (ROADMAP § 6 step 7): a bar of 1 x 0.3 x 0.4 m held at one end by a `HingeJoint` to a fixed
+// A hinge with a limit: a bar of 1 x 0.3 x 0.4 m held at one end by a `HingeJoint` to a fixed
 // post, its axis toward the camera, limited to ±0.5 rad. Let go level, it swings down and rests against the limit, 0.5
 // rad below level. Three quarters along it is then at (0.658, -0.360) m from the hinge: the region there reads the
 // bar's 5 nits (still level, or hanging straight down without the limit: 0). No gravity on anything else; black sky.

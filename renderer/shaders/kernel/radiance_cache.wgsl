@@ -1,5 +1,5 @@
 // ------------------------------------------------------------------------------------------------
-// World-space radiance cache (live; docs/ROADMAP.md § 1, step 1). Spatially hashed voxels, sized by distance to the
+// World-space radiance cache (live). Spatially hashed voxels, sized by distance to the
 // camera (CACHE_ANGLE, rounded down to a power of two), x 6 normal directions. Each holds the cosine-weighted incident
 // radiance (irradiance / π, direct + indirect) at its surfaces: a surface that ends a path there reflects its diffuse +
 // directional specular albedo times that. Training paths start at those surfaces: white-Lambert next-event estimation

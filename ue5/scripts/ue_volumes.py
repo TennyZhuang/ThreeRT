@@ -1,4 +1,4 @@
-"""UE 5.8 reference for the volume presets (ROADMAP § 5 item 6.3, part 3): tools/volume-scene.ts rebuilt in a scratch
+"""UE 5.8 reference for the volume presets (part 3): tools/volume-scene.ts rebuilt in a scratch
 project, a still from the Path Tracer and one from Lumen (MRQ, linear EXR + PNG).
 
     THREERT_JOB=/abs/job.json UnrealEditor <scratch>.uproject -ExecCmds="py ue5/scripts/ue_volumes.py" -unattended ...

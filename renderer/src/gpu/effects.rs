@@ -123,7 +123,7 @@ pub(super) struct GridSim {
     pub(super) placed: std::cell::Cell<([[f32; 4]; 3], [f32; 4])>,
 }
 
-/// Density grids (ROADMAP § 6 step 5b): field A of every grid in one 3D texture, stacked along z (the kernel's binding
+/// Density grids: field A of every grid in one 3D texture, stacked along z (the kernel's binding
 /// 19, `vgrid`); the grid programs' pass (grid_sim.wgsl), when a grid has one.
 pub struct GridsGpu {
     pub(super) atlas: wgpu::Texture,
@@ -312,7 +312,7 @@ pub(super) fn skin_bind_group(d: &wgpu::Device, pipeline: &wgpu::ComputePipeline
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("skin"), layout: &pipeline.get_bind_group_layout(0), entries: &entries })
 }
 
-/// Stateful GPU particles (gpu_particles.wgsl; ROADMAP § 6 step 5a): the pass, its tables and buffers, and per system
+/// Stateful GPU particles (gpu_particles.wgsl): the pass, its tables and buffers, and per system
 /// what the CPU keeps between frames: where the next emission starts in its ring of slots, the rate's fraction carried.
 pub struct GpuParticlesGpu {
     pub(super) pipeline: wgpu::ComputePipeline,

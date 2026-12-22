@@ -1,7 +1,5 @@
 # Client and project compatibility
 
-[中文设计与验收说明](PROJECT-COMPATIBILITY.zh-CN.md)
-
 The project publisher, installed player and GPU change independently. A player
 downloads the project's code and assets, but provides its own copy of Three.js
 and the hybrid renderer. A new game build can therefore reach a player released

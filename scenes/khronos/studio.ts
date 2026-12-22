@@ -1,4 +1,4 @@
-// Layer B of the render suite (docs/ROADMAP.md § 3): a Khronos glTF Sample Asset in a neutral daylight studio that
+// Layer B of the render suite: a Khronos glTF Sample Asset in a neutral daylight studio that
 // three.js, UE and ThreeRT all render the same way (sun + sky atmosphere, grey ground, manual exposure; the light of
 // scenes/mannequin.ts). The model stands on the ground, faced from +Z (glTF front). Assets: node tools/fetch-khronos.ts.
 import { DirectionalLight, GLTFModel, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Scene, SkyAtmosphere } from "@threert/scene";

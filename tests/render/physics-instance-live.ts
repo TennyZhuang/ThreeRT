@@ -1,4 +1,4 @@
-// A body's mesh moves as an instance (ROADMAP § 6 step 7): a white box of 0.5 m with a dynamic body, let go 1.5 m up
+// A body's mesh moves as an instance: a white box of 0.5 m with a dynamic body, let go 1.5 m up
 // on the left, and the same box as a plain mesh resting on the ground on the right, mirrored about the image's centre
 // line, under a uniform 1-nit sky. A lit, opaque mesh that a body drives is placed as an instance of its own BLAS: each
 // tick only its TLAS transform changes, no triangle. Once it has landed the two boxes read alike: ratio 1 (still in the

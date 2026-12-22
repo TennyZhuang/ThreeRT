@@ -1,4 +1,4 @@
-// Tokyo, the open city (docs/ROADMAP.md § 0): one compiled area resident, its 256 m tiles as GLB models converted from
+// Tokyo, the open city: one compiled area resident, its 256 m tiles as GLB models converted from
 // the city pipeline (tools/city, from jeantimex/tokyo; tools/tokyo/to-glb.ts). Static: no traffic yet.
 //
 // Room id: "<area>[-day|-night]" (default shinjuku-night). The area's tiles must be compiled and converted first:
@@ -16,7 +16,7 @@ import shinjuku from "./areas/shinjuku.ts";
 const AREAS: Record<string, AreaIndex> = { shinjuku };
 
 /**
- * The acceptance poses (ROADMAP § 0 step 1) in Shinjuku's world metres (x east, y up = height above sea level, z south;
+ * The acceptance poses in Shinjuku's world metres (x east, y up = height above sea level, z south;
  * the origin at Shinjuku Station). Street poses stand 1.7 m above the terrain there.
  */
 export const POSES: Record<string, { position: [number, number, number]; target: [number, number, number]; fov: number }> = {

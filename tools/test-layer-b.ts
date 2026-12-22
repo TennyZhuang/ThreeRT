@@ -1,11 +1,11 @@
-// Layer B of the render suite (docs/ROADMAP.md § 3): composite scenes (scenes/khronos-*.ts: Khronos glTF Sample Assets)
+// Layer B of the render suite: composite scenes (scenes/khronos-*.ts: Khronos glTF Sample Assets)
 // judged against the UE 5.8 Path Tracer, with three.js r187 as the baseline. Reads the latest bench-three results for
 // them (run first: node tools/bench-three.ts --scenes khronos-transmission,khronos-clearcoat,khronos-metal-rough
 // --assets DIR; UE references: node tools/ue-glb-scene.ts). Pass: ThreeRT offline and live @256 frames both within
 // ΔE ≤ 5 and SSIM ≥ 0.90 of the UE Path Tracer. Prints the scene rows and the feature x pass-rate table of layers A + B.
 //
-// Real scenes (since 2026-11-08, ROADMAP "How we are judged"): Bistro night, Zero Day and the voxel benchmark level at
-// night (ROADMAP § 6 step 4; its assets generated first), ThreeRT live (the 0.5 floor, 64 frames after a history reset,
+// Real scenes (docs/WORKFLOW.md "Measuring"): Bistro night, Zero Day and the voxel benchmark level at
+// night (its assets generated first), ThreeRT live (the 0.5 floor, 64 frames after a history reset,
 // the scene's camera held still) against our unbiased offline render (no clamps, no denoiser; Bistro 4096 spp, Zero Day
 // and the voxel level 16384). The offline render is the truth, cached in out/cache/truth by bundle
 // content and TRUTH_VERSION (bump it when the offline estimator changes what it converges to): rendered once, ~5 /

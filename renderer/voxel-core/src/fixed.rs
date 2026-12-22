@@ -1,4 +1,4 @@
-//! Fixed point for edits (ROADMAP § 6 step 6): positions and radii in 1 / 256 of a voxel, as integers, so the same
+//! Fixed point for edits: positions and radii in 1 / 256 of a voxel, as integers, so the same
 //! command removes the same voxels on every machine and in the browser (wasm32). Nothing here uses floats but `to_fp`,
 //! which turns a command's numbers into fixed point once, where the command enters.
 

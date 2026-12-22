@@ -1,4 +1,4 @@
-// The foliage scene of ROADMAP § 5 item 6.5: a shop front in afternoon sun with potted plants and ferns swaying in a
+// The foliage scene: a shop front in afternoon sun with potted plants and ferns swaying in a
 // light wind (windSway, rigid). Poly Haven CC0 models (node tools/fetch-polyhaven.ts --res 1k --models
 // potted_plant_02,potted_plant_04,fern_02): each pot stays put and its plant leans about the soil, a group at the soil
 // height holding the plant's node; the ferns lean about their base. Wind toward +x; the camera at eye height looks
