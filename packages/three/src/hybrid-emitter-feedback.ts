@@ -255,11 +255,14 @@ fn emitterFloat(i: u32) -> f32 { return bitcast<f32>(emitterWord(i)); }
 `;
 const reduceEmitters = proposal + feedbackTable + /* wgsl */ `
 @group(0) @binding(0) var<storage, read_write> sources: EmitterTable;
-var<workgroup> ranking: array<u32, 256>;
+var<workgroup> ranking: array<atomic<u32>, ${emitterCapacity}>;
 
 @compute @workgroup_size(256)
 fn rankEmitters(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) tile: vec3u) {
-  var best = 0u;
+  // One lane can own several of the brightest regions, for instance when a
+  // repeated fixture spans a multiple of the workgroup size. Keep enough
+  // sorted keys to supply the whole shortlist.
+  var held: array<u32, ${emitterCapacity}>;
   for (var i = lane; i < sources.count; i += 256u) {
     let offset = emitterScore(i, tile.x);
     let score = emitterWord(offset);
@@ -274,29 +277,27 @@ fn rankEmitters(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_i
       }
     }
     // Compress energy to 16 bits. The low half breaks ties by stable ID.
-    let key = pack2x16float(vec2f(0, sqrt(f32(score)))) | select(0u, i + 1u, score > 0u);
-    best = max(best, key);
-  }
-  ranking[lane] = best;
-  workgroupBarrier();
-  for (var span = 2u; span <= 256u; span *= 2u) {
-    for (var step = span / 2u; step > 0u; step /= 2u) {
-      let peer = lane ^ step;
-      if (lane < peer) {
-        let a = ranking[lane];
-        let b = ranking[peer];
-        let down = (lane & span) == 0u;
-        ranking[lane] = select(min(a,b), max(a,b), down);
-        ranking[peer] = select(max(a,b), min(a,b), down);
-      }
-      workgroupBarrier();
+    var key = pack2x16float(vec2f(0, sqrt(f32(score)))) | select(0u, i + 1u, score > 0u);
+    for (var j = 0u; j < ${emitterCapacity}u && key > 0u; j++) {
+      let old = held[j];
+      held[j] = max(old, key);
+      key = min(old, key);
     }
+  }
+  // Merge the sorted lanes. Keys are unique, so at most one lane advances
+  // per round and its cursor cannot pass the round index.
+  var cursor = 0u;
+  for (var i = 0u; i < ${emitterCapacity}u; i++) {
+    let head = held[cursor];
+    atomicMax(&ranking[i], head);
+    workgroupBarrier();
+    if (head > 0u && head == atomicLoad(&ranking[i])) { cursor++; }
   }
   // The winning records may have been decayed by another lane.
   storageBarrier();
   if (lane < ${emitterCapacity}u) {
     var pick: ReflectionEmitter;
-    let id = ranking[lane] & 65535u;
+    let id = atomicLoad(&ranking[lane]) & 65535u;
     if (id != 0u) {
       let at = sources.bounds + ${regionStride}u * (id - 1u);
       pick.bounds = vec4f(emitterFloat(at), emitterFloat(at+1u), emitterFloat(at+2u), emitterFloat(at+3u));

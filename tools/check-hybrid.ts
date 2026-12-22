@@ -1156,6 +1156,7 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(peak<=8 && reflectionError(a,b)<.02,"deformed reprojection "+kind+i+" peak "+peak);
     if (i===2 || i===3) equivalent("pose-"+kind+i,"pose-rigid"+i);
   }
+  await runFixture("emitter-ranking", /emitter ranking checks passed/);
   const reflectedLog = await runFixture("history-motion",/reflection motion checks passed/);
   for (const method of ["sobol","adaptive"]) {
     const image=(name:string)=>PNG.sync.read(readFileSync(file(`motion-${method}-${name}`)));
