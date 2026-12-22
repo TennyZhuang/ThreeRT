@@ -598,6 +598,8 @@ if (!log.includes("hardware ray queries: true")) {
   await runFixture("shadow-api",/shadow API checks passed/);
   await runFixture("shadow-mask", /shadow mask checks passed/);
   for (const frame of [10, 19]) equivalent("mask-culled-" + frame, "mask-full-" + frame);
+  await runFixture("shadow-channels", /shadow channel checks passed/);
+  equivalent("shadow-channels-0", "shadow-channels-8");
   await runFixture("shadow-slots", /shadow slot checks passed/);
   compare("slots-motion-2", "slots-motion-3");
   equivalent("slots-motion-3", "slots-motion-5");

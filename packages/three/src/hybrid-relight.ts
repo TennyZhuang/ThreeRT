@@ -10,7 +10,7 @@ export const regionFloats = historyControl + 4 - regionStart;
 export const regionFields = /* wgsl */ `
   relight: vec4f,
   regions: array<vec4f,${regionCapacity}>,
-  historyValid: vec4f, // xyz = previous shadow channels, w = previous view transform
+  historyValid: vec4f, // xyz = history weight limit per shadow channel, w = previous view transform
 `;
 
 type Finite = T.PointLight | T.SpotLight;

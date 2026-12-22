@@ -7,7 +7,10 @@ import type { DirectLight } from "./hybrid-lights.ts";
 const local = (l: DirectLight): l is T.PointLight | T.SpotLight =>
   l instanceof T.PointLight || l instanceof T.SpotLight;
 
-// Do not reshuffle the temporal RGB channels when power or distance changes.
+// The mask's RGB channels accumulate over time. Further lamps only have the
+// spatial filter, so these channels belong to the lamps that matter most.
+export const temporalShadows = 3;
+
 // A different traversal of the same scene must produce the same binding.
 function canonical(a: DirectLight, b: DirectLight) {
   return Number(local(a)) - Number(local(b)) || a.id - b.id;
@@ -16,6 +19,7 @@ function canonical(a: DirectLight, b: DirectLight) {
 export class ShadowSet {
   private readonly previous = new Set<number>();
   private readonly scores = new Map<number, number>();
+  private channels: number[] = [];
   private readonly eye = new T.Vector3();
   private readonly sphere = new T.Sphere();
   private readonly aim = new T.Vector3();
@@ -52,8 +56,11 @@ export class ShadowSet {
     return power * reach * reach / Math.max(1, Math.pow(distance * 0.5, light.decay));
   }
 
-  select(lights: DirectLight[], camera: T.Camera, budget: number, preview = false) {
-    if (lights.length > budget) {
+  // Sort by importance where the count exceeds the temporal channels. The
+  // caller clears `ranked` when a new order would rebuild materials.
+  select(lights: DirectLight[], camera: T.Camera, budget: number, preview = false, ranked = false) {
+    ranked &&= Math.min(lights.length, budget) > temporalShadows;
+    if (ranked || lights.length > budget) {
       camera.getWorldPosition(this.eye);
       this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       this.frustum.setFromProjectionMatrix(this.clip, camera.coordinateSystem, camera.reversedDepth);
@@ -64,13 +71,32 @@ export class ShadowSet {
         // at every subpixel camera jitter. A zero score never keeps a slot.
         scores.set(light.id, this.score(light) * (this.previous.has(light.id) ? 1.16 : 1));
       }
-      lights.sort((a,b) => scores.get(b.id)! - scores.get(a.id)! || canonical(a,b));
-      lights.length = budget;
+      if (lights.length > budget) {
+        lights.sort((a,b) => scores.get(b.id)! - scores.get(a.id)! || canonical(a,b));
+        lights.length = budget;
+      }
     }
     if (lights.length > 1) lights.sort(canonical);
+    if (ranked) this.assignChannels(lights);
     if (!preview) {
+      this.channels = lights.slice(0, temporalShadows).map(light => light.id);
       this.previous.clear();
       for (const light of lights) this.previous.add(light.id);
     }
+  }
+
+  // A lamp that stays important keeps its channel and its history. Changing
+  // hands costs a few noisy frames, so a challenger must be clearly stronger.
+  private assignChannels(lights: DirectLight[]) {
+    const { channels, scores } = this;
+    const held = (light: DirectLight) => channels.includes(light.id);
+    const weight = (light: DirectLight) => scores.get(light.id)! * (held(light) ? 1.5 : 1);
+    const best = lights.slice()
+      .sort((a,b) => weight(b) - weight(a) || Number(held(b)) - Number(held(a)) || canonical(a,b))
+      .slice(0, temporalShadows);
+    const fresh = lights.filter(light => best.includes(light) && !held(light));
+    const first = Array.from({ length: temporalShadows }, (_,i) =>
+      best.find(light => light.id === channels[i]) ?? fresh.shift()!);
+    lights.splice(0, lights.length, ...first, ...lights.filter(light => !best.includes(light)));
   }
 }

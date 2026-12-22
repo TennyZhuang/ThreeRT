@@ -514,7 +514,7 @@ Calling `createHybridPass(renderer)` directly enables shadows and AO with eight 
 
 | Controls | Behavior |
 | --- | --- |
-| `maxShadowLights` | `--shadow-lights 1..11` sets the primary shadow budget. The first three lights use temporal visibility. Additional lights use spatial RGB layers |
+| `maxShadowLights` | `--shadow-lights 1..11` sets the primary shadow budget. Up to three lights use temporal visibility and additional lights use spatial RGB layers. With more than three, the strongest lights near the view get the temporal channels, unless raster shadow maps or `overrideNodes` fix each light to its material graph |
 | `shadowSamples`, `lightRadius` | 1–128 samples, default radius 0.06 in world units for local lights and tangent of the angular radius for distant lights. Zero radius gives a hard edge |
 | `aoRadius`, `aoSamples`, `aoStrength` | Default distance 1, 0–128 samples, strength 0–1. Zero distance or samples disables AO |
 | `diffuseSamples`, `reflectionSamples`, `reflectionBounces` | 0–64 samples and 1–4 specular segments (`--bounces`) |

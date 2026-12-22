@@ -611,6 +611,7 @@ export class VisibilityPass {
       lights: preview ? [] : this.lights,
       params: preview ? this.params.slice() : this.params,
       inspector: preview ? undefined : this.inspector,
+      routed: this.routesShadows(this.renderer.contextNode, this.renderer.shadowMap.enabled),
       origins: false,
       vertexMotion: false,
     });
@@ -1153,6 +1154,12 @@ export class VisibilityPass {
     device.queue.submit([encoder.finish()]);
   }
 
+  // Raster shadow maps and application overrides bind each lamp in the graph.
+  // Otherwise a uniform selects its layer, and lamps can trade places freely.
+  private routesShadows(original: Context, enabled: boolean) {
+    return !enabled && !flow(original).overrideNodes;
+  }
+
   private context(original: Context, enabled: boolean) {
     const tracedEnvironment = this.params[96] !== 0;
     const media = this.hits.media;
@@ -1161,7 +1168,7 @@ export class VisibilityPass {
     // exactly the analytic light's base colour. Route visibility by uniform
     // in this case; a raster fallback must still build its own shadow graph.
     const pool = this.draws.shadowCandidates;
-    const routed = !enabled && pool.length > 0 && this.lights.length > 0 && !flow(original).overrideNodes;
+    const routed = pool.length > 0 && this.lights.length > 0 && this.routesShadows(original, enabled);
     const candidates = routed ? pool : this.lights;
     const poses = this.viewVelocity?.finish();
     const distant = !!this.bounceSamples[1] && !!this.hits.sceneLights?.some(
