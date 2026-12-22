@@ -130,9 +130,11 @@ when adding or refreshing GitHub projects. Once Play has checked the package, it
 profile wins for that session. Older packages fall back to the catalog entry.
 
 The Android HUD exposes the CSS length variable `--threert-menu-inset` for its upper right
-corner. Add it to a button's usual right margin to leave the native menu handle clear. It
-includes the handle's own margin, uses the logical viewport and stays reserved when docked
-so controls stay put if the second screen goes away.
+corner. Add it to a button's usual right margin. It includes the handle and its margin,
+and for a hybrid project also the gap and the widest ray tracing indicator. The host
+measures those controls in pixels and converts to the 960-unit HUD width. The space stays
+reserved while docked, before the first GPU report and across input changes. A HUD that
+already uses this variable needs no update when the host adds a control.
 
 ## The touchpad and the page
 
