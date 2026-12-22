@@ -67,6 +67,9 @@ Before the first report the pill shows the preference, dimmed.
 
 - **One preference per device**, shared by all hybrid projects; the in-player switch writes it. No per-project
   preference, except the lock below.
+- **On launch**, the host sends the effective choice in `boot.rayTracing` before creating a hybrid renderer.
+  A saved Off must apply even to the first report during loading. At reveal, the host sends the current
+  choice again in case it changed while the project was loading.
 - **The lock.** If a project loses the device (or fails to build its raster pipelines) while tracing is off, the
   shell records `rasterBroken[projectId] = adapter name`, reopens the project traced and shows *This GPU can't draw
   this project without ray tracing, so it stays on.* While the record matches the adapter, that project's switch is

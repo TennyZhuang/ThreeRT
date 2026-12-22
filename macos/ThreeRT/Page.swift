@@ -218,6 +218,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private var storageKey: String { "storage." + (launch?.id ?? "") }
+    private var rayTracingWanted: Bool { state.rayLocked || Preferences.shared.rayTracing }
 
     private func start() {
         guard let launch, let view, !started, !failed, drawable != .zero else { return }
@@ -256,6 +257,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "desktop": "macos",
             "input": ["capabilities": device.capabilities.sorted(), "mode": device.mode.rawValue, "scheme": scheme.rawValue],
         ]
+        if hybrid { boot["rayTracing"] = rayTracingWanted }
         if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { boot["diagnostic"] = true }
         threert_set_sink(sink, Unmanaged.passUnretained(self).toOpaque())
         started = true
@@ -327,8 +329,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// Tells a hybrid project's page the setting (traced when its lock holds); it answers with its report.
     private func askRayTracing() {
         guard launch?.renderer == "hybrid" else { return }
-        trace("ray tracing: asking the page (\(state.rayLocked || Preferences.shared.rayTracing ? "on" : "off"))")
-        send(["type": "rayTracing", "enabled": state.rayLocked || Preferences.shared.rayTracing])
+        trace("ray tracing: asking the page (\(rayTracingWanted ? "on" : "off"))")
+        send(["type": "rayTracing", "enabled": rayTracingWanted])
     }
 
     @discardableResult

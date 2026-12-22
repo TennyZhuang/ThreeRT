@@ -29,7 +29,13 @@ for (const file of [current, ...released]) {
     script.runInContext(page);
     const renderer = new page.THREE.WebGPURenderer({ canvas });
     assert.ok(renderer.rayTracing, file + " rejected " + JSON.stringify(game) + ": " + page.__hybridError);
-    if (!enabled) assert.equal(renderer.rayTracing.enabled, false);
+    assert.equal(renderer.rayTracing.enabled, enabled, "wrong initial ray tracing state for " + file);
+    if (file === current) {
+      page.__rayTracingApply(!enabled);
+      assert.equal(renderer.rayTracing.enabled, !enabled);
+      page.__rayTracingApply(enabled);
+      assert.equal(renderer.rayTracing.enabled, enabled);
+    }
     count++;
   }
   // A released host only forwards the original object to its JS runtime.
@@ -45,6 +51,8 @@ for (const file of [current, ...released]) {
   if (file === current) {
     for (const quality of ["performance", "balanced", "quality", "ultra", "high"]) launch({ hybrid: { quality } });
     launch({ hybrid: { quality: "future", effects: "world" }, hybridV2: { upscaler: "future" } });
+    launch({ hybrid: { quality: "performance" } }, false);
+    launch({ hybrid: { quality: "high" } }, false);
     launch(packageHybrid({ quality: "high" }), false);
   }
   console.log("Package compatibility:", count, "renderer launches passed for", file);
