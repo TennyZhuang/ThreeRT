@@ -93,7 +93,11 @@ public static class ReportView
     /// The report in a dialog over the window. One dialog at a time is WinUI's rule: the caller holds it (MainWindow).
     public static async Task Show(XamlRoot root, Report report, IntPtr window)
     {
-        var scroll = new ScrollViewer { Width = 560, MaxHeight = 520, Content = Body(report), Padding = new Thickness(0, 0, 14, 0) };
+        var scroll = new ScrollViewer { Width = 560, Content = Body(report), Padding = new Thickness(0, 0, 14, 0) };
+        // The dialog cuts off what the window has no room for: the report gives way, so Copy and Save stay in sight.
+        void Fit() => scroll.MaxHeight = Math.Clamp(root.Size.Height - 250, 140, 520);
+        void Resized(XamlRoot _, XamlRootChangedEventArgs e) => Fit();
+        Fit();
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -126,6 +130,7 @@ public static class ReportView
         timer.Interval = TimeSpan.FromSeconds(3);
         timer.Tick += (_, _) => Ask();
         ClientFacts.Kept.Changed += Refresh;
+        root.Changed += Resized;
         timer.Start();
         Ask();
         try { await dialog.ShowAsync(); }
@@ -133,6 +138,7 @@ public static class ReportView
         {
             timer.Stop();
             ClientFacts.Kept.Changed -= Refresh;
+            root.Changed -= Resized;
         }
     }
 
