@@ -434,6 +434,7 @@ if (!log.includes("hardware ray queries: true")) {
         name+" shadow layer at "+x+" "+channel+"="+level);
     }
   }
+  await runFixture("material-guide", /material guide checks passed/);
   function sampleRGB(name: string, x = 0.5) {
     const p = PNG.sync.read(readFileSync(file(name)));
     const pos = 4 * (Math.floor(p.height / 2) * p.width + Math.floor(p.width * x));

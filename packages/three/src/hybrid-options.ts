@@ -159,6 +159,9 @@ export interface HybridStats {
   reflectionMode: ReflectionMode | null;
   /** Per-pixel camera material inputs in the existing normal prepass. */
   reflectionGuide: boolean;
+  /** Packed diffuse and directional specular albedo at the negotiated input size. */
+  materialGuideBytes: number;
+  materialGuideReason: "attachment-limit" | "no-material" | null;
   /** GPU bytes for the two packed reflection histories at render resolution. */
   reflectionDenoisingBytes: number;
   reflectionGuideReason: "attachment-limit" | "texture-limit" | null;
@@ -297,6 +300,8 @@ export const emptyStats = (): HybridStats => ({
   radianceCacheReason: null,
   reflectionMode: null,
   reflectionGuide: false,
+  materialGuideBytes: 0,
+  materialGuideReason: null,
   reflectionDenoisingBytes: 0,
   reflectionGuideReason: null,
   reflectionHistory: false,

@@ -4,7 +4,8 @@ import * as T from "three/webgpu";
 import { modelWorldMatrix, overrideNodes, storage, uint, varying } from "three/tsl";
 import { MeshletDrawingPipeline } from "three/addons/pipelines/MeshletDrawingPipeline.js";
 import { MeshletTables, MeshletVelocity, MeshletView, meshletPipeline } from "../src/hybrid-meshlet.ts";
-import { GuidePipeline, NormalMaterials, normalTarget } from "../src/hybrid-prepass.ts";
+import { displaySurface, normalTarget, surfaceLayout } from "../src/hybrid-gbuffer.ts";
+import { GuidePipeline, NormalMaterials } from "../src/hybrid-prepass.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
 
 type Item = Parameters<T.StandardDrawingPipeline["pushRenderItem"]>;
@@ -78,7 +79,7 @@ function fixture(valid = true) {
     view.instances(a,1)[0] = 42;
     view.instances(b,2).set([7,9]);
     guide.begin(); main.begin();
-    normal.begin(true,false,undefined,false,true);
+    normal.begin(surfaceLayout({origins:true,scalar:true}));
     view.start(scene,camera,motion);
     for (const list of [guide,main]) {
       view.begin(camera,{});
@@ -122,12 +123,16 @@ test("a mapped meshlet keeps its pulled vertices, motion and reflection guide to
   const slot = view.batch(pulled)!;
   assert.equal(slot.source,entry.material);
   for (const scalar of [true,false]) {
-    normal.begin(true,false,new Set([entry.material]),true,scalar);
+    // Eligibility belongs to the application's material, not to the batch.
+    const sources = new Set([entry.material]);
+    normal.begin(surfaceLayout({origins:true,guide:true,albedo:true,scalar}),
+      {reflectionSurfaces:sources,albedoSurfaces:sources},true);
     const guide = normal.get(draw,pulled.geometry,false,motion,false,undefined,pulled,slot);
     assert.ok(guide instanceof T.MeshStandardNodeMaterial);
     assert.equal(guide.roughnessMap,map);
     assert.equal(guide.contextNode,draw.contextNode);
     assert.ok(guide.mrtNode?.has("reflectionSurface"));
+    assert.ok(guide.mrtNode?.has("materialAlbedo"));
     assert.ok(guide.mrtNode?.has("shadowDelta"));
     assert.equal(draw.mrtNode,null);
     normal.end();
@@ -369,15 +374,15 @@ test("temporary raster draws share rigid motion and do not emit a guide pass",()
 test("successive cameras in a single animation frame keep their guide materials",()=>{
   const normal = new NormalMaterials(), geometry = new T.PlaneGeometry();
   const source = new T.MeshStandardMaterial();
-  normal.begin(false,false,undefined,false,false,10);
+  normal.begin(undefined,undefined,false,10);
   const guide = normal.get(source,geometry,true);
   normal.end();
   for (let i=0; i<3; i++) {
-    normal.begin(false,false,undefined,false,false,10);
+    normal.begin(undefined,undefined,false,10);
     normal.get(new T.MeshStandardMaterial(),geometry,true);
     normal.end();
   }
-  normal.begin(false,false,undefined,false,false,11);
+  normal.begin(undefined,undefined,false,11);
   assert.equal(normal.get(source,geometry,true),guide);
   normal.end();
   normal.dispose();
@@ -410,8 +415,9 @@ test("a stage-specific pull needs a live builder and falls back without invoking
 });
 
 test("meshlet IDs require one scalar channel unless another draw needs a custom shadow origin",()=>{
-  const ordinary=normalTarget(), ids=normalTarget(true,false,false,true), shared=normalTarget(true,true);
-  const reflections=normalTarget(true,true,true,true);
+  const target=(layout: Parameters<typeof surfaceLayout>[0])=>normalTarget(surfaceLayout(layout));
+  const ordinary=normalTarget(), ids=target({origins:true,scalar:true}), shared=target({origins:true,vertexMotion:true});
+  const reflections=target({origins:true,vertexMotion:true,guide:true,scalar:true});
   assert.equal(ordinary.textures.length,1);
   assert.equal(ids.textures.length,2);
   assert.equal(ids.textures[1].format,T.RedFormat);
@@ -421,5 +427,10 @@ test("meshlet IDs require one scalar channel unless another draw needs a custom 
   assert.deepEqual(reflections.textures.map(t=>t.name),["output","shadowDelta","vertexDelta","reflectionSurface"]);
   assert.equal(reflections.textures[1].format,T.RedFormat);
   assert.equal(reflections.textures[3].type,T.HalfFloatType);
+  // The display's optional attachment keeps the scalar IDs.
+  const limits={maxColorAttachments:8,maxColorAttachmentBytesPerSample:64};
+  const extended=displaySurface(ids.layout,limits,true,true);
+  assert.ok(extended.albedo && extended.scalar);
+  assert.equal(surfaceLayout({scalar:true}),surfaceLayout(),"scalar IDs need the origin attachment");
   for (const target of [ordinary,ids,shared,reflections]) target.dispose();
 });
