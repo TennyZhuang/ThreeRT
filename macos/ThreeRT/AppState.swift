@@ -43,7 +43,19 @@ final class AppState: ObservableObject {
             Recents.played(id)
         } catch {
             notice = error.localizedDescription
+            refused(id, error)
         }
+    }
+
+    /// The library could not open it: the reason stays in Settings' reports after the notice is gone.
+    private func refused(_ id: String, _ error: Error) {
+        let project = Library.shared.project(id)
+        var package: [String: Any] = ["source": project == nil ? "Meshy Land" : "GitHub"]
+        if let project {
+            package["renderer"] = project.renderer
+            package["files"] = (project.installedURL ?? project.filesURL)?.absoluteString
+        }
+        Reports.shared.refused(title: Library.shared.titles.first { $0.id == id }?.name ?? project?.name ?? id, package: package, reason: error.localizedDescription)
     }
 
     /// Plays a GitHub project: downloads it first, or brings an installed copy up to date.
@@ -56,6 +68,7 @@ final class AppState: ObservableObject {
                 play(project.id)
             } catch {
                 notice = "\(project.name): \(error.localizedDescription)"
+                refused(project.id, error)
             }
         }
     }

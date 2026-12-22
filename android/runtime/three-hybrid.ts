@@ -3,6 +3,7 @@ import * as TSL from 'three/tsl';
 import { installDrawingPipeline } from '../../webgpu/js/admission.ts';
 import { createExposureMeter, createMotionResolve, enableHybridRayTracing } from '../../packages/three/src/hybrid.ts';
 import {hybridLaunchOptions} from './policy.ts';
+import {readPackageHybrid} from '../catalog/hybrid-package.ts';
 
 // The three.js a client gives a project that asks for hybrid ray
 // tracing (threert.json "renderer": "hybrid"). It is three.js r188's own
@@ -11,7 +12,14 @@ import {hybridLaunchOptions} from './policy.ts';
 // supply shadows, ambient occlusion, indirect light and reflections. Without
 // ray queries the extension stands aside and the renderer draws raster.
 const host=globalThis as any;
-const options=hybridLaunchOptions(host.__boot, problem=>console.warn('Ignored optional ray tracing setting: '+problem));
+const ignored:string[]=[];
+const options=hybridLaunchOptions(host.__boot, problem=>{
+  ignored.push(problem);
+  console.warn('Ignored optional ray tracing setting: '+problem);
+});
+// For the compatibility report (report.ts): what the package asks for, against what this device gives it. A handheld
+// replaces the package's settings before the page sees them (HybridProfile.java); boot.package has the original.
+host.__hybridSettings={asked:readPackageHybrid(host.__boot?.package?.hybrid?host.__boot.package:host.__boot?.game),applied:options,ignored};
 // Read now: player.js deletes __boot before the game makes its renderer.
 const diagnostic=!!host.__boot?.diagnostic;
 // The person's ray tracing preference (docs/RAY-TRACING-SWITCH.md): off starts the project raster.

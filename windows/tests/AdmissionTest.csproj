@@ -13,7 +13,9 @@
   <ItemGroup>
     <Compile Include="../app/Input.cs" />
     <Compile Include="../app/PackageFiles.cs" />
+    <Compile Include="../app/Reports.cs" />
     <Compile Include="PackageTest.cs" />
+    <Compile Include="ReportTest.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

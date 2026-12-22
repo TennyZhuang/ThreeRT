@@ -609,7 +609,8 @@ fn info(c: Ctx, _a: &[Value]) -> NativeResult {
     let out = serde_json::json!({
         "features": g.js_features,
         "limits": limits,
-        "info": { "vendor": vendor, "architecture": architecture, "device": ai.name, "description": ai.name },
+        "info": { "vendor": vendor, "architecture": architecture, "device": ai.name, "description": ai.name,
+            "isFallbackAdapter": ai.device_type == wgpu::DeviceType::Cpu },
     });
     Ok(c.str(&out.to_string()))
 }

@@ -17,7 +17,8 @@ import { build } from "esbuild";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
-import { threeGlobals } from "./bundle.ts";
+import { createRequire } from "node:module";
+import { REPO, threeGlobals } from "./bundle.ts";
 import { projectControls, rendererRequirements } from "../../android/catalog/manifest.ts";
 import { packageHybrid } from "../../android/catalog/hybrid-package.ts";
 import { rendererCheck } from "../../tools/renderer-entry.ts";
@@ -47,6 +48,14 @@ function walk(dir: string, out: string[] = []): string[] {
     if (e.isDirectory()) walk(path, out); else if (e.isFile()) out.push(path);
   }
   return out;
+}
+
+/** What made the package, for a client's compatibility report. It never selects a code path (docs/HYBRID-PACKAGES.md). */
+function builtWith() {
+  const version = (file: string) => JSON.parse(readFileSync(file, "utf8")).version as string;
+  // three exports no package.json: it is beside the build folder its entry is in.
+  const three = createRequire(join(REPO, "package.json")).resolve("three");
+  return { sdk: version(join(REPO, "package.json")), three: version(resolve(three, "../../package.json")) };
 }
 
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
@@ -122,6 +131,7 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
     id: m.id,
     version: m.version,
     build: m.build,
+    builtWith: builtWith(),
     ...input,
     renderer: typeof m.renderer === "string" ? m.renderer : "webgpu",
     ...(requirements ? { rendererRequirements: requirements } : {}),

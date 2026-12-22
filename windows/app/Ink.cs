@@ -70,5 +70,5 @@ public static class Glyph
     public const string Play = "", Branch = "", Back = "", Reload = "", Camera = "", Log = "",
         FullScreen = "", Phone = "", PhoneOff = "", Settings = "", Link = "", Sparkle = "",
         Add = "", More = "", Folder = "", Copy = "", Check = "", Up = "", Hammer = "",
-        Warning = "", Photo = "", Terminal = "", Down = "\uE896";
+        Warning = "", Photo = "", Terminal = "", Down = "\uE896", Report = "\uE9D5";
 }

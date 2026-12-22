@@ -27,6 +27,8 @@ public sealed class PackageFiles
     public JsonObject? Input;
     public JsonObject? Hybrid;
     public JsonObject? HybridV2;
+    /// What the package says about itself, for the compatibility report. Nothing here changes how it is opened.
+    public JsonObject About = new();
 
     readonly byte[] data;
     PackageFiles(byte[] data) { this.data = data; }
@@ -46,6 +48,9 @@ public sealed class PackageFiles
             Hybrid = o["hybrid"]?.DeepClone() as JsonObject,
             HybridV2 = o["hybridV2"]?.DeepClone() as JsonObject,
         };
+        foreach (var key in new[] { "format", "version", "build", "rendererRequirements", "builtWith", "hybrid", "hybridV2" })
+            if (o[key] is { } said) f.About[key] = said.DeepClone();
+        f.About["digest"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
         if (f.Format != 1) throw new Failure($"This package needs a newer ThreeRT (format {f.Format})");
         if ((o["renderer"] != null && f.Renderer == null) || f.Renderer is not (null or "webgpu" or "hybrid" or "webgl"))
             throw new Failure($"This package needs a newer ThreeRT (renderer {f.Renderer})");

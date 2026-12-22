@@ -595,10 +595,14 @@ final class LibraryPages {
         final Widgets.Segmented mode, quality;
         private final Widgets.Toggle diagnostics, rays;
         private final TextView qualityNote, modeNote, raysCapability;
+        private final MenuView view;
+        private final LinearLayout reports;
+        private final Widgets.Pill clearReports;
 
-        Settings(Context c, Menu menu, boolean docked) {
+        Settings(Context c, Menu menu, MenuView view, boolean docked) {
             super(c);
             this.menu = menu;
+            this.view = view;
             LinearLayout list = new LinearLayout(c);
             list.setOrientation(LinearLayout.VERTICAL);
             // Controller or touch (android/INPUT.md). Offered only where the device has both.
@@ -647,6 +651,17 @@ final class LibraryPages {
             diag.setPadding(Theme.px(c, 4), Theme.px(c, 4), Theme.px(c, 4), 0);
             list.addView(diag, new LinearLayout.LayoutParams(-1, -2));
             list.addView(note(c, "The game menu's Stats page then lists the GPU, whether it has ray queries and, when a view is not ray traced, why. From the next title opened."));
+            // docs/DIAGNOSTICS.md: what to hand over when a title does not work.
+            list.addView(new Widgets.Caption(c, "Reports"));
+            reports = new LinearLayout(c);
+            reports.setOrientation(LinearLayout.VERTICAL);
+            list.addView(reports, new LinearLayout.LayoutParams(-1, -2));
+            list.addView(note(c, "How the last titles opened here and this client matched, and what went wrong. Reports stay on this device; to get help with a title, open its report and copy, share or save it."));
+            clearReports = new Widgets.Pill(c, "Clear reports", null, false, 40, menu.reports::clear);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
+            cp.topMargin = Theme.px(c, 4);
+            list.addView(clearReports, cp);
+            reports();
             list.addView(new Widgets.Caption(c, "Game menu"));
             list.addView(note(c, docked
                 ? "In a game, this screen is the game menu. Back, L3 or the menu button hands it the controller; B gives it back."
@@ -658,6 +673,17 @@ final class LibraryPages {
             TextView t = Widgets.text(c, s, 13, Theme.REGULAR, Theme.FAINT);
             t.setPadding(Theme.px(c, 4), Theme.px(c, 8), Theme.px(c, 4), Theme.px(c, 4));
             return t;
+        }
+
+        /** The kept reports, newest first. */
+        void reports() {
+            Context c = getContext();
+            reports.removeAllViews();
+            List<dev.threert.play.Reports.Report> kept = menu.reports.list();
+            for (dev.threert.play.Reports.Report r : kept)
+                reports.addView(new ReportPage.Item(c, menu, r, () -> view.report(r)), new LinearLayout.LayoutParams(-1, -2));
+            if (kept.isEmpty()) reports.addView(note(c, "None yet: open a title first."));
+            clearReports.setVisibility(kept.isEmpty() ? GONE : VISIBLE);
         }
 
         /** The device's input modes: a choice where it has both, a statement where it has one. */

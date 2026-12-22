@@ -349,6 +349,17 @@ public final class Theme {
                 c.drawPath(q, p);
                 c.drawLine(12.5f, 15, 17, 15, p);
             }
+            case "report" -> {
+                // A checklist: two ticks and an open item.
+                for (int i = 0; i < 2; i++) {
+                    q.moveTo(3.5f, 6.3f + i * 6);
+                    q.lineTo(5.2f, 8 + i * 6);
+                    q.lineTo(8.3f, 4.6f + i * 6);
+                }
+                c.drawPath(q, p);
+                c.drawCircle(6, 18.4f, 1.6f, p);
+                for (int i = 0; i < 3; i++) c.drawLine(12, 6.4f + i * 6, 20.5f, 6.4f + i * 6, p);
+            }
             case "library" -> {
                 c.drawRoundRect(3.5f, 3.5f, 10.5f, 10.5f, 2, 2, p);
                 c.drawRoundRect(13.5f, 3.5f, 20.5f, 10.5f, 2, 2, p);

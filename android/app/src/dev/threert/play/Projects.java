@@ -283,7 +283,11 @@ final class Projects {
         put(out, "renderer", renderer);
         put(out, "revision", json("modules", modules));
         put(out, "playUrl", index.toString());
-        put(out, "package", json("files", files.toString(), "pins", pins));
+        // `about`: the package in its own words, for the compatibility report (Reports).
+        JSONObject about = json("digest", sha256(raw));
+        for (String key : new String[]{"format", "version", "build", "rendererRequirements", "builtWith", "hybrid", "hybridV2"})
+            if (plan.opt(key) != null) put(about, key, plan.opt(key));
+        put(out, "package", json("files", files.toString(), "pins", pins, "about", about));
         if (plan.optInt("resolution") > 0) put(out, "resolution", plan.optInt("resolution"));
         if (plan.optJSONObject("hybrid") != null) put(out, "hybrid", plan.optJSONObject("hybrid"));
         if (plan.optJSONObject("hybridV2") != null) put(out, "hybridV2", plan.optJSONObject("hybridV2"));

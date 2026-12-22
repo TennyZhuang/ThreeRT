@@ -49,13 +49,16 @@ public final class MainActivity extends Activity implements Menu.Host {
     private boolean stopped;
     // The game menu: on a second screen when there is one, otherwise a side sheet.
     Menu menu;
+    // How each session's project and this client matched, kept on the device (docs/DIAGNOSTICS.md).
+    Reports reports;
+    private String savedReport;
     private boolean userPaused;
     private boolean coversAsked;
     private View cursor;
     private JSONObject lastGame;
     private boolean lastBench;
     private byte[] lastCode;
-    private static final int OPEN=71;
+    private static final int OPEN=71, SAVE_REPORT=72;
     // A packaged game (threert build, cli/README.md): no library, the game
     // starts at launch and leaving it quits. devServer is the CLI's dev server
     // in a development build (--es dev http://127.0.0.1:PORT).
@@ -106,7 +109,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         };
         window.setBackgroundColor(0xff101218);
         window.addView(root,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-        menu=new Menu(this,this);
+        reports=new Reports(this);
+        menu=new Menu(this,this,reports);
         menu.intent(getIntent());
         cursor=menu.cursorLayer();
         window.addView(cursor,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
@@ -199,6 +203,7 @@ public final class MainActivity extends Activity implements Menu.Host {
                 runOnUiThread(()->{
                     if(cancelled.get()||stopped||boot!=origin)return;
                     opening=null;
+                    reports.refused(title,Reports.about(game,null),reason);
                     input(json("type","status","busy",false,"message",title+" · "+reason));
                 });
             }
@@ -239,6 +244,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(opening!=null){opening.set(true);opening=null;}
         pad.clear();
         userPaused=false;
+        reports.end();
         if(runtime!=null){runtime.dispose();runtime=null;}
         if(web!=null){web.close();web=null;}
         root.removeAllViews();
@@ -307,6 +313,9 @@ public final class MainActivity extends Activity implements Menu.Host {
             return;
         }
         clean();library=false;
+        // A packaged game is its publisher's app: it keeps no reports.
+        JSONObject about=appMode?null:Reports.about(game,code);
+        if(about!=null)reports.begin(game.optString("title"),about);
         JSONObject controls=game.optJSONObject("controlSpec");
         pad.standard=controls!=null && "standard".equals(controls.optString("gamepad"));
         lastGame=game;lastBench=bench;lastCode=code;
@@ -402,6 +411,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             "companion",true,"input",json("capabilities",Capabilities.json(caps),"mode",inputMode,"scheme",admission.scheme));
         if(hybrid){put(boot,"rayTracing",rayOn);put(boot,"rayLocked",rayLocked);}
         if(appMode&&devServer!=null)put(boot,"devServer",devServer);
+        if(about!=null){put(boot,"client",reports.client());put(boot,"package",about);}
         menu.session(boot);
         if(code!=null)menu.source("project.js",code);
         trace("Launch "+selected+" "+backend+" "+ceiling+"p"+(bench?" test":""));
@@ -428,7 +438,12 @@ public final class MainActivity extends Activity implements Menu.Host {
             // Let that callback unwind, and never pause a replacement session.
             root.post(()->{if(!stopped && notice==card && web==layer)layer.suspend();});
         }
-        card.setOnClickListener(v->{if(notice==card&&!stopped)again();});
+        boolean[] onReport={false};
+        card.setOnTouchListener((v,e)->{onReport[0]=card.onReport(e.getX(),e.getY());return false;});
+        card.setOnClickListener(v->{
+            if(notice!=card||stopped)return;
+            if(onReport[0])menu.showReport();else again();
+        });
         root.addView(card);
     }
     void pageGone(WebLayer layer,boolean crashed) {
@@ -440,6 +455,7 @@ public final class MainActivity extends Activity implements Menu.Host {
     void problem(String problem) {
         if(stopped||terminal())return;
         Log.e(TAG,"Page error "+problem);
+        if(!library)reports.failed(problem);
         // The lock (docs/RAY-TRACING-SWITCH.md): a hybrid project that loses the device while drawn raster is reopened
         // traced, and stays traced on this GPU until another build of the app.
         if(rayRaster&&lastGame!=null&&problem.contains("device lost")){
@@ -451,7 +467,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
         menu.ended("Session error",problem,true);
         JSONObject game=find(selected);
-        end(SessionNotice.failure(this,game==null?"ThreeRT":game.optString("title"),problem));
+        end(SessionNotice.failure(this,game==null?"ThreeRT":game.optString("title"),problem).report(!library&&reports.current()!=null));
     }
     void drew() {
         if(notice==null||terminal())return;
@@ -472,6 +488,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(stopped||fromLibrary!=library||terminal())return;
         String type=msg.optString("type");
         if(type.equals("companion")){menu.guest(msg);return;}
+        if(type.equals("compatibility")){reports.page(msg);return;}
         if(library) {
             if(type.equals("focus")){
                 put(boot,"selected",msg.optString("slug"));
@@ -515,6 +532,20 @@ public final class MainActivity extends Activity implements Menu.Host {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==SAVE_REPORT){
+            String text=savedReport;
+            savedReport=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null&&text!=null)new Thread(()->{
+                String said;
+                try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){
+                    out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    said="Report saved";
+                }catch(Exception e){said="Report not saved: "+e.getMessage();}
+                String line=said;
+                runOnUiThread(()->{if(!stopped)menu.said(line);});
+            },"ThreeRT-report").start();
+            return;
+        }
         if(request!=OPEN || !library)return;
         if(result!=RESULT_OK||data==null||data.getData()==null){
             input(json("type","status","busy",false,"message",""));return;
@@ -545,6 +576,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             if("button".equals(m.optString("type")) && m.optBoolean("down")){
                 String key=m.optString("code");
                 if(appMode&&key.equals("b"))finish();
+                else if(key.equals("x")&&notice.hasReport())menu.showReport();
                 else if(key.equals("a")||key.equals("b")||key.equals("start"))again();
             }
             return;
@@ -594,6 +626,7 @@ public final class MainActivity extends Activity implements Menu.Host {
     @Override protected void onPause(){
         menu.pause();
         pad.clear();
+        reports.shown(false);
         if(runtime!=null)runtime.pause(true);
         if(web!=null)web.suspend();
         super.onPause();
@@ -602,6 +635,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         super.onResume();
         menu.resume();
         if(terminal())return;
+        reports.shown(true);
         if(runtime!=null&&!userPaused)runtime.pause(false);
         if(web!=null)web.onResume();
     }
@@ -634,6 +668,12 @@ public final class MainActivity extends Activity implements Menu.Host {
             else if(type.equals("layout")){put(boot,"dual",event.optBoolean("dual"));refreshInput();}
         }
         if(runtime!=null)runtime.deliver(event,null);
+    }
+    /** Asks where to keep a report, as a text file; onActivityResult writes it. */
+    @Override public void saveReport(String name,String text){
+        savedReport=text;
+        try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE,name),SAVE_REPORT);}
+        catch(ActivityNotFoundException e){savedReport=null;menu.said("No app here can save files: use Copy or Share");}
     }
     /** Whether the running hybrid project is drawn raster by choice (asked or reported), and the GPU it reported. */
     private boolean rayRaster;

@@ -115,6 +115,17 @@ final class SessionNotice extends View {
 
     boolean terminal(){return !loading;}
 
+    /** A failure of a title: the card also opens its compatibility report (X, or a tap on the button). */
+    private boolean report;
+    SessionNotice report(boolean on){report=on;invalidate();return this;}
+    boolean hasReport(){return report;}
+    /** Whether a touch is on the Report button. */
+    boolean onReport(float x,float y){
+        float scale=Math.min(getWidth()/960f,getHeight()/540f);
+        float cx=(x-(getWidth()-960*scale)/2)/scale,cy=(y-(getHeight()-540*scale)/2)/scale;
+        return report&&cx>=556&&cx<=732&&cy>=434&&cy<=512;
+    }
+
     /** In touch mode the hints name the handle or the second screen, and the card's button drops its A.
      * In a packaged game the card starts the game again, and B quits. */
     SessionNotice input(boolean touch,boolean docked,boolean app){
@@ -250,8 +261,18 @@ final class SessionNotice extends View {
             c.restore();
         }
         box(c,56,431,848,1,0,LINE);
-        text(c,profile,56,466,640,17,IVORY,MEDIUM);
-        text(c,leaveHint,56,490,640,15,MUTED,MEDIUM);
+        float words=report?484:640;
+        text(c,profile,56,466,words,17,IVORY,MEDIUM);
+        text(c,leaveHint,56,490,words,15,MUTED,MEDIUM);
+        if(report){
+            box(c,560,446,164,54,10,LINE);
+            if(touch)text(c,"Report",642-width("Report",19)/2,480,140,19,IVORY,BOLD);
+            else {
+                box(c,578,460,26,26,13,IVORY);
+                text(c,"X",586,478,13,14,LINE,BOLD);
+                text(c,"Report",666-width("Report",19)/2,480,96,19,IVORY,BOLD);
+            }
+        }
         box(c,740,446,164,54,10,ORANGE);
         type(BOLD,19,BG);
         float word=Math.min(pen.measureText(button),touch?140:96);
@@ -263,6 +284,8 @@ final class SessionNotice extends View {
             text(c,button,846-word/2,480,96,19,BG,BOLD);
         }
     }
+
+    private float width(String s,float size){type(BOLD,size,IVORY);return pen.measureText(s);}
 
     private void metric(Canvas c,float x,String name,String value,int color){
         text(c,name,x,372,195,16,MUTED,MEDIUM);

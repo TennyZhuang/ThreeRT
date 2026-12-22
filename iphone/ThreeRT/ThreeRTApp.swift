@@ -96,6 +96,7 @@ struct SettingsView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var settings: Preferences
     @ObservedObject private var device = InputDevice.shared
+    @ObservedObject private var reports = Reports.shared
     @Environment(\.dismiss) private var dismiss
     @State private var cache: Int64 = 0
 
@@ -141,12 +142,22 @@ struct SettingsView: View {
                          : "Games show their own touch controls. Connect a controller to play the games that need one; the library says which.")
                 }
                 Section {
+                    ForEach(reports.list) { report in
+                        NavigationLink {
+                            ReportView(id: report.id).navigationTitle("Compatibility Report").navigationBarTitleDisplayMode(.inline)
+                        } label: { ReportRow(report: report, running: reports.current == report.id) }
+                    }
+                    if !reports.list.isEmpty { Button("Clear Reports", role: .destructive) { reports.removeAll() } }
+                } header: { Text("Reports") } footer: {
+                    Text("How each project you opened matched this device, for when something looks wrong. The last \(Reports.kept) are kept on this device and never sent: open one to copy or share it.")
+                }
+                Section {
                     Toggle("Diagnostics", isOn: $settings.diagnostics)
                     if let log = RunLog.previousTail() {
                         NavigationLink("Last run’s log") { PreviousLog(text: log) }
                     }
                 } footer: {
-                    Text("Shows the GPU, the ray tracing state and the frame rate over a game, and keeps a log of each run (from the next launch). To report a problem, take a screenshot while it shows and send it as TestFlight feedback; after a crash, open Last run’s log and screenshot or share it.")
+                    Text("Shows the GPU, the ray tracing state and the frame rate over a game, and keeps a log of each run (from the next launch). The game’s compatibility report is then a button beside the picture. To report a problem, share the project’s report from Reports; after a crash, share Last run’s log too.")
                 }
                 Section("Downloads") {
                     LabeledContent("Packages and game files", value: bytes(cache))

@@ -19,9 +19,11 @@ The Windows client does what the macOS client (`macos/`) does: a library of GitH
 - **Input.** Keys as DOM codes from scan codes (`key`, with the layout's character), the mouse over the game polled each frame (`hover`), pointer lock with raw input (`motion`, `mouse`, the cursor pinned and hidden; Esc releases it), the wheel from raw input, an Xbox-style controller from `Windows.Gaming.Input` (`button`, `axis`). The protocol is `android/runtime/desktop.ts`.
 - **Audio.** None yet: the page's Web Audio has no output device on Windows, so titles play silent.
 
-Shortcuts: Alt+Left back, F11 full screen, Ctrl+Shift+R restart, Ctrl+Shift+T ray tracing, Ctrl+O add a GitHub project. Plain Ctrl+letter stays with the game.
+Shortcuts: Alt+Left back, F11 full screen, Ctrl+Shift+R restart, Ctrl+Shift+T ray tracing, Ctrl+Shift+I compatibility report, Ctrl+O add a GitHub project. Plain Ctrl+letter stays with the game.
 
-Logs: `%LOCALAPPDATA%\ThreeRT\Logs\client.log` (the shell, with the ray tracing switch's `ray tracing:` lines) and `page.log` (the page, `THREERT_LOG`). Test hooks as on macOS: `THREERT_OPEN`, `THREERT_DRIVE` (also `settings`, `fail`, `report`), `THREERT_STATE` (also `ray`, `rayNotice`, `gpu`), `THREERT_QUIT`, `THREERT_DIAGNOSTIC=1` (`app/Hooks.cs`).
+When a title does not work, start with its report: the checklist button in the player's bar, or **Settings › Reports** afterwards ([docs/DIAGNOSTICS.md](../docs/DIAGNOSTICS.md)). Reports are kept in `%LOCALAPPDATA%\ThreeRT\reports`.
+
+Logs: `%LOCALAPPDATA%\ThreeRT\Logs\client.log` (the shell, with the ray tracing switch's `ray tracing:` lines) and `page.log` (the page, `THREERT_LOG`). Test hooks as on macOS: `THREERT_OPEN`, `THREERT_DRIVE` (also `settings`, `fail`, `report`, `compatibilityReport`), `THREERT_STATE` (also `ray`, `rayNotice`, `gpu`, `report`), `THREERT_QUIT`, `THREERT_DIAGNOSTIC=1` (`app/Hooks.cs`).
 
 ## Build
 

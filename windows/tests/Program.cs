@@ -39,3 +39,4 @@ Check(pad.Badge == "Controller only" && pad.Detail == "Plays with the controller
 Check(InputModel.Mode(new HashSet<string> { "input.pointer", "input.text", "input.buttons" }, "keyboard") == "keyboard", "a PC's mode");
 Console.WriteLine($"admission: {n} fixtures pass");
 PackageTest.Run();
+ReportTest.Run();

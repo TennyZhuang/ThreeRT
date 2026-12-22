@@ -7,6 +7,7 @@
 //                              {"type":"rayTracing","enabled":b} is the switch, as the pill and Ctrl+Shift+T;
 //                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title;
 //                              {"type":"settings"} opens Settings;
+//                              {"type":"compatibilityReport"} opens the session's compatibility report;
 //                              {"type":"fail","message":…} fails the page as an error would (the lock);
 //                              {"type":"report","enabled":b,"available":b,"reason":…} a ray tracing report as
 //                              the page's)
@@ -79,6 +80,7 @@ public static class Hooks
                     {
                         case "rayTracing": Page.Shared.SetRayTracing(J.B(e["enabled"])); break;
                         case "settings": w.Settings(); break;
+                        case "compatibilityReport": w.ShowReport(); break;
                         case "fail": Page.Shared.Fail(J.S(e["message"]) ?? "The game stopped"); break;
                         case "report": Page.Shared.State.RayReport(J.B(e["enabled"]), J.B(e["available"]), J.S(e["reason"])); break;
                         case "back": w.Stop(); break;
@@ -99,6 +101,19 @@ public static class Hooks
             timers.Add(timer);
             timer.Start();
         }
+    }
+
+    /// The newest session's compatibility report (docs/DIAGNOSTICS.md): its verdict and the text Copy gives.
+    static JsonObject? Said(Report? r)
+    {
+        if (r == null) return null;
+        var running = ClientFacts.Kept.Current?.Id == r.Id && r.Failure == null;
+        var v = r.Verdict(running);
+        return new JsonObject
+        {
+            ["level"] = v.Level, ["title"] = v.Title, ["text"] = r.Text(running),
+            ["reasons"] = new JsonArray(v.Reasons.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
+        };
     }
 
     static void Write(string path)
@@ -124,6 +139,7 @@ public static class Hooks
             ["rayPill"] = w.RayPillText,
             ["rayTracingPreference"] = Preferences.Shared.RayTracing,
             ["gpu"] = new JsonObject { ["name"] = RayDevice.Gpu, ["traces"] = RayDevice.Traces },
+            ["report"] = Said(ClientFacts.Kept.List.FirstOrDefault()),
             ["locked"] = s.Locked, ["received"] = s.Received, ["notice"] = w.NoticeText,
             ["installs"] = installs, ["window"] = w.Hwnd.ToInt64().ToString(),
             ["drawn"] = s.Drawn, ["served"] = s.Served, ["expected"] = s.Expected, ["sizes"] = sizes, ["httpReceived"] = Http.Received,

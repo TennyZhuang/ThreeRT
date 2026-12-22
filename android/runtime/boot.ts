@@ -8,6 +8,7 @@ import { installCompanion } from './companion.ts';
 import { installConvolverFallback } from './audio.ts';
 import { installProfileBridge } from './profile.ts';
 import { resizeViewport } from './scaler.ts';
+import { installReport } from './report.ts';
 installConvolverFallback();
 const g=globalThis as any;
 const post=(msg:unknown)=>g.__androidPost(JSON.stringify(msg));
@@ -29,6 +30,7 @@ g.__androidEvent=(event:any,data:ArrayBuffer|null)=>{
     return;
   }
   if(event.type==='companion'){g.__companion?.(event);return;}
+  if(event.type==='compatibility'){g.__compatibility?.ask();return;}
   if(event.type==='budget') {
     resizeViewport(sessionBoot,event.height);
     profileBridge.onBudgetEvent(event);
@@ -71,3 +73,4 @@ if(sessionBoot.diagnostic) {
     };
   }
 }
+installReport();

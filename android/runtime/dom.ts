@@ -52,6 +52,7 @@ export function installDocument(html:string,coarse=true){
     if(!available)report.reason=typeof gpu?.createRayScene!=='function'?'hardware':'unavailable';
     if(adapter)report.adapter=adapter;
     g.__androidPost(JSON.stringify(report));
+    g.__compatibility?.changed();
   };
   g.__inputEvent=(event:any)=>{
     if(event.type==='rayTracing'){

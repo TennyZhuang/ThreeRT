@@ -117,6 +117,8 @@ public sealed record Launch(
 {
     /// A package's files as stored (its files.json total), for the loading card's progress; 0 for a hosted title.
     public long Bytes { get; init; }
+    /// Where it comes from and what it declares, for the compatibility report (Reports.cs, `boot.package`).
+    public JsonObject Package { get; init; } = new();
 }
 
 public sealed class Library
@@ -202,7 +204,9 @@ public sealed class Library
         if (revision["metadata"] is JsonObject metadata)
             foreach (var (name, s) in metadata)
                 if (name.EndsWith(".json") && J.S(s) is { } digest && Uri.TryCreate(url, name, out var u) && u.AbsoluteUri.StartsWith(b.AbsoluteUri)) pins[u] = digest;
-        return new Launch(title.Id, title.Name, game, url, title.Renderer, new Resources.Scope.Hosted(b), pins, 0);
+        var about = new JsonObject { ["digest"] = sha };
+        if (entry["rendererRequirements"] is { } needs) about["rendererRequirements"] = needs.DeepClone();
+        return new Launch(title.Id, title.Name, game, url, title.Renderer, new Resources.Scope.Hosted(b), pins, 0) { Package = About(about, "Meshy Land", play) };
     }
 
     // ---- GitHub projects --------------------------------------------------------------------
@@ -535,9 +539,21 @@ public sealed class Library
         var origin = new Uri($"https://{filesUrl.Host}/");
         return new Launch(p.Id, p.Name, game, index, renderer, new Resources.Scope.Package(origin, new Uri(filesUrl, ".")), pins, files.Resolution ?? p.Resolution ?? 0)
         {
-            Bytes = files.Total,
+            Bytes = files.Total, Package = About(files.About, "GitHub", filesUrl.AbsoluteUri),
         };
     }
+
+    static JsonObject About(JsonObject about, string source, string? files)
+    {
+        about["source"] = source;
+        about["files"] = files;
+        return about;
+    }
+
+    /// What the library knows of a title it could not open, for the compatibility report.
+    public (string Title, JsonObject Package) Known(string id) => Project(id) is { } p
+        ? (p.Name, About(new JsonObject { ["renderer"] = p.Renderer }, "GitHub", (p.InstalledUrl ?? p.FilesUrl)?.AbsoluteUri))
+        : (Titles.FirstOrDefault(t => t.Id == id)?.Name ?? id, new JsonObject { ["source"] = "Meshy Land" });
 
     /// Bytes the downloaded packages and pinned files take.
     public long CacheSize() => Blobs.Size();

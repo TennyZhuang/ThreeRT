@@ -73,6 +73,7 @@ final class MenuView extends FrameLayout {
     private TextView consoleText;
     private Widgets.ScrollPane consoleScroll;
     private Widgets.Segmented consoleFilter;
+    private ReportPage report;
     private View end;
     private int consoleRevision = -1, buttons;
     private boolean pageChosen;
@@ -92,7 +93,7 @@ final class MenuView extends FrameLayout {
         row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         rail = new Rail(c);
-        rail.onSelect = i -> { pageChosen = true; show(rail.items.get(i).id(), true); };
+        rail.onSelect = i -> { clearEnd(); pageChosen = true; show(rail.items.get(i).id(), true); };
         row.addView(rail, new LinearLayout.LayoutParams(-2, -1));
 
         LinearLayout column = new LinearLayout(c);
@@ -150,8 +151,10 @@ final class MenuView extends FrameLayout {
         }
         sources = new LibraryPages.Sources(ctx, menu, this);
         page("sources", sources);
-        settings = new LibraryPages.Settings(ctx, menu, docked);
+        settings = new LibraryPages.Settings(ctx, menu, this, docked);
         page("settings", settings);
+        report = new ReportPage(ctx, menu, () -> show("settings"));
+        page("report", report);
     }
 
     private void buildGame() {
@@ -321,6 +324,7 @@ final class MenuView extends FrameLayout {
         out.add(new Rail.Item("controls", "controls", "Controls"));
         out.add(new Rail.Item("performance", "performance", "Stats"));
         out.add(new Rail.Item("console", "console", "Console"));
+        if (menu.reports.current() != null) out.add(new Rail.Item("report", "report", "Report"));
         return out;
     }
 
@@ -332,7 +336,7 @@ final class MenuView extends FrameLayout {
         if (gameMode) rail.badge("console", consoleBadge());
     }
 
-    /** Shows a page by id: "library", "sources", "settings", "touchpad", "keys", "controls", "performance", "console". */
+    /** Shows a page by id: "library", "sources", "settings", "touchpad", "keys", "controls", "performance", "console", "report". */
     void show(String id, boolean animate) {
         if (!pages.containsKey(id)) return;
         int at = rail.indexOf(id);
@@ -350,6 +354,7 @@ final class MenuView extends FrameLayout {
             } else if (!on) p.setVisibility(GONE);
         }
         if (id.equals("console")) refreshConsole(true);
+        if (id.equals("report") && gameMode) { report.open(menu.reports.current(), false); menu.askReport(); }
         if (!id.equals("touchpad") && pad != null) { pad.releaseAll(); closeTyping(); }
         else if (pad != null) restoreTyping();
         if (!id.equals("keys") && keyGrid != null) keyGrid.releaseAll();
@@ -361,6 +366,32 @@ final class MenuView extends FrameLayout {
     }
 
     void show(String id) { pageChosen = true; show(id, true); }
+
+    /** The failure card's Report, on either screen: the card makes way for the running title's report. */
+    void report() {
+        clearEnd();
+        show("report");
+    }
+
+    /** The end card makes way for a page; the header has its buttons from then on. */
+    private void clearEnd() {
+        if (end == null) return;
+        ((ViewGroup) end.getParent()).removeView(end);
+        end = null;
+        actions();
+    }
+
+    /** A line of Settings › Reports. */
+    void report(dev.threert.play.Reports.Report r) {
+        report.open(r, true);
+        show("report");
+    }
+
+    /** A kept report changed, or the list did. */
+    void reportsChanged() {
+        if (report.getVisibility() == VISIBLE) report.refresh();
+        settings.reports();
+    }
 
     /** Closes the keyboard without forgetting that the title had it open. */
     private void closeTyping() {
@@ -401,6 +432,8 @@ final class MenuView extends FrameLayout {
     }
 
     private void remember(String id) {
+        // A look at the report is not where the title's menu opens from now on.
+        if (id.equals("report")) return;
         JSONObject game = menu.game();
         if (game != null) prefs.edit().putString((docked ? "page:" : "sheet:") + game.optString("slug"), id).apply();
     }
@@ -474,8 +507,8 @@ final class MenuView extends FrameLayout {
             show(rail.selectedId(), false);
             restoreTyping();
             stage();
-            actions();
             if (menu.mode == Menu.Mode.ENDED && docked) showEnd();
+            actions();
             removeCallbacks(tick);
             tick();
         }
@@ -487,6 +520,7 @@ final class MenuView extends FrameLayout {
         switch (page) {
             case "sources" -> title.set("Sources", "Where the library's titles come from");
             case "settings" -> title.set("Settings", "Controls and how titles launch");
+            case "report" -> title.set("Compatibility report", "How a title and this client matched");
             default -> title.set("Library", n + (n == 1 ? " title" : " titles") + "  ·  " + s + (s == 1 ? " source" : " sources"));
         }
     }
@@ -498,7 +532,8 @@ final class MenuView extends FrameLayout {
 
     /** The header's buttons for the current mode. */
     void actions() {
-        boolean playing = gameMode && menu.mode != Menu.Mode.ENDED;
+        // After the end, too, once the card made way for the report: Restart and Library are its buttons.
+        boolean playing = gameMode && end == null;
         boolean bench = menu.session != null && menu.session.optBoolean("benchmark");
         pause.setVisibility(playing && menu.mode == Menu.Mode.PLAYING && !bench ? VISIBLE : GONE);
         pause.set(menu.paused ? "play" : "pause", menu.paused ? "Resume" : "Pause");
@@ -743,6 +778,11 @@ final class MenuView extends FrameLayout {
         LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, -2, 1);
         ap.leftMargin = Theme.px(ctx, 10);
         row.addView(new Widgets.Pill(ctx, "Play again", null, false, 52, () -> menu.host.command("restart")), ap);
+        if (menu.endFailure && menu.reports.current() != null) {
+            LinearLayout.LayoutParams xp = new LinearLayout.LayoutParams(0, -2, 1);
+            xp.leftMargin = Theme.px(ctx, 10);
+            row.addView(new Widgets.Pill(ctx, "Report", "X", false, 52, this::report), xp);
+        }
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
         rp.topMargin = Theme.px(ctx, 18);
         card.addView(row, rp);

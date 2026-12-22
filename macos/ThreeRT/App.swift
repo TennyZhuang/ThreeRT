@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in Hooks.start() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { Page.shared.close() }
+    func applicationWillTerminate(_ notification: Notification) { Page.shared.close(); Reports.shared.flush() }
 }
 
 @main
@@ -75,6 +75,7 @@ struct GameCommands: Commands {
                 Page.shared.setRayTracing(!now.lit)
             }
             .keyboardShortcut("t").disabled(!(rays?.toggles ?? false))
+            Button("Compatibility Report") { Page.shared.showReport() }.keyboardShortcut("i").disabled(!app.playing)
             Divider()
             Button("Back to Library") { app.back() }.keyboardShortcut("[").disabled(app.screen == .library)
         }
@@ -137,6 +138,8 @@ struct TopBar: View {
                     .font(.title).foregroundStyle(Ink.bone).lineLimit(1)
                 if state.locked { Text("Esc releases the mouse").font(.caption).foregroundStyle(Ink.mute) }
                 Spacer(minLength: 12)
+                IconButton(symbol: "checklist", on: state.reportShown, help: "Compatibility Report (⌘I)") { Page.shared.showReport() }
+                    .accessibilityLabel("Compatibility Report")
                 if let rays = state.raySwitch(preference: settings.rayTracing) { RayPill(state: rays) }
             case .detail:
                 Button { app.back() } label: { Label("Library", systemImage: "chevron.left") }

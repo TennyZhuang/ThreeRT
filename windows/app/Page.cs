@@ -203,6 +203,9 @@ public sealed class Page
     public PlayerView Open(Launch launch)
     {
         Close();
+        var about = (JsonObject)launch.Package.DeepClone();
+        about["renderer"] = launch.Renderer;
+        ClientFacts.Kept.Begin(launch.Title, ClientFacts.Json(), about);
         ui = DispatcherQueue.GetForCurrentThread();
         Launch = launch;
         failed = false;
@@ -262,6 +265,8 @@ public sealed class Page
         progress?.Stop();
         progress = null;
         SaveStorage();
+        // Before the stop, which waits for the frame being drawn: the person closed it, however long that takes.
+        ClientFacts.Kept.End();
         if (started) Native.threert_stop();
         started = false;
         inbox.Clear();
@@ -352,6 +357,8 @@ public sealed class Page
         };
         if (hybrid) boot["rayTracing"] = RayTracingWanted;
         if (diagnostic) boot["diagnostic"] = true;
+        boot["client"] = ClientFacts.Json();
+        boot["package"] = launch.Package.DeepClone();
         Native.threert_set_sink(sink, IntPtr.Zero);
         started = true;
         IntPtr layer;
@@ -463,6 +470,9 @@ public sealed class Page
         if (failed) return;
         failed = true;
         Log.Write("failed: " + reason);
+        // A report the page posted just before it failed is still in the inbox.
+        foreach (var m in inbox.ToArray()) if (m.StartsWith("{\"type\":\"compatibility\"")) Message(m);
+        ClientFacts.Kept.Failed(reason);
         var traced = State.RayTracing != false;
         Release(false);
         resources?.Close();
@@ -588,6 +598,9 @@ public sealed class Page
                 break;
             case "gpu":
                 RayDevice.Report(J.S(m["name"]) ?? "", J.B(m["rayQueries"]));
+                break;
+            case "compatibility":
+                ClientFacts.Kept.Page(m);
                 break;
             case "diagnostic":
                 if (diagnostic) Log.Write("diagnostic: " + text);
@@ -834,6 +847,9 @@ public sealed class Page
         State.Notify();
         Send(new JsonObject { ["type"] = "pointerLock", ["active"] = true });
     }
+
+    /// A dialog opens over the game: it needs the pointer.
+    public void ReleaseMouse() => Release(true);
 
     void Release(bool notify)
     {

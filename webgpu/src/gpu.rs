@@ -213,9 +213,22 @@ fn sink() -> std::sync::MutexGuard<'static, Sink> {
     SINK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// wgpu writes the causes into a validation error's description. An out-of-memory error only has them as sources,
+/// and its own text names no more than the call.
+fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut next = e.source();
+    while let Some(cause) = next {
+        out.push_str("\n  ");
+        out.push_str(&cause.to_string());
+        next = cause.source();
+    }
+    out
+}
+
 pub(crate) fn sink_wgpu(e: wgpu::Error) {
     let (kind, msg) = match e {
-        wgpu::Error::OutOfMemory { source } => (ErrKind::OutOfMemory, source.to_string()),
+        wgpu::Error::OutOfMemory { source } => (ErrKind::OutOfMemory, with_causes(&*source)),
         wgpu::Error::Validation { description, .. } => (ErrKind::Validation, description),
         wgpu::Error::Internal { description, .. } => (ErrKind::Internal, description),
     };
@@ -350,6 +363,19 @@ mod tests {
         assert_eq!(BACKENDS, wgpu::Backends::VULKAN);
         #[cfg(not(target_os = "android"))]
         assert_eq!(BACKENDS, wgpu::Backends::PRIMARY);
+    }
+
+    #[test]
+    fn an_error_keeps_its_causes() {
+        #[derive(Debug)]
+        struct Outer(std::fmt::Error);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("In Queue::submit") }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { Some(&self.0) }
+        }
+        assert_eq!(with_causes(&Outer(std::fmt::Error)), format!("In Queue::submit\n  {}", std::fmt::Error));
     }
 
     #[test]

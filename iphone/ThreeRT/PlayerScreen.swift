@@ -31,6 +31,9 @@ struct PlayerScreen: View {
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
         .animation(.easeOut(duration: 0.25), value: state.drawn)
+        .sheet(isPresented: $state.reportShown) {
+            if let id = Reports.shared.current { ReportSheet(id: id) }
+        }
     }
 
     /// Settings → Diagnostics: what the page reports, at the picture's bottom left, for a screenshot.
@@ -63,6 +66,11 @@ struct PlayerScreen: View {
         let y: CGFloat = inBars ? 64 : 34
         RoundButton(symbol: "chevron.left", label: "Back to Library") { app.stop() }
             .position(x: x, y: y)
+        // Settings → Diagnostics: the report while the game runs. Without it, Settings has the report afterwards.
+        if settings.diagnostics {
+            RoundButton(symbol: "checklist", label: "Compatibility Report") { state.reportShown = true }
+                .position(x: x, y: y + 56)
+        }
         if let rays = state.raySwitch(preference: settings.rayTracing) {
             if inBars {
                 PhoneRayPill(state: rays, layout: .sideBar).position(x: size.width - x, y: y)
@@ -98,12 +106,28 @@ struct PlayerScreen: View {
             Text(failure).font(.mono(12)).foregroundStyle(Ink.bone2).multilineTextAlignment(.center).textSelection(.enabled).lineLimit(8)
             HStack {
                 Button("Back to Library") { app.stop() }.buttonStyle(InkButtonStyle(kind: .ghost))
+                Button("Report…") { state.reportShown = true }.buttonStyle(InkButtonStyle(kind: .secondary))
                 Button("Try Again") { app.play(id) }.buttonStyle(InkButtonStyle(kind: .primary))
             }
             .padding(.top, 6)
         }
         .padding(24).frame(maxWidth: 560).raised()
         .padding(40)
+    }
+}
+
+/// A session's report in a sheet over the player.
+struct ReportSheet: View {
+    let id: Int64
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ReportView(id: id)
+                .navigationTitle("Compatibility Report").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .preferredColorScheme(.dark)
+        .presentationBackground(Ink.bg)
     }
 }
 
