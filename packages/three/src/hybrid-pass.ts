@@ -909,10 +909,6 @@ export class VisibilityPass {
     const adaptive = stats.raySampling === "adaptive";
     if (!adaptive) stats.rayBudgetLevel = 0;
     const traceMotion = adaptive || !!this.reflections?.reuse;
-    // The reflection resolve uses receiver age before spreading a ray over
-    // the footprint. Reproject once, even when tracing also needs motion.
-    const resolveReflections = !!batch.filterReflections && !!batch.resolve;
-    const earlyMotion = traceMotion || resolveReflections;
     if (!stats.outputWidth) {
       stats.outputWidth = size.x;
       stats.outputHeight = size.y;
@@ -969,6 +965,7 @@ export class VisibilityPass {
     ) ?? 0;
     // Tells the radiance cache to forget all of its samples.
     params[144] = Number(this.temporal?.takeRelit() ?? false);
+    params[regionStart+2] = Math.max(renderer.toneMappingExposure, 1e-5);
     stats.localLightRegions = params[regionStart]-params[regionStart+3];
     stats.localMotionRegions = params[regionStart+3];
     const reflections = this.reflections;
@@ -1058,7 +1055,6 @@ export class VisibilityPass {
         shared.push({ binding: motionBinding, resource: backend.get(gbuffer.vertexDelta).texture.createView() });
       const targets = this.temporal?.bind(device, shared, this.outputTextures, adaptive) ?? this.outputTextures;
       reflections?.bind(trace, depth, this.temporal?.velocity);
-      if (resolveReflections) this.temporal!.bindReflectionResolve(filter);
       if (traceMotion && !reflections?.reuse)
         trace.push({ binding: 32, resource: this.temporal!.velocity!.createView() });
       if (resolveRadiance) this.radiance!.bind(device, trace, resolveRadiance, uniform);
@@ -1120,7 +1116,7 @@ export class VisibilityPass {
     feedback?.encode(encoder, stats.historyFrames <= 1);
     if (this.probe) encoder.clearBuffer(this.probe.buffer);
     if (resolveRadiance) this.radiance!.begin(encoder);
-    if (earlyMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
+    if (traceMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
     dispatch(pipeline, this.group, stats.rayWidth, stats.rayHeight);
     if (batch.traceHits) this.queue!.encode(encoder, batch, this.group, this.hits.slots, stats);
     else {
@@ -1135,7 +1131,7 @@ export class VisibilityPass {
     }
     if (resolve && this.filterGroup) dispatch(resolve, this.filterGroup, size.x, size.y);
     repair?.trace(encoder, pipeline, indirectLight);
-    this.temporal?.encode(encoder, this.outputTextures, earlyMotion);
+    this.temporal?.encode(encoder, this.outputTextures, traceMotion);
     device.queue.submit([encoder.finish()]);
   }
 

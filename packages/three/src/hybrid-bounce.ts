@@ -1614,7 +1614,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     ${sceneFog ? (layers ? "travelled += hit.t - passed;" : "travelled += hit.t;") : ""}
     let layer = surface(h.input, h.row, props);
     let finish = ${decals ? "projected(p, ng, -d, layer, step+1u)" : "layer"};
-    let m = finish.value;
+    ${sharesRadiance ? "var" : "let"} m = finish.value;
     let coat = finish.coat;
     let fx = finish.fx;
     let tangent = h.input.t*fx.grain.x + h.input.b*fx.grain.y;
@@ -1640,7 +1640,12 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let f0 = specularBase(m,fx);
     let transmission = select(saturate(fx.transmission * (1.0-m.metallic)),0.0,sheet);
     ${sharesRadiance ? `// A mirror looks different to every ray.
-    if (fills && (coat.x > 0.0 || transmission > 0.0 || (m.roughness < 0.25 && max(f0.r,max(f0.g,f0.b)) > 0.1))) { claims--; }` : ""}
+    if (fills && (coat.x > 0.0 || transmission > 0.0 || (m.roughness < 0.25 && max(f0.r,max(f0.g,f0.b)) > 0.1))) { claims--; }
+    // Rays from all directions read a cell. Store what the surface sends to
+    // each of them, and not the highlight one direction happens to see.
+    else if (fills${physicalFlags & modelLighting ? " && fx.model.x == 0.0" : ""}) {
+      m.roughness = max(m.roughness,0.4);
+    }` : ""}
     ${continued ? `// The first segment selects the budget. The material at this hit
     // selects the next lobe. A diffuse receiver can see the environment
     // reflected in a metal wall, even with one primary reflection segment.

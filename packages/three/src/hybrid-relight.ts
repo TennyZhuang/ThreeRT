@@ -8,7 +8,7 @@ export const regionCapacity = 16;
 export const historyControl = regionStart + 4 + 4 * regionCapacity;
 export const regionFloats = historyControl + 4 - regionStart;
 export const regionFields = /* wgsl */ `
-  relight: vec4f,
+  relight: vec4f, // regions, any light moved, display exposure, moving regions
   regions: array<vec4f,${regionCapacity}>,
   historyValid: vec4f, // xyz = history weight limit per shadow channel, w = previous view transform
 `;

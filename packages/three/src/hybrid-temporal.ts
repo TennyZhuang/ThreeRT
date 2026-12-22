@@ -801,7 +801,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let v = textureLoad(velocity,p,0);
   let q = historyPixel(p,size,v.xy);
   let speed = length(v.xy);
-  let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
+  let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), 0.94), params.history.z > 0.0);
   textureStore(visibility,p,bounded(raw,previousMask,p,q,textureLoad(previousMask,q,0),
     weight,0.025,0.0,0.0,false,MASK_SIGNAL,shadowStride));
   ${bounce ? `
@@ -1048,13 +1048,6 @@ export class TemporalFilter {
       }
     } else this.blends[0] = this.blends[1] = device.createBindGroup({ layout, entries });
     return this.filtered;
-  }
-
-  bindReflectionResolve(entries: GPUBindGroupEntry[]) {
-    entries.push(
-      { binding: 32, resource: this.velocity!.createView() },
-      { binding: 35, resource: this.history[2]!.createView() }
-    );
   }
 
   // Adaptive sampling and reflections can consume motion before shading. All

@@ -125,6 +125,18 @@ async function main() {
   near("relit", await read(box), lit, 0.08);
   view.pass.dispose();
 
+  // Cells widen a gloss, so no single ray leaves its highlight in one. The
+  // floor must still receive the same light.
+  const rough = panel.material;
+  panel.material = new T.MeshStandardMaterial({ color: 0x804020, roughness: 0.26, metalness: 0.5 });
+  const noMirror = { reflectionSamples: 0 };
+  const sheen = await reference(scene, camera, box, noMirror);
+  const glossy = setup(scene, noMirror);
+  await glossy.draw(camera, 60);
+  near("glossy panel", await read(box), sheen, 0.1);
+  glossy.pass.dispose();
+  panel.material = rough;
+
   // Rays that travel on never meet the ambient light of a single material.
   const own = new T.MeshStandardNodeMaterial({ color: 0xff8040, roughness: 1 });
   own.lightsNode = lights([new T.AmbientLight(0xffffff, 1)]);
