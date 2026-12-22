@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import {resolve} from 'node:path';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {build, type Plugin} from 'esbuild';
 import {threeGlobals} from '../../cli/src/bundle.ts';
+import {packageProject} from '../../cli/src/package.ts';
 import {catalogEntry} from '../../tools/renderer-entry.ts';
 import {verifyMeshlet} from '../../webgpu/js/admission.ts';
 import {nativeThree} from '../tools/three-plugin.ts';
@@ -73,4 +76,29 @@ test('page hosts expose their own platform and install only the verified drawing
     assert.equal(custom.drawingPipeline,selected);
     await custom.dispose();
   }
+});
+
+test('a hybrid package requiring hardware ray tracing starts only where the client traces it',async t=>{
+  const project=mkdtempSync(join(tmpdir(),'threert-rays-'));
+  t.after(()=>rmSync(project,{recursive:true,force:true}));
+  writeFileSync(join(project,'main.ts'),'globalThis.entered=true;');
+  const {out}=await packageProject(project,{name:'Game',id:'org.example.game',version:'1',build:1,entry:'main.ts',resolution:720,
+    renderer:'hybrid',rendererRequirements:{requiredFeatures:['hw-rt']},input:{touch:{needs:['input.touch'],controls:'page'}}});
+  const game='(async()=>{\n'+readFileSync(join(out,'game.js'),'utf8')+'\n})()';
+  const boot=await bundle('runtime/boot.ts');
+  const gpu={createRayScene(){},rayLibrary:'fn clearcoat_ggx('};
+  async function start(native:object,session:object) {
+    const host:any={__native:{sys:{now:()=>0},gpu:native},
+      __boot:{width:960,height:540,dpr:1,tune:'stock',url:'https://example.org/',game:{},...session}};
+    runInNewContext(boot,host);
+    await runInNewContext(game,host);
+    return host.entered;
+  }
+  for(const client of [{},{platform:'ios'},{desktop:'macos'},{desktop:'windows'}])
+    assert.equal(await start(gpu,{...client,rayTracing:true}),true);
+  // Switched off, a raster title, no ray queries, and a host with an older shader library.
+  await assert.rejects(start(gpu,{rayTracing:false}),/hw-rt/);
+  await assert.rejects(start(gpu,{}),/hw-rt/);
+  await assert.rejects(start({},{rayTracing:true}),/hw-rt/);
+  await assert.rejects(start({...gpu,rayLibrary:''},{rayTracing:true}),/hw-rt/);
 });

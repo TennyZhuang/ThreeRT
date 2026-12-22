@@ -74,8 +74,10 @@ a device or supply a native host fingerprint.
   An ordinary draw, timeout, missing API or replaced renderer fails qualification.
   Only the diagnostic and builds requiring Meshlet include this test.
 * `hw-rt` on the desktop hybrid host requires enabled native ray queries, a
-  compatible shader library and a mode that permits the pass. The mobile raster
-  host does not currently offer it.
+  compatible shader library and a mode that permits the pass. The library clients
+  report it under the same conditions for `"renderer": "hybrid"` packages while
+  their ray tracing setting is on. Standalone mobile apps and other raster titles
+  do not offer it.
 * A successful check covers this path on the tested host. Test game-specific
   geometry, frame time, memory, materials and animation separately. A pipeline
   can still use ordinary draws for individual objects.

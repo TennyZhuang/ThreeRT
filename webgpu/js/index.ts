@@ -8,6 +8,7 @@ import { installRuntime, installThreeRTCapabilities } from "../../runtime/js/ind
 import { defineHandlers } from "../../runtime/js/core/events.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { installWebGPU } from "./webgpu.ts";
+import { supportsRayQueries } from "./admission.ts";
 
 installRuntime();
 installWebGPU();
@@ -16,14 +17,10 @@ installWebGPU();
 if (__native.sys.readAsset) Object.assign(__native.sys, { surfaces, defineHandlers });
 
 const rt = installThreeRTCapabilities();
-// The native bridge only exports this API when ray queries were enabled on
-// the actual wgpu device. Builds with an older shader library cannot use the pass.
 const native = (globalThis as { __native?: {
   gpu?: { createRayScene?: unknown; rayLibrary?: string }; sys?: { mode?: string };
 } }).__native;
-const rays = typeof native?.gpu?.createRayScene === "function" &&
-  native.gpu.rayLibrary?.includes("fn clearcoat_ggx(") &&
-  native.sys?.mode !== "raster" && native.sys?.mode !== "maps";
+const rays = supportsRayQueries(native?.gpu) && native?.sys?.mode !== "raster" && native?.sys?.mode !== "maps";
 if (native?.gpu) rt.setComputeCapabilities({ backend: "webgpu-compute", workers: 1 });
 if (native?.gpu) rt.registerRenderer({
   descriptor: {

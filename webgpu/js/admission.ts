@@ -1,5 +1,11 @@
 import type { RendererId, ThreeRTRuntimeAPI } from "../../runtime/js/core/capabilities.ts";
 
+// The native bridge only exports this API when ray queries were enabled on
+// the actual wgpu device. Builds with an older shader library cannot use the pass.
+export function supportsRayQueries(gpu?: { createRayScene?: unknown; rayLibrary?: string }) {
+  return typeof gpu?.createRayScene === "function" && !!gpu.rayLibrary?.includes("fn clearcoat_ggx(");
+}
+
 type Pipeline = new () => object;
 const slot = "threert.meshlet";
 

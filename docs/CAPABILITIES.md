@@ -88,6 +88,7 @@ requirements object. Downloadable projects keep the mode and requirements separa
 and binds them to the game script with `entryDigest`.
 
 The WebGPU hybrid host reports `hw-rt` when the native device exposes the ray-query path.
+Library clients do the same for hybrid packages, unless the person turned ray tracing off.
 The Meshlet check waits for meshoptimizer, submits culled geometry and reads back a test pixel.
 Only a successful check adds `meshlet` to the active renderer. A fresh host starts without that result.
 See [Game delivery](GAME-DELIVERY.md) for publisher order, probe lifetime and launch checks.
