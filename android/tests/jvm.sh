@@ -10,6 +10,8 @@ trap 'rm -rf "$classes"' EXIT
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.GraphicsModeTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/menu/KeyScan.java KeyScanTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.menu.KeyScanTest
+"$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/menu/HudCorner.java HudCornerTest.java
+"$java_home/bin/java" -ea -cp "$classes" dev.threert.play.menu.HudCornerTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/Admission.java AdmissionTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.AdmissionTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/FrameBudget.java ../app/src/dev/threert/play/GraphicsMode.java ../app/src/dev/threert/play/DeviceTier.java DeviceTierTest.java

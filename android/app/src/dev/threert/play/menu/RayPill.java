@@ -42,11 +42,14 @@ final class RayPill extends View implements Nav.Target {
     void sync() {
         Menu.Ray next = menu.ray();
         String text = switch (next) {
-            case NO_HARDWARE -> "Raster";
+            case NO_HARDWARE -> HudCorner.RASTER;
             case NONE -> "";
-            default -> menu.rayShownOn() ? "RT On" : "RT Off";
+            default -> menu.rayShownOn() ? HudCorner.ON : HudCorner.OFF;
         };
-        if (!text.equals(label)) { label = text; requestLayout(); }
+        if (!text.equals(label) || (state == Menu.Ray.LOCKED) != (next == Menu.Ray.LOCKED)) {
+            label = text;
+            requestLayout();
+        }
         state = next;
         setContentDescription(next == Menu.Ray.NONE ? null : "Ray tracing: " + text);
         setVisibility(next == Menu.Ray.NONE ? GONE : VISIBLE);
@@ -68,11 +71,14 @@ final class RayPill extends View implements Nav.Target {
     @Override public boolean focusable() { return state != Menu.Ray.NONE; }
     @Override public float radius(Context c) { return heightDp * Theme.dp(c, 1) / 2; }
 
+    int hudInset(int margin, boolean hybrid) {
+        return HudCorner.inset(margin, Theme.dp(getContext(), 1), hybrid, ink::measureText);
+    }
+
     @Override protected void onMeasure(int w, int h) {
         float d = Theme.dp(getContext(), 1);
         boolean mark = state == Menu.Ray.LOCKED || state == Menu.Ray.NO_HARDWARE;
-        float width = (overlay ? 14 : 12) * d + 8 * d + 8 * d + ink.measureText(label) + (mark ? 20 * d : 0) + (overlay ? 14 : 12) * d;
-        setMeasuredDimension(Math.round(width), Math.round(heightDp * d));
+        setMeasuredDimension(HudCorner.pillWidth(d, overlay, ink.measureText(label), mark), Math.round(heightDp * d));
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
