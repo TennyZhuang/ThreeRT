@@ -372,7 +372,6 @@ async function main() {
     rayScale: 0.5,
     reflectionMode: "hit-reuse",
     diffuseSamples: 1,
-    radianceCache: true,
     raySampling: "adaptive",
     denoiser: "temporal",
     samplingCounters: true,

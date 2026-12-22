@@ -4,7 +4,6 @@ export const extraShadowCapacity = 8;
 
 interface ResolveOptions {
   bounce: boolean;
-  adaptive: boolean;
   colored: boolean;
   extraShadows: boolean;
   filterIrradiance: boolean;
@@ -15,7 +14,7 @@ interface ResolveOptions {
 }
 
 export function resolveWGSL(grid: RayGrid, options: ResolveOptions) {
-  const { bounce, adaptive, colored, extraShadows, filterIrradiance, filterReflections, guide, recovery } = options;
+  const { bounce, colored, extraShadows, filterIrradiance, filterReflections, guide, recovery } = options;
   // With many lamps most receivers only need a few layers. Iterate set
   // bits in increasing order on every tap, including the half-rate repair.
   const eachLayer = extraShadows
@@ -70,7 +69,6 @@ export function resolveWGSL(grid: RayGrid, options: ResolveOptions) {
         diffuse += vec4f(energy,w);
       }` : "diffuse += indirectLight * w;" : ""}` : ""}
       ${spec ? `let sample = textureLoad(specularIn, cell, 0);
-      ${adaptive ? "if (sample.w < 0.0) { continue; }" : ""}
       let nextLobe = ${guide ? "reflectionLobe(q,neighbour)" : "neighbour"};
       let gap = rough - nextLobe.w;
       ${guide ? `// Limit cross-edge reuse by either normal, without counting a smooth geometric normal twice.
@@ -176,7 +174,9 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
 ${filterReflections ? `  // Consult radiance only for a dominant tap on a validated receiver.
   // History can protect a real highlight but never adds light or colour.
   let motion = textureLoad(velocity,p,0);
-  let broad = smoothstep(MIRROR_WIDTH,0.16,rough);
+  // Few rays of the widest lobes find a small source. That one bright tap is
+  // then most of the light, as in the diffuse estimate, and not an outlier.
+  let broad = smoothstep(MIRROR_WIDTH,0.16,rough) * (1.0-smoothstep(0.35,0.8,rough));
   var trust = 0.0;
   if (broad > 0.0 && motion.z > 1.0 && specPeak > 0.5*specSum) {
     let previous = textureLoad(previousSpecular,historyPixel(p,size,motion.xy),0).rgb;

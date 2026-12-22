@@ -8,7 +8,7 @@ import { emitterBinding } from "../src/hybrid-emitter-feedback.ts";
 
 // Exercise the real preview and draw gathers, stopping at the first
 // background request. No GPU or native host is needed.
-function fixture(limit: number, options: HybridOptions = {}, cutout = false, cacheLibrary = false,
+function fixture(limit: number, options: HybridOptions = {}, cutout = false,
     storageTextures = 3, sampledTextures = 16) {
   const modules: string[] = [];
   const layouts: GPUBindGroupLayoutEntry[][] = [];
@@ -64,7 +64,7 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
     createRayScene: () => ({
       supportsSections: true,
       library: "fn clearcoat_ggx( // fn radiance_history( is not a capability",
-      radianceLibrary: cacheLibrary ? "// optional irradiance helpers" : undefined,
+      radianceLibrary: "// shared cell helpers",
       begin() {
         calls.begin++;
         nextSlot = 0;
@@ -179,7 +179,7 @@ test("compileAsync includes reflection filtering only for eligible temporal view
     [{ denoiser: "spatial" }, 4, 16, false],
   ];
   for (const [options, storage, sampled, active] of cases) {
-    const view = fixture(16, options, false, false, storage, sampled);
+    const view = fixture(16, options, false, storage, sampled);
     try {
       await view.compile();
       assert.equal(view.modules.length, 1);
@@ -194,15 +194,15 @@ test("compileAsync includes reflection filtering only for eligible temporal view
 test("emitter proposals require a spare storage binding without changing the ray path", async t => {
   installUsageFlags(t);
   const cases: [number, HybridOptions, boolean][] = [
-    [9, {}, false],
-    [10, {}, true],
-    [10, { reflectionSamples: 1 }, true],
+    [10, {}, false],
+    [11, {}, true],
+    [11, { reflectionSamples: 1 }, true],
     [10, { reflectionSamples: 1, denoiser: "spatial" }, false],
-    [10, { reflectionSamples: 1, reflectionRayScale: 0.5 }, true],
+    [11, { reflectionSamples: 1, reflectionRayScale: 0.5 }, true],
     [10, { reflectionSamples: 1, reflectionRayScale: 0.5, denoiser: "spatial" }, false],
     [10, { denoiser: "spatial" }, false],
-    [10, { coverageRepair: true, rayScale: 0.5 }, false],
-    [11, { coverageRepair: true, rayScale: 0.5 }, true],
+    [11, { coverageRepair: true, rayScale: 0.5 }, false],
+    [12, { coverageRepair: true, rayScale: 0.5 }, true],
   ];
   for (const [limit, options, active] of cases) {
     const view = fixture(limit, { splitVisibility: true, reflectionSamples: 4, ...options });
@@ -357,13 +357,16 @@ test("split visibility shares a trace layout, retains preview-only groups and ne
 
 test("world-space cache uses a spare trace binding or keeps the entire uncached pass", async t => {
   installUsageFlags(t);
-  const options = { radianceCache: true, diffuseSamples: 2, splitVisibility: true, samplingCounters: true };
-  for (const [limit, library, reason] of [
-    [11, true, null],
-    [10, true, "storage-limit"],
-    [11, false, "native-library"],
+  for (const [limit, extra, reason] of [
+    [11, {}, null],
+    [10, {}, "storage-limit"],
+    [11, { coverageRepair: true, rayScale: 0.5 }, "storage-limit"],
+    [12, { coverageRepair: true, rayScale: 0.5 }, null],
+    [16, { diffuseSamples: 0, reflectionSamples: 1 }, null],
+    [16, { denoiser: "spatial" }, "temporal-required"],
   ] as const) {
-    const view = fixture(limit, options, true, library);
+    const options = { denoiser: "temporal", diffuseSamples: 2, splitVisibility: true, samplingCounters: true, ...extra } as const;
+    const view = fixture(limit, options, true);
     try {
       assert.equal(view.draw(), "pipeline-compiling");
       assert.equal(view.stats.radianceCacheReason, reason);
@@ -371,10 +374,9 @@ test("world-space cache uses a spare trace binding or keeps the entire uncached 
       assert.equal(view.modules.length, 1);
       const bindings = new Map(view.layouts[0]!.map(entry => [entry.binding, entry]));
       assert.equal(bindings.get(71)?.buffer?.type, reason ? undefined : "storage");
-      assert.equal(!!bindings.get(32)?.texture, !reason);
-      assert.equal(view.pipelines.some(p => p.compute.entryPoint === "resolveIrradiance"), !reason);
-      assert.equal(view.modules[0]!.includes("struct IrradianceCell"), !reason);
-      assert.equal(view.modules[0]!.includes("// optional irradiance helpers"), !reason);
+      assert.equal(view.pipelines.some(p => p.compute.entryPoint === "resolveRadiance"), !reason);
+      assert.equal(view.modules[0]!.includes("struct RadianceCell"), !reason);
+      assert.equal(view.modules[0]!.includes("// shared cell helpers"), !reason);
       assert.ok(view.pipelines.some(p => p.compute.entryPoint === "indirectLight"));
     } finally {
       view.dispose();
@@ -410,27 +412,18 @@ test("camera guides use the same layout at compile and draw, with a scalar fallb
   }
 });
 
-test("shadow and reflection-only views never schedule an irradiance resolve", async t => {
+test("a view with shadows alone has no radiance cache", async t => {
   installUsageFlags(t);
-  for (const reflectionSamples of [0, 1]) {
-    for (const cutout of [false, true]) {
-      const options = { radianceCache: true, diffuseSamples: 0, reflectionSamples, splitVisibility: true };
-      const view = fixture(16, options, cutout, true);
-      try {
-        assert.equal(view.draw(), "pipeline-compiling");
-        await view.compile();
-        assert.equal(view.stats.radianceCache, false);
-        assert.equal(view.stats.radianceCacheReason, "no-diffuse");
-        assert.equal(view.modules.length, 1);
-        const code = view.modules[0]!;
-        assert.doesNotMatch(code, /IrradianceCell|resolveIrradiance|optional irradiance helpers/);
-        const entries = view.pipelines.map(p => p.compute.entryPoint!);
-        assert.ok(entries.includes("main"));
-        assert.equal(entries.includes("indirectLight"), reflectionSamples > 0);
-        for (const entry of entries) assert.ok(code.includes("fn " + entry + "("), entry);
-      } finally {
-        view.dispose();
-      }
+  for (const cutout of [false, true]) {
+    const view = fixture(16, { denoiser: "temporal", splitVisibility: true, reflectionSamples: 0 }, cutout);
+    try {
+      assert.equal(view.draw(), "pipeline-compiling");
+      await view.compile();
+      assert.equal(view.stats.radianceCache, false);
+      assert.equal(view.stats.radianceCacheReason, null);
+      assert.doesNotMatch(view.modules[0]!, /RadianceCell|resolveRadiance|shared cell helpers/);
+    } finally {
+      view.dispose();
     }
   }
 });
@@ -438,19 +431,18 @@ test("shadow and reflection-only views never schedule an irradiance resolve", as
 test("hit sorting is optional at the exact trace binding limit and shares one scene layout", async t => {
   installUsageFlags(t);
   for (const [options, limit, blocker] of [
-    [{}, 13, null],
-    [{}, 12, "limits"],
+    [{}, 14, null],
+    [{}, 13, "limits"],
     [{ materialBinBudgetMiB: 0 }, 16, "budget"],
     [{ splitVisibility: false }, 16, "inline"],
     [{ reflectionMode: "screen-first" }, 16, "reflection-mode"],
     [{ reflectionMode: "hit-reuse" }, 16, "reflection-mode"],
     [{ reflectionCounters: true }, 16, "counters"],
     [{ samplingCounters: true }, 16, "counters"],
-    [{ diffuseSamples: 1, radianceCache: true }, 16, "radiance-cache"],
     [{ coverageRepair: true, rayScale: 0.5 }, 16, "coverage-repair"],
     [{ reflectionSamples: 0 }, 16, "inline"],
   ] as const) {
-    const view = fixture(limit, { ...options, materialBinning: true }, true, true);
+    const view = fixture(limit, { ...options, materialBinning: true }, true);
     try {
       assert.equal(view.draw(), "pipeline-compiling");
       assert.equal(view.stats.materialBinningReason, blocker);
@@ -463,7 +455,7 @@ test("hit sorting is optional at the exact trace binding limit and shares one sc
         continue;
       }
       const [scene, hits] = view.layouts;
-      assert.equal(scene.filter(e => e.buffer?.type?.endsWith("storage")).length, 9);
+      assert.equal(scene.filter(e => e.buffer?.type?.endsWith("storage")).length, 10);
       assert.equal(hits.filter(e => e.buffer?.type === "storage").length, 4);
       assert.equal(hits.at(-1)?.buffer?.hasDynamicOffset, true);
       const queued = view.pipelines.slice(-5);

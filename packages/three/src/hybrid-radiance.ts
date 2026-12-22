@@ -4,80 +4,53 @@ import type { HybridStats } from "./hybrid-options.ts";
 
 // Volume textures end at 68. The vertex motion texture occupies 72.
 export const radianceBinding = 71;
-const cells = 1 << 17;
-const bytes = cells * 48; // IrradianceCell, rounded to vec4 alignment
+const cells = 1 << 18;
+export const radianceBytes = cells * 64;
 const threads = 64;
 
 // This table belongs to a view. No staging buffers or host readback.
-// The shader library supplies the same keying, quantization and history
-// functions as the path tracer. Hybrid stores only *indirect* irradiance / pi.
+// The shader library supplies the same keying and quantization functions as
+// the path tracer.
 export class RadianceCache {
   private buffer?: GPUBuffer;
   private group?: GPUBindGroup;
-  readonly library?: string;
-  private readonly previous = new Float32Array(112);
-  private environment?: { version: number } | null;
-  private version = -1;
   private valid = false;
 
-  constructor(library?: string) {
-    this.library = library;
-  }
-
-  blocker(
-    diffuse: number,
-    temporal: boolean,
-    buffers: number,
-    limits: GPUSupportedLimits
-  ): HybridStats["radianceCacheReason"] {
-    if (!diffuse) return "no-diffuse";
+  blocker(temporal: boolean, buffers: number, limits: GPUSupportedLimits): HybridStats["radianceCacheReason"] {
     if (!temporal) return "temporal-required";
-    if (!this.library) return "native-library";
     if (
       buffers >= limits.maxStorageBuffersPerShaderStage ||
-      bytes > limits.maxStorageBufferBindingSize ||
-      bytes > limits.maxBufferSize
+      radianceBytes > limits.maxStorageBufferBindingSize ||
+      radianceBytes > limits.maxBufferSize
     )
       return "storage-limit";
     return null;
   }
 
-  bind(device: GPUDevice, trace: GPUBindGroupEntry[], pipeline: GPUComputePipeline) {
+  bind(device: GPUDevice, trace: GPUBindGroupEntry[], pipeline: GPUComputePipeline, uniform: GPUBuffer) {
     this.buffer ??= device.createBuffer({
-      label: "ThreeRT diffuse irradiance",
-      size: bytes,
+      label: "ThreeRT radiance cache",
+      size: radianceBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     const entry = { binding: radianceBinding, resource: { buffer: this.buffer } };
     trace.push(entry);
-    this.group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [entry] });
+    this.group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+      entry, { binding: 4, resource: { buffer: uniform } },
+    ] });
   }
 
   invalidate() {
     this.valid = false;
   }
 
-  // Track the light uniforms, excluding sample phase, eye, bounce budgets and shader clock.
-  // Tiny changes accumulate against the last reset, not the previous frame.
-  lightingChanged(params: Float32Array, environment: { version: number } | null, listsChanged: boolean) {
-    let changed =
-      !this.valid || listsChanged || environment !== this.environment || this.version !== (environment?.version ?? -1);
-    for (let i = 16; !changed && i < this.previous.length; i++) {
-      if (i === 31 || (i >= 64 && i < 72) || i === 98) continue;
-      const old = this.previous[i]!;
-      changed = Math.abs(params[i]! - old) > 0.02 * Math.max(Math.abs(old), 0.1);
-    }
-    if (changed) {
-      this.previous.set(params.subarray(0, this.previous.length));
-      this.environment = environment;
-      this.version = environment?.version ?? -1;
-    }
-    return changed;
+  begin(encoder: GPUCommandEncoder) {
+    if (!this.valid) encoder.clearBuffer(this.buffer!);
+    this.valid = true;
   }
 
-  begin(encoder: GPUCommandEncoder, frames: number) {
-    if (!this.valid || frames <= 1) encoder.clearBuffer(this.buffer!);
-    this.valid = true;
+  get bytes() {
+    return this.buffer?.size ?? 0;
   }
 
   resolve(encoder: GPUCommandEncoder, pipeline: GPUComputePipeline) {
@@ -93,132 +66,135 @@ export class RadianceCache {
   }
 }
 
-export const radianceWGSL = /* wgsl */ `
+// Light leaving a surface towards the scene, in world-space cells. A ray that
+// reaches a trusted cell needs no material, light or shadow ray at its hit.
 // Only the resolve dispatch writes light and age. Claiming an empty cell
 // during tracing is safe because every empty cell has zero confidence.
-struct IrradianceCell {
-  light: vec4f, // previous indirect irradiance / pi, effective sample count
-  tag: atomic<u32>,
-  age: u32,
-  count: atomic<u32>,
+export const radianceWGSL = (counted = false) => /* wgsl */ `
+struct RadianceCell {
+  light: vec4f, // outgoing radiance, samples it has seen
+  position: vec3f, age: u32,
+  tag: atomic<u32>, count: atomic<u32>,
   r: atomic<u32>, g: atomic<u32>, b: atomic<u32>,
-  dark: u32,
+  recent: vec2u, // short mean of the samples and their usual deviation
 }
-@group(0) @binding(${radianceBinding}) var<storage,read_write> irradiance: array<IrradianceCell>;
+@group(0) @binding(${radianceBinding}) var<storage,read_write> radianceCells: array<RadianceCell>;
 const NO_CELL = 0xffffffffu;
+const RADIANCE_CEILING = 64.0;
+const CELL_SAMPLES = 2047u; // per frame, as many as the sums can hold
+var<private> pathNoise: u32;
+var<private> pathTrains: bool;
+var<private> pathSpread: f32;
 
-fn irradianceSlot(world: vec4f, n: vec3f, id: u32) -> u32 {
-  if (id == 0u) { return NO_CELL; }
-  // Projected frustum height also works with an orthographic camera.
-  let footprint = abs(world.w) * length(params.worldFromClip[1].xyz);
-  let level = i32(floor(log2(max(0.04 * footprint, max(params.settings.x * 4.0, 1e-6)))));
-  let key = radiance_key(radiance_voxel(world.xyz, n, level), level, radiance_direction(n, true), true);
-  // Movement IDs survive a reordered draw list. Adjacent instances sharing
-  // a voxel must never inherit each other's lighting.
-  let address = key.x ^ pcg(id);
-  let tag = (key.y ^ pcg(id ^ 0x9e3779b9u)) | 1u;
-  var free = NO_CELL;
+fn beginPath(cell: vec2u, ray: u32, spread: f32) {
+  let frame = u32(params.radii.w);
+  pathNoise = pcg(cell.x ^ pcg(cell.y ^ pcg(ray ^ (frame << 8u))));
+  // Whole workgroups take turns, so shading stays coherent.
+  let tile = cell / 8u;
+  pathTrains = (pcg(tile.x ^ pcg(tile.y)) + frame) % 8u == 0u;
+  pathSpread = spread;
+}
+
+// Fill cells beyond the first one as often as their light matters.
+fn followsPath(throughput: vec3f) -> bool {
+  let share = sqrt(max(throughput.r, max(throughput.g, throughput.b)));
+  return f32(pathNoise >> 24u) < 256.0 * share;
+}
+
+// A cell spans a fixed part of the view, and more where few rays share it.
+fn cellWidth(p: vec3f) -> f32 {
+  let reach = select(1.0, distance(p, params.eye.xyz), params.eye.w != 0.0);
+  let span = max(0.04, 16.0 * f32(stride) / f32(textureDimensions(depth).y));
+  return max(span * reach * length(params.worldFromClip[1].xyz), max(params.settings.x * 4.0, 1e-6));
+}
+
+fn radianceSlot(p: vec3f, n: vec3f, level: i32, claim: bool) -> u32 {
+  let voxel = radiance_voxel(p, n, level);
+  let key = radiance_key(voxel, level, radiance_direction(n, true), true);
   for (var i = 0u; i < 4u; i++) {
-    let slot = (address + i) & ${cells - 1}u;
-    let checksum = atomicLoad(&irradiance[slot].tag);
-    if (checksum == tag) { return slot; }
-    if (checksum == 0u && free == NO_CELL) { free = slot; }
+    let slot = (key.x + i) & ${cells - 1}u;
+    if (atomicLoad(&radianceCells[slot].tag) == key.y) { return slot; }
   }
-  if (free != NO_CELL) {
-    let claim = atomicCompareExchangeWeak(&irradiance[free].tag, 0u, tag);
-    if (claim.exchanged || claim.old_value == tag) { return free; }
+  // Another ray can take a free cell first, for the same surface or for a
+  // different one. The exchange can also fail for no reason.
+  for (var i = 0u; claim && i < 4u;) {
+    let slot = (key.x + i) & ${cells - 1}u;
+    let owner = atomicCompareExchangeWeak(&radianceCells[slot].tag, 0u, key.y);
+    if (owner.exchanged) { radianceCells[slot].position = (vec3f(voxel) + 0.5) * exp2(f32(level)); }
+    if (owner.exchanged || owner.old_value == key.y) { return slot; }
+    i += u32(owner.old_value != 0u);
   }
   return NO_CELL;
 }
 
-fn trainIrradiance(slot: u32, value: vec3f) -> bool {
-  if (slot == NO_CELL || !all(value >= vec3f(0)) || !all(value <= vec3f(6.01))) { return false; }
-  // One estimate per receiver, before mixing with cache or temporal history.
-  if (atomicAdd(&irradiance[slot].count, 1u) >= 255u) { return false; }
-  let sample = radiance_fixed(value, 6.0, vec3f(0.5));
-  atomicAdd(&irradiance[slot].r, sample.x);
-  atomicAdd(&irradiance[slot].g, sample.y);
-  atomicAdd(&irradiance[slot].b, sample.z);
-  return true;
+// A blurred lookup hides the grid, and a blurred level hides its rings. Blur
+// back along the ray: it came through open space, not through a wall.
+fn findCell(p: vec3f, n: vec3f, d: vec3f, claim: bool) -> u32 {
+  let u = vec3f(vec3u(pathNoise, pathNoise >> 10u, pathNoise >> 20u) & vec3u(1023u)) / 1024.0;
+  let level = i32(floor(log2(cellWidth(p)) + 0.3 * (u.z - 0.5)));
+  if (claim) { return radianceSlot(p, n, level, true); }
+  let frame = basis(n);
+  var offset = frame * vec3f((u.xy - 0.5) * exp2(f32(level)), 0.0);
+  if (dot(offset, d) > 0.0) { offset = -offset; }
+  let slot = radianceSlot(p + offset, n, level, false);
+  if (slot != NO_CELL && radianceCells[slot].light.w >= 4.0) { return slot; }
+  return radianceSlot(p, n, level, false);
+}
+// The light of a cell, and one in w when there is enough of it.
+fn hitLight(slot: u32) -> vec4f {
+  if (slot == NO_CELL) { return vec4f(0); }
+  let light = radianceCells[slot].light;
+  return vec4f(light.rgb, f32(light.w >= 4.0));
+}
+fn countLookup(found: bool) {${counted ? `
+  if (found) { ${record("cacheHits")} } else { ${record("cacheMisses")} }` : ""}
+}
+fn trainCell(slot: u32, value: vec3f) {
+  if (slot == NO_CELL || !all(value >= vec3f(0)) || !all(value <= vec3f(65504))) { return; }${counted ? `
+  ${record("cacheUpdates")}` : ""}
+  if (atomicAdd(&radianceCells[slot].count, 1u) >= CELL_SAMPLES) { return; }
+  let sample = radiance_fixed(min(value, vec3f(RADIANCE_CEILING)), RADIANCE_CEILING, vec3f(0.5));
+  atomicAdd(&radianceCells[slot].r, sample.x);
+  atomicAdd(&radianceCells[slot].g, sample.y);
+  atomicAdd(&radianceCells[slot].b, sample.z);
 }
 
 @compute @workgroup_size(${threads})
-fn resolveIrradiance(@builtin(global_invocation_id) gid: vec3u) {
+fn resolveRadiance(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
-  if (atomicLoad(&irradiance[i].tag) == 0u) { return; }
-  let count = min(atomicExchange(&irradiance[i].count, 0u), 255u);
-  let age = irradiance[i].age;
+  if (atomicLoad(&radianceCells[i].tag) == 0u) { return; }
+  let count = min(atomicExchange(&radianceCells[i].count, 0u), CELL_SAMPLES);
+  var old = radianceCells[i].light;
+  let age = localAge(radianceCells[i].position, 255u);
+  if (age < 255u) { old.w = select(min(old.w, 8.0), 0.0, age <= 1u); }
+  if (params.history.x > 0.0) { old.w = 0.0; }
   if (count == 0u) {
-    if (age >= 4u) {
-      irradiance[i].light = vec4f(0);
-      irradiance[i].age = 0u;
-      irradiance[i].dark = 0u;
-      atomicStore(&irradiance[i].tag, 0u);
-    } else {
-      irradiance[i].age = age + 1u;
+    let idle = radianceCells[i].age + 1u;
+    radianceCells[i].age = idle;
+    // Light that nobody renews is soon out of date. Rays shade there again.
+    radianceCells[i].light = vec4f(old.rgb, old.w * 0.98);
+    if (idle > 120u) {
+      radianceCells[i].light = vec4f(0);
+      radianceCells[i].age = 0u;
+      atomicStore(&radianceCells[i].tag, 0u);
     }
     return;
   }
-  let sum = vec3u(atomicExchange(&irradiance[i].r, 0u), atomicExchange(&irradiance[i].g, 0u),
-                  atomicExchange(&irradiance[i].b, 0u));
-  let fresh = vec3f(sum) * ((6.0 / 2097152.0) / f32(count));
-  let old = irradiance[i].light;
-  // Do not count empty frames as evidence. A single missed light is common.
-  // More misses while still lit suspend reuse and force a fresh measurement.
-  // Reset confidence on extinction so a newly lit cell warms up from scratch.
-  let dark = select(0u, min(8u, irradiance[i].dark + count), all(sum == vec3u(0)));
-  let changed = (dark == 8u && any(old.rgb > vec3f(0))) ||
-                (irradiance[i].dark == 8u && dark == 0u && all(old.rgb == vec3f(0)));
-  let update = radiance_history(select(old.w, 0.0, changed), count, 32.0, 32.0, f32(age));
-  irradiance[i].light = vec4f(mix(old.rgb, fresh, update.y), update.x);
-  irradiance[i].dark = dark;
-  irradiance[i].age = 0u;
+  let sum = vec3u(atomicExchange(&radianceCells[i].r, 0u), atomicExchange(&radianceCells[i].g, 0u),
+                  atomicExchange(&radianceCells[i].b, 0u));
+  let fresh = vec3f(sum) * ((RADIANCE_CEILING / 2097152.0) / f32(count));
+  let samples = min(old.w + f32(count), 64.0);
+  let slow = saturate(max(f32(count) / samples, 1.0 / 16.0));
+  let quick = max(slow, min(f32(count) / 6.0, 1.0));
+  // Nothing announces a new texture, a moving shadow or an animated colour.
+  // Hold the long mean within the error of a short one, which follows them.
+  let memory = vec4f(unpack2x16float(radianceCells[i].recent.x), unpack2x16float(radianceCells[i].recent.y));
+  let away = abs(fresh - memory.rgb);
+  let recent = mix(memory.rgb, fresh, quick);
+  let spread = mix(memory.a, max(away.r, max(away.g, away.b)), quick);
+  let light = clamp(mix(old.rgb, fresh, slow), recent - 0.5 * spread, recent + 0.5 * spread);
+  radianceCells[i].recent = vec2u(pack2x16float(recent.rg), pack2x16float(vec2f(recent.b, spread)));
+  radianceCells[i].light = vec4f(light, samples);
+  radianceCells[i].age = 0u;
 }
 `;
-
-export function irradianceTrace(adaptive: boolean, probe: boolean) {
-  return {
-    budget: /* wgsl */ `
-    var slot = NO_CELL;
-    if (traceDiffuse) {
-      let row = movementAt(textureLoad(normals,pixel,0));
-      slot = irradianceSlot(world, normal, u32(row.info.x));
-    }
-    let guide = ${adaptive ? "motion" : "textureLoad(velocity,pixel,0)"};
-    var prior = vec4f(0);
-    var age = 0u;
-    if (slot != NO_CELL && guide.z >= 2.0 && length(guide.xy) < 12.0${adaptive ? " && (flags & FULL_DIFFUSE) == 0u" : ""}) {
-      age = irradiance[slot].age;
-      let light = irradiance[slot].light;
-      if (age < 3u && (irradiance[slot].dark == 0u || all(light.rgb == vec3f(0)))) {
-        prior = light;
-      }
-    }
-    let trusted = prior.w >= 12.0;
-    if (trusted) {
-      // Keep the stratification of the original estimator on refresh frames.
-      // Refresh two of every three columns. Shift each row independently
-      // so sudden lighting changes have fresh neighbours in every tile.
-      // Three phases avoid locking onto the four half-resolution subpixels.
-      let diffuseCell = id.xy / u32(diffuseStride / stride);
-      let refresh = (u32(params.radii.w) + diffuseCell.x + pcg(diffuseCell.y) % 3u) % 3u != 2u;
-      counts.y = select(0u, counts.y, refresh || age >= 2u || guide.z < 3.0 || length(guide.xy) > 3.0);
-    }
-    ${
-      probe
-        ? `${record("cacheHits", "u32(trusted)")}
-    ${record("cacheReuses", "u32(traceDiffuse && counts.y == 0u)")}
-    ${record("cacheMisses", "u32(traceDiffuse && !trusted)")}`
-        : ""
-    }`,
-    finish: /* wgsl */ `
-    if (counts.y != 0u) {
-      let trained = trainIrradiance(slot, radiance[0].rgb / PI);
-      ${probe ? record("cacheUpdates", "u32(trained)") : ""}
-    }
-    // Let the first nonzero sample through at full strength.
-    if (trusted && any(prior.rgb > vec3f(0))) {
-      radiance[0] = vec4f(mix(prior.rgb * PI, radiance[0].rgb, select(0.5, 0.0, counts.y == 0u)), 1.0);
-    }`,
-  };
-}

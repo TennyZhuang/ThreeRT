@@ -116,7 +116,7 @@ fn cameraScattering(pixel: vec2i, size: vec2u, z: f32) -> vec4f {
 `;
 
 // This contribution already lies on the eye ray. Add it after the BRDF,
-// never to the irradiance probes or the mirror radiance. Foreground depth
+// never to the radiance cache or the mirror radiance. Foreground depth
 // gates prevent a bright beam behind a wall from crossing the silhouette.
 export function fogResolve(target: THREE.StorageTexture, half: boolean, ortho: boolean) {
   return Fn(() => {

@@ -24,7 +24,7 @@ What `renderer.getHybridStats()`, `pass.stats` and the compatibility report say.
 
 | Field | Values |
 | --- | --- |
-| `radianceCacheReason` | `no-diffuse`: no diffuse samples. `temporal-required`: the built-in temporal filter is off. `native-library`: the host lacks the shared functions. `storage-limit`: no binding or buffer room. |
+| `radianceCacheReason` | `temporal-required`: the built-in temporal filter does not own the lighting history. `storage-limit`: no binding or buffer room. |
 | `reflectionGuideReason` | `attachment-limit`, `texture-limit`: reflections use geometric normals and scalar roughness. |
 | `reflectionHistoryReason` | `history-reset`, `missing-color`, `medium`, `previous-medium`: the last frame's color cannot be reused. Hardware reflections and temporal denoising still run. |
 

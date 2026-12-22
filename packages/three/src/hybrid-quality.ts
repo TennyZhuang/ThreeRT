@@ -15,16 +15,16 @@ const low = {
 } as const;
 const medium = {
   ...low, renderScale: renderScales.quality,
-  shadowSamples: 6, aoSamples: 8, diffuseSamples: 3, reflectionSamples: 4,
+  shadowSamples: 6, aoSamples: 8, diffuseSamples: 2, reflectionSamples: 2,
 } as const;
 const high = {
   ...medium, renderScale: 0.87,
-  shadowSamples: 10, aoSamples: 12, diffuseSamples: 6, reflectionSamples: 8,
+  shadowSamples: 10, aoSamples: 12, diffuseSamples: 4, reflectionSamples: 4,
   maxTransparentLayers: 8, maxTransmissionCrossings: 8,
 } as const;
 const ultra = {
   ...high, renderScale: renderScales.native, rayScale: 1,
-  shadowSamples: 16, aoSamples: 24, diffuseSamples: 12, reflectionSamples: 12,
+  shadowSamples: 16, aoSamples: 24, diffuseSamples: 8, reflectionSamples: 8,
   reflectionBounces: 2, maxTransparentLayers: 12,
 } as const;
 

@@ -12,7 +12,7 @@ export const rayBytes = 32;
 export const frameBytes = 112;
 export const shadeWidth = 64;
 
-export function hitQueueWGSL(candidates: boolean, diffuseBounces = 1) {
+export function hitQueueWGSL(candidates: boolean, diffuseBounces = 1, sharesRadiance = false) {
   return /* wgsl */ `
 struct RayEntry {
   bary: vec2f, t: f32, address: u32,
@@ -50,7 +50,7 @@ fn cellAddress(cell: vec2u) -> u32 {
 }
 fn sampleAddress(cell: vec2u, ray: u32) -> u32 { return cellAddress(cell) + 1u + ray; }
 
-fn classifyHit(origin: vec3f, d: vec3f, address: u32, mirror: bool) {
+fn classifyHit(origin: vec3f, d: vec3f, address: u32, mirror: bool, spread: f32) {
   // A new path has its complete crossing and layer budgets. Candidate
   // coverage is identical to the inline query, including alpha discards.
   var q: ray_query;
@@ -71,7 +71,7 @@ fn classifyHit(origin: vec3f, d: vec3f, address: u32, mirror: bool) {
     hitFrames[slot].inverse = transpose(hit.world_to_object);
   }
   let flags = u32(hit.front_face) | (u32(mirror) << 1u);
-  rayValues[address] = vec4f(d,f32(flags));
+  rayValues[address] = vec4f(d,f32(flags) + 0.5 * spread);
   let key = u32(resolveHit(slot,geo,prim).row.emission.w) % ${bins}u;
   let rank = atomicAdd(&hitQueue.bins[key].count,1u);
   let k = atomicAdd(&hitQueue.size,1u);
@@ -109,12 +109,13 @@ fn shadeHits(@builtin(global_invocation_id) id: vec3u) {
   firstIntersection = SurfaceIntersection(1u,r.t,r.slot,r.geometry,r.primitive,r.bary,(flags & 1u) != 0u,
     transpose(hitFrames[r.slot].model),transpose(hitFrames[r.slot].inverse));
   let mirror = (flags & 2u) != 0u;
-  ${diffuseBounces > 1 ? `// Sorting must not change the sample sequence. Recover its global
+  ${sharesRadiance || diffuseBounces > 1 ? `// Sorting must not change the sample sequence. Recover its global
   // cell and sample index from the tile-local storage address.
   let index = r.address / cellStride();
   let cell = rayTile.xy + vec2u(index % rayTile.z, index / rayTile.z);
   let sampleIndex = r.address % cellStride() - 1u;
-  diffuseSeed = pathSeed(cell, sampleIndex, mirror);` : ""}
+  diffuseSeed = pathSeed(cell, sampleIndex, mirror);
+  ${sharesRadiance ? "beginPath(cell, sampleIndex, 2.0 * fract(ray.w));" : ""}` : ""}
   rayValues[r.address] = incoming(origin,ray.xyz,select(${diffuseBounces}u,u32(params.bounce.z),mirror),mirror);
 }
 `;

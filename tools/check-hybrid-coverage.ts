@@ -22,21 +22,20 @@ run(process.execPath,["tools/build.ts","--renderer","hybrid","--js-only","--entr
   "webgpu/tests/entries/sparse-rays.ts","--quality","medium","--upscaler","off","--coverage-repair",
   "--ray-sampling","sobol","--diffuse-bounces","1","--denoiser","spatial","--out",app],root);
 const src=readFileSync(join(app,"sample.js"),"utf8");
-for(const mode of ["control","sparse","full","adaptive","cache"]) {
+for(const mode of ["control","sparse","full","adaptive"]) {
   const frames=join(app,mode);
   mkdirSync(frames);
   const settings:Record<string,unknown>={};
   if(mode==="control")settings.coverageRepair=false;
   if(mode==="full")settings.rayScale=1;
   if(mode==="adaptive")Object.assign(settings,{raySampling:"adaptive",denoiser:"temporal"});
-  if(mode==="cache")Object.assign(settings,{raySampling:"adaptive",denoiser:"temporal",radianceCache:true});
   writeFileSync(join(app,"test.js"),"globalThis.testCoverage="+JSON.stringify(frames.replaceAll("\\","/"))+
     ";Object.assign(__native.sys,"+JSON.stringify(settings)+");\n"+src);
   const log=run(host,["--live","--runtime","runtime.js","--script","test.js","--frames","4",
     "--size","257x145","--timeout","150"],app);
   writeFileSync(join(app,mode+".log"),log);
-  const repairs=mode==="sparse"||mode==="adaptive"||mode==="cache";
-  if(mode==="cache")assert.match(log,/radiance cache true/);
+  const repairs=mode==="sparse"||mode==="adaptive";
+  if(mode==="adaptive")assert.match(log,/radiance cache true/);
   assert.ok(log.includes("coverage 0 "+(mode==="full"?257:129)+" "+(repairs?257*145*4+24:0)),log.slice(-600));
   for(let i=0;i<4;i++){
     const image=PNG.sync.read(readFileSync(join(frames,i+".png")));

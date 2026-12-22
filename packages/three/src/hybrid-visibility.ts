@@ -8,7 +8,7 @@ import { decodeNormal, reflectionGuide } from "./hybrid-guide.ts";
 import { depthWGSL } from "./hybrid-depth.ts";
 import { mediaFields } from "./hybrid-media.ts";
 import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
-import { irradianceTrace, radianceWGSL } from "./hybrid-radiance.ts";
+import { radianceWGSL } from "./hybrid-radiance.ts";
 import { scatterWGSL } from "./hybrid-fog-scattering.ts";
 import { thinDeclarations, thinTrace } from "./hybrid-thin-reflections.ts";
 import { gradientFields } from "./hybrid-environment.ts";
@@ -71,11 +71,7 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
   const filterIrradiance = !!(bounce && temporal && options.filterIrradiance);
   const filterReflections = !!(bounce && temporal && options.reflectionDenoising);
   const sampler = samplingWGSL(sampling, !!counters?.sampling, grid.mixed);
-  const cache = options.radianceLibrary && bounce && temporal
-    ? irradianceTrace(sampler.adaptive, !!counters?.sampling)
-    : undefined;
-  // Keep the ordinary counters in main. With the cache, only the indirect
-  // entry knows how many secondary samples were actually scheduled.
+  const cache = !!(options.radianceLibrary && bounce && temporal);
   const interleave = grid.hasHalf && temporal && !!bounce;
   const metalness = temporal ? "movementAt(textureLoad(normals,pixel,0)).info.w" : "0.0";
   // Sparse repair only replaces unsupported half-rate signals. Keep the
@@ -87,7 +83,7 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
     const tiled = options.materialBinning && !direct;
     const indirect = !!bounce && (!split || !direct);
     const thin = indirect && options.thinReflections;
-    const deferred = thin && !cache;
+    const deferred = thin;
     const call = enqueue ? "traceDirections(" : deferred ? "query = EyeRay(" : "radiance = indirect(false, ";
     // Repair writes resolved RGB and roughness, discarding tap support.
     const support = deferred ? "" : recovery ? ", !repair" : ", true";
@@ -113,7 +109,6 @@ fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u)
   ${direct ? "var result = vec4f(1.0);" : ""}
   ${indirect ? "var radiance: mat2x4f;" : ""}
   ${thin ? "var query: EyeRay;" : ""}
-  ${thin && sampler.adaptive ? "var skipSpecular = false;" : ""}
   if (z < 1.0 && material.w >= 0.0) {
     let world = unproject(pixel, size, z);
     let pos = world.xyz;
@@ -139,7 +134,7 @@ fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u)
         }
       }
     }` : ""}
-    ${direct ? sampler.budgets : samplingWGSL(sampling, false, grid.mixed).budgets}${direct && !cache ? sampler.indirect : ""}
+    ${direct ? sampler.budgets : samplingWGSL(sampling, false, grid.mixed).budgets}${direct ? sampler.indirect : ""}
 ${direct ? `    if (traceShadow) {
       let shadowCell = id.xy / u32(shadowStride / stride);
       for (var i = 0u; i < u32(params.sampling.x); i++) {
@@ -153,13 +148,11 @@ ${direct ? `    if (traceShadow) {
       }
       result.a = ambient(origin, normal, shadowCell, counts.x);
     }` : ""}
-    ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
+    ${indirect ? `
     let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
-    ${call}pos, bias, normal, lobe.xyz, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
-    if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
+    ${call}pos, bias, normal, lobe.xyz, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});` : ""}
   }
   ${thin ? thinTrace(recovery) : ""}
-  ${thin && sampler.adaptive ? "if (skipSpecular) { radiance[1].w = -1.0; }" : ""}
   ${direct && colored ? `if (traceShadow && (z >= 1.0 || material.w < 0.0)) {
     for (var i = 0u; i < u32(params.sampling.x); i++) { textureStore(chroma,id.xy,i,vec4f(1)); }
   }` : ""}
@@ -239,8 +232,7 @@ ${library}
 ${counters ? counterWGSL : ""}
 ${sampler.declarations}
 ${bounce ? sampler.emitter : ""}
-${cache ? options.radianceLibrary : ""}
-${cache ? radianceWGSL : ""}
+${cache ? options.radianceLibrary + radianceWGSL(!!counters?.sampling) : ""}
 
 fn shadowLamp(i: u32) -> ShadowLamp {${extraShadows ? `
   if (i >= 3u) { return params.extra[i-3u]; }` : ""}
@@ -332,7 +324,7 @@ ${bounce}
 ${temporal || guide || options.thinReflections ? decodeNormal : ""}
 ${guide ? reflectionGuide : ""}
 ${temporal ? decodeMotion + temporalWGSL({
-  bounce: !!bounce, adaptive: sampler.adaptive, deformed, cache: !!cache, guide, filterIrradiance,
+  bounce: !!bounce, adaptive: sampler.adaptive, deformed, guide, filterIrradiance,
   independent: filterReflections,
 }) : rawReceiver}
 
@@ -356,7 +348,7 @@ fn sourcePixel(cell: vec2i, size: vec2u) -> vec2i {
 
 ${trace("main")}${options.materialBinning ? "\n\n" + trace("traceHits") : ""}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
 
-${resolveWGSL(grid, { bounce: !!bounce, adaptive: sampler.adaptive, colored, extraShadows, filterIrradiance, filterReflections,
+${resolveWGSL(grid, { bounce: !!bounce, colored, extraShadows, filterIrradiance, filterReflections,
   filterFull: options.filterFull ?? true, guide, recovery })}
 `;
 }

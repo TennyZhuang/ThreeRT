@@ -1,7 +1,7 @@
 // A surface that absorbs nothing disappears in a uniform environment. This
 // catches indirect light that is counted twice or lost, whatever its source.
 import * as T from "three/webgpu";
-import { vec3 } from "three/tsl";
+import { lights, vec3 } from "three/tsl";
 import { createHybridPass, type HybridOptions } from "@threert/three/hybrid";
 
 declare const __threertGpuCanvas: HTMLCanvasElement;
@@ -127,6 +127,18 @@ async function main() {
   }
   for (const [i, source] of Object.keys(sources).entries()) check("wall " + source, blocked[i]!, blocked[0]!, 0.02);
   if (!(blocked[0]! < 0.8 * level && blocked[0]! > 0.45 * level)) failures.push("wall occlusion " + blocked[0]);
+
+  // The ambient light of a single material is out of reach of any ray that
+  // leaves it. A mirror shows such a panel behind the camera.
+  for (const lobe of ["both", "bounces"]) {
+    const studio = new T.Scene();
+    const card = new T.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 1, side: T.DoubleSide });
+    card.lightsNode = lights([new T.AmbientLight(0xffffff, level * Math.PI)]);
+    const panel = new T.Mesh(new T.PlaneGeometry(400, 400), card);
+    panel.position.z = 10;
+    studio.add(panel, new T.Mesh(new T.SphereGeometry(0.8, 64, 32), materials.mirror!()));
+    check("own ambient " + lobe, await draw(studio, lobes[lobe]!), level, 0.03);
+  }
 
   // Rays can't evaluate an environment graph. Three alone lights its receivers.
   const graph = world("ambient");
