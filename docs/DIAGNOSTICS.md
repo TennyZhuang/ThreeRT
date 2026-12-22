@@ -34,7 +34,7 @@ The first lines are the verdict and its reasons.
 | --- | --- | --- |
 | Starting, Checking | `checking` | The game has no GPU device yet, or something is still unknown, such as ray tracing pipelines being built |
 | Compatible | `ok` | Everything the project asks for is here. Errors the game logged are counted, but not blamed on compatibility |
-| Runs with limits | `limited` | It runs with less than it asked for: no ray tracing on this GPU, lighter settings on a handheld, another upscaler |
+| Runs with limits | `limited` | It runs with less than it asked for: no ray tracing on this GPU, lighter settings on a handheld, another upscaler, no graphics card, or GPU errors while it ran |
 | Not compatible | `blocked` | A need is not met: package format, renderer, a required feature, WebGPU device features or limits, controls |
 | Stopped by an error, Could not start | `failed` | Every need is met, and it failed anyway. The reason is the error |
 | Ended unexpectedly | `failed` | The app went away during the session. Android adds what the system recorded: a native crash, no memory, no answer |
@@ -44,7 +44,7 @@ Then one line per fact. `[ok]` matches, `[note]` is worth knowing, `[!]` runs di
 
 | Section | What it has |
 | --- | --- |
-| Project and client | The match itself: package format, renderer, each of `rendererRequirements`, the WebGPU device the game asked for, ray tracing and why a view is not traced, its settings against what this device applied, three.js, controls |
+| Project and client | The match itself: package format, renderer, each of `rendererRequirements`, the WebGPU device the game asked for, a missing graphics card, GPU errors such as running out of memory, ray tracing and why a view is not traced, its settings against what this device applied, three.js, controls |
 | Runtime | The renderers installed and their features, compute, extensions, missing web APIs, the page runtime's commit |
 | GPU | Name and backend, ray queries, optional WebGPU features, limits below WebGPU's defaults |
 | Session | Project, version, package digest and address, client, device, system, drawn size, frame rate |
@@ -93,7 +93,7 @@ A shell draws `verdict` and `sections` as they are and copies `text`. `data` has
 they do not know. `schema` changes only if an existing field changes its meaning.
 
 The page watches what already goes through the runtime: `ThreeRT.resolveRenderer`, `GPUAdapter.requestDevice`,
-`console.warn` and `console.error`, and the error that ends a session. It adds no work to a frame. The one exception
+the device's `uncapturederror`, `console.warn` and `console.error`, and the error that ends a session. It adds no work to a frame. The one exception
 is the one-second frame count above.
 
 The shell adds what only it knows: a failure outside the page, a project it could not download or read, and a session

@@ -5,7 +5,7 @@
 // Only a session whose shell passes `boot.client` reports: the library's own page and a packaged app do not.
 import {sessionBoot} from './launch.ts';
 import {supportsRayQueries} from '../../webgpu/js/admission.ts';
-import {buildReport, type Facts, type Gpu, type Problem, type Rays} from './compatibility.ts';
+import {buildReport, type Facts, type Gpu, type GpuError, type Problem, type Rays} from './compatibility.ts';
 
 declare const __THREERT_COMMIT__:string;
 const g=globalThis as any;
@@ -21,7 +21,7 @@ const WEB_APIS=[
 export function installReport() {
   const boot=sessionBoot, client=boot?.client, post=g.__androidPost;
   if(!client||typeof post!=='function')return;
-  const opened=Date.now(), problems:Problem[]=[], requests:Facts['requests']=[];
+  const opened=Date.now(), problems:Problem[]=[], requests:Facts['requests']=[], gpuErrors:GpuError[]=[];
   let device:Facts['device'], ready=false, failure:string|undefined, fps:number|undefined, dropped=0, sampling=false;
   const seconds=()=>(Date.now()-opened)/1000;
   // One fact the page cannot give must not lose the others.
@@ -32,7 +32,7 @@ export function installReport() {
     const info=attempt(()=>JSON.parse(native?.info?.()??'null'));
     if(!info)return null;
     return {name:info.info?.device??'',vendor:info.info?.vendor,backend:info.info?.architecture,features:info.features??[],limits:info.limits??{},
-      rayQueries:typeof native.createRayScene==='function',rayLibrary:supportsRayQueries(native)};
+      rayQueries:typeof native.createRayScene==='function',rayLibrary:supportsRayQueries(native),software:info.info?.isFallbackAdapter||undefined};
   }
   function rays():Rays|undefined {
     if(boot.game?.renderer!=='hybrid')return;
@@ -63,7 +63,7 @@ export function installReport() {
       capabilities:g.ThreeRT.capabilities,gpu:gpu(),device,requests,rays:rays(),settings:boot.game?.renderer==='hybrid'?g.__hybridSettings:undefined,
       surface,fps,graphics:boot.adaptive?[boot.quality,boot.preset].filter(Boolean).join(' · '):undefined,
       web:{present:WEB_APIS.filter(has),missing:WEB_APIS.filter(x=>!has(x))},
-      problems,...(dropped?{dropped}:{}),failure,
+      problems,...(dropped?{dropped}:{}),...(gpuErrors.length?{gpuErrors}:{}),failure,
     };
   }
   // A report must never be what stops a game.
@@ -93,10 +93,10 @@ export function installReport() {
     g.requestAnimationFrame(frame);
   }
 
-  const warn=g.console.warn.bind(g.console);
+  const warn=g.console.warn.bind(g.console), line=(s:string)=>s.replace(/\s+/g,' ').trim().slice(0,500);
   function problem(level:'warn'|'error',args:unknown[]) {
     let message='';
-    try{message=args.map(a=>a instanceof Error?`${a.name}: ${a.message}`:typeof a==='object'&&a?JSON.stringify(a)??'':String(a)).join(' ').replace(/\s+/g,' ').slice(0,300);}catch{message='(unreadable)';}
+    try{message=line(args.map(a=>a instanceof Error?`${a.name}: ${a.message}`:typeof a==='object'&&a?JSON.stringify(a)??'':String(a)).join(' '));}catch{message='(unreadable)';}
     if(!message)return;
     const same=problems.find(p=>p.message===message&&p.level===level);
     if(same){same.count++;return;}
@@ -136,9 +136,20 @@ export function installReport() {
   if(requestDevice)adapter.requestDevice=function(desc?:any){
     const asked={requiredFeatures:[...(desc?.requiredFeatures??[])].map(String),requiredLimits:{...(desc?.requiredLimits??{})}};
     const made=requestDevice.call(this,desc);
-    made.then(()=>{device=asked;running();},(error:unknown)=>{device={...asked,error:String((error as Error)?.message??error)};soon(0);});
+    made.then((gpuDevice:any)=>{device=asked;attempt(()=>watch(gpuDevice));running();},(error:unknown)=>{device={...asked,error:String((error as Error)?.message??error)};soon(0);});
     return made;
   };
+  // Beside the game's own listener. One that handles these itself would leave no message in the console.
+  function watch(gpuDevice:any) {
+    gpuDevice.addEventListener('uncapturederror',(event:any)=>{
+      const name=String(event.error?.constructor?.name), message=line(String(event.error?.message??''));
+      const kind=name==='GPUOutOfMemoryError'?'out-of-memory':name==='GPUInternalError'?'internal':'validation';
+      const same=gpuErrors.find(e=>e.kind===kind);
+      if(same){same.count++;return;}
+      gpuErrors.push({kind,count:1,message});
+      soon(500);
+    });
+  }
   function running() {
     if(ready)return;
     ready=true;

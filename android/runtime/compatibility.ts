@@ -26,7 +26,11 @@ export interface Project {
 export interface Gpu {
   name:string; vendor?:string; backend?:string; features:string[]; limits:Record<string,number>;
   rayQueries:boolean; rayLibrary:boolean;
+  /** Draws on the processor: no graphics card, or no driver for it. */
+  software?:boolean;
 }
+/** What the GPU reported outside the game's own error scopes, once for each kind, with the first message. */
+export interface GpuError {kind:'validation'|'out-of-memory'|'internal'; count:number; message:string}
 export interface Rays {
   wanted:boolean; available?:boolean; enabled?:boolean; active?:boolean; rasterReason?:string|null; error?:string;
   denoiser?:string; upscaler?:string; reconstructionFallback?:string|null; size?:string; skippedMeshes?:number; fallbackMaterials?:number;
@@ -50,6 +54,7 @@ export interface Facts {
   graphics?:string;
   web:{present:string[]; missing:string[]};
   problems:Problem[]; dropped?:number;
+  gpuErrors?:GpuError[];
   failure?:string;
 }
 export interface Report {schema:number; verdict:Verdict; sections:Section[]; text:string; data:Facts}
@@ -182,6 +187,17 @@ function rayRows(f:Facts):Judged[] {
   return rows;
 }
 
+/** Every need can be met and the picture still lack parts: what the GPU itself said while the game ran. */
+function deviceRows(f:Facts):Judged[] {
+  const rows:Judged[]=[];
+  if(f.gpu?.software)rows.push({label:'Graphics card',value:'None',level:'warn',detail:`${f.gpu.name||'The GPU'} draws on the processor.`,
+    reason:`This device draws on the processor, not a graphics card (${f.gpu.name||'unnamed'}), so it is very slow. Its graphics driver may be missing.`});
+  for(const {kind,message} of f.gpuErrors??[])rows.push(kind==='out-of-memory'
+    ?{label:'GPU memory',value:'Ran out',level:'warn',detail:message,reason:'The GPU ran out of memory while it ran, so parts of the picture can be missing.'}
+    :{label:'Drawing',value:'Refused in part',level:'warn',detail:message,reason:'The GPU refused some of what the project draws, so parts of the picture can be missing.'});
+  return rows;
+}
+
 function matchRows(f:Facts):Judged[] {
   const p=f.project, rows:Judged[]=[], installed=f.capabilities.installedRenderers;
   if(p.format!==undefined)rows.push(p.format===PACKAGE_FORMAT
@@ -199,7 +215,7 @@ function matchRows(f:Facts):Judged[] {
   if(f.device?.error)rows.push({label:'WebGPU device',value:'Refused',level:'fail',detail:f.device.error});
   else if(f.device)rows.push({label:'WebGPU device',value:'Granted',level:'ok',
     detail:f.device.requiredFeatures.length?'With '+list(f.device.requiredFeatures):undefined});
-  rows.push(...rayRows(f));
+  rows.push(...deviceRows(f),...rayRows(f));
   const {three,pageThree}=f.runtime, built=p.builtWith?.three;
   if(three) {
     const older=built&&revision(built)!==revision(three);

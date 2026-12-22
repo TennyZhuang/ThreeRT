@@ -265,10 +265,11 @@ public sealed class Page
         progress?.Stop();
         progress = null;
         SaveStorage();
+        // Before the stop, which waits for the frame being drawn: the person closed it, however long that takes.
+        ClientFacts.Kept.End();
         if (started) Native.threert_stop();
         started = false;
         inbox.Clear();
-        ClientFacts.Kept.End();
         resources?.Close();
         resources = null;
         if (View is { } v)

@@ -58,6 +58,9 @@ export class GPUValidationError extends GPUError {}
 export class GPUOutOfMemoryError extends GPUError {}
 export class GPUInternalError extends GPUError {}
 const ERROR_KINDS = [GPUValidationError, GPUOutOfMemoryError, GPUInternalError];
+// three.js logs an error by its class's name, which minifying takes away.
+for (const [kind, name] of [[GPUError, "GPUError"], [GPUValidationError, "GPUValidationError"], [GPUOutOfMemoryError, "GPUOutOfMemoryError"], [GPUInternalError, "GPUInternalError"]] as const)
+  Object.defineProperty(kind, "name", { value: name, configurable: true });
 
 export class GPUPipelineError extends Error {
   reason: string;
@@ -1241,8 +1244,8 @@ export class GPUQueue {
 class GPUSupportedFeatures extends Set<string> {}
 class GPUSupportedLimits { [k: string]: number; constructor(l: Record<string, number>) { Object.assign(this, l); } }
 class GPUAdapterInfo {
-  vendor: string; architecture: string; device: string; description: string; subgroupMinSize = 4; subgroupMaxSize = 128; isFallbackAdapter = false;
-  constructor(i: any) { this.vendor = i.vendor; this.architecture = i.architecture; this.device = i.device; this.description = i.description; }
+  vendor: string; architecture: string; device: string; description: string; subgroupMinSize = 4; subgroupMaxSize = 128; isFallbackAdapter: boolean;
+  constructor(i: any) { this.vendor = i.vendor; this.architecture = i.architecture; this.device = i.device; this.description = i.description; this.isFallbackAdapter = !!i.isFallbackAdapter; }
 }
 
 export class GPUDevice extends EventTarget {
@@ -1361,11 +1364,12 @@ export class GPUAdapter {
   readonly features: GPUSupportedFeatures;
   readonly limits: GPUSupportedLimits;
   readonly info: GPUAdapterInfo;
-  readonly isFallbackAdapter = false;
+  readonly isFallbackAdapter: boolean;
   /** @internal */ constructor(info: any) {
     this.features = new GPUSupportedFeatures(info.features);
     this.limits = new GPUSupportedLimits(info.limits);
     this.info = new GPUAdapterInfo(info.info);
+    this.isFallbackAdapter = this.info.isFallbackAdapter;
   }
   requestAdapterInfo() { return Promise.resolve(this.info); }
   requestDevice(desc?: any): Promise<GPUDevice> {

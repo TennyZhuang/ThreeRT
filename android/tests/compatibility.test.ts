@@ -100,6 +100,18 @@ test('an error is not blamed on compatibility, and low limits are only a note',(
   assert.match(logged.text,/Error at 4 s × 3: boom/);
 });
 
+test('a match on paper is not Compatible when the GPU itself says otherwise',()=>{
+  const full=buildReport(facts({gpuErrors:[{kind:'out-of-memory',count:11,message:'In Queue::submit Not enough memory left.'}]}));
+  assert.equal(full.verdict.level,'limited');
+  assert.match(full.verdict.reasons[0],/ran out of memory/);
+  assert.match(row(full,'GPU memory')!.detail!,/Not enough memory left/);
+  const refused=buildReport(facts({gpuErrors:[{kind:'validation',count:1,message:'Validation Error'}]}));
+  assert.match(refused.verdict.reasons[0],/refused some of what the project draws/);
+  const processor=buildReport(facts({gpu:{...facts().gpu!,name:'Microsoft Basic Render Driver',software:true}}));
+  assert.equal(processor.verdict.level,'limited');
+  assert.match(processor.verdict.reasons[0],/on the processor, not a graphics card \(Microsoft Basic Render Driver\)/);
+});
+
 test('the report leaves out who and where the person is',()=>{
   assert.equal(scrubText('open /Users/jane doe/Library/x.bin failed'),'open ~/Library/x.bin failed');
   assert.equal(scrubText('at C:\\Users\\Jane Doe\\AppData\\Local\\ThreeRT'),'at ~\\AppData\\Local\\ThreeRT');
@@ -152,7 +164,7 @@ test('the page reports a real package: what it asked for, what it got, and a fai
   assert.equal(good.last().verdict.level,'checking');
   await runInNewContext(game,good.host);
   assert.equal(good.host.entered,true);
-  await (await good.host.navigator.gpu.requestAdapter()).requestDevice();
+  const device=await (await good.host.navigator.gpu.requestAdapter()).requestDevice();
   good.host.__androidEvent({type:'compatibility'},null);
   const report=good.last();
   assert.equal(report.asked,true);
@@ -161,6 +173,13 @@ test('the page reports a real package: what it asked for, what it got, and a fai
   assert.equal(row(report,'Drawn at')?.value,'1280 × 720');
   assert.equal(row(report,'Ray tracing settings')?.value,'All 2 applied');
   assert.deepEqual(report.data.requests.map((r:any)=>r.renderer),['raster']);
+  assert.equal(report.data.gpuErrors,undefined);
+  // The native queue's error, as it reaches the page: its kind survives, and so does its cause.
+  Object.assign(good.host.__native.gpu,{submit:()=>1,takeErrors:()=>[1,'In Queue::submit\n  Not enough memory left.']});
+  device.queue.submit([]);
+  good.host.__androidEvent({type:'compatibility'},null);
+  assert.deepEqual(good.last().data.gpuErrors,[{kind:'out-of-memory',count:1,message:'In Queue::submit Not enough memory left.'}]);
+  assert.equal(good.last().verdict.title,'Runs with limits');
 
   // Switched off: the package refuses to start, and the last report says why.
   const bad=page(rays,{rayTracing:false});
