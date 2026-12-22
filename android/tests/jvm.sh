@@ -24,3 +24,5 @@ trap 'rm -rf "$classes"' EXIT
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.ProjectLinkTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/PackageUpdate.java PackageUpdateTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.PackageUpdateTest
+"$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/ReportVerdict.java ReportVerdictTest.java
+"$java_home/bin/java" -ea -cp "$classes" dev.threert.play.ReportVerdictTest

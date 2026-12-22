@@ -201,8 +201,10 @@ final class Library: ObservableObject {
                 if let u = URL(string: name, relativeTo: url)?.absoluteURL, u.absoluteString.hasPrefix(base.absoluteString) { pins[u] = sha }
             }
         }
+        var package: [String: Any] = ["source": "Meshy Land", "files": play, "digest": sha]
+        if let requirements = game["rendererRequirements"] { package["rendererRequirements"] = requirements }
         return Launch(kind: .hosted, id: title.id, title: title.name, game: game, url: url, renderer: title.renderer,
-                      scope: .hosted(base: base), pins: pins, resolution: 0)
+                      scope: .hosted(base: base), pins: pins, resolution: 0, package: package)
     }
 
     // ---- GitHub projects --------------------------------------------------------------------
@@ -513,7 +515,7 @@ final class Library: ObservableObject {
         origin.path = "/"
         return Launch(kind: .package, id: p.id, title: p.name, game: game, url: index, renderer: files.renderer ?? p.renderer,
                       scope: .package(origin: origin.url!, root: filesURL.deletingLastPathComponent()), pins: pins, resolution: files.resolution ?? p.resolution ?? 0,
-                      bytes: files.total)
+                      bytes: files.total, package: files.about.merging(["source": "GitHub", "files": filesURL.absoluteString]) { $1 })
     }
 
     /// Bytes the downloaded packages and pinned files take.

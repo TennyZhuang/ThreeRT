@@ -221,6 +221,7 @@ public sealed class MainWindow : Window
                 // The pill stays the whole time a hybrid project plays (docs/RAY-TRACING-SWITCH.md): it is updated in
                 // place, not rebuilt, so its lamp eases and breathes.
                 rayPill = new RayPill();
+                right.Children.Add(Live(UI.IconButton(Glyph.Report, "Compatibility report (Ctrl+Shift+I)", () => ShowReport())));
                 right.Children.Add(Live(rayPill.Root));
                 right.Children.Add(Live(UI.IconButton(Glyph.FullScreen, "Full screen (F11)", ToggleFullScreen)));
                 UpdateBar();
@@ -335,7 +336,15 @@ public sealed class MainWindow : Window
         catch (Exception e)
         {
             Notify(e.Message);
+            Refused(id, e);
         }
+    }
+
+    /// The library could not open it: the reason stays in Settings' reports after the notice is gone.
+    static void Refused(string id, Exception e)
+    {
+        var (title, package) = Library.Shared.Known(id);
+        ClientFacts.Kept.Refused(title, ClientFacts.Json(), package, e.Message);
     }
 
     /// Plays a GitHub project: downloads it first, or brings an installed copy up to date.
@@ -351,6 +360,7 @@ public sealed class MainWindow : Window
         catch (Exception e)
         {
             Notify($"{project.Name}: {e.Message}");
+            Refused(project.Id, e);
         }
     }
 
@@ -378,7 +388,7 @@ public sealed class MainWindow : Window
             var message = UI.Text(failure, 12, false, Ink.Bone2, mono: true, lines: 8, select: true);
             message.TextWrapping = TextWrapping.Wrap;
             message.TextAlignment = TextAlignment.Center;
-            var buttons = UI.H(8, UI.Button("Back to Library", null, Kind.Ghost, Stop), UI.Button("Try Again", null, Kind.Primary, () => Play(ScreenId)));
+            var buttons = UI.H(8, UI.Button("Back to Library", null, Kind.Ghost, Stop), UI.Button("Report…", null, Kind.Secondary, () => ShowReport()), UI.Button("Try Again", null, Kind.Primary, () => Play(ScreenId)));
             buttons.HorizontalAlignment = HorizontalAlignment.Center;
             buttons.Margin = new Thickness(0, 6, 0, 0);
             var title = UI.Text("The game stopped", 14, true, Ink.FaultText);
@@ -482,6 +492,7 @@ public sealed class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (ctrl && shift && e.Key == VirtualKey.I && Playing) { ShowReport(); e.Handled = true; return; }
             if (ctrl && e.Key == VirtualKey.O && !Playing) { AddProject(); e.Handled = true; return; }
             if (e.Key == VirtualKey.Escape && FullScreen && !Page.Shared.State.Locked && !Playing) { ToggleFullScreen(); e.Handled = true; return; }
         }
@@ -540,6 +551,19 @@ public sealed class MainWindow : Window
         if (added != null) Show(added.Id);
     }
 
+    /// This session's compatibility report (ReportView.cs), or a kept one from Settings.
+    public async void ShowReport(Report? report = null)
+    {
+        report ??= ClientFacts.Kept.Current;
+        if (dialogOpen || root.XamlRoot == null || report == null) return;
+        dialogOpen = true;
+        Page.Shared.ReleaseMouse();
+        try { await ReportView.Show(root.XamlRoot, report, Hwnd); }
+        catch (Exception e) { Log.Write("report: " + e.Message); }
+        dialogOpen = false;
+        if (Playing) Page.Shared.View?.Focus(FocusState.Programmatic);
+    }
+
     public async void Settings()
     {
         if (dialogOpen || root.XamlRoot == null) return;
@@ -580,6 +604,20 @@ public sealed class MainWindow : Window
             Library.Shared.ClearCache();
             size.Text = Format.Bytes(Library.Shared.CacheSize());
         }, inset: true);
+        ContentDialog? dialog = null;
+        // WinUI shows one dialog at a time: a report opens when this one has closed.
+        Report? opened = null;
+        var reportsNote = UI.Caption($"How each project you opened matched this PC, for when something looks wrong. The last {Reports.Kept} are kept on this PC and never sent: open one to copy or save it.", null, 4);
+        var reports = UI.V(2);
+        void ListReports()
+        {
+            reports.Children.Clear();
+            foreach (var r in ClientFacts.Kept.List)
+                reports.Children.Add(ReportView.Item(r, () => { opened = r; dialog?.Hide(); }));
+            if (ClientFacts.Kept.List.Count > 0)
+                reports.Children.Add(UI.Button("Clear Reports", null, Kind.Secondary, () => { ClientFacts.Kept.Clear(); ListReports(); }, inset: true));
+        }
+        ListReports();
         FrameworkElement Line(string label, FrameworkElement control)
         {
             var g = new Grid { ColumnSpacing = 16 };
@@ -596,18 +634,20 @@ public sealed class MainWindow : Window
             UI.Label("Graphics"), Line(RayWords.Name, rays), raysNote, RayPieces.Capability(), Line("Resolution", resolution), note,
             UI.Label("Library"), Line("Meshy Land games", meshy), meshyNote,
             UI.Label("Downloads"), Line("Packages and game files", size), clear,
+            UI.Label("Reports"), reportsNote, reports,
             UI.Caption($"ThreeRT {Program.Version} for Windows · logs in {Log.Dir}", Ink.Faint, 2));
         content.Width = 480;
-        var dialog = new ContentDialog
+        dialog = new ContentDialog
         {
             XamlRoot = root.XamlRoot,
             Title = "Settings",
-            Content = content,
+            Content = new ScrollViewer { Content = content, Padding = new Thickness(0, 0, 14, 0) },
             CloseButtonText = "Done",
             RequestedTheme = ElementTheme.Dark,
         };
         try { await dialog.ShowAsync(); } catch { }
         dialogOpen = false;
+        if (opened != null) ShowReport(opened);
     }
 }
 

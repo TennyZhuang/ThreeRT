@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Failure: LocalizedError {
@@ -24,6 +25,8 @@ struct PackageFiles: Decodable {
     var input: [String: Any]?
     var hybrid: [String: Any]?
     var hybridV2: [String: Any]?
+    /// What the package says about itself, for the compatibility report. Nothing here changes how it is opened.
+    private(set) var about: [String: Any] = [:]
 
     enum Keys: String, CodingKey { case format, name, version, renderer, entry, html, resolution, files }
     init(from decoder: Decoder) throws {
@@ -51,6 +54,8 @@ struct PackageFiles: Decodable {
         files.input = raw["input"] as? [String: Any]
         files.hybrid = raw["hybrid"] as? [String: Any]
         files.hybridV2 = raw["hybridV2"] as? [String: Any]
+        files.about = raw.filter { ["format", "version", "build", "rendererRequirements", "builtWith", "hybrid", "hybridV2"].contains($0.key) }
+        files.about["digest"] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         guard let entry = files.modules[files.entry] as? [String: Any],
               let sha = entry["sha256"] as? String, files.files[files.entry]?.sha256 == sha else {
             throw Failure("The package's files.json has no matching plan for \(files.entry)")

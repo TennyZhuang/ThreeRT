@@ -241,6 +241,8 @@ private final class Engine: NSObject {
             let name = (m["name"] as? String) ?? "", rays = (m["rayQueries"] as? Bool) ?? false
             RunLog.line("gpu \(name) · ray queries \(rays ? "yes" : "no")")
             main { _ in RayDevice.shared.report(gpu: name, rayQueries: rays) }
+        case "compatibility":
+            main { _ in Reports.shared.page(m) }
         case "diagnostic":
             guard diagnostic else { return }
             NSLog("ThreeRT diagnostic: %@", text)
@@ -364,6 +366,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The view to show for `launch`; the page starts once it has a size.
     func open(_ launch: Launch) -> PlayerView {
         close()
+        Reports.shared.begin(launch)
         RunLog.line("open \(launch.id) (\(launch.renderer)) · \(RunLog.memory())")
         self.launch = launch
         failed = false
@@ -407,6 +410,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         progress?.invalidate()
         progress = nil
         stopEngine(wait: wait)
+        Reports.shared.end()
+        state.reportShown = false
         resources?.close()
         resources = nil
         if let hud = view?.hud {
@@ -496,6 +501,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         ]
         if hybrid { boot["rayTracing"] = rayTracingWanted }
         if diagnostic { boot["diagnostic"] = true }
+        boot["client"] = ClientFacts.json
+        boot["package"] = launch.package
         // First, what the page's GPU is and whether it traces (Settings' capability line).
         var scripts: [(code: String, url: String)] = [(RayDevice.probe, "gpu-probe.js")]
         if let three { scripts.append((three, hybrid ? "three-hybrid.js" : "three.js")) }
@@ -541,6 +548,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         failed = true
         NSLog("ThreeRT: %@", reason)
         RunLog.line("failure: \(reason)")
+        Reports.shared.failed(reason)
         let traced = state.rayTracing != false
         stopEngine()
         resources?.close()
@@ -776,6 +784,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func setBackground(_ on: Bool) {
         guard on != background else { return }
         background = on
+        // iOS may end an app in the background without a word: that is not a crash.
+        if on { Reports.shared.end(paused: true) } else { Reports.shared.resumed() }
         if diagnostic { NSLog("ThreeRT %@", on ? "background" : "foreground") }
         guard let engine, !failed else { return }
         if on {

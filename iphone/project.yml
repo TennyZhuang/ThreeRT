@@ -37,6 +37,10 @@ targets:
         group: Shared
       - path: ../macos/ThreeRT/RayTracing.swift
         group: Shared
+      - path: ../macos/ThreeRT/Report.swift
+        group: Shared
+      - path: ../macos/ThreeRT/Reports.swift
+        group: Shared
       - path: ../macos/ThreeRT/Resources.swift
         group: Shared
       - path: ../macos/ThreeRT/Theme.swift

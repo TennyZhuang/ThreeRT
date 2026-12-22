@@ -65,10 +65,15 @@ const exec = (s:string, ...args:string[])=>execFileSync(s,args,{cwd:out,env,stdi
 const fresh=(dir:string)=>{const path=join(out,dir);rmSync(path,{recursive:true,force:true});mkdirSync(path,{recursive:true});return path;};
 const assets=fresh('assets');
 const noiseLibrary=JSON.stringify(referenceNoise());
+// Names the page runtime in a compatibility report (docs/DIAGNOSTICS.md). A source archive has no git: then it is empty.
+const commit=(()=>{
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+  try{return git('rev-parse','--short=10','HEAD')+(git('status','--porcelain','--untracked-files=no')?'+':'');}catch{return '';}
+})();
 const js=async (file:string,entry:string|null,extra={})=>{
   await build({...(entry ? {entryPoints:[join(root,entry)]} : {}),outfile:join(assets,file+'.js'),bundle:true,
     legalComments:'external', minify:!flags.has('--debug-js'), target:'es2019',
-    format:'iife', platform:'browser', define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__ANDROID_HOST__:'true',__DEVELOPMENT__:String(profile==='device'),'process.env.NODE_ENV':'"production"'},...extra});
+    format:'iife', platform:'browser', define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__THREERT_COMMIT__:JSON.stringify(commit),__ANDROID_HOST__:'true',__DEVELOPMENT__:String(profile==='device'),'process.env.NODE_ENV':'"production"'},...extra});
 };
 // A packaged game needs only the runtime and three.js; the library, the hosted
 // player and the benchmark reference stay out of its APK.

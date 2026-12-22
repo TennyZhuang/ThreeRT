@@ -31,6 +31,8 @@ struct Launch {
     let resolution: Int
     /// A package's files as stored (its files.json total), for the loading card's progress; 0 for a hosted title.
     var bytes: Int64 = 0
+    /// Where it comes from and what it declares, for the compatibility report (Reports.swift, `boot.package`).
+    var package: [String: Any] = [:]
 }
 
 /// What the SwiftUI player shows around the game.
@@ -72,6 +74,8 @@ final class PlayerState: ObservableObject {
     /// The title was reopened traced after it failed raster: say so with its first report.
     var rayAnnounceLock = false
     @Published var received: Int64 = 0
+    /// The compatibility report is open over the player (Reports.swift).
+    @Published var reportShown = false
     /// The diagnostics panel's lines (ThreeRT for iPhone, Settings → Diagnostics).
     @Published var diagnostics: [String] = []
 }

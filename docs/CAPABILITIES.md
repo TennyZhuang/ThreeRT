@@ -92,3 +92,4 @@ Library clients do the same for hybrid packages, unless the person turned ray tr
 The Meshlet check waits for meshoptimizer, submits culled geometry and reads back a test pixel.
 Only a successful check adds `meshlet` to the active renderer. A fresh host starts without that result.
 See [Game delivery](GAME-DELIVERY.md) for publisher order, probe lifetime and launch checks.
+The clients show how a title's declaration matched on a device in its [compatibility report](DIAGNOSTICS.md).

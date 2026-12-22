@@ -84,7 +84,8 @@ final class Sheet {
 
     private boolean inGame() { return menu.mode == Menu.Mode.LOADING || menu.mode == Menu.Mode.PLAYING; }
 
-    private boolean available() { return inGame() || menu.mode == Menu.Mode.LIBRARY; }
+    /** After a failure, too: its card opens the menu on the report. */
+    private boolean available() { return menu.mode != Menu.Mode.NONE; }
 
     // Reserve the largest hit target even if the player undocks or changes
     // input mode. Neither transition should move a game's controls mid-press.
@@ -137,10 +138,14 @@ final class Sheet {
 
     private void fadeHandle(float to) { handle.animate().alpha(to).setDuration(400).start(); }
 
-    void show() {
+    void show() { show(null); }
+
+    /** Opens the sheet, on a page when one is asked for. */
+    void show(String page) {
         if (open || !available() || menu.docked()) return;
         open = true;
         view.render();
+        if (page != null) view.show(page);
         handle.setVisibility(View.GONE);
         scrim.setVisibility(View.VISIBLE);
         panel.setVisibility(View.VISIBLE);

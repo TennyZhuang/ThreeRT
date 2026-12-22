@@ -8,9 +8,11 @@ import * as TSL from 'three/tsl';
 const host=globalThis as any;
 if(host.__threeRTRaster){
   class WebGPURenderer extends THREE.WebGPURenderer {
-    override init(){
+    override async init(){
       if(!this.initialized) installDrawingPipeline(this, THREE.StandardDrawingPipeline);
-      return super.init();
+      const ready=await super.init();
+      host.__compatibility?.changed();
+      return ready;
     }
     constructor(options:any={}){
       const {context,getFallback,forceWebGL,quality,...settings}=options;

@@ -138,6 +138,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The view to show for `launch`; the page starts once it has a size.
     func open(_ launch: Launch) -> PlayerView {
         close()
+        Reports.shared.begin(launch)
         self.launch = launch
         failed = false
         hudReady = false
@@ -182,6 +183,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         progress = nil
         if started { threert_stop() }
         started = false
+        Reports.shared.end()
+        state.reportShown = false
         resources?.close()
         resources = nil
         if let hud = view?.hud {
@@ -259,6 +262,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         ]
         if hybrid { boot["rayTracing"] = rayTracingWanted }
         if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { boot["diagnostic"] = true }
+        boot["client"] = ClientFacts.json
+        boot["package"] = launch.package
         threert_set_sink(sink, Unmanaged.passUnretained(self).toOpaque())
         started = true
         let layer = Unmanaged.passUnretained(view.game.metal).toOpaque()
@@ -346,6 +351,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard !failed else { return }
         failed = true
         NSLog("ThreeRT: %@", reason)
+        Reports.shared.failed(reason)
         let traced = state.rayTracing != false
         release()
         link?.invalidate()
@@ -355,6 +361,13 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         started = false
         if !traced, lockAndReopen(reason) { return }
         state.failure = reason
+    }
+
+    /// The bar's button and ⌘I: this session's compatibility report over the player.
+    func showReport() {
+        guard Reports.shared.current != nil else { return }
+        release(notify: true)
+        state.reportShown.toggle()
     }
 
     /// Opens the same title again after a failure.
@@ -435,6 +448,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "gpu":
             let name = (m["name"] as? String) ?? "", rays = (m["rayQueries"] as? Bool) ?? false
             DispatchQueue.main.async { RayDevice.shared.report(gpu: name, rayQueries: rays) }
+        case "compatibility":
+            Reports.shared.page(m)
         case "diagnostic":
             if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { NSLog("ThreeRT diagnostic: %@", text) }
         default:

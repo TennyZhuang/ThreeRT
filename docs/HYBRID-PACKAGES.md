@@ -99,6 +99,9 @@ counts. Android applies its handheld budget before the page boots, removing
 desktop scale overrides and refinements. The user's switch remains independent
 of the package. GPU support and native setup are still checked normally.
 
+`threert package` also writes `builtWith` (`{sdk, three}`): the versions the package was made with. It is information
+for the [compatibility report](DIAGNOSTICS.md). A reader must not refuse a package because of it.
+
 ## Update safety
 
 * Check container format, renderer, entry and matching module digest before

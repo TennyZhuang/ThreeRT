@@ -18,6 +18,9 @@ struct PlayerScreen: View {
             rays
         }
         .animation(.easeOut(duration: 0.25), value: state.drawn)
+        .sheet(isPresented: $state.reportShown) {
+            if let id = Reports.shared.current { ReportSheet(id: id) }
+        }
     }
 
     /// The ray tracing switch's notice (top centre, after a change) and explainer (under the bar's pill, while it is
@@ -47,6 +50,7 @@ struct PlayerScreen: View {
             Text(failure).font(.mono(12)).foregroundStyle(Ink.bone2).multilineTextAlignment(.center).textSelection(.enabled).lineLimit(8)
             HStack {
                 Button("Back to Library") { app.stop() }.buttonStyle(InkButtonStyle(kind: .ghost))
+                Button("Report…") { state.reportShown = true }.buttonStyle(InkButtonStyle(kind: .secondary))
                 Button("Try Again") { app.play(id) }.buttonStyle(InkButtonStyle(kind: .primary))
             }
             .padding(.top, 6)
@@ -77,11 +81,44 @@ struct PageHost: NSViewRepresentable {
     }
 }
 
+/// A report in a sheet over the window it was opened from.
+struct ReportSheet: View {
+    let id: Int64
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Compatibility Report").font(.title).foregroundStyle(Ink.bone)
+                Spacer()
+                Button("Done") { dismiss() }.buttonStyle(InkButtonStyle(kind: .ghost, inset: true)).keyboardShortcut(.cancelAction)
+            }
+            .padding(.leading, 20).padding(.trailing, 12).frame(height: 44)
+            Rectangle().fill(Ink.hairline).frame(height: 1)
+            ReportView(id: id)
+        }
+        .background(Ink.bg)
+        .background(QuitsUnderSheet())
+        .frame(width: 620, height: 640)
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// AppKit refuses ⌘Q while a sheet is up. Nothing in a report is lost by quitting.
+private struct QuitsUnderSheet: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() { window?.preventsApplicationTerminationWhenModal = false }
+    }
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ v: NSView, context: Context) {}
+}
+
 struct SettingsView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var settings: Preferences
     @EnvironmentObject var updates: Updates
+    @ObservedObject private var reports = Reports.shared
     @State private var cache: Int64 = 0
+    @State private var opened: Report?
 
     var body: some View {
         Form {
@@ -107,6 +144,14 @@ struct SettingsView: View {
                 LabeledContent("Packages and game files", value: bytes(cache))
                 Button("Clear Downloads") { library.clearCache(); cache = library.cacheSize() }
             }
+            Section("Reports") {
+                Text("How each project you opened matched this Mac, for when something looks wrong. The last \(Reports.kept) are kept on this Mac and never sent: copy or save one to share it.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(reports.list) { report in
+                    Button { opened = report } label: { ReportRow(report: report, running: reports.current == report.id) }.buttonStyle(.plain)
+                }
+                if !reports.list.isEmpty { Button("Clear Reports") { reports.removeAll() } }
+            }
             if updates.enabled {
                 Section("Updates") {
                     Toggle("Check for updates automatically", isOn: $updates.automaticChecks)
@@ -118,5 +163,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .onAppear { cache = library.cacheSize() }
+        .sheet(item: $opened) { ReportSheet(id: $0.id) }
     }
 }

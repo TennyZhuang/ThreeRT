@@ -8,6 +8,7 @@
 //                              {"type":"back"} returns to the library, {"type":"open","id":…} plays a title,
 //                              {"type":"fail","message":…} stops the page as a failure would, {"type":"report",
 //                              "enabled":…,"available":…,"reason":…} acts as the page's ray tracing report,
+//                              {"type":"compatibilityReport","shown":…} opens or closes the session's report,
 //                              {"type":"settings"} opens Settings (the Mac's window, the iPhone's sheet), {"type":"click","x":…,"y":…} clicks the
 //                              main window (or the one titled "window") through AppKit's event queue at points from
 //                              its top left (a negative x counts from its right edge); for ⌘ shortcuts send real
@@ -91,6 +92,7 @@ enum Hooks {
                         case "settings": openSettings()
                         case "click": click(event)
                         #endif
+                        case "compatibilityReport": Page.shared.state.reportShown = event["shown"] as? Bool ?? true
                         case "back": AppState.shared.stop()
                         case "open": if let id = event["id"] as? String { AppState.shared.play(id) }
                         default: Page.shared.send(event)
@@ -187,6 +189,11 @@ enum Hooks {
         now["rayReason"] = s.rayReason ?? NSNull()
         now["gpu"] = ["name": RayDevice.shared.gpu, "traces": RayDevice.shared.traces]
         now["rayTracingPreference"] = Preferences.shared.rayTracing
+        // The newest session's compatibility report (docs/DIAGNOSTICS.md): its verdict and the text Copy gives.
+        now["report"] = Reports.shared.list.first.map { report in
+            let running = Reports.shared.current == report.id && report.failure == nil, v = report.verdict(running: running)
+            return ["level": v.level, "title": v.title, "reasons": v.reasons, "text": report.text(running: running)] as [String: Any]
+        } ?? NSNull()
         #if os(macOS)
         now["window"] = NSApp.windows.first(where: \.isVisible).map { "\(Int($0.windowNumber))" } ?? ""
         now["windows"] = Dictionary(NSApp.windows.filter(\.isVisible).map { ($0.title.isEmpty ? "untitled" : $0.title, Int($0.windowNumber)) }, uniquingKeysWith: { a, _ in a })

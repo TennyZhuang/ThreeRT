@@ -54,7 +54,7 @@ games themselves only run on a device.
 ## Test hooks
 
 [Hooks.swift](../macos/ThreeRT/Hooks.swift) reads `THREERT_OPEN`, `THREERT_DRIVE`, `THREERT_STATE`, `THREERT_QUIT`,
-`THREERT_RAY_STATE` and `THREERT_DIAGNOSTIC`, as on the Mac (`{"type":"settings"}` opens Settings). Pass them with `SIMCTL_CHILD_THREERT_OPEN=lockdown xcrun simctl launch …` in
+`THREERT_RAY_STATE` and `THREERT_DIAGNOSTIC`, as on the Mac (`{"type":"settings"}` opens Settings, `{"type":"compatibilityReport"}` the [compatibility report](../docs/DIAGNOSTICS.md)). Pass them with `SIMCTL_CHILD_THREERT_OPEN=lockdown xcrun simctl launch …` in
 the simulator, or `xcrun devicectl device process launch --environment-variables '{"THREERT_OPEN":"lockdown"}' …` on a
 device. On a phone someone is using, ask before launching anything: the app takes over the screen.
 

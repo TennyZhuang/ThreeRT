@@ -51,6 +51,8 @@ public final class Menu implements DisplayManager.DisplayListener {
         void command(String action);
         /** The menu took the controller: release whatever the game holds. */
         void grab();
+        /** Asks the person where to keep a compatibility report as a text file. */
+        void saveReport(String name, String text);
     }
 
     final Activity activity;
@@ -85,7 +87,12 @@ public final class Menu implements DisplayManager.DisplayListener {
     /** The ray tracing switch's saved state: the preference, this GPU, the locks. */
     public final dev.threert.play.RayTracing rays;
 
-    public Menu(Activity activity, Host host) {
+    /** The kept compatibility reports (docs/DIAGNOSTICS.md). */
+    final dev.threert.play.Reports reports;
+
+    public Menu(Activity activity, Host host, dev.threert.play.Reports reports) {
+        this.reports = reports;
+        reports.changed = () -> { for (MenuView v : views()) v.reportsChanged(); };
         this.activity = activity;
         this.host = host;
         rays = new dev.threert.play.RayTracing(activity);
@@ -658,6 +665,23 @@ public final class Menu implements DisplayManager.DisplayListener {
     public void frame(long vsync, long[] s, int height, int thermal) {
         stats.add(vsync, s[0] != 0, s[3], s[11], height, thermal);
     }
+
+    // ---- Compatibility reports (docs/DIAGNOSTICS.md) --------------------------------------------------
+
+    /** A title is starting or playing: its report is still being written. */
+    boolean running() { return mode == Mode.LOADING || mode == Mode.PLAYING; }
+
+    /** The game menu's Report page opened: the page reports again, with a frame rate. */
+    void askReport() { if (running()) host.send(json("compatibility")); }
+
+    /** The failure card's Report: the menu opens on that session's report. */
+    public void showReport() {
+        if (reports.current() == null) return;
+        if (screen != null) { screen.view.report(); engage(true); } else sheet.show("report");
+    }
+
+    /** What came of a Copy or a Save. */
+    public void said(String text) { sheet.toast(text); }
 
     // ---- Talking to the guests ---------------------------------------------------
 
