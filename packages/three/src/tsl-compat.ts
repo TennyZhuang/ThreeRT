@@ -9,14 +9,25 @@ import { failureDetail } from "./three-compat.ts";
 export type Node = any;
 export const T = TSL as unknown as Record<string, Node>;
 
-// In r187 TextureNode schedules its UV matrix update per object, but the
-// callback reads only the base texture. Match the actual owned uniform,
-// never a matrix value, a callback's source text or a synthetic probe.
+// r188 caches each UV matrix uniform by its base TextureNode. Match the
+// actual uniform so arbitrary callbacks sharing the same value stay local.
 export function textureMatrixUniform(owner: Node, textures: Iterable<Node>) {
   for (const base of textures) {
-    if (base.constructor === THREE.TextureNode && base.updateType === "none" && base._matrixUniform === owner) return true;
+    if (base.constructor === THREE.TextureNode && base.updateType === "none" && T.textureMatrix(base) === owner) return true;
   }
   return false;
+}
+
+// Assignment scope is internal to AssignNode in r188. Follow the target
+// through accessors before read overrides turn shader inputs into expressions.
+export function assignmentScope(target: Node, builder: THREE.NodeBuilder): Node {
+  for (;;) {
+    if (target.isSplitNode || target.isContextNode) target = target.node;
+    else if (target.isMemberNode) target = target.structNode;
+    else if (target.isArrayElementNode) target = target.getOutputNode(builder) ?? target.node;
+    else if (target.isStackNode) target = target.outputNode;
+    else return target;
+  }
 }
 
 export type Override = (builder: Pick<BuilderContract, "shaderStage">) => Node;

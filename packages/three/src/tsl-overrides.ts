@@ -27,6 +27,11 @@ export class UniformRead extends THREE.Node {
   }
 }
 
+// r188 uses the same ArrayElementNode for vectors, uniform arrays and
+// storage buffers. Only intercept a read if its source is a bound resource.
+export const isStorageElement = (n: Node): boolean => n.isArrayElementNode === true && n.node?.isStorageBufferNode === true;
+export const isUniformElement = (n: Node): boolean => n.isArrayElementNode === true && n.node?.isArrayBufferNode === true;
+
 /** Whether a node is that of a buffer attribute (`bufferAttribute`, `instancedBufferAttribute` and their kin). */
 const isAttributeBuffer = (n: Node): boolean =>
   typeof n.getInputType === "function" && n.isBufferNode === true && n.getInputType() === "bufferAttribute";
@@ -40,10 +45,15 @@ const isAttributeBuffer = (n: Node): boolean =>
 // A standalone depth texture or a different screen UV is not this input.
 let depthClass: object | undefined;
 
-function sceneDepthGap(node: Node) {
+function sceneDepthGap(node: Node, builder: THREE.NodeBuilder) {
   if (node.op !== "-" || node.aNode?.node !== T.positionView || node.aNode.components !== "z") return false;
-  const rhs = node.bNode?.isVarNode ? node.bNode.node : node.bNode;
-  if (!rhs?.shaderNode || rhs.shaderNode !== T.perspectiveDepthToViewZ?.shaderNode) return false;
+  let rhs = node.bNode?.isVarNode ? node.bNode.node : node.bNode;
+  // Camera depth conversion is deferred to a TSL function in r188.
+  // Inspect its cached graph in the same builder and camera context.
+  if (rhs?.shaderNode && rhs.rawInputs?.length === 0 && typeof rhs.getOutputNode === "function") {
+    rhs = rhs.getOutputNode(builder)?.outputNode;
+  }
+  if (!rhs?.shaderNode || rhs.shaderNode !== T.depthToViewZ?.shaderNode) return false;
   const [sample, near, far] = rhs.rawInputs ?? [];
   return (
     near === T.cameraNear &&
@@ -84,15 +94,17 @@ export class Overrides extends Map<Node, Override> {
   readonly differentialLocals = new Set<Node>();
   private readonly made = new Map<Node, Override>();
   private readonly attribute: (node: Node) => Node;
-  constructor(list: [Node, () => Node][], attribute: (node: Node) => Node) {
+  private readonly builder: THREE.NodeBuilder;
+  constructor(builder: THREE.NodeBuilder, list: [Node, () => Node][], attribute: (node: Node) => Node) {
     super();
+    this.builder = builder;
     this.attribute = attribute;
     // (As three.js's `overrideNodes` does for a stage: what flows to the other stage is the node itself.)
     for (const [node, f] of list) this.set(node, builder => (builder.shaderStage === "fragment" ? f() : node));
   }
   override get(node: Node): Override | undefined {
     const known = super.get(node);
-    if (this.depth && sceneDepthGap(node)) return this.depth;
+    if (this.depth && sceneDepthGap(node, this.builder)) return this.depth;
     if (this.footprint && node.isMathNode && /^(fwidth|dFdx|dFdy)$/.test(node.method)) {
       if (known) return known;
       const value = surfaceDifferential(node, this.delta, this.differentialLocals);
@@ -103,10 +115,7 @@ export class Overrides extends Map<Node, Override> {
         return callback;
       }
     }
-    if (
-      known !== undefined ||
-      (!isAttributeBuffer(node) && !node.isStorageArrayElementNode && !node.isArrayBufferElementNode)
-    )
+    if (known !== undefined || (!isAttributeBuffer(node) && !isStorageElement(node) && !isUniformElement(node)))
       return known;
     let f = this.made.get(node);
     if (!f) {
@@ -154,11 +163,10 @@ export class ColorCheck extends THREE.Node {
     this.rgb = type === "vec3" || type === "color";
     return result;
   }
-  visit(node: Node) {
+  visit(node: Node, target: Node) {
     if (!this.writing) {
       if (this.writes.has(node) || node === T.diffuseColor) this.safe = false;
-    } else if (node.isAssignNode) {
-      const target = node.targetNode.getScope();
+    } else if (target) {
       if (!target.isVarNode) this.safe = false;
       else this.writes.add(target);
     }

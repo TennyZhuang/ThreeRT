@@ -4,7 +4,7 @@ import * as THREE from 'three/src/Three.WebGPU.js';
 import * as TSL from 'three/src/Three.TSL.js';
 import { installNodeUpdates } from '../../raster/js/node-updates.ts';
 
-// Exercise the actual r187 node manager and WGSL compiler on the CPU. These
+// Exercise the actual r188 node manager and WGSL compiler on the CPU. These
 // two private modules have no public type declarations.
 const internal = async (name: string) => (await import('three/src/renderers/common/' + name + '.js')).default;
 const NodeManager = await internal('nodes/NodeManager');
@@ -15,13 +15,13 @@ function fixture() {
   renderer.backend.renderer = renderer;
   renderer.hasFeature = renderer.backend.hasFeature = () => false;
   const manager = renderer._nodes = new NodeManager(renderer, renderer.backend);
-  renderer._bindings = new Bindings(renderer.backend, manager, null, null, {}, renderer.info);
+  renderer._bindings = new Bindings(renderer.backend, manager, {}, null, {}, renderer.info);
   const frame = manager.nodeFrame;
   frame.frameId = frame.renderId = 1;
   return {renderer, manager, frame};
 }
 
-test('r187 WGSL uniforms and sampled textures match across objects sharing a builder', () => {
+test('r188 WGSL uniforms and sampled textures match across objects sharing a builder', () => {
   const {renderer, manager, frame} = fixture();
   const stock = manager.updateForRender;
   installNodeUpdates(renderer, {tune: 'handheld'});
@@ -149,7 +149,10 @@ test('the same skinned program binds the moving bones of each mesh', () => {
   const builder = manager._createNodeBuilder(ro, material);
   builder.build();
   ro.getNodeBuilderState = () => builder;
-  const reference = builder.updateNodes.find((n: any) => n.property === 'skeleton.boneMatrices');
+  // r188 shares a sampled bone texture across passes and swaps it per object.
+  const bones = builder.getBindings().flatMap((g: any) => g.bindings)
+    .find((b: any) => b.isSampledTexture && b.textureNode.value === meshes[0].skeleton.boneTexture);
+  assert.ok(bones);
   for (let i = 1; i <= 3; i++) {
     frame.frameId = frame.renderId = i;
     for (const [index, mesh] of meshes.entries()) {
@@ -158,8 +161,9 @@ test('the same skinned program binds the moving bones of each mesh', () => {
       mesh.skeleton.bones[0].position.x = x;
       mesh.updateMatrixWorld(true);
       manager.updateForRender(ro);
-      assert.equal(reference.node.value, mesh.skeleton.boneMatrices);
-      assert.equal(reference.node.value[12], x);
+      assert.equal(bones.textureNode.value, mesh.skeleton.boneTexture);
+      assert.equal(bones.textureNode.value.image.data, mesh.skeleton.boneMatrices);
+      assert.equal(bones.textureNode.value.image.data[12], x);
     }
   }
 });

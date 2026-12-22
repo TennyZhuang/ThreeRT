@@ -218,8 +218,8 @@ async function main(){
   await capture("both");
   const calls={ao:0,gi:0,output:0};
   const hooks = context({
-    getAO(){calls.ao++;return float(1);},
-    getGI(){calls.gi++;return vec3(0);},
+    ao:Fn(()=>{calls.ao++;return float(1);})(),
+    indirectDiffuse:Fn(()=>{calls.gi++;return vec4(0);})(),
     getOutput(input:T.Node<"vec4">){calls.output++;return input.mul(vec4(1,0,1,1));},
   });
   renderer.contextNode=hooks;

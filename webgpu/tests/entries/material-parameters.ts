@@ -4,7 +4,7 @@ import * as T from "three/webgpu";
 import { float, positionLocal, screenUV, uv, vec3, vec4 } from "three/tsl";
 import { materialSamples } from "./material-samples.ts";
 
-const { addSphere:add, render } = await materialSamples("r187 material parameters");
+const { addSphere:add, render } = await materialSamples(`r${T.REVISION} material parameters`);
 const local = new T.NodeMaterial();
 local.fragmentNode = vec4(uv(),.35,1);
 add(local,"NodeMaterial local UV");

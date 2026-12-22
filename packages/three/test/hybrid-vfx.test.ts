@@ -114,6 +114,9 @@ test("a gather from another invocation and an arbitrary screen-space vertex fail
   assert.match(graph.code,/hit\.power/);
   assert.equal(graph.inputs.particleDepth, true);
   assert.ok(graph.approximations.some(n=>n.includes("soft particle")));
+  m.opacityNode=softParticles({viewportDepth:screenUV.x});
+  const custom=compileParticles(o,m);
+  assert.ok("reason" in custom && custom.slot==="opacityNode");
   m.opacityNode=screenUV.x;
   const screen=compileParticles(o,m);
   assert.ok("reason" in screen && screen.slot==="opacityNode");
@@ -136,7 +139,7 @@ test("particle placement and hit shading keep independent clocks", () => {
   assert.equal(tint.inputs.uv, false);
 });
 
-test("r187 billboarding accepts a common translation on either side of a corner",()=>{
+test("r188 billboarding accepts a common translation on either side of a corner",()=>{
   const pos=instancedArray(12,"vec3").toAttribute();
   const m=new T.MeshBasicNodeMaterial({transparent:true,depthWrite:false});
   const o=new T.Mesh(new T.PlaneGeometry(),m);
@@ -179,7 +182,7 @@ test("translated copies reuse an indexed or unindexed prototype and preserve ord
   assert.ok("reason" in compileParticles(o,m));
 });
 
-test("Mesh.count and geometry.instanceCount match r187. Reject overlapping triangles, partial draws and stale layouts",()=>{
+test("Mesh.count and geometry.instanceCount match r188. Reject overlapping triangles, partial draws and stale layouts",()=>{
   const p=preview();
   const m=new T.SpriteNodeMaterial();
   m.positionNode=vec3(float(instanceIndex),0,0);
@@ -299,11 +302,13 @@ test("volume fields use the local bounds, independent world inputs, and a docume
   assert.equal(volumeShape(new T.Mesh(new T.TorusGeometry(),m)),undefined);
   m.offsetNode=screenUV.x;
   m.scatteringNode=({positionRay})=>positionRay.mul(.88);
-  Object.assign(m,{scatteringEmissiveNode:()=>vec3(.5)});
+  Object.assign(m,{scatteringEmissiveNode:()=>vec3(.5),scatteringAnisotropyNode:float(.3)});
   const graph=compileVolume(m);
   assert.ok(graph.used.includes("scatteringNode") && graph.used.includes("scatteringEmissiveNode"));
   assert.ok(graph.jitter);
   assert.ok(graph.program.approximations.some(n=>n.includes("midpoint")));
+  assert.ok(graph.program.approximations.some(n=>n.includes("scatteringAnisotropyNode")));
+  assert.ok(!graph.used.includes("scatteringAnisotropyNode"));
   m.scatteringNode=()=>vec3(screenUV,1);
   assert.throws(()=>compileVolume(m),/scatteringNode/);
   for (const input of [vec3(uv(), 1), vec3(instanceIndex), attribute("normal", "vec3"), attribute("color", "vec3")]) {

@@ -84,8 +84,9 @@ export function viteProject(entry: string, base?: string, bundler: EntryBundler 
 
 // Check source IDs before each bundler erases their names. An imported file
 // may be a sibling of the entry or be reached through a directory junction.
-export function checkScriptOutput(id: string, out: string) {
-  if (!isAbsolute(id) || !/[\\/](?:runtime|sample|hud)\.js(?:\?|$)/i.test(id)) return;
+export function checkScriptOutput(id: string, out: string, stageApp = false) {
+  if (!isAbsolute(id)) return;
+  if (!/[\\/](?:runtime|sample|hud)\.js(?:\?|$)/i.test(id) && !(stageApp && /[\\/]app\.json(?:\?|$)/i.test(id))) return;
   const file = id.split("?", 1)[0];
   const target = join(out, basename(file).toLowerCase());
   if (existsSync(target) && existsSync(file) && realpathSync(target) === realpathSync(file)) {
@@ -97,7 +98,8 @@ export async function withViteEntry<T>(
   project: string,
   entry: string,
   out: string | undefined,
-  link: (app: ViteEntry) => Promise<T>
+  link: (app: ViteEntry) => Promise<T>,
+  stageApp = false
 ) {
   // Config files and build hooks expect cwd to be the project. A separate
   // process also keeps Vite's NODE_ENV, env files and plugin state local.
@@ -114,7 +116,9 @@ export async function withViteEntry<T>(
   mkdirSync(parent, { recursive: true });
   const stage = mkdtempSync(join(parent, ".threert-vite-"));
   try {
-    const run = spawnSync(process.execPath, [import.meta.filename, entry, stage, vitePath, config ?? ""], {
+    const args = [import.meta.filename, entry, stage, vitePath, config ?? ""];
+    if (stageApp) args.push("--app");
+    const run = spawnSync(process.execPath, args, {
       cwd: project,
       stdio: "inherit",
       windowsHide: true,
@@ -145,7 +149,7 @@ export async function withViteEntry<T>(
   }
 }
 
-async function buildProject(entry: string, stage: string, vitePath: string, configFile: string) {
+async function buildProject(entry: string, stage: string, vitePath: string, configFile: string, stageApp: boolean) {
   const mod = await import(pathToFileURL(vitePath).href);
   const vite: ProjectVite = mod.build ? mod : mod.default;
   const rolldown = parseInt(vite.version, 10) >= 8;
@@ -164,7 +168,7 @@ async function buildProject(entry: string, stage: string, vitePath: string, conf
     resolveId(id: string) {
       // Vite's alias plugin runs first, including a project's alias from
       // "three" to "three/webgpu". Other aliases and addons stay with Vite.
-      if (/^three(?:\/(?:webgpu|tsl))?$/.test(id)) return { id, external: true };
+      if (/^three(?:\/(?:webgpu|tsl))?$/.test(id) || id === "@threert/three/hybrid") return { id, external: true };
       const dist = /\/node_modules\/three\/build\/three\.(module|webgpu|tsl)(?:\.min)?\.js$/.exec(
         vite.normalizePath(id)
       );
@@ -173,7 +177,7 @@ async function buildProject(entry: string, stage: string, vitePath: string, conf
     transform: {
       order: "pre",
       handler(code: string, id: string) {
-        checkScriptOutput(id, dirname(stage));
+        checkScriptOutput(id, dirname(stage), stageApp);
         // Keep source transforms independent of git's Windows checkout mode.
         if (
           process.platform === "win32" &&
@@ -260,4 +264,4 @@ async function buildProject(entry: string, stage: string, vitePath: string, conf
   }
 }
 
-if (import.meta.main) await buildProject(process.argv[2], process.argv[3], process.argv[4], process.argv[5]);
+if (import.meta.main) await buildProject(process.argv[2], process.argv[3], process.argv[4], process.argv[5], process.argv[6] === "--app");

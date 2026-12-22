@@ -48,8 +48,8 @@ export function desktopArgs({ flags, _ }: Args) {
   const out = value("out");
   if (entry) {
     // Discover nested app packages unless the caller chose a project boundary.
-    if (manifest?.hybrid) params.push("--project", project);
-    else if (flags.has("project") || manifest) params.push("--base", resolve(project, manifest?.root ?? "."));
+    if (manifest) params.push("--project", project);
+    else if (flags.has("project")) params.push("--base", project);
     params.push("--entry", resolve(project, entry));
     const vendor = flags.has("with-fsr") || flags.has("with-dlss") || flags.has("with-oidn") ||
       (!flags.has("js-only") && (value("upscaler") ?? manifest?.hybrid?.upscaler) === "fsr");

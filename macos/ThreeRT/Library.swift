@@ -11,11 +11,24 @@ import SwiftUI
 
 /// A GitHub repository's threert.json, the fields the app reads.
 struct Manifest: Decodable {
+    /// A requirements object in place of a mode selects the default WebGPU
+    /// renderer. The package checks its requirements before running the game.
+    struct Renderer: Decodable {
+        let mode: String
+        private enum Keys: String, CodingKey { case requiredFeatures }
+        init(from decoder: Decoder) throws {
+            if let name = try? decoder.singleValueContainer().decode(String.self) { mode = name }
+            else {
+                _ = try decoder.container(keyedBy: Keys.self)
+                mode = "webgpu"
+            }
+        }
+    }
     var name: String?
     var id: String?
     var version: String?
     var description: String?
-    var renderer: String?
+    var renderer: Renderer?
     var package: String?
     var web: String?
     var poster: String?
@@ -258,7 +271,7 @@ final class Library: ObservableObject {
     private func apply(_ m: Manifest, to p: inout Project) {
         if let v = m.name, !v.isEmpty { p.name = v }
         if let v = m.description { p.summary = v }
-        if let v = m.renderer { p.renderer = v }
+        if let v = m.renderer { p.renderer = v.mode }
         if let v = m.package { p.package = v }
         if let v = m.web { p.web = v }
         if let v = m.version { p.version = v }

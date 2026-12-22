@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
+import { frontFacing, mrt, negateOnBackSide, normalWorldGeometry, output, positionWorld, uniform, vec3, vec4 } from "three/tsl";
 import { cutout as hasCutout, type Surface } from "./hybrid-sections.ts";
 import { sourceGraph } from "./hybrid-source.ts";
 import {
@@ -14,6 +14,7 @@ import type { MotionTable } from "./hybrid-temporal.ts";
 
 type Entry = {
   frame: number;
+  view: number;
   version: number;
   material: THREE.MeshBasicNodeMaterial | THREE.MeshStandardNodeMaterial;
   origin?: THREE.Node | null;
@@ -59,7 +60,7 @@ export function normalMRT(origins: boolean, motion: boolean, guide = false) {
 // keeps their bundles independent even for two single-output targets.
 export const paneMRT = mrt({ output });
 
-export function normalTarget(origins = false, motion = false, guide = false) {
+export function normalTarget(origins = false, motion = false, guide = false, scalar = false) {
   const target = new THREE.RenderTarget(1, 1, {
     type: THREE.HalfFloatType,
     count: 1 + Number(origins) + Number(motion) + Number(guide),
@@ -68,10 +69,47 @@ export function normalTarget(origins = false, motion = false, guide = false) {
     magFilter: THREE.NearestFilter,
   });
   target.texture.name = "output";
-  if (origins) target.textures[1].name = "shadowDelta";
+  if (origins) {
+    target.textures[1].name = "shadowDelta";
+    if (scalar) {
+      target.textures[1].format = THREE.RedFormat;
+      target.textures[1].type = THREE.FloatType;
+    }
+  }
   if (motion) target.textures[1 + Number(origins)].name = "vertexDelta";
   if (guide) target.textures.at(-1)!.name = "reflectionSurface";
   return target;
+}
+
+// The standard pipeline and a meshlet batch submit the same draw arguments.
+type Item = Parameters<THREE.StandardDrawingPipeline["pushRenderItem"]>;
+type Guide = (object: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material) => THREE.Material | undefined;
+export class GuidePipeline extends THREE.StandardDrawingPipeline {
+  private readonly guide: Guide;
+  mixed = false;
+
+  constructor(guide: Guide) {
+    super();
+    this.guide = guide;
+  }
+
+  override pushRenderItem(...args: Item) {
+    const [list, object, geometry, source, order, z, group, clip] = args;
+    const material = this.guide(object, geometry, source);
+    if (material) super.pushRenderItem(list, object, geometry, material, order, z, group, clip);
+    else if (!source.transparent) this.mixed = true;
+  }
+}
+
+type Pulled = { source?: THREE.Material; row?: THREE.Node<"float">; surface?: THREE.Node<"float"> };
+
+// R32F holds an exact 24-bit instance ID. Split it into three exact
+// integers when custom offsets share the RGBA16F attachment. The sign
+// records the raster face and w distinguishes these IDs from offsets.
+function meshletSurface(surface: THREE.Node<"float">, scalar: boolean) {
+  const id = scalar ? vec3(surface, 0, 0) :
+    vec3(surface.mod(2048), surface.div(2048).floor().mod(2048), surface.div(4194304).floor());
+  return vec4(frontFacing.select(id, id.negate()), 1);
 }
 
 const cutoutNodes = ["alphaTestNode", "maskNode", "colorNode", "opacityNode"] as const;
@@ -84,15 +122,27 @@ export class NormalMaterials {
   constructor(pane = false) { this.pane = pane; }
   private readonly entries = new Map<number | string, Entry>();
   private frame = 0;
+  private view = 0;
   private origins = false;
+  private scalar = false;
   private attachments = false;
   private cachePerFrame = false;
 
   private surfaces?: ReadonlySet<THREE.Material>;
 
-  begin(origins = false, motion = false, surfaces?: ReadonlySet<THREE.Material>, cachePerFrame = false) {
-    this.frame++;
+  begin(
+    origins = false,
+    motion = false,
+    surfaces?: ReadonlySet<THREE.Material>,
+    cachePerFrame = false,
+    scalar = false,
+    frame = this.frame + 1
+  ) {
+    // Age by animation frame, but synchronize once for each camera.
+    this.frame = frame;
+    this.view++;
     this.origins = origins;
+    this.scalar = scalar;
     this.surfaces = surfaces;
     this.attachments = origins || motion || !!surfaces;
     this.cachePerFrame = cachePerFrame;
@@ -105,15 +155,17 @@ export class NormalMaterials {
     motion?: MotionTable,
     discards = false,
     vertices?: { delta?: THREE.Node<"vec3">; position?: THREE.Node<"vec3"> },
-    object?: THREE.Object3D
+    object?: THREE.Object3D,
+    pulled?: Pulled
   ) {
     const delta = vertices?.delta;
     const position = vertices?.position;
     const mat = source as THREE.MeshStandardMaterial;
     const flat = !!mat.flatShading || !geometry.hasAttribute("normal");
     const cutout = hasCutout(mat) || discards;
-    const origin = this.origins ? ((source as Surface).receivedShadowPositionNode ?? null) : null;
-    const surface = this.surfaces?.has(source) && !updatesMaterial(object);
+    const id = this.origins ? pulled?.surface : undefined;
+    const origin = this.origins && !this.scalar && !id ? ((source as Surface).receivedShadowPositionNode ?? null) : null;
+    const surface = this.surfaces?.has(pulled?.source ?? source) && !updatesMaterial(object);
     const coat = surface && ((source as Surface).clearcoat > 0 || (source as Surface).clearcoatNode);
     const base =
       mat.side +
@@ -122,13 +174,20 @@ export class NormalMaterials {
       (cutout ? 12 : 0) +
       (this.attachments ? 24 : 0) +
       (surface ? (coat ? 96 : 48) : 0);
-    const variant = grouped || cutout || origin || surface ? base + 144 * (mat.id + 1) : base;
-    const key = delta || position ? variant + ":" + (delta?.id ?? "") + ":" + (position?.id ?? "") : variant;
+    const variant = grouped || cutout || origin || surface || pulled ? base + 144 * (mat.id + 1) : base;
+    const key = pulled ? variant + (this.scalar ? "r" : "s") + (id?.id ?? "") + ":" + (pulled.row?.id ?? "") :
+      delta || position ? variant + ":" + (delta?.id ?? "") + ":" + (position?.id ?? "") : variant;
     let entry = this.entries.get(key);
     if (!entry) {
       const normal = surface ? createReceiver(source) : new THREE.MeshBasicNodeMaterial();
       normal.side = mat.side;
-      if (position) normal.positionNode = position;
+      if (pulled) {
+        // Indirect draws have placeholder attributes. Use the color draw's
+        // vertex pulls and world matrices to produce the same surface.
+        const draw = source as THREE.NodeMaterial;
+        normal.contextNode = draw.contextNode;
+        normal.positionNode = draw.positionNode;
+      } else if (position) normal.positionNode = position;
       normal.fog = normal.toneMapped = false;
       // Geometry and coverage only. MeshBasicNodeMaterial normally sets
       // lights=true even though its outgoing color is unlit.
@@ -144,14 +203,15 @@ export class NormalMaterials {
         const m = group ?? ((object as THREE.Mesh).material as THREE.MeshStandardMaterial);
         return m.metalness ?? 0;
       });
-      const data = motion ? motion.pack(n, group) : metal ? vec4(packNormal(n), metal, width) : vec4(n, width);
+      const data = motion ? motion.pack(n, group, pulled?.row) : metal ? vec4(packNormal(n), metal, width) : vec4(n, width);
       if (cutout || this.attachments) normal.outputNode = data;
       else normal.fragmentNode = data;
-      this.entries.set(key, (entry = { frame: -1, version: source.version, material: normal }));
+      this.entries.set(key, (entry = { frame: -1, view: -1, version: source.version, material: normal }));
     }
     const normal = entry.material;
-    if (this.cachePerFrame && entry.frame === this.frame) return normal;
+    if (this.cachePerFrame && entry.view === this.view) return normal;
     entry.frame = this.frame;
+    entry.view = this.view;
     if (surface) {
       if (entry.version !== source.version) {
         normal.needsUpdate = true;
@@ -162,11 +222,12 @@ export class NormalMaterials {
     if (entry.origin !== origin) {
       entry.origin = origin;
       normal.mrtNode =
-        origin || delta || surface
+        origin || id || delta || surface
           ? mrt({
               ...(origin
-                ? { shadowDelta: vec4(vec3(sourceGraph(source, origin) as THREE.Node<"vec3">).sub(positionWorld), 1) }
+                ? { shadowDelta: vec4(vec3(sourceGraph(source, origin) as THREE.Node<"vec3">).sub(positionWorld), 0) }
                 : {}),
+              ...(id ? { shadowDelta: meshletSurface(id, this.scalar) } : {}),
               ...(delta ? { vertexDelta: vec4(delta, 1) } : {}),
               ...(surface ? { reflectionSurface: reflectionSurface(source) } : {}),
             })

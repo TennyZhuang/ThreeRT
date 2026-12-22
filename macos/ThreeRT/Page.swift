@@ -226,8 +226,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             return fail("ThreeRT is missing its page runtime. Reinstall the app.")
         }
         let hybrid = launch.renderer == "hybrid"
-        let three = asset(hybrid ? "three-hybrid.js" : "three.js")
-        if (hybrid || launch.renderer == "webgl"), three == nil { return fail("ThreeRT is missing three.js. Reinstall the app.") }
+        let three = launch.needsThree ? asset(hybrid ? "three-hybrid.js" : "three.js") : nil
+        if launch.needsThree, three == nil { return fail("ThreeRT is missing three.js. Reinstall the app.") }
         // What this Mac has and the scheme the title declares for it (android/INPUT.md): the keyboard mode, so the page
         // runs as the desktop page it was written as. The library has already said when a title cannot be played
         // here; this refuses one that got past it.
@@ -267,7 +267,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         trace("runtime started")
         // What the page's GPU is and whether it traces (Settings' capability line).
         guard check(threert_eval(RayDevice.probe, "gpu-probe.js")) else { return }
-        if let three, hybrid || launch.renderer == "webgl" {
+        if let three {
             guard check(threert_eval(three, hybrid ? "three-hybrid.js" : "three.js")) else { return }
         }
         guard check(threert_eval(pad, "pad.js")), check(threert_eval(player, "player.js")) else { return }

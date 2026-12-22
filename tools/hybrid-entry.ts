@@ -1,4 +1,4 @@
-// Opt-in adaptation of a source entry using the r187 three/webgpu export.
+// Opt-in adaptation of a source entry using the r188 three/webgpu export.
 // Resolve the app and the pass against the same Three.js instance, even
 // when the supplied source tree is outside this workspace.
 import { build, transform, type Loader } from "esbuild";
@@ -7,9 +7,10 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { rayTracingOptions, type RayTracingOptions } from "../packages/three/src/hybrid-options.ts";
-import { checkScriptOutput, entryRoot, viteProject, withViteEntry, type EntryBundler, type ViteEntry } from "./hybrid-vite.ts";
-
 import type { HybridSetting } from "../packages/three/src/hybrid-settings.ts";
+import type { RendererPreference } from "../runtime/js/core/capabilities.ts";
+import { checkScriptOutput, entryRoot, viteProject, withViteEntry, type EntryBundler, type ViteEntry } from "./hybrid-vite.ts";
+import { rendererEntry } from "./renderer-entry.ts";
 
 export type HybridBuildDefaults = Pick<RayTracingOptions, HybridSetting | "retainedPrepass">;
 
@@ -25,6 +26,9 @@ export function reconstructionHint(defaults: HybridBuildDefaults = {}, source: "
 
 interface EntryOptions {
   bundler?: EntryBundler;
+  /** The caller will also write app.json beside the linked script. */
+  stageApp?: boolean;
+  renderer?: RendererPreference;
   base?: string;
   html?: string;
   assets?: string;
@@ -139,7 +143,7 @@ export async function bundleHybridEntry(entry: string, opts: EntryOptions = {}) 
   const base = explicit ?? project ?? scriptRoot(path, opts.assets, opts.html);
   localPath(base, path);
   localPath(realpathSync(base), realpathSync(path));
-  if (project) return withViteEntry(project, path, opts.out, vite => linkEntry(vite.entry, base, opts, vite));
+  if (project) return withViteEntry(project, path, opts.out, vite => linkEntry(vite.entry, base, opts, vite), opts.stageApp);
   return linkEntry(path, base, opts);
 }
 
@@ -158,6 +162,9 @@ async function linkEntry(path: string, base: string, opts: EntryOptions, vite?: 
     html = /<(head|body)[\s>]/i.test(html) ? `<html>${html}</html>` : `<html><head></head><body>${html}</body></html>`;
   }
   const shim = join(root, "webgpu/entry/renderer.ts");
+  const run = opts.renderer
+    ? "async()=>{" + rendererEntry(path, opts.renderer, "webgpu") + "}"
+    : "()=>import(" + JSON.stringify(path) + ")";
   const reservedGlobals =
     "window,self,top,parent,frames,origin,closed,name,open,close,stop,focus,blur," +
     "scrollX,scrollY,pageXOffset,pageYOffset,screenX,screenY,innerWidth,innerHeight," +
@@ -174,7 +181,7 @@ async function linkEntry(path: string, base: string, opts: EntryOptions, vite?: 
       contents:
         "if(!globalThis)__native.sys._r(" + reservedGlobals + ");\n" +
         "import " + JSON.stringify(join(root, "webgpu/entry/platform.ts")) + ";\n" +
-        "__native.sys._run=()=>import(" + JSON.stringify(path) + ");",
+        "__native.sys._run=" + run + ";",
       resolveDir: dirname(path),
     },
     bundle: true, format: "esm", platform: "browser", target: "es2022",
@@ -200,8 +207,9 @@ async function linkEntry(path: string, base: string, opts: EntryOptions, vite?: 
         });
         // Each source module resolves its own URLs, even after bundling.
         // Let esbuild do the substitution so strings and comments stay intact.
-        build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async ({ path: file }) => {
-          if (opts.out) checkScriptOutput(file, opts.out);
+        build.onLoad({ filter: /\.(?:[cm]?[jt]sx?|json)$/ }, async ({ path: file }) => {
+          if (opts.out) checkScriptOutput(file, opts.out, opts.stageApp);
+          if (file.endsWith(".json")) return;
           const rel = relative(base, file);
           if (file === path || isAbsolute(rel) || rel.startsWith(".." + sep) || rel.split(sep).includes("node_modules")) return;
           const source = readFileSync(file, "utf8");
@@ -213,6 +221,10 @@ async function linkEntry(path: string, base: string, opts: EntryOptions, vite?: 
           });
           return { contents: js.code, loader: "js" };
         });
+        // Explicit and legacy entry points share the same native window and pass.
+        build.onResolve({ filter: /^@threert\/three\/hybrid$/ }, ({ importer }) => {
+          if (!importer.startsWith(join(root, "webgpu/entry") + sep)) return { path: join(root, "webgpu/entry/hybrid.ts") };
+        });
         build.onResolve({ filter: /^three(\/webgpu|\/tsl)?$/ }, ({ path, importer }) => {
           if (path === "three/webgpu" && importer !== shim && !importer.startsWith(join(root, "packages/three/src"))) {
             return { path: shim };
@@ -223,8 +235,16 @@ async function linkEntry(path: string, base: string, opts: EntryOptions, vite?: 
     }],
   });
   const output = bundle.metafile.outputs["sample.js"];
-  if (!Object.entries(output.inputs).some(([name, item]) => resolve(name) === shim && item.bytesInOutput > 0)) {
-    throw new Error("Expected a source entry importing WebGPURenderer from three/webgpu");
+  // The diagnostic also imports Three.js addons. Follow only the application's
+  // imports so the probe cannot satisfy the native renderer check on its own.
+  const entry = [path, realpathSync(path)];
+  const graph = bundle.metafile.inputs;
+  const sources = new Set(Object.keys(graph).filter(name => entry.includes(resolve(name))));
+  for (const name of sources) {
+    for (const dep of graph[name].imports) if (!dep.external) sources.add(dep.path);
+  }
+  if (![...sources].some(name => resolve(name) === shim && output.inputs[name]?.bytesInOutput > 0)) {
+    throw new Error("Expected a source entry importing WebGPURenderer or HybridRenderer");
   }
   const css = bundle.outputFiles.find(file => file.path.endsWith(".css"))?.text;
   if (output.imports.length || output.exports.length || bundle.outputFiles.length !== (css !== undefined ? 2 : 1)) {

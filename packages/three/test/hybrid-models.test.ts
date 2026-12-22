@@ -24,7 +24,7 @@ const particle = ["rotationNode","scaleNode"];
 
 // Check each class, not just the union. The physical material's individual
 // routes and input types are tested in hybrid-api.test.ts.
-test("r187 WebGPU exports and node slots across all 17 material classes",()=>{
+test("r188 WebGPU exports and node slots across all 17 material classes",()=>{
   const base = slots(new T.NodeMaterial());
   const physical = slots(new T.MeshPhysicalNodeMaterial()).filter(k=>!base.includes(k));
   const fields:Record<string,string[]>={
@@ -35,9 +35,9 @@ test("r187 WebGPU exports and node slots across all 17 material classes",()=>{
     MeshPhysicalNodeMaterial:physical, MeshSSSNodeMaterial:[...physical,...scatter],
     PointsNodeMaterial:[...particle,"sizeNode"],SpriteNodeMaterial:particle,
     LineBasicNodeMaterial:[],Line2NodeMaterial:dashed,LineDashedNodeMaterial:dashed,
-    VolumeNodeMaterial:["offsetNode","scatteringNode"],ShadowNodeMaterial:[],
+    VolumeNodeMaterial:["offsetNode","scatteringAnisotropyNode","scatteringEmissiveNode","scatteringNode"],ShadowNodeMaterial:[],
   };
-  assert.equal(base.length,23);
+  assert.equal(base.length,24);
   assert.equal(physical.length,22);
   const classes = Object.entries(T).filter(([k])=>k.endsWith("NodeMaterial"));
   assert.deepEqual(classes.map(([k])=>k).sort(),Object.keys(fields).sort());
@@ -49,7 +49,7 @@ test("r187 WebGPU exports and node slots across all 17 material classes",()=>{
     found.forEach(s=>union.add(s));
     m.dispose();
   }
-  assert.equal(union.size,61);
+  assert.equal(union.size,64);
 });
 
 test("Phong slots are typed hit programs, independent from physical specular and the path tracer",()=>{
@@ -149,16 +149,16 @@ test("regular and node material properties select the same hit models and maps",
   assert.equal(hitModel(final,compileNodeMaterial(final,{hybrid:{}})),"unlit");
 });
 
-test("the eight special r187 slots need their line, billboard or volume context",()=>{
+test("line, particle and volume slots need the corresponding hit context",()=>{
   const fields=new Set<string>();
   for(const [material,names] of [
     [new T.Line2NodeMaterial(),dashed],[new T.LineDashedNodeMaterial(),dashed],
     [new T.SpriteNodeMaterial(),particle],[new T.PointsNodeMaterial(),[...particle,"sizeNode"]],
-    [new T.VolumeNodeMaterial(),["scatteringNode","offsetNode"]],
+    [new T.VolumeNodeMaterial(),["scatteringNode","scatteringEmissiveNode","offsetNode"]],
   ] as const){
     for(const slot of names){
       fields.add(slot);
-      Object.assign(material,{[slot]:slot==="scatteringNode"?()=>vec3(1):float(.5)});
+      Object.assign(material,{[slot]:slot.startsWith("scattering")?()=>vec3(1):float(.5)});
       const fn=compileNodeMaterial(material,{hybrid:{}});
       assert.ok(fn.dropped.some(d=>d.slot===slot),slot);
       if (material instanceof T.PointsNodeMaterial || material instanceof T.SpriteNodeMaterial) {
@@ -188,7 +188,7 @@ test("the eight special r187 slots need their line, billboard or volume context"
       Object.assign(material,{[slot]:null});
     }
   }
-  assert.equal(fields.size,8);
+  assert.equal(fields.size,9);
 
 });
 

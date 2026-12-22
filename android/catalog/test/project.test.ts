@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as T from "three";
 import StandardDrawingPipeline from "three/src/renderers/common/StandardDrawingPipeline.js";
-// @ts-expect-error r187's internal RenderList does not ship a declaration.
+// @ts-expect-error r188's internal RenderList does not ship a declaration.
 import RenderList from "three/src/renderers/common/RenderList.js";
 import {installProjection,projectionStats} from "../../../raster/js/project.ts";
 
@@ -83,7 +83,7 @@ function pair() {
   return {scene,camera,stock,rt,compare};
 }
 
-test("native projection retains only dirty bounds and matches r187 on scene, camera and material changes",()=>{
+test("native projection retains only dirty bounds and matches r188 on scene, camera and material changes",()=>{
   const {scene,camera,rt,compare}=pair();
   const geo=new T.BoxGeometry(.4,.4,.6);
   const mat=new T.MeshStandardMaterial();

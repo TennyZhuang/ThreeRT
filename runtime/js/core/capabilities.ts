@@ -27,6 +27,7 @@ export type RendererId = "path" | "raster" | "webgpu" | "rsx" | "gxm" | "pica" |
 export type RenderParadigm = "path-tracing" | "raster";
 
 export type RendererFeature =
+  | "meshlet"
   | "hw-rt"
   | "metalfx"
   | "dlss"
@@ -216,14 +217,107 @@ function detectDefaultPlatform(): PlatformId {
   if (g.__rsx3d) return "ps3";
   if (g.__gxm3d) return "vita";
   if (g.__pica3d) return "3ds";
+  // A native host supplies a browser-compatible UA which need not match its OS.
+  if (g.__native) {
+    const os = (g.__boot as { platform?: unknown } | undefined)?.platform;
+    if (os === "macos" || os === "windows" || os === "linux" || os === "android" || os === "ios") return os;
+    return "unknown";
+  }
   const nav = g.navigator as { userAgent?: string; platform?: string } | undefined;
   const ua = `${nav?.userAgent ?? ""} ${nav?.platform ?? ""}`.toLowerCase();
+  if (ua.includes("android")) return "android";
   if (ua.includes("iphone") || ua.includes("ipad") || ua.includes("ios")) return "ios";
   if (ua.includes("mac")) return "macos";
   if (ua.includes("win")) return "windows";
   if (ua.includes("linux")) return "linux";
   if (typeof g.window !== "undefined" && !g.__native) return "web";
   return "unknown";
+}
+
+/** A failed match permits the host to try another build. Invalid metadata does not. */
+export class RendererUnavailable extends Error {}
+
+/** Same selection for the runtime and for a host with only a device snapshot. */
+export function matchRenderer(
+  platform: PlatformId,
+  renderers: readonly RendererDescriptor[],
+  preference?: RendererPreference,
+): Omit<RendererResolution, "plugin"> {
+  const pref = preference ?? {};
+  const paradigm = pref.paradigm ?? "auto";
+  const required = pref.requiredFeatures;
+  const fallbackMode = pref.fallback ?? "best";
+
+  const installed = renderers.filter(d => d.installed).sort((a, b) => b.priority - a.priority);
+  if (installed.length === 0) {
+    throw new RendererUnavailable(
+      `No ThreeRT renderer backend is installed on platform "${platform}".`,
+    );
+  }
+
+  const eligible = installed.filter((p) => hasAllFeatures(p, required));
+  if (eligible.length === 0) {
+    const reqStr = (required ?? []).join(", ");
+    const availStr = installed.map((p) => `${p.id}[${p.features.join(",")}]`).join(" | ");
+    throw new RendererUnavailable(
+      `No installed ThreeRT renderer on "${platform}" satisfies requiredFeatures=[${reqStr}]. Installed: ${availStr}`,
+    );
+  }
+
+  // 1. Explicit ordered preference chain (`prefer: ["webgpu", "rsx"]` etc.)
+  if (pref.prefer && pref.prefer.length > 0) {
+    for (const wantedId of pref.prefer) {
+      const match = eligible.find((p) => p.id === wantedId);
+      if (match && (paradigm === "auto" || match.paradigm === paradigm)) {
+        return {
+          descriptor: match,
+          matchedBy: "prefer",
+          reason: `Matched preferred installed renderer "${match.id}".`,
+        };
+      }
+    }
+  }
+
+  // 2. Paradigm selection (`paradigm: "raster"` or `"path-tracing"`)
+  if (paradigm !== "auto") {
+    const byParadigm = eligible.find((p) => p.paradigm === paradigm);
+    if (byParadigm) {
+      return {
+        descriptor: byParadigm,
+        matchedBy: "paradigm",
+        reason: `Matched installed "${paradigm}" renderer "${byParadigm.id}".`,
+      };
+    }
+    if (fallbackMode === "throw") {
+      const unbundled = renderers
+        .filter((d) => !d.installed && d.paradigm === paradigm)
+        .map((d) => (d.bundleId ? `${d.id} (bundle: ${d.bundleId})` : d.id));
+      const hint =
+        unbundled.length > 0
+          ? ` Unbundled candidate(s): ${unbundled.join(", ")}.`
+          : "";
+      throw new RendererUnavailable(
+        `No installed renderer satisfies paradigm "${paradigm}" on platform "${platform}".${hint}`,
+      );
+    }
+  } else if (pref.prefer && pref.prefer.length > 0 && fallbackMode === "throw") {
+    const missing = pref.prefer.join(", ");
+    const avail = eligible.map((p) => p.id).join(", ");
+    throw new RendererUnavailable(
+      `None of the preferred renderers [${missing}] are installed on platform "${platform}" (installed: [${avail}]).`,
+    );
+  }
+
+  // 3. Default `"auto"` or `"best"` fallback: pick highest-priority eligible installed renderer.
+  const best = eligible[0]!;
+  const wasExplicit = paradigm !== "auto" || (pref.prefer && pref.prefer.length > 0);
+  return {
+    descriptor: best,
+    matchedBy: wasExplicit ? "fallback" : "auto",
+    reason: wasExplicit
+      ? `Fell back to highest-priority installed renderer "${best.id}".`
+      : `Auto-selected highest-priority installed renderer "${best.id}".`,
+  };
 }
 
 export function createThreeRTRuntime(initialPlatform?: PlatformId): ThreeRTRuntimeAPI {
@@ -322,89 +416,9 @@ export function createThreeRTRuntime(initialPlatform?: PlatformId): ThreeRTRunti
     return [...merged.values()].sort((a, b) => b.priority - a.priority);
   }
 
-  function installedPluginsSorted(): RendererPlugin<any>[] {
-    return [...plugins.values()].sort((a, b) => b.descriptor.priority - a.descriptor.priority);
-  }
-
   function resolveRenderer<T = unknown>(preference?: RendererPreference): RendererResolution<T> {
-    const pref = preference ?? {};
-    const paradigm = pref.paradigm ?? "auto";
-    const required = pref.requiredFeatures;
-    const fallbackMode = pref.fallback ?? "best";
-
-    const installed = installedPluginsSorted();
-    if (installed.length === 0) {
-      throw new Error(
-        `No ThreeRT renderer backend is installed on platform "${platform}".`,
-      );
-    }
-
-    const eligible = installed.filter((p) => hasAllFeatures(p.descriptor, required));
-    if (eligible.length === 0) {
-      const reqStr = (required ?? []).join(", ");
-      const availStr = installed.map((p) => `${p.descriptor.id}[${p.descriptor.features.join(",")}]`).join(" | ");
-      throw new Error(
-        `No installed ThreeRT renderer on "${platform}" satisfies requiredFeatures=[${reqStr}]. Installed: ${availStr}`,
-      );
-    }
-
-    // 1. Explicit ordered preference chain (`prefer: ["webgpu", "rsx"]` etc.)
-    if (pref.prefer && pref.prefer.length > 0) {
-      for (const wantedId of pref.prefer) {
-        const match = eligible.find((p) => p.descriptor.id === wantedId);
-        if (match && (paradigm === "auto" || match.descriptor.paradigm === paradigm)) {
-          return {
-            plugin: match as RendererPlugin<T>,
-            descriptor: { ...match.descriptor, installed: true },
-            matchedBy: "prefer",
-            reason: `Matched preferred installed renderer "${match.descriptor.id}".`,
-          };
-        }
-      }
-    }
-
-    // 2. Paradigm selection (`paradigm: "raster"` or `"path-tracing"`)
-    if (paradigm !== "auto") {
-      const byParadigm = eligible.find((p) => p.descriptor.paradigm === paradigm);
-      if (byParadigm) {
-        return {
-          plugin: byParadigm as RendererPlugin<T>,
-          descriptor: { ...byParadigm.descriptor, installed: true },
-          matchedBy: "paradigm",
-          reason: `Matched installed "${paradigm}" renderer "${byParadigm.descriptor.id}".`,
-        };
-      }
-      if (fallbackMode === "throw") {
-        const unbundled = allDescriptors()
-          .filter((d) => !d.installed && d.paradigm === paradigm)
-          .map((d) => (d.bundleId ? `${d.id} (bundle: ${d.bundleId})` : d.id));
-        const hint =
-          unbundled.length > 0
-            ? ` Unbundled candidate(s): ${unbundled.join(", ")}.`
-            : "";
-        throw new Error(
-          `No installed renderer satisfies paradigm "${paradigm}" on platform "${platform}".${hint}`,
-        );
-      }
-    } else if (pref.prefer && pref.prefer.length > 0 && fallbackMode === "throw") {
-      const missing = pref.prefer.join(", ");
-      const avail = eligible.map((p) => p.descriptor.id).join(", ");
-      throw new Error(
-        `None of the preferred renderers [${missing}] are installed on platform "${platform}" (installed: [${avail}]).`,
-      );
-    }
-
-    // 3. Default `"auto"` or `"best"` fallback: pick highest-priority eligible installed renderer.
-    const best = eligible[0]!;
-    const wasExplicit = paradigm !== "auto" || (pref.prefer && pref.prefer.length > 0);
-    return {
-      plugin: best as RendererPlugin<T>,
-      descriptor: { ...best.descriptor, installed: true },
-      matchedBy: wasExplicit ? "fallback" : "auto",
-      reason: wasExplicit
-        ? `Fell back to highest-priority installed renderer "${best.descriptor.id}".`
-        : `Auto-selected highest-priority installed renderer "${best.descriptor.id}".`,
-    };
+    const match = matchRenderer(platform, allDescriptors(), preference);
+    return { ...match, plugin: plugins.get(match.descriptor.id)! };
   }
 
   const api: ThreeRTRuntimeAPI = {

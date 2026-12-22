@@ -1,10 +1,10 @@
 /// <reference types="@webgpu/types" />
-// Three.js r187 still owns the render loop, lighting, TSL and presentation.
+// Three.js r188 still owns the render loop, lighting, TSL and presentation.
 // This pass supplies visibility to its lighting context from a GPU ray query.
 import * as THREE from "three/webgpu";
 import { nativeBackend } from "./three-compat.ts";
 import { HybridViews, hasBeautyOutput, isRayTracingView } from "./hybrid-views.ts";
-import { compileMorphViews, needsMorphView } from "./hybrid-morph-view.ts";
+import { meshletPipeline } from "./hybrid-meshlet.ts";
 import { MaterialWarmup } from "./hybrid-warmup.ts";
 import { retainShadowSources } from "./hybrid-source.ts";
 import type { ReflectionDebugView, ReflectionDebugImage } from "./hybrid-reflection-debug.ts";
@@ -17,6 +17,7 @@ import {
   emptyStats,
   type RasterReason,
   type HybridOptions,
+  type HybridStats,
   type RayTracingOptions,
 } from "./hybrid-options.ts";
 
@@ -66,33 +67,17 @@ export async function compileHybridView(
   active: () => Prepare | undefined,
   explicit = false
 ) {
-  const [scene, camera, targetScene] = args;
+  const [scene,camera,targetScene] = args;
   const target = renderer.getRenderTarget?.();
-  if (
-    scene instanceof THREE.Scene &&
-    standardDraws(renderer) &&
-    renderer instanceof THREE.WebGPURenderer &&
-    needsMorphView(scene)
-  ) {
-    if (!renderer.initialized) await renderer.init();
-    await compileMorphViews(renderer, compile);
-  } else await compile();
-  if (
-    !(scene instanceof THREE.Scene) ||
-    (targetScene && targetScene !== scene) ||
-    renderer.getRenderTarget?.() !== target ||
-    renderer.initialized === false
-  )
-    return;
-  // An explicit pass already selected its target, just like pass.render().
-  if (
-    target &&
-    !explicit &&
-    (target.texture.userData.threeRTMainView === false ||
-      (!isRayTracingView(target) && !target.textures.some(t => t.name === "output")))
-  )
-    return;
-  if (standardDraws(renderer)) await active()?.prepareAsync(scene, camera);
+  const pending = compile();
+  if (!(scene instanceof THREE.Scene) || (targetScene && targetScene !== scene)) return pending;
+  if (target && !explicit && (target.texture.userData.threeRTMainView === false ||
+      (!isRayTracingView(target) && !target.textures.some(t => t.name === "output")))) return pending;
+  // r188 restores PassNode's target and MRT before awaiting compilation.
+  // Gather the preview synchronously while those attachments are still bound.
+  if (renderer.initialized === false) await pending;
+  if (renderer.getRenderTarget?.() !== target || renderer.initialized === false || !hybridDraws(renderer)) return pending;
+  await Promise.all([pending, active()?.prepareAsync(scene,camera)]);
 }
 
 // A custom drawing pipeline owns projection, draw lists and submission.
@@ -101,6 +86,11 @@ export async function compileHybridView(
 function standardDraws(renderer: THREE.WebGPURenderer) {
   const pipeline = renderer.drawingPipeline;
   return !pipeline || pipeline.constructor === THREE.StandardDrawingPipeline;
+}
+
+// Other custom pipelines may draw content the scene traversal never sees.
+function hybridDraws(renderer: THREE.WebGPURenderer) {
+  return standardDraws(renderer) || meshletPipeline(renderer.drawingPipeline);
 }
 
 const installed = new WeakMap<THREE.WebGPURenderer, { dispose(): void }>();
@@ -160,6 +150,7 @@ export function renderRasterView(
  * its prototype untouched. Can be installed before init(). Reinstall to replace
  * settings. Dispose the handle to restore the original methods. */
 export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: RayTracingOptions = {}) {
+  if (renderer instanceof HybridRenderer) throw new Error("HybridRenderer already manages its main view");
   const settings = rayTracingOptions(options);
   installed.get(renderer)?.dispose();
   const releaseSources = retainShadowSources(renderer);
@@ -309,6 +300,81 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
   return handle;
 }
 
+export type HybridRendererParameters = NonNullable<ConstructorParameters<typeof THREE.WebGPURenderer>[0]> & {
+  hybrid?: RayTracingOptions;
+};
+
+/** WebGPURenderer with a lazily allocated main-view pass. Three owns the device. */
+export class HybridRenderer extends THREE.WebGPURenderer {
+  private fallback?: HybridStats;
+  protected readonly views = new HybridViews();
+  private readonly releaseSources = retainShadowSources(this);
+  protected readonly settings: HybridOptions;
+  protected readonly warmup?: MaterialWarmup;
+  protected pass?: ReturnType<typeof createHybridPass>;
+  protected drawing = false;
+  protected released = false;
+
+  constructor({ hybrid, ...parameters }: HybridRendererParameters = {}) {
+    const settings = rayTracingOptions(hybrid);
+    super(parameters);
+    this.settings = settings;
+    if (settings.prewarm) this.warmup = new MaterialWarmup();
+  }
+
+  /** Last main-view result. Inspect active separately from hardware support. */
+  get hybridStats() { return this.pass?.stats ?? this.fallback ?? null; }
+
+  protected ensurePass() {
+    return this.pass ??= createHybridPass(this,this.settings);
+  }
+
+  protected preparePass(): Prepare | undefined { return this.ensurePass(); }
+
+  override compileAsync(scene: THREE.Object3D, camera: THREE.Camera, ...options: HybridCompileOptions) {
+    const args: CompileArgs = [scene,camera,...options];
+    return compileHybridView(this,args,()=>super.compileAsync(...args),()=>
+      !this.drawing && !this.released ? this.preparePass() : undefined);
+  }
+
+  protected renderBase(scene: THREE.Object3D, camera: THREE.Camera) {
+    return super.render(scene, camera);
+  }
+
+  protected drawMain(scene: THREE.Scene, camera: THREE.Camera) {
+    this.ensurePass().render(scene,camera);
+  }
+
+  override render(scene: THREE.Object3D, camera: THREE.Camera) {
+    if (this.drawing || this.released || !this.initialized) return super.render(scene,camera);
+    if (scene instanceof THREE.QuadMesh) return this.views.present(this,scene,()=>super.render(scene,camera));
+    if (!(scene instanceof THREE.Scene)) return super.render(scene,camera);
+    return this.views.draw(this, scene, camera, main => {
+      if (!main && !this.warmup) return super.render(scene, camera);
+      this.drawing = true;
+      try {
+        if (main && !this.pass && !hybridDraws(this)) {
+          this.fallback ??= { ...emptyStats(), rasterReason: "drawing-pipeline" };
+          return super.render(scene, camera);
+        }
+        if (main) this.drawMain(scene, camera);
+        else renderRasterView(this, () => super.render(scene, camera), this.warmup, scene, camera);
+      } finally {
+        this.drawing = false;
+      }
+    });
+  }
+
+  override dispose() {
+    this.released = true;
+    this.fallback = undefined;
+    this.releaseSources();
+    this.pass?.dispose();
+    this.pass = undefined;
+    return super.dispose();
+  }
+}
+
 /** Create after await renderer.init(). Call pass.render(scene, camera) in
  * place of renderer.render for the main view. The original renderer remains
  * available for compute, UI, offscreen passes and plain raster rendering. */
@@ -340,7 +406,7 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
   // Use one eligibility check for explicit compilation and presentation.
   function rasterReason(enabled: boolean, scene: THREE.Scene, camera: THREE.Camera): RasterReason | null {
     if (!enabled) return "disabled";
-    if (!standardDraws(renderer)) return "drawing-pipeline";
+    if (!hybridDraws(renderer)) return "drawing-pipeline";
     if (!pass) return stale ? "native-library" : "ray-query-unavailable";
     if (!hasBeautyOutput(renderer)) return "multiple-render-targets";
     if (renderer.logarithmicDepthBuffer || renderer.reversedDepthBuffer) return "depth-mode";
@@ -409,7 +475,7 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
       }
       inspector?.finish(scene, camera, stats);
       if (stats.rasterReason === null) return;
-      pass?.resetHistory();
+      pass?.fallback();
       const debug = inspector;
       if (
         debug?.visual &&
@@ -426,7 +492,10 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
         } finally {
           renderer.setRenderObjectFunction(null);
         }
-      } else renderRasterView(renderer, () => renderer.render(scene, camera), undefined, scene, camera, true);
+      } else if (pass && hybridDraws(renderer) && !scene.overrideMaterial && !(camera instanceof THREE.ArrayCamera) &&
+          stats.rasterReason !== "storage-limit" &&
+          renderer.getMRT()?.has("velocity")) pass.raster(scene,camera);
+      else renderRasterView(renderer, () => renderer.render(scene, camera), undefined, scene, camera, true);
     },
     resetHistory() {
       pass?.resetHistory();
@@ -447,6 +516,7 @@ export function createHybridPass(renderer: THREE.WebGPURenderer, options: Hybrid
         pass?.dispose();
         inspector?.dispose();
       }
+      pass = null;
       disposed = true;
     },
   };

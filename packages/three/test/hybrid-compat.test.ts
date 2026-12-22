@@ -6,7 +6,8 @@ import { createHybridPass, rayTracingOptions, renderRasterView } from "../src/hy
 import { retainShadowSources, sourceGraph } from "../src/hybrid-source.ts";
 import { blendLayer, geometryIssue, materialIssue, nodeCoverage, sectionPacket } from "../src/hybrid-sections.ts";
 import { customBlendCode } from "../src/hybrid-blend.ts";
-import { NormalMaterials } from "../src/hybrid-prepass.ts";
+import { MeshletDrawingPipeline } from "three/addons/pipelines/MeshletDrawingPipeline.js";
+import { GuidePipeline, NormalMaterials } from "../src/hybrid-prepass.ts";
 import { BounceMaterials } from "../src/hybrid-bounce.ts";
 import { compileNodeMaterial } from "../src/tsl.ts";
 import { hitModel } from "../src/hybrid-models.ts";
@@ -34,6 +35,44 @@ test("shadow graph ownership is local to a renderer and is released once per cli
   r._getShadowNodes=application;
   release();
   assert.equal(r._getShadowNodes,application);
+});
+
+test("guide projection preserves the original mesh, group and draw order",()=>{
+  const source = new T.MeshStandardMaterial();
+  const data = new T.MeshBasicNodeMaterial();
+  const mesh = new T.Mesh(new T.PlaneGeometry(),source);
+  const overlay = mesh.clone();
+  const pipeline = new GuidePipeline((object,g,m)=>object===mesh && g===mesh.geometry && m===source ? data : undefined);
+  const items: unknown[][] = [];
+  const list = {push(...args: unknown[]) { items.push(args); }};
+  const group = {start:0,count:3,materialIndex:0};
+  const submit = (object: T.Mesh, material: T.Material) =>
+    pipeline.pushRenderItem(list,object,object.geometry,material,7,.5,group,null!);
+  submit(mesh,source);
+  assert.equal(items.length,1);
+  assert.deepEqual(items[0],[mesh,mesh.geometry,data,7,.5,group,null]);
+  assert.equal(mesh.material,source);
+  submit(overlay,new T.MeshBasicMaterial({transparent:true}));
+  assert.equal(pipeline.mixed,false);
+  submit(overlay,source);
+  assert.equal(pipeline.mixed,true);
+  assert.equal(items.length,1);
+});
+
+test("Meshlet keeps ownership of raster fallback on devices without ray queries",()=>{
+  const pipeline = new MeshletDrawingPipeline();
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera();
+  let renders = 0;
+  const renderer = {drawingPipeline:pipeline,backend:{},getRenderTarget:()=>null,
+    setRenderObjectFunction:()=>assert.fail("unexpected render hook"),
+    render:()=>{renders++;}} as unknown as T.WebGPURenderer;
+  const pass = createHybridPass(renderer);
+  pass.render(scene,camera);
+  assert.equal(pass.stats.rasterReason,"ray-query-unavailable");
+  assert.equal(pass.stats.active,false);
+  assert.equal(renderer.drawingPipeline,pipeline);
+  assert.equal(renders,1);
+  pass.dispose();
 });
 
 test("custom draw submission and indirect geometry never become phantom triangles",()=>{

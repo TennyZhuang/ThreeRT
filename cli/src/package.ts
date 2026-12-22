@@ -18,8 +18,9 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } f
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { threeGlobals } from "./bundle.ts";
-import { projectControls } from "../../android/catalog/manifest.ts";
+import { projectControls, rendererRequirements } from "../../android/catalog/manifest.ts";
 import { packageHybrid } from "../../android/catalog/hybrid-package.ts";
+import { rendererCheck } from "../../tools/renderer-entry.ts";
 import { projectInput, type AppManifest } from "./manifest.ts";
 
 const FILES = [".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".glb", ".gltf", ".bin", ".hdr", ".mp3", ".ogg", ".wav", ".m4a", ".txt", ".woff2", ".ttf"];
@@ -59,10 +60,19 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
   // Packages run in the browser-shaped native page. A standalone app
   // may instead receive raw Pocket events, so keep this default local.
   const input = projectInput(m, projectControls(m.input, m.controls));
+  const requirements = rendererRequirements(m);
   let exports: string[] = [];
   try {
+    // The player awaits the whole module. Place a self-contained check before
+    // all bundled dependencies while keeping the entry's exports inspectable.
+    const guard = requirements && await build({
+      stdin: { contents: rendererCheck(requirements, "raster"), resolveDir: project },
+      bundle: true, write: false, format: "esm", platform: "browser", target: "es2022",
+      minify: release, logLevel: "silent", plugins: [threeGlobals()],
+    });
     const result = await build({
       metafile: true,
+      banner: guard && { js: "await (async () => {\n" + guard.outputFiles[0].text + "\n})();" },
       entryPoints: [resolve(project, m.entry)],
       outfile: join(out, "game.js"),
       bundle: true,
@@ -113,7 +123,8 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
     version: m.version,
     build: m.build,
     ...input,
-    renderer: m.renderer ?? "webgpu",
+    renderer: typeof m.renderer === "string" ? m.renderer : "webgpu",
+    ...(requirements ? { rendererRequirements: requirements } : {}),
     entry: "game.js",
     html: "index.html",
     resolution: m.resolution,

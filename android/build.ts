@@ -1,6 +1,10 @@
 // Builds a single arm64 APK using the Android SDK and the workspace's Rust toolchain.
 // Run from any directory with Node 24; neither Android Studio nor a global Gradle is needed.
 import { build } from 'esbuild';
+import { catalogEntry } from '../tools/renderer-entry.ts';
+import { threeGlobals } from '../cli/src/bundle.ts';
+import { entryDigest, nativeHostDigest } from '../cli/src/manifest.ts';
+import { rendererPreference } from '../runtime/js/core/requirements.ts';
 import { nativeThree } from './tools/three-plugin.ts';
 import { readSources } from './catalog/sources.ts';
 import { entriesLock, readPlan } from './tools/plan-cache.ts';
@@ -50,6 +54,8 @@ const app = appDir ? JSON.parse(readFileSync(join(appDir,'app.json'),'utf8')) : 
 if (app && !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(app.id)) throw Error('app.json: id must be a reverse-DNS name');
 if (app && preview) throw Error('--app and --preview are separate builds');
 if (distribution && (app || preview)) throw Error('--distribution builds the library app');
+const roster = app ? undefined : readSources();
+const requirements = roster?.catalog.games.flatMap(game => game.rendererRequirements ? [game.rendererRequirements] : []) ?? [];
 const env = {...process.env, JAVA_HOME:jdk, PATH:bin+':'+process.env.PATH,
   CXX_aarch64_linux_android:join(pre,'bin/aarch64-linux-android29-clang++'),
   AR_aarch64_linux_android:join(pre,'bin/llvm-ar'),
@@ -73,7 +79,9 @@ await Promise.all([
   ...(app?[]:[
     js('hud','runtime/hud.ts'),
     js('ui','ui/index.ts',{target:'es2019'}),
-    js('player','catalog/player.ts'),
+    requirements.length ? js('player',null,{plugins:[threeGlobals({allowHostSources:true})],stdin:{
+      resolveDir:root,contents:catalogEntry(join(root,'catalog/player.ts'),requirements),
+    }}) : js('player','catalog/player.ts'),
     // A GitHub project with "renderer": "hybrid" (docs/PROJECTS.md): three.js with ThreeRT's ray-traced lighting.
     js('three-hybrid','runtime/three-hybrid.ts',{plugins:[nativeThree()],target:'es2020'}),
     ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts'),
@@ -90,6 +98,10 @@ if(app){
   // The game's folder is served at https://app.threert.local/ (Bundled.java).
   cpSync(appDir!,join(assets,'app'),{recursive:true});
   if(!existsSync(join(assets,'app/game.js')))throw Error(`${appDir} has no game.js. Run threert bundle first.`);
+  if (app.renderer !== undefined) rendererPreference(app.renderer);
+  if (app.rendererRequirements !== undefined || ((app.renderer !== undefined || app.entryDigest !== undefined) &&
+      app.entryDigest !== entryDigest(app,readFileSync(join(assets,'app/game.js')))))
+    throw Error('app.json renderer requirements and game.js do not match. Run threert bundle again.');
   const validInput=validateInput(app.input,'app.json input');
   if(validInput.length)throw Error(validInput.join('\n'));
   const appGame:Record<string,any>=manifestToCatalogGame(app as ThreeRTManifest,'app','app');
@@ -103,7 +115,7 @@ if(app){
     sources:[{id:'app',name:app.name,kind:'app',default:true}],
     games:[appGame]}));
 }else{
-const {catalog,hosted}=readSources();
+const {catalog,hosted}=roster!;
 const {games,sources}=catalog;
 // Each title says how it can be played and what that needs (android/INPUT.md), so
 // a device can tell before opening it. Only a local project is unknown until it runs.
@@ -145,6 +157,9 @@ const files = (p:string,ext:string)=>readdirSync(p,{recursive:true,encoding:'utf
 exec(join(bin,'javac'),'-source','17','-target','17','-encoding','UTF-8','-Xlint:unchecked','-classpath',jar,'-d',classes,...files(join(root,'app/src'),'.java'),
     ...files(join(root,profile==='device'?'bench/dev':'app/release'),'.java'));
 exec(join(tool,'d8'),'--release','--min-api','29','--lib',jar,'--output',out,...files(classes,'.class'));
+if(app)writeFileSync(join(assets,'renderer.sha256'),await nativeHostDigest('android-arm64-'+profile,[
+  join(out,'classes.dex'),...files(libs,'.so').sort(),
+]));
 // Keep the Java and JNI class names while giving the preview, or a packaged game,
 // its own Android id and data directory.
 let manifest=join(root,'app/AndroidManifest.xml'),res=join(root,'app/res');

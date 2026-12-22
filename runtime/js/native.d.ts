@@ -133,7 +133,7 @@ interface NativeHost {
 declare var __native: NativeHost;
 
 /** Boot parameters from the host. */
-declare var __boot: { url: string; width: number; height: number; dpr: number; lang: string; title: string };
+declare var __boot: { platform?: string; arch?: string; url: string; width: number; height: number; dpr: number; lang: string; title: string };
 
 /** Entry points the host calls (defined by runtime/index.ts). */
 interface RuntimeEntry {

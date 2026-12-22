@@ -52,6 +52,22 @@ test("every catalog game has one valid self-contained threert.json manifest and 
   }
 });
 
+test("renderer requirements survive projection independently of the hosted Web API and the project's renderer mode", () => {
+  const [game] = readSources().manifests;
+  const requirements = { requiredFeatures: ["meshlet", "future-feature"] };
+  for (const fields of [{ renderer: requirements }, { renderer: "hybrid" as const, rendererRequirements: requirements }]) {
+    const m = { ...game, ...fields };
+    assert.deepEqual(validateManifestSchema(m), []);
+    const record = manifestToCatalogGame(m, "catalog");
+    assert.equal(record.renderer, game.origin?.renderer);
+    assert.deepEqual(record.rendererRequirements, requirements);
+  }
+  assert.match(validateManifestSchema({ ...game, renderer: requirements, rendererRequirements: {} }).join(), /only once/);
+  for (const value of [null, "hybrid", [], { requiredFeatures: [] }, { requiredFeatures: ["a", "a"] }, { unknown: true }]) {
+    assert.match(validateManifestSchema({ ...game, rendererRequirements: value }).join(), /renderer/);
+  }
+});
+
 test("each hosted title carries a library cover, a 2:1 WebP beside its manifest", () => {
   const { catalog, hosted } = readSources();
   // And EdinburghRT, listed with its own cover (catalog/github/).

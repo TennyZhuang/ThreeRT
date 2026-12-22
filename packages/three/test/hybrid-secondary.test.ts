@@ -10,7 +10,7 @@ import { MaterialWarmup, renderRasterView } from "../src/hybrid.ts";
 import { HitAttributes, inputShape, resolver, type Dependency } from "../src/hybrid-attributes.ts";
 import { HitMedia, mediaFloats, volumeCapacity } from "../src/hybrid-media.ts";
 import { SurfaceDispatch, SurfacePrograms } from "../src/hybrid-programs.ts";
-import { Rows } from "../src/hybrid-surface.ts";
+import { HitTextures, mapSamplerBinding, Rows } from "../src/hybrid-surface.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
 import type { NodeMaterialFrame } from "../src/types.ts";
 
@@ -23,7 +23,7 @@ function enamel(value: number) {
   return { amount, fn:compileNodeMaterial(m, { hybrid:{} }) };
 }
 
-test("all physical node outputs exposed by r187 can participate in one secondary material",()=>{
+test("all physical node outputs exposed by r188 can participate in one secondary material",()=>{
   const physical = new T.MeshPhysicalNodeMaterial();
   const standard = new T.MeshStandardNodeMaterial();
   const slots = Object.keys(physical).filter(key=>key.endsWith("Node") && !(key in standard));
@@ -322,6 +322,67 @@ test("cached attribute plans follow replacement buffers and available UV channel
   g.deleteAttribute("uv2");
   assert.deepEqual(collect().slot.channels,[0,0,0]);
   assert.equal(collect().bytes,0);
+});
+
+test("secondary maps share samplers and refresh their bindings on filter-only edits",t=>{
+  for (const [key,value] of Object.entries({
+    GPUBufferUsage:{COPY_DST:8,STORAGE:128}, GPUTextureUsage:{TEXTURE_BINDING:4},
+  })) if (!(key in globalThis)) {
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(()=>{ Reflect.deleteProperty(globalThis,key); });
+  }
+  const device = {
+    limits:{maxSampledTexturesPerShaderStage:32,maxSamplersPerShaderStage:16,maxTextureArrayLayers:256,
+      maxStorageBufferBindingSize:1<<20},
+    createSampler:(s:GPUSamplerDescriptor)=>s, createBuffer:({size}:GPUBufferDescriptor)=>({size,destroy(){}}),
+    queue:{writeBuffer(){}},
+  } as unknown as GPUDevice;
+  const renderer = {initTexture(){}} as unknown as T.WebGPURenderer;
+  const image = {sampleCount:1,dimension:"2d",depthOrArrayLayers:1,usage:4,format:"rgba8unorm",mipLevelCount:3,
+    width:4,height:4,createView(){return {}}} as unknown as GPUTexture;
+  const maps = new HitTextures(renderer,device,texture=>
+    texture instanceof T.CubeTexture ? {...image,depthOrArrayLayers:6} :
+    texture instanceof T.Data3DTexture ? {...image,dimension:"3d"} : image);
+  t.after(()=>maps.dispose());
+  const a = new T.DataTexture(null,4,4), b = new T.DataTexture(null,4,4);
+  a.minFilter = b.minFilter = T.NearestMipmapLinearFilter;
+  function gather() {
+    maps.begin();
+    maps.add(a);
+    maps.add(b);
+    maps.upload();
+    const entries: GPUBindGroupEntry[] = [];
+    maps.bind(entries);
+    assert.ok(!entries.some(e=>e.binding===15));
+    return entries.filter(e=>e.binding>=mapSamplerBinding).map(e=>e.resource);
+  }
+  const [first,second] = gather();
+  assert.deepEqual(first,{magFilter:"nearest",minFilter:"nearest",mipmapFilter:"linear"});
+  assert.equal(first,second);
+  const version = maps.version;
+  assert.equal(gather()[0],first);
+  assert.equal(maps.version,version);
+  b.minFilter = T.LinearMipmapNearestFilter;
+  const [same,changed] = gather();
+  assert.equal(same,first);
+  assert.deepEqual(changed,{magFilter:"nearest",minFilter:"linear",mipmapFilter:"nearest"});
+  assert.ok(maps.version>version);
+  b.minFilter = a.minFilter;
+  assert.equal(gather()[1],first);
+
+  // Cubes share a sampler. Fields consume one each. The last map slot
+  // holds the overflow array, whose sampler is shared with the cubes.
+  maps.begin();
+  for (let i=0;i<8;i++) {
+    const cube = new T.CubeTexture();
+    cube.isRenderTargetTexture = true;
+    assert.equal(maps.add(cube),-1-i);
+  }
+  for (let i=0;i<12;i++) assert.equal(maps.add(new T.DataTexture(null,4,4)),i+1);
+  assert.equal(maps.direct,12);
+  for (let i=0;i<8;i++) assert.equal(maps.add(new T.Data3DTexture(null,4,4,4)),-9-i);
+  assert.equal(maps.direct,7);
+  assert.equal(maps.packed,5);
 });
 
 test("sparse rows send only changed words even after a cancelled frame",()=>{

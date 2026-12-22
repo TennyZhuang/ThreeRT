@@ -406,6 +406,7 @@ static void Sink(const char *message, void *context) {
         if (!runtime || !three || !game) { self->_started = NO; [self fail:@"The app is missing its runtime"]; return; }
         NSString *title = self->_app[@"name"] ?: @"Game";
         NSMutableDictionary *boot = [@{
+            @"platform": @"ios",
             @"game": @{@"slug": @"app", @"title": title, @"input": self->_app[@"input"] ?: @{}},
             @"url": Page, @"title": title, @"tune": @"handheld", @"resolution": @(self->_drawable.height),
             @"lang": NSLocale.preferredLanguages.firstObject ?: @"en-US",

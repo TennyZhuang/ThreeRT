@@ -1,4 +1,4 @@
-// The native broad phase removes clear misses. For dense, simple r187 meshes
+// The native broad phase removes clear misses. For dense, simple meshes
 // it also computes hit records. Three retains traversal, sorting and all other
 // intersection paths, including UVs, morphs and material groups.
 import {installTransforms} from './transforms.ts';
@@ -84,6 +84,7 @@ function hitLayout(out:Float64Array, mesh:any, caster:any, ray:any, position:any
   const {normal,uv,uv1} = mesh.geometry.attributes;
   const o = caster.ray?.origin, e = mesh.matrixWorld?.elements;
   if (mesh.material?.side !== 2 || uv || uv1 || !normal || normal.isFloat16BufferAttribute ||
+      mesh.geometry.morphAttributes?.normal?.length ||
       normal.itemSize !== 3 || normal.count !== position.count || !o?.isVector3 ||
       o.constructor !== ray.origin.constructor || o.constructor !== mesh.position?.constructor ||
       Object.hasOwn(ray, 'intersectTriangle') || Object.hasOwn(o, 'distanceTo') ||
@@ -177,10 +178,12 @@ export function installRaycast(THREE:any, boot:any) {
     installQueries(native,original,onHits,versioned):undefined;
   const batch=queries?.batch;
   if (queries) queryStats=queries.stats;
-  // Only opt into exact hit arithmetic on r187 or its pinned catalog builds.
-  const layout = native.queryHits && (THREE.REVISION === '187' ||
+  // r188 keeps the r187 ray arithmetic but reads positions and normals via
+  // getVertexAttribute. Leave custom accessors and morphed normals to Three.
+  const layout = native.queryHits && (THREE.REVISION === '188' || THREE.REVISION === '187' ||
     boot?.game?.revision && typeof proto.intersectsFrustum === 'function') ? new Float64Array(24) : null;
   const getVertex = proto.getVertexPosition;
+  const getAttribute = proto.getVertexAttribute;
   proto._computeIntersections = function (this:any, caster:any, hits:any[], ray:any) {
     const geometry = this.geometry;
     const position = geometry?.attributes?.position, index = geometry?.index;
@@ -196,7 +199,7 @@ export function installRaycast(THREE:any, boot:any) {
     if (!geometry?.isBufferGeometry || !ray?.origin || !ray.direction) return fallback('geometry');
     if (geometry.boundsTree) return fallback('boundsTree');
     if (this.isSkinnedMesh) return fallback('skinned');
-    if (this.getVertexPosition !== getVertex) return fallback('custom');
+    if (this.getVertexPosition !== getVertex || this.getVertexAttribute !== getAttribute) return fallback('custom');
     // Three skips each zero-weight target entirely. Recheck the influences on
     // every call since several meshes can share one geometry at different poses.
     const targets = geometry.morphAttributes?.position;

@@ -9,10 +9,10 @@ import {
   type RayScene,
   flow,
   type Context,
-  type Shadow,
   type Builder,
 } from "./three-compat.ts";
-import { Fn, uniform, context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
+import { MeshletTables, MeshletVelocity, MeshletView, meshletPipeline } from "./hybrid-meshlet.ts";
+import { Fn, float, mrt, uniform, context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
 import type { ReflectionDebugView } from "./hybrid-reflection-debug.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
 import { cameraReflection, reflectionResponse, replaceRadiance, untracedEnvironment } from "./hybrid-receiver.ts";
@@ -32,7 +32,7 @@ import { ParticlePass } from "./hybrid-particles.ts";
 import { RayEffects } from "./hybrid-effects.ts";
 import { DeformationPass } from "./hybrid-deform.ts";
 import { scatterBinding, fogResolve, compositeFog } from "./hybrid-fog-scattering.ts";
-import { thinBinding, replaceThinRadiance } from "./hybrid-thin-reflections.ts";
+import { thinBinding, resolveThinRadiance } from "./hybrid-thin-reflections.ts";
 import { mediaFloats } from "./hybrid-media.ts";
 import { emitterFloats, ReflectionEmitters } from "./hybrid-emitter-sampling.ts";
 import { EmitterFeedback, emitterBinding, supportsEmitterFeedback } from "./hybrid-emitter-feedback.ts";
@@ -40,7 +40,7 @@ import { MaterialWarmup } from "./hybrid-warmup.ts";
 import { DeformationWarmup } from "./hybrid-deformation-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
 import type { HybridInspector } from "./hybrid-diagnostics.ts";
-import { mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT, paneMRT } from "./hybrid-prepass.ts";
+import { GuidePipeline, mutePrepassCallbacks, NormalMaterials, normalTarget, normalMRT, paneMRT } from "./hybrid-prepass.ts";
 import { RetainedPrepass, rigidReceiver } from "./hybrid-retained-prepass.ts";
 import { depthTransform } from "./hybrid-depth.ts";
 import { RadianceCache } from "./hybrid-radiance.ts";
@@ -66,7 +66,7 @@ function separateShadows(object: THREE.Object3D, material: THREE.Material, recei
   return object.receiveShadow && (!receives || !acceptsLighting(material) || !!(material as Surface).lightsNode);
 }
 
-// Three calls getShadow while building shaders. Cached draws skip it.
+// Three resolves shadow overrides while building shaders. Cached draws skip it.
 // Remember reads for the whole lifetime of the cached shaders, including
 // frames when the affected mesh is hidden. Invalidate on either transition.
 class ShadowContext {
@@ -101,6 +101,7 @@ export class VisibilityPass {
   readonly specularVisibility = uniform(1);
   private gbuffer = normalTarget();
   private origins = false;
+  private scalarOrigins = false;
   private guide = false;
   private vertexMotion = false;
   private readonly retainedPrepass?: RetainedPrepass;
@@ -575,7 +576,17 @@ export class VisibilityPass {
   }
 
   private gather(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, preview?: Preview) {
+    const projection = this.projection();
+    if (!preview) {
+      const { renderer } = this;
+      this.viewVelocity = (projection || this.velocity || !this.temporal?.motion) && renderer.getMRT()?.has("velocity")
+        ? (this.velocity ??= new MeshletVelocity()) : undefined;
+      this.viewVelocity?.begin(camera, renderer.info.frame, !!projection);
+    }
     const view = this.draws.collect(scene, camera, {
+      projection,
+      velocity: preview ? undefined : this.viewVelocity,
+      seedVelocity: !!this.viewVelocity && this.temporal?.hasView(scene, camera),
       stats,
       preview,
       hits: preview?.hits ?? this.hits,
@@ -613,17 +624,20 @@ export class VisibilityPass {
       this.thinReflections = stats.thinReflections;
       this.group = undefined;
     }
-    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion || this.guide !== guide)) {
+    const scalar = origins && !view.customOrigin;
+    if (!preview && (this.origins !== origins || this.vertexMotion !== vertexMotion || this.guide !== guide ||
+        this.scalarOrigins !== scalar)) {
       // Adding or removing a deforming mesh changes only a prepass
       // attachment. Preserve static receivers' independent guide textures.
       // This gather already owns the current poses. Replacing the old
       // attachments must not invalidate the next frame's new history.
-      if (this.origins !== origins || this.guide !== guide) this.resetAccumulation();
+      if ((this.origins && !this.scalarOrigins) !== !!view.customOrigin || this.guide !== guide) this.resetAccumulation();
+      this.scalarOrigins = scalar;
       this.guide = guide;
       this.vertexMotion = vertexMotion;
       this.origins = origins;
       const old = this.gbuffer;
-      this.gbuffer = normalTarget(origins, vertexMotion, guide);
+      this.gbuffer = normalTarget(origins, vertexMotion, guide, scalar);
       this.gbuffer.setSize(old.width, old.height);
       old.dispose();
       this.group = undefined;
@@ -656,6 +670,7 @@ export class VisibilityPass {
   }
 
   private receives(object: THREE.Object3D, material: THREE.Material) {
+    if (this.projected?.batch(object)) return true;
     if (this.warmup?.receives(object, material)) return true;
     if ((material as Surface).positionNode) material = this.deformations.source(material);
     return this.draws.receives(object, material);
@@ -670,9 +685,38 @@ export class VisibilityPass {
       this.temporal?.motion,
       discards,
       deformed === false ? undefined : this.deformations.prepass(object, material),
-      object
+      object,
+      this.projected?.batch(object)
     );
   }
+
+  private readonly singleOutput = mrt({});
+  private readonly tables = new MeshletTables();
+  private velocity?: MeshletVelocity;
+  private viewVelocity?: MeshletVelocity;
+  private readonly projections = new WeakMap<THREE.StandardDrawingPipeline, MeshletView>();
+  private projected?: MeshletView;
+  private previousProjection?: MeshletView;
+  private projection() {
+    const pipeline = this.renderer.drawingPipeline;
+    if (!meshletPipeline(pipeline) || this.inspector?.visual) return;
+    let view = this.projections.get(pipeline);
+    if (!view) {
+      view = new MeshletView(pipeline, this.guides, (object, material) => {
+        if (!this.receives(object, material)) return;
+        if (this.deformations.has(object)) return this.deformations.material(object, material, material);
+        // An opaque color or opacity graph can discard without alphaTest.
+        if (!this.hits.discards.has(material)) return material;
+      }, this.tables);
+      this.projections.set(pipeline, view);
+    }
+    return view;
+  }
+  private readonly guides = new GuidePipeline((object, geometry, material) => {
+    if (!this.receives(object, material)) return;
+    const normal = this.normalFor(object, geometry, material);
+    return this.deformations.has(object) ? this.deformations.material(object, material, normal) : normal;
+  });
 
   private drawNormals: Draw = (object, scene, camera, geometry, material, group, lights, clipping, id) => {
     if (!this.receives(object, material)) return;
@@ -758,9 +802,9 @@ export class VisibilityPass {
       this.paneScratch = undefined;
     }
     const { background, backgroundNode, matrixWorldAutoUpdate } = scene;
-    const { autoClear, autoClearColor, autoClearDepth, contextNode } = renderer;
+    const { autoClear, autoClearColor, autoClearDepth, contextNode, drawingPipeline } = renderer;
     if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version) {
-      const { getOutput, getShadow, getAO, getGI, ...coordinates } = flow(contextNode);
+      const { getOutput, shadow, shadowLight, ao, indirectDiffuse, indirectSpecular, ...coordinates } = flow(contextNode);
       // A custom coordinate context can move camera-dependent uniforms
       // into the object group, including high-precision model-view matrices.
       this.standardCoordinates = Object.keys(coordinates).length === 0;
@@ -778,12 +822,17 @@ export class VisibilityPass {
       scene.background = null;
       scene.backgroundNode = null;
       renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = true;
-      renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.guide));
+      // r188's visibility buffer needs an explicit MRT to draw triangles
+      // instead of a resolve box even for a single guide attachment.
+      renderer.setMRT(normalMRT(this.origins, this.vertexMotion, this.guide) ?? (this.projected ? this.singleOutput : null));
       renderer.setRenderTarget(gbuffer);
-      this.normals.begin(this.origins, this.vertexMotion, this.guide ? this.draws.reflectionSurfaces : undefined, true);
+      this.normals.begin(this.origins, this.vertexMotion, this.guide ? this.draws.reflectionSurfaces : undefined,
+        true, this.scalarOrigins, renderer.info.frame);
+      this.guides.mixed = false;
       const draw = this.stage(scene, camera, stats, this.drawNormals, false);
-      renderer.setRenderObjectFunction(draw);
-      if (this.retainedPrepass && this.standardCoordinates && !this.inspector?.visual && !scene.overrideMaterial &&
+      if (this.projected) renderer.drawingPipeline = this.projected;
+      else renderer.setRenderObjectFunction(draw);
+      if (!this.projected && this.retainedPrepass && this.standardCoordinates && !this.inspector?.visual && !scene.overrideMaterial &&
           !(camera as THREE.ArrayCamera).isArrayCamera) {
         this.retainedPrepass.render(draw, stats, () => renderer.render(scene, camera));
       } else {
@@ -791,6 +840,7 @@ export class VisibilityPass {
         renderer.render(scene, camera);
       }
       if (this.thinReflections) {
+        if (this.projected) renderer.drawingPipeline = drawingPipeline;
         const guide = this.paneGuide ??= normalTarget();
         guide.setSize(size.x,size.y);
         renderer.setMRT(paneMRT);
@@ -803,6 +853,7 @@ export class VisibilityPass {
       restore?.();
       scene.matrixWorldAutoUpdate = matrixWorldAutoUpdate;
       renderer.setRenderObjectFunction(null);
+      if (renderer.drawingPipeline !== drawingPipeline) renderer.drawingPipeline = drawingPipeline;
       this.normals.end(this.staged?.retained);
       this.paneNormals.end();
       renderer.setRenderTarget(previous);
@@ -1069,9 +1120,11 @@ export class VisibilityPass {
     // exactly the analytic light's base colour. Route visibility by uniform
     // in this case; a raster fallback must still build its own shadow graph.
     const pool = this.draws.shadowCandidates;
-    const routed = !enabled && pool.length > 0 && this.lights.length > 0 && !flow(original).getShadow;
+    const routed = !enabled && pool.length > 0 && this.lights.length > 0 && !flow(original).overrideNodes;
     const candidates = routed ? pool : this.lights;
+    const poses = this.viewVelocity?.finish();
     let key = `${original.version},${tracedEnvironment},${media.cameraCount},${this.scattering},${this.thinReflections},${this.colored},${routed}`;
+    key += "," + [poses?.id, !!this.projected, this.guides.mixed].join(",");
     for (let i = 0; i < candidates.length; i++) key += "," + candidates[i].id;
     if (!this.lighting || original !== this.previousContext || this.lightKey !== key) {
       const [mask, diffuse, specular] = this.outputs.map(t => textureLoad(t, ivec2(screenCoordinate)));
@@ -1103,100 +1156,97 @@ export class VisibilityPass {
         const primary = rgb.a.greaterThan(0).select(ratio, vec3(1)).mul(energy);
         return index.lessThan(int(3)).select(primary, rgb.rgb);
       };
-      // r187 merges nested contexts by key, without chaining the callbacks.
-      // Compose renderer hooks explicitly. Material-local hooks still win.
+      // Context sources in r188 supply incident light and its coverage.
+      // Retain the material BRDF and any application-provided lighting.
       const hooks = flow(original);
-      const visibility = this.diffuseVisibility;
       const fogLight = this.scattering ? this.scattered : undefined;
       const { grid } = this.samplingPlan;
-      // Shadows-only views allocate the visibility mask alone.
-      const reflection = this.bounce ? specular.rgb.mul(this.specularVisibility) : vec3(0);
       const pane = this.thinReflections ? this.paneRadiance : undefined;
       const paneVisibility = this.specularVisibility;
       const draws = this.draws;
-      const accepts = (b: Builder) => this.receives(b.object, b.material) && acceptsLighting(b.material);
-      const make = (rasterShadows: () => boolean) => context({
-        ...hooks,
-        ...(this.bounce && {
-          getGI(input: THREE.Node<"vec3"> | null, builder: Builder) {
-            if (hooks.getGI) input = hooks.getGI(input, builder);
-            if (pane && draws.thinReceiver(builder.object,builder.material)) {
-              const reflected = replaceThinRadiance(pane,grid.reflection === 2,builder.camera instanceof THREE.OrthographicCamera,paneVisibility);
-              return input ? input.add(reflected) : reflected;
-            }
-            if (!accepts(builder)) return input;
-            // Three multiplies all indirect diffuse by AO. The traced term
-            // has already accounted for visibility at both ends.
-            let gi = diffuse.rgb.div(mask.a.max(0.01)).mul(visibility);
-            if (traceSky) {
-              const mat = builder.material as THREE.MeshStandardMaterial & THREE.MeshStandardNodeMaterial;
-              if (mat.envMap || mat.envNode || builder.scene.environmentNode) return input;
-              if (mat.isMeshStandardMaterial) {
-                // getGI runs before LightingContextNode exists. Defer this
-                // replacement until the environment has registered its lobes.
-                const traced = gi;
-                gi = Fn((b) => {
-                  const ctx = b.context as { iblIrradiance: THREE.Node<"vec3"> };
-                  ctx.iblIrradiance.assign(traced);
-                  // Hits and misses now sample the same lobe. Subtracting
-                  // unfiltered sky from a different PMREM lobe leaves bright
-                  // seams. Let Three apply its material BRDF once, here.
-                  if (traceSpecular) replaceRadiance(b, reflection.max(0));
-                  return vec3(0);
-                })();
-              }
-            }
-            return input ? input.add(gi) : gi;
-          },
+      const receiver = this.guides.mixed ? uniform(0).onObjectUpdate(({object, material}) =>
+        this.receives(object!, material!) ? 1 : 0).greaterThan(0) : null;
+      const accepts = (b: Builder) => acceptsLighting(b.material) &&
+        (!!receiver || this.receives(b.object, b.material));
+      const ao = hooks.ao ?? float(1);
+      const aoSource = Fn((builder) => accepts(builder as unknown as Builder)
+        ? ao.mul(receiver ? receiver.select(mask.a, float(1)) : mask.a) : ao)();
+      const incident = (source: THREE.Node<"vec4"> | undefined, rays: THREE.Node<"vec3">, glossy: boolean) =>
+        Fn((builder) => {
+          const b = builder as unknown as Builder;
+          const m = b.material as THREE.MeshStandardNodeMaterial & THREE.MeshStandardMaterial;
+          const base = source ?? vec4(0);
+          if (!accepts(b)) return base;
+          const replace = traceSky && m.isMeshStandardMaterial;
+          if (replace && (m.envMap || m.envNode || b.scene.environmentNode)) return base;
+          // The traced sky includes misses. Otherwise only add the incident
+          // diffuse term. The alpha in the source texture is hit distance.
+          if (glossy) replaceRadiance(builder, rays, receiver?.select(float(1), float(0)));
+          const value = glossy ? base : vec4(base.rgb.add(rays), replace ? float(1) : base.a);
+          return receiver ? receiver.select(value, base) : value;
+        })();
+      const make = (rasterShadows: () => boolean) => {
+        // Shadow nodes are allocated lazily by Three. Resolve at build
+        // time without mutating lights shared with other cameras.
+        const Overrides = class extends Map<THREE.Node, (b: Builder) => THREE.Node> {
+          override get(node: THREE.Node) {
+            const known = super.get(node);
+            const shadow = node as THREE.Node & { isShadowNode?: boolean; light: Light };
+            if (known !== undefined || !shadow.isShadowNode) return known;
+            const i = lights.indexOf(shadow.light);
+            const resolve = (b: Builder) => {
+              if (i < 0 || !accepts(b)) return rasterShadows() ? node : vec3(1);
+              const m = b.material as THREE.Material & {
+                receivedShadowNode?: (v: THREE.Node<"vec3">) => THREE.Node<"vec3">;
+              };
+              const slot = slots?.[i];
+              const factor = slot ? layer(slot) : channels[i];
+              const value = typeof m.receivedShadowNode === "function" ? vec3(m.receivedShadowNode(factor)) : factor;
+              const energy = slot ? slot.lessThan(int(0)).select(vec3(1), value) : value;
+              return receiver ? receiver.select(energy, rasterShadows() ? node as THREE.Node<"vec3"> : vec3(1)) : energy;
+            };
+            this.set(node, resolve);
+            return resolve;
+          }
+        };
+        const overrides = new Overrides(hooks.overrideNodes);
+        if (poses) this.viewVelocity!.install(overrides, object => this.projected?.batch(object));
+        return context({
+          ...hooks,
+          ...((lights.length || poses) && { overrideNodes: overrides }),
+          ...((this.sampling[2] || this.bounce) && { ao: aoSource }),
+          ...(this.bounceSamples[0] && {
+            indirectDiffuse: incident(hooks.indirectDiffuse, diffuse.rgb.mul(this.diffuseVisibility), false),
+          }),
+          ...(traceSpecular && {
+            indirectSpecular: incident(hooks.indirectSpecular, specular.rgb.max(0).mul(this.specularVisibility), true),
+          }),
           getOutput(input: THREE.Node<"vec4">, builder: Builder) {
+            // A nested material context copies the map and loses lazy lookup.
+            const merged = builder.context.overrideNodes;
+            if (lights.length && merged && merged !== overrides) builder.context.overrideNodes = new Overrides(merged);
             const mat = builder.material as THREE.MeshStandardMaterial & THREE.MeshStandardNodeMaterial;
             const finish = (color: THREE.Node<"vec4">) => {
               const air = media.camera(color, builder.object, mat, builder.camera);
               const lit = fogLight && builder.object instanceof THREE.Mesh && !builder.object.userData.threeRTComposite
                 ? compositeFog(air,fogResolve(fogLight, grid.shadow === 2, builder.camera instanceof THREE.OrthographicCamera),mat) : air;
               const result = hooks.getOutput ? hooks.getOutput(lit, builder) : lit;
-              // r187 resolves the shared output variable *before* getOutput.
+              // Three resolves the shared output variable *before* getOutput.
               // With a custom outputNode, Three itself performs this write.
               if (builder.renderer.getMRT() && !mat.outputNode && result !== input) output.assign(result);
               return result;
             };
-            if (traceSpecular || !accepts(builder) || !cameraReflection(mat, untracedEnvironment(builder.scene, tracedEnvironment)))
-              return finish(input);
-            const response = reflectionResponse(mat);
-            return finish(vec4(input.rgb.add(specular.rgb.mul(response)).max(0), input.a));
+            if (pane && draws.thinReceiver(builder.object, mat)) {
+              const hit = resolveThinRadiance(pane, grid.reflection === 2, builder.camera instanceof THREE.OrthographicCamera, paneVisibility);
+              return finish(vec4(input.rgb.add(hit.rgb.mul(hit.a, reflectionResponse(mat))).max(0), input.a));
+            }
+            if (!specular || traceSpecular || !accepts(builder) ||
+                !cameraReflection(mat, untracedEnvironment(builder.scene, tracedEnvironment))) return finish(input);
+            const delta = specular.rgb.mul(reflectionResponse(mat));
+            return finish(vec4(input.rgb.add(receiver ? receiver.select(delta, vec3(0)) : delta).max(0), input.a));
           },
-        }),
-        getShadow(source: Shadow, builder: Builder) {
-          const { light, baseColorNode, shadowColorNode } = source;
-          const i = lights.indexOf(light);
-          // Replace only this light's visibility. Do not multiply the final
-          // image, other lights, emissive surfaces or the sky by a shadow.
-          if (i < 0 || !accepts(builder)) {
-            if (!rasterShadows()) return baseColorNode;
-            return hooks.getShadow ? hooks.getShadow(source, builder) : shadowColorNode;
-          }
-          // r187 invokes the receive hook after shadow intensity and
-          // transmission. Keep its TSL in the camera graph (per light).
-          const m = builder.material as THREE.Material & {
-            receivedShadowNode?: (shadow: THREE.Node<"vec3">) => THREE.Node<"vec3">;
-          };
-          const slot = slots?.[i];
-          const factor = slot ? layer(slot) : channels[i];
-          const lit = baseColorNode.mul(
-            typeof m.receivedShadowNode === "function" ? vec3(m.receivedShadowNode(factor)) : factor
-          );
-          if (slot) return slot.lessThan(int(0)).select(baseColorNode, lit);
-          // A built-in or application shadow context expects the analytic
-          // light as input. Keep its cached raster shadow intact.
-          if (!hooks.getShadow) return lit;
-          const view = Object.create(source, { shadowColorNode: { value: lit } }) as Shadow;
-          return hooks.getShadow(view, builder);
-        },
-        getAO(input: THREE.Node<"float"> | null, builder: Builder) {
-          if (hooks.getAO) input = hooks.getAO(input, builder);
-          return !accepts(builder) ? input : input ? input.mul(mask.a) : mask.a;
-        },
-      });
+        });
+      };
       this.lighting = { traced: new ShadowContext(make), raster: new ShadowContext(make) };
       this.lightKey = key;
       this.previousContext = original;
@@ -1304,19 +1354,28 @@ export class VisibilityPass {
     stats.tlasRefit = this.rays.tlasRefit ?? false;
     stats.instanceUpdates = this.rays.changes;
     stats.tlasBuilt = builds >= 0 && this.rays.blasCount !== 0;
-    const draw = (color?: GPUTexture) => this.draw(scene, camera, stats, reusePipeline, color);
-    if (this.reconstruction) {
-      this.reconstruction.render(
-        camera,
-        this.gbuffer,
-        this.temporal,
-        this.outputTextures,
-        stats,
-        draw,
-        this.hits.media.fog || this.hits.media.count > 0
-      );
-    } else {
-      draw();
+    const lit = this.warmup && !this.inspector?.visual ? this.warmup.wrap(scene, camera, this.drawLit, true) : this.drawLit;
+    if (lit === this.drawLit) this.projected = this.projection()?.start(scene, camera, this.temporal?.motion, this.viewVelocity);
+    if (this.projected !== this.previousProjection) this.resetAccumulation();
+    this.previousProjection = this.projected;
+    try {
+      const draw = (color?: GPUTexture) => this.draw(scene, camera, stats, reusePipeline, lit, color);
+      if (this.reconstruction) {
+        this.reconstruction.render(
+          camera,
+          this.gbuffer,
+          this.temporal,
+          this.outputTextures,
+          stats,
+          draw,
+          this.hits.media.fog || this.hits.media.count > 0
+        );
+      } else {
+        draw();
+      }
+    } finally {
+      this.projected?.end();
+      this.projected = undefined;
     }
     return null;
   }
@@ -1358,17 +1417,19 @@ export class VisibilityPass {
     }
   };
 
-  private draw(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, reusePipeline: boolean, color?: GPUTexture) {
+  private draw(scene: THREE.Scene, camera: THREE.Camera, stats: HybridStats, reusePipeline: boolean, lit: Draw, color?: GPUTexture) {
     const { renderer } = this;
-    const original = renderer.contextNode;
+    const { contextNode: original, drawingPipeline } = renderer;
+    const target = renderer.getRenderTarget();
+    const isolate = this.projected && target && !renderer.getMRT();
     const enabled = renderer.shadowMap.enabled;
     try {
       // The same cutout and vertex graphs run in both camera passes. They
       // must see the same effective shadow state. Three's analytic lights
-      // only invoke getShadow when shadows are enabled.
+      // only allocate shadow nodes when shadows are enabled.
       if (stats.lights) renderer.shadowMap.enabled = true;
       const staged = this.staged;
-      if (this.inspector?.visual) staged?.clear();
+      if (this.inspector?.visual || this.projected) staged?.clear();
       else if (staged) {
         let key = `${original.id}/${original.version}/${this.gbuffer.texture.id}/${renderer.getMRT()?.id ?? ""}/${renderer.getRenderTarget()?.texture.id ?? ""}/${enabled}`;
         for (let i = 0; i < this.lights.length; i++) key += "/" + this.lights[i].id;
@@ -1379,14 +1440,20 @@ export class VisibilityPass {
       }
       this.prepass(scene, camera, stats);
       this.trace(scene, camera, stats, reusePipeline, color);
+      if (isolate) {
+        this.singleOutput.setBlendMode(target.texture.name, this.singleOutput.getBlendMode("output"));
+        renderer.setMRT(this.singleOutput);
+      }
       renderer.contextNode = this.context(original, enabled);
       const before = this.warmup?.prepared ?? 0;
-      const lit = this.warmup && !this.inspector?.visual ? this.warmup.wrap(scene, camera, this.drawLit, true) : this.drawLit;
-      renderer.setRenderObjectFunction(this.stage(scene, camera, stats, lit, true));
+      if (this.projected) renderer.drawingPipeline = this.projected;
+      else renderer.setRenderObjectFunction(this.stage(scene, camera, stats, lit, true));
       renderer.render(scene, camera);
       stats.prewarmedDraws = (this.warmup?.prepared ?? 0) - before;
       stats.active = true;
     } finally {
+      if (isolate) renderer.setMRT(null);
+      if (renderer.drawingPipeline !== drawingPipeline) renderer.drawingPipeline = drawingPipeline;
       this.staged?.end();
       renderer.setRenderObjectFunction(null);
       renderer.contextNode = original;
@@ -1405,7 +1472,49 @@ export class VisibilityPass {
     this.resetAccumulation();
   }
 
+  // A scissor or application draw hook can temporarily bypass RT while a
+  // PassNode still consumes velocity. Continue its per-camera pose history.
+  private rasterContext?: { original: Context; version: number; id: number; node: Context };
+  raster(scene: THREE.Scene, camera: THREE.Camera) {
+    const { renderer } = this;
+    const view = this.projection();
+    if (!view && !this.velocity) return renderer.render(scene,camera);
+    const velocity = this.velocity ??= new MeshletVelocity();
+    const poses = velocity.raster(scene,camera,renderer.info.frame,!!view);
+    if (!poses || poses.array.byteLength > this.device.limits.maxStorageBufferBindingSize) return renderer.render(scene,camera);
+    const { contextNode: original, drawingPipeline } = renderer;
+    const previous = this.rasterContext;
+    if (!previous || previous.original !== original || previous.version !== original.version || previous.id !== poses.id) {
+      const hooks = flow(original);
+      const overrideNodes = new Map(hooks.overrideNodes);
+      velocity.install(overrideNodes, object => this.projected?.batch(object));
+      this.rasterContext = {original, version:original.version, id:poses.id, node:context({...hooks,overrideNodes})};
+    }
+    try {
+      renderer.contextNode = this.rasterContext!.node;
+      if (view && !renderer.getRenderObjectFunction()) {
+        renderer.drawingPipeline = this.projected = view.start(scene,camera,undefined,velocity,true);
+      }
+      renderer.render(scene,camera);
+    } finally {
+      if (this.projected) {
+        this.projected.end();
+        this.projected = undefined;
+        renderer.drawingPipeline = drawingPipeline;
+      }
+      renderer.contextNode = original;
+    }
+  }
+
+  fallback() {
+    this.resetHistory();
+    this.previousProjection = undefined;
+  }
+
   dispose() {
+    this.tables.dispose();
+    this.velocity?.dispose();
+    this.previousProjection = undefined;
     this.pipelines.dispose();
     this.staged?.clear();
     this.current = undefined;

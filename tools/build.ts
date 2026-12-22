@@ -15,11 +15,13 @@ import type { EntryBundler } from "./hybrid-vite.ts";
 import { windowsJsc } from "./windows-jsc.ts";
 import { hybridChoices, hybridSettingError } from "../packages/three/src/hybrid-settings.ts";
 import { hybridValueFlags } from "../cli/src/hybrid-flags.ts";
-import { loadManifest } from "../cli/src/manifest.ts";
+import { loadManifest, stagedApp, type AppManifest } from "../cli/src/manifest.ts";
+import { rendererRequirements } from "../android/catalog/manifest.ts";
 
 const root = join(import.meta.dirname, "..");
 
 type BuildOptions = {
+  app?: AppManifest;
   entry?: string;
   html?: string;
   bundler?: EntryBundler;
@@ -113,6 +115,7 @@ function parseArgs(argv: string[]) {
   if (project) {
     if (opts.base) throw new Error("Choose --project or --base");
     const manifest = loadManifest(project);
+    opts.app = manifest;
     // Files are addressed from the project, URLs from the declared site root.
     opts.base = resolve(project, manifest.root ?? ".");
     opts.entry ??= resolve(project, manifest.entry);
@@ -142,7 +145,7 @@ function formatMiB(bytes: number): string {
 }
 
 async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions) {
-  const { entry, defaults, assets, html, base } = opts;
+  const { app, entry, defaults, assets, html, base } = opts;
   const name = entry ? "hybrid-app" : renderer;
   const outDir = opts.out ?? join(root, "out", name + (opts.fsr || opts.dlss || opts.oidn ? "-vendor" : ""));
   mkdirSync(outDir, { recursive: true });
@@ -174,18 +177,26 @@ async function bundleWebGpuJs(renderer: "webgpu" | "hybrid", opts: BuildOptions)
   }
   if (entry) {
     const sample = join(outDir, "sample.js");
-    for (const target of [rtPath, sample, hudPath]) {
+    const appPath = join(outDir, "app.json");
+    for (const target of [rtPath, sample, hudPath, ...(app ? [appPath] : [])]) {
       const existing = lstatSync(target, { throwIfNoEntry: false });
       if (existing && (!existing.isFile() || existing.nlink > 1 || realpathSync(target) === realpathSync(entry))) {
         throw new Error("Choose a dedicated output directory. Refusing to overwrite " + target);
       }
     }
-    const source = await bundleHybridEntry(entry, { defaults, assets, html, base, out: outDir, bundler: opts.bundler });
+    const source = await bundleHybridEntry(entry, {
+      defaults, assets, html, base, out: outDir, bundler: opts.bundler,
+      stageApp: !!app, renderer: app && rendererRequirements(app),
+    });
     // Publish the matching runtime and application only after the project
     // build, native linking and asset checks have all succeeded.
     writeFileSync(rtPath, rtRes.outputFiles[0].text);
     if (hud) writeFileSync(hudPath, hud);
     writeFileSync(sample, source);
+    if (app) {
+      const platform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+      writeFileSync(appPath, JSON.stringify({ ...stagedApp(app, source), platform }, null, 2) + "\n");
+    }
     console.log("[build] Native WebGPURenderer entry " + entry + " -> " + outDir);
     return outDir;
   }

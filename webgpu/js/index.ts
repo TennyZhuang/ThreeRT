@@ -16,13 +16,21 @@ installWebGPU();
 if (__native.sys.readAsset) Object.assign(__native.sys, { surfaces, defineHandlers });
 
 const rt = installThreeRTCapabilities();
-rt.setComputeCapabilities({ backend: "webgpu-compute", workers: 1 });
-rt.registerRenderer({
+// The native bridge only exports this API when ray queries were enabled on
+// the actual wgpu device. Builds with an older shader library cannot use the pass.
+const native = (globalThis as { __native?: {
+  gpu?: { createRayScene?: unknown; rayLibrary?: string }; sys?: { mode?: string };
+} }).__native;
+const rays = typeof native?.gpu?.createRayScene === "function" &&
+  native.gpu.rayLibrary?.includes("fn clearcoat_ggx(") &&
+  native.sys?.mode !== "raster" && native.sys?.mode !== "maps";
+if (native?.gpu) rt.setComputeCapabilities({ backend: "webgpu-compute", workers: 1 });
+if (native?.gpu) rt.registerRenderer({
   descriptor: {
     id: "webgpu",
     paradigm: "raster",
     priority: 80,
-    features: ["tsl", "compute", "custom-postfx", "npr", "fp16-hdr"],
+    features: ["tsl", "compute", "custom-postfx", "npr", "fp16-hdr", ...(rays ? ["hw-rt"] : [])],
     installed: true,
     label: "Native WebGPU (wgpu)",
   },

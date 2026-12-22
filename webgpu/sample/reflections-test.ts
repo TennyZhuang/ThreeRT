@@ -37,7 +37,12 @@ async function main() {
     light.setMatrixAt(0, new THREE.Matrix4().makeTranslation(x,y,-1));
     light.instanceMatrix.needsUpdate = true;
   }
-  function tint(value: number) {
+  // Four samples resolve in quarter steps. Choose exactly representable
+  // linear colors whose quarter steps stay clear of sRGB rounding edges
+  // when the reuse path reads a half-float copy of the camera color.
+  const orange = new THREE.Color(.625,.125,0);
+  const cyan = new THREE.Color(0,.25,.625);
+  function tint(value: THREE.ColorRepresentation) {
     light.setColorAt(0,new THREE.Color(value));
     light.instanceColor!.needsUpdate = true;
   }
@@ -68,20 +73,20 @@ async function main() {
     colors.needsUpdate = true;
     map.offset.x = 0;
     light.material.color.set(0xffffff);
-    tint(0xff5500);
+    tint(orange);
     move(0,1.19);
     await sample("cold", false, true);
     await sample("warm", true, true);
     move(0.32,1.19);
     await sample("moved", true);
     if (mode !== "hardware") check(pass.stats.movingInstances === 1, "Missing object motion");
-    tint(0x22dfff);
+    tint(cyan);
     await sample("tinted", false, true);
     await sample("cyan", true, true);
     light.material.color.set(0x44aaff);
     await sample("recolored", false);
     light.material.color.set(0xffffff);
-    tint(0xff5500);
+    tint(orange);
     // Include a grazing ray at the centre and both off-axis exits.
     // The fallback must reproduce the hardware result at all three.
     move(0,3.55);
