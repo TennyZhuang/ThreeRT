@@ -1299,7 +1299,7 @@ fn directModel(hit: MatIn, m: Material, program: u32, rtSurface: MatOut, rtLight
 // Evaluate the same GGX distribution, Smith visibility and Fresnel functions
 // used by the path tracer. Bound the width at a finite light's angular radius.
 fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f, baseWeight: f32,
-    fx: PhysicalHit, tangent: vec3f, transmit: f32, fill: f32, flags: u32${directCases || lightCases ? ", point: MatIn" : ""}${directCases ? ", props: Material, program: u32" : ""}) -> vec4f {
+    fx: PhysicalHit, tangent: vec3f, transmit: f32, open: f32, flags: u32${directCases || lightCases ? ", point: MatIn" : ""}${directCases ? ", props: Material, program: u32" : ""}) -> vec4f {
   let n = m.normal;
   ${directCases ? "var custom: DirectResponse;" : ""}
   ${physicalFlags & modelLighting ? `let model = u32(fx.model.x);
@@ -1315,12 +1315,14 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
   var ambient = mix(params.ground.rgb, params.sky.rgb, 0.5 + 0.5 * dot(n, params.up.xyz));
   var count = u32(params.settings.w);
   ${listed ? `let localIndex = flags >> 10u;
+  // Rays only find the scene's own ambient light where they miss.
+  let fill = select(open,1.0,localIndex != 0u);
   let list = select(u32(params.sky.w),localIndex,localIndex != 0u);
   if (list != 0u) {
     let header = materialLights[list].source;
     ambient = header.rgb;
     count = u32(header.w);
-  }` : ""}
+  }` : "let fill = open;"}
   let indirectDiffuse = diffuse*(1.0-saturate(sheen*sheenV)) + fx.sheen*sheenV/PI;
   let diffuseWeight = 1.0-fx.backdrop.a;
   let irradianceWeight = baseWeight * indirectDiffuse * (saturate(fx.ao)*diffuseWeight);
