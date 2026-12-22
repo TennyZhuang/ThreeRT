@@ -1,4 +1,4 @@
-// The benchmark level under explosions (ROADMAP § 6 steps 2c-4 and 6; tools/bench-destruction.ts): the level's voxels
+// The benchmark level under explosions (tools/bench-destruction.ts): the level's voxels
 // loaded by the renderer's native voxel objects (renderer/src/voxel.rs), as meshes or as procedural boxes, the camera
 // still at the camera path's start. An explosion's voxels are gone (debris); what it leaves hanging on nothing falls
 // as a new object and rests where it lands (connectivity: step 6). An event picks the scenario:
@@ -6,7 +6,7 @@
 //   sustained  7 explosions a second (1 m) for 10 s
 //   peak       20 explosions (1 m) within one second
 //   stress     one explosion (1 m) every frame for 10 s: where it breaks
-//   endurance  one explosion (1 m) every frame for 60 s (ROADMAP § 6 step 5: the edit room's holes and growth)
+//   endurance  one explosion (1 m) every frame for 60 s (the edit room's holes and growth)
 //   show       one explosion (1.5 m) every 1.5 s for 12 s on the road straight ahead of the camera (to watch: dust)
 //   crater     one explosion of 4 m on the open road ahead (the largest: 140,785 voxels of terrain, five times the
 //              wall's 4 m of `singles`)
@@ -15,20 +15,19 @@
 //   fell       a saw cut (a box 1 m thick, 30 x 30 m) through everything from 0.5 m above the road ahead: trees, lamp
 //              posts, cars and the buildings there lose their footing and fall 1 m (the largest loose parts)
 //   shatter    `fell`, then from two seconds on a cut 0.2 m thick every tenth of a second through what fell, 30 a
-//              metre apart across the road and 30 along it: the bodies are cut into more and more bodies (ROADMAP
-//              § 6 step 8: how many bodies a frame holds, and the cap on them)
+//              metre apart across the road and 30 along it: the bodies are cut into more and more bodies (how many bodies a frame holds, and the cap on them)
 //   demolish   the landing page's reel: the buildings along a street brought down one after another, nearest first,
 //              0.3 s apart: each cut off its footing and into pieces (at every floor, and down through it both ways),
 //              then a charge at its back pushes the pieces out into the street (level-demolition.game.ts)
 //   shatter-dense  the same with the cuts half a metre apart and twenty a second: more bodies, sooner (past 500:
 //              the level's cap is reached and held)
 // With `debris`
-// (level-destruction-debris.game.ts; ROADMAP § 6 step 2e), the voxels too few to make a piece are thrown out as
+// (level-destruction-debris.game.ts), the voxels too few to make a piece are thrown out as
 // instances of one unit cube (an `InstancedMesh`, coloured per instance from the palette), fall, bounce on the ground
 // and are gone after 4 s; every frame rewrites their matrices, in place. With `debris` "dust"
-// (level-destruction-dust.game.ts; ROADMAP § 6 step 5a) they become stateful GPU particles instead (`GpuParticles`):
+// (level-destruction-dust.game.ts) they become stateful GPU particles instead (`GpuParticles`):
 // thrown out from the explosion, collided with the ground and the level's voxels (its occupancy grid), no CPU work
-// per particle. With `smoke` (level-destruction-smoke.game.ts; ROADMAP § 6 step 5b), every explosion leaves a puff of
+// per particle. With `smoke` (level-destruction-smoke.game.ts), every explosion leaves a puff of
 // simulated smoke (`SimulatedSmoke`: a density grid over the streets ahead of the camera, advected, diffused and lifted
 // on the GPU every frame), which rises and drifts with the wind. Spots alternate between the ground ahead
 // of the camera and the walls of the buildings nearest to it. Each explosion
@@ -217,7 +216,7 @@ class Dust {
 }
 
 /** `debris`: the removed voxels thrown out as instances (`Debris`; logged per explosion), or "dust": as GPU particles.
- *  `smoke`: the cells of the simulated smoke's grid. `physics` (ROADMAP § 6 step 8; on by default): the level
+ *  `smoke`: the cells of the simulated smoke's grid. `physics` (on by default): the level
  *  collides and what comes loose is a rigid body, logged every half second while there are any as `bodies {...}`
  *  (how many, how many sleep, the fastest); off, loose parts fall through the lattice as in step 6 and are logged
  *  per frame as `batch {...}`. `maxBodies`: the level's cap on voxel bodies (300 unless given). */

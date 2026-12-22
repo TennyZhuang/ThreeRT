@@ -116,7 +116,7 @@ pub enum Shape {
     /// cannot take.)
     Trimesh { vertices: Vec<[f32; 3]>, indices: Vec<[u32; 3]> },
     /// Solid cells of a lattice of cubes `size` metres wide: cell (x, y, z) fills from (x, y, z) x size to (x + 1,
-    /// y + 1, z + 1) x size in the collider's space. The engine's shape for voxel objects (ROADMAP § 6 step 8): the
+    /// y + 1, z + 1) x size in the collider's space. The engine's shape for voxel objects: the
     /// level's, fixed, and the parts that come loose, which move. Its cells can be changed where it is
     /// (`Physics::edit_voxels`). On a moving body its mass is its cells' volume at the collider's density, its centre
     /// of mass and inertia those of the cells.

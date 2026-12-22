@@ -1,5 +1,5 @@
-// The benchmark level by day (games/voxel-level/level-native.game.ts) with simulated smoke ahead of the camera (ROADMAP
-// § 6 step 5b's acceptance, tools/bench-density-grid.ts): a `SimulatedSmoke` box of 12 x 12 x 12 m on the road 12 m
+// The benchmark level by day (games/voxel-level/level-native.game.ts) with simulated smoke ahead of the camera (tools/
+// bench-density-grid.ts): a `SimulatedSmoke` box of 12 x 12 x 12 m on the road 12 m
 // ahead, its grid `cells`³, fed by a puff at its foot every frame, so smoke always rises through it and drifts with the
 // wind. Every cell is updated twice a frame (advection, diffusion, buoyancy), and camera rays through the box are
 // marched through the grid.

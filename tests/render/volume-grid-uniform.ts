@@ -1,4 +1,4 @@
-// A density grid of one value against the analytic medium of the same coefficients (ROADMAP § 6 step 5b): on the left a
+// A density grid of one value against the analytic medium of the same coefficients: on the left a
 // box whose volume function reads an 8³ grid of ones (extinction 1/m x the grid, albedo 0.8), on the right a
 // `HomogeneousVolume` of extinction 1/m and albedo 0.8, mirrored about the image's centre line, both 1 m thick in
 // front of a 2-nit wall under a uniform 1-nit sky (so both attenuate the wall and scatter the sky): they read alike.

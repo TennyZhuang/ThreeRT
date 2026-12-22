@@ -9,15 +9,15 @@ export const bundlesDir = join(root, "out/bundles");
 export const GAMES: Record<string, string> = {
   "light-room": "games/light-room/light-room.game.ts",
   "mannequin-plaza": "games/mannequin/mannequin.game.ts",
-  // Zero Day, Measure One, its FBX take played (ROADMAP § 0 step 8).
+  // Zero Day, Measure One, its FBX take played.
   "zero-day-animated": "games/zero-day/zero-day.game.ts",
-  // The C slice on Bistro night (ROADMAP § 0 step 9): 60 s shot, rain from 15 s, explosion at 40 s.
+  // The C slice on Bistro night: 60 s shot, rain from 15 s, explosion at 40 s.
   "bistro-slice": "games/bistro-slice/bistro-slice.game.ts",
-  // The district on Bistro (ROADMAP § 0 step 10): 3 x 3 copies, 25.5 M triangles.
+  // The district on Bistro: 3 x 3 copies, 25.5 M triangles.
   "bistro-district": "games/bistro-district/bistro-district.game.ts",
-  // three.js's official instancing examples, their code unchanged (ROADMAP § 6 step 2e): 1,000 instances turning.
+  // three.js's official instancing examples, their code unchanged: 1,000 instances turning.
   "instancing": "games/instancing/instancing.game.ts",
-  // Physics hello world (ROADMAP § 6 step 7): click adds a box with a rigid body, click a box kicks it.
+  // Physics hello world: click adds a box with a rigid body, click a box kicks it.
   "physics-hello": "games/physics/hello.game.ts",
 };
 

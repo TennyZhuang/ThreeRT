@@ -98,7 +98,7 @@ pub fn compare_region(reference: &Path, test: &Path, sheet: Option<&Path>, regio
 
 /// Blur across a vertical edge: per row y0..y1, the 10-90 % rise width (px) of `channel` (linear) from the first quarter
 /// of [x0, x1) (the dark side) to the last quarter; median and quartiles over the rows. A box blur of length L widens a
-/// sharp edge's 10-90 % rise by 0.8 L (motion blur length, docs/ROADMAP.md § 2c).
+/// sharp edge's 10-90 % rise by 0.8 L (motion blur length).
 pub fn edge_width(path: &Path, x: [u32; 2], y: [u32; 2], channel: usize) -> Result<serde_json::Value> {
     let img = image::open(path)?.to_rgb8();
     let lin = |c: u8| {

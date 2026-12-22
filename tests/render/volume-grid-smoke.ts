@@ -1,5 +1,5 @@
 // The standard library's simulated smoke (`SimulatedSmoke`: advection, a pressure relaxation and buoyancy on a density
-// grid; ROADMAP § 6 step 5b): a puff of hot black smoke (radius 0.5 m) low in a 4 x 4 x 2 m box of still air, in front
+// grid): a puff of hot black smoke (radius 0.5 m) low in a 4 x 4 x 2 m box of still air, in front
 // of a 2-nit wall; no diffusion, cooling or thinning, so buoyancy alone moves it. It rises: after 1 s it has left
 // where it started (y -1.2 m) and dims the wall 0.9 m higher. The wall's radiance where it started over that 0.9 m
 // higher is 2.46 (this renderer's own run: a regression value); at the start it is 0.29, and smoke that does not rise

@@ -1,5 +1,5 @@
-// LOD / streaming acceptance (docs/ROADMAP.md § 5, item 5): the district in the live viewport. Bistro tiled 3 x 3
-// (games/bistro-district, 25.5 M triangles; ROADMAP § 0 step 10) along Bistro's own camera path through the middle copy.
+// LOD / streaming acceptance: the district in the live viewport. Bistro tiled 3 x 3
+// (games/bistro-district, 25.5 M triangles) along Bistro's own camera path through the middle copy.
 //
 //   node tools/bench-district.ts [--scale 0.5|auto] [--set-baseline]
 //

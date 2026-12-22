@@ -153,7 +153,7 @@ pub(super) fn load_scene(g: &gpu::Gpu, world: &World, assets: &Path, presets: &P
     let mut sc = scene::build(world, assets, presets, None)?;
     sc.width = w;
     sc.height = h;
-    // Emitters its edits add get a light-tree subtree of their own (ROADMAP § 6 step 4).
+    // Emitters its edits add get a light-tree subtree of their own.
     // (Software traversal with units edits in place as hardware traversal does: `units_wanted`.)
     sc.emitter_slot = gpu::EditRoom::editable(&sc, g.hwrt || crate::units_wanted(g.hwrt, &sc));
     let mut timings = vec![("build_ms".to_string(), t0.elapsed().as_secs_f64() * 1000.0)];

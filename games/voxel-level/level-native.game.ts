@@ -1,6 +1,6 @@
 // The benchmark level by day as the renderer's native voxel objects on the mesh route (renderer/src/voxel.rs), its
 // palette as one mesh per entry ("material") or one per class of entries alike in all but their colour, each vertex its
-// voxel's colour ("vertex", F_VCOLOR): the comparison of docs/VOXEL.md, "Measured: vertex colours"
+// voxel's colour ("vertex", F_VCOLOR): the comparison of tools/bench-voxel.ts
 // (tools/bench-voxel.ts --colors). Sun and sky, the camera at the camera path's start (a benchmark drives it).
 //   node tools/voxel-level/generate.ts --granularity object && node tools/bundle-game.ts games/voxel-level/level-native.game.ts
 import { DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Scene, SkyAtmosphere } from "@threert/scene";

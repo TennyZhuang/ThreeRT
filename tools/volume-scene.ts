@@ -1,4 +1,4 @@
-// The volume presets of ROADMAP § 5 item 6.3 side by side, the scene ue5/volumes.ts rebuilds in UE (keep in sync): a
+// The volume presets side by side, the scene ue5/volumes.ts rebuilds in UE (keep in sync): a
 // 30 x 30 m floor and a back wall (albedo 0.35), no sky. Left, a FogVolume (UE's Local Fog Volume: radius 1.2 m, cut
 // flat at half its radius above the centre) lit by a warm point light inside it;
 // middle, a SmokeColumn lit by a cool moon; right, a Fireball 0.7 s into its life at

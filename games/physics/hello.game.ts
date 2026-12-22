@@ -1,4 +1,4 @@
-// Physics hello world (ROADMAP § 6 step 7): click to add a box; click a box to kick it. A click's view ray is cast into
+// Physics hello world: click to add a box; click a box to kick it. A click's view ray is cast into
 // the physics world (`Raycaster.intersectPhysics`). Where it meets something that stands still (the ground, the wall,
 // the ramp, the rock), a box with `physics = "dynamic"` is added to the scene 1.5 m off that surface along its normal:
 // it falls, lands on what is fixed and piles up with the boxes before it (click the same spot of the wall again and

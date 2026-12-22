@@ -1,4 +1,4 @@
-// three.js's official instancing examples as a game, their instancing code as written there (ROADMAP § 6 step 2e):
+// three.js's official instancing examples as a game, their instancing code as written there:
 // webgl_instancing_dynamic's 10 x 10 x 10 instances turning every frame (its Suzanne a torus knot here: the DSL has no
 // JSON geometry loader; its MeshNormalMaterial a standard one under a sun) and webgl_instancing_raycast's per-instance
 // colours, a click recolouring the instance under it (the click event's `instanceId`, where the example raycasts).

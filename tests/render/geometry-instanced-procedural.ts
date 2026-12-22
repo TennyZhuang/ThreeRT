@@ -1,4 +1,4 @@
-// InstancedMesh of procedural geometry with per-instance data (ROADMAP § 6 step 2e): two copies of one box, one
+// InstancedMesh of procedural geometry with per-instance data: two copies of one box, one
 // geometry, each with its own `setCustomDataAt`, which a material function emits as `i.custom.rgb` (nits): (2, 2, 2)
 // and (5, 5, 5), black sky, seen from above: right / left = 2.5.
 import { InstancedMesh, MaterialFunction, Matrix4, MeshStandardMaterial, proceduralBoxes } from "@threert/scene";

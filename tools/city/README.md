@@ -13,7 +13,7 @@ tiles into geometry. Imported from [jeantimex/tokyo](https://github.com/jeantime
 - where data goes: `assets/city/` (`ROOT` in `pipeline/config.mjs`) instead of `data/` and `public/`. `assets/` is not in
   git and holds the downloaded assets of every worktree on the machine, so an area is fetched and compiled once.
 
-ThreeRT's own code that reads the tiles lives elsewhere (docs/ROADMAP.md § 0); this directory tracks the upstream.
+ThreeRT's own code that reads the tiles lives elsewhere; this directory tracks the upstream.
 
 ## Use
 

@@ -1,4 +1,4 @@
-// The benchmark level (docs/VOXEL.md, "The benchmark level"; ROADMAP § 6 step 2): its objects placed from the plan
+// The benchmark level (docs/VOXEL.md, "The benchmark level"): its objects placed from the plan
 // (plan.ts), their voxels read by the renderer from the assets tools/voxel-level/generate.ts built (one directory per
 // seed and box granularity; or the greedy-meshed triangles, one GLB per geometry), never through the scene runtime. Sun and
 // sky only: the lamps' voxels emit, unsampled, as boxes (procedural surfaces are not light-sampled) and not at all as the
@@ -30,7 +30,7 @@ function heightfield(phase: number): BufferGeometry {
 }
 
 /**
- * `edits` (ROADMAP § 6 step 2c-4, live/edits.rs `edit_geometry`): every half second, one object's geometry is replaced: with
+ * `edits` (live/edits.rs `edit_geometry`): every half second, one object's geometry is replaced: with
  * box representations, the procedural tile under the camera's start swaps between its own voxels and its neighbour's;
  * with the mesh, a `dynamicGeometry` heightfield there swaps between two shapes. The frame log's `edit` / `rebuild`
  * time it (tools/bench-voxel.ts --edits).

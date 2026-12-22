@@ -1,4 +1,4 @@
-// Tokyo through the time of day (docs/ROADMAP.md, the dynamic sky): an area of the open city with its sun where it
+// Tokyo through the time of day: an area of the open city with its sun where it
 // stands over Tokyo at each hour of 2026-11-09, the sky following it, the exposure following the light, and the city's
 // lamps (street lights, Tokyo Tower's bulbs and beacons) switching on, tile by tile, as the sun goes down. The sky is
 // `dynamic`: the live view moves the sun's light and re-bakes the sky in place, with no scene rebuild.

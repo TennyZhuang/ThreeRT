@@ -1,4 +1,4 @@
-// A grid program run on the GPU (ROADMAP § 6 step 5b; renderer/shaders/grid_sim.wgsl): a grid of zeros whose program
+// A grid program run on the GPU (renderer/shaders/grid_sim.wgsl): a grid of zeros whose program
 // adds 1.5 a second to every cell. An offline render at 0.4 s runs it for 24 frames (two half steps each): the grid
 // holds 0.6, and a pure absorber of extinction 2/m x the grid, 1 m thick, in front of a 2-nit wall reads
 // 2 e^-1.2 = 0.6024 nits. (Not run, it would read 2; run twice as long, 0.18.)

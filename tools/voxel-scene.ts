@@ -1,4 +1,4 @@
-// The voxel engine's check scene (ROADMAP § 6 step 2b; tools/unbiased-check.ts `voxel`): voxel objects of
+// The voxel engine's check scene (tools/unbiased-check.ts `voxel`): voxel objects of
 // packages/voxel in sun and sky on a voxel terrain. A hollow house with windows (light through openings, interior
 // bounces), a sphere, a glowing voxel lamp (lights the terrain by BSDF rays only), boxes at all three granularities.
 //   node tools/bundle-game.ts tools/voxel-scene.ts -o out/bundles/voxel-scene.js

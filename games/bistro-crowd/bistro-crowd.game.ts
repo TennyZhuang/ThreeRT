@@ -1,8 +1,8 @@
-// The dynamic-content stress scene (docs/ROADMAP.md § 0): Bistro night with a crowd, traffic with its lights on and
+// The dynamic-content stress scene: Bistro night with a crowd, traffic with its lights on and
 // moving props, to measure what dynamic content costs before anything is optimised.
 // - Walkers: Quaternius' mannequin at its 3.5 k-triangle LOD (skinned, Walk_Loop), each back and forth along one of
 //   the straight walks of paths.ts (pavements and the square), at 1.1-1.5 m/s, in one of a few walk phases, as crowd
-//   systems share animation: walkers in one pose share one skinned mesh (docs/ROADMAP.md § 0, step 2).
+//   systems share animation: walkers in one pose share one skinned mesh.
 // - Vehicles: a plain van (body, cabin, wheels; head lights 2500 nits, tail lights 300 nits: moving emitters), spaced
 //   evenly along the lanes of paths.ts (one each way down Bistro's street, broken where the street narrows; vans per
 //   lane in proportion to its length), at 5 m/s, wheels turning; at a lane's end a van starts it again.

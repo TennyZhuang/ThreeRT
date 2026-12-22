@@ -6,8 +6,8 @@ through `[patch.crates-io]`.
 
 ## Why
 
-Rapier's physics must end in the same bits natively and in wasm32 (ROADMAP § 6 step 7: players run the game in the
-browser, and step 9 replays commands). The principal axes of a body's inertia come from this eigen decomposition
+Rapier's physics must end in the same bits natively and in wasm32 (players run the game in the
+browser, and commands are to be replayed). The principal axes of a body's inertia come from this eigen decomposition
 whenever the inertia tensor is not diagonal (a convex hull, a body of several colliders), and it calls `r.acos()` and
 `phi.cos()` with method syntax. On an `f32` that is the type's own method (the platform's libm) in every crate graph
 that has `std` in it: glamx depends on num-traits, and any crate that turns on `num-traits/std` makes those methods
@@ -34,7 +34,7 @@ The same finding and the same kind of change are open upstream, not merged or re
 - dimforge/glamx pull request #10, "Route eigenvalue trigonometry through ComplexField under std":
   https://github.com/dimforge/glamx/pull/10
 - dimforge/rapier issue #1054 lists about twenty more platform math calls in Rapier and parry 0.36.1 / 0.31.1; which
-  of them our worlds reach, and what is done about each, is in docs/ROADMAP.md § 6 step 9.
+  of them our worlds reach, and what is done about each, is in the table below.
 
 **Delete this copy and both `[patch.crates-io]` tables once a glamx release has the fix and Rapier uses it**; the
 recorded hashes (`physics_core::check`) and `tools/physics-determinism.ts` say whether the release behaves the same.
@@ -71,3 +71,30 @@ builds have one source, and `tools/physics-determinism.ts` checks its hashes aga
 Nothing else differs from the published crate (`.github`, `.gitignore` and cargo's packaging files are left out).
 To update: copy the new version here, apply the same change, run `node tools/physics-determinism.ts` and
 `cargo test --release` in `renderer/physics-core` and `renderer`.
+
+## Platform math calls against what our worlds reach
+
+Read 2026-11-10 for Rapier 0.36.1, parry 0.31.1 and glamx 0.3.1.
+
+| upstream item | call | on our path | what holds it |
+| --- | --- | --- | --- |
+| inertia diagonalization ("suspicious", no repro upstream) | glamx `eigen3.rs` acos, cos | **yes**: every convex hull and body of several colliders | patched (third_party/glamx); 48 of 1,000 worlds differed before; cases 0 and 1 |
+| angular limits (2D repro) | `joint_constraint_helper.rs` sin_cos of the limits' centre, also the 3D line | **yes**: a hinge with limits | limits handed over centred, so the centre is 0 and exact (`add_joint`); case 2, `revolute_limits_off_centre` |
+| BVH optimizer ("suspicious") | parry `bvh_optimize.rs` log2 | **yes**: the broad phase, every world | tested: the same subtree count with the platform's log2 and libm's for every collider count up to 80,000, on each platform the tests run on |
+| arc geometry | parry `vector_ext.rs` `angle()` acos | no: its callers are a trimesh's pseudo normals (only with the `ORIENTED` / `FIX_INTERNAL_EDGES` flags) and arc generation | tested: a trimesh is built with no flags (`a_trimesh_has_no_pseudo_normals`); case 3 has a trimesh |
+| revolute angle | `RevoluteJoint::angle()` asin | no: neither Rapier's solver nor we call it | |
+| angular motor (2D repro) | `generic_joint_constraint_builder.rs` sin of a motor's target angle | no: the multibody path, and a position motor; ours are impulse joints with velocity motors (the impulse path's position motor uses simba's asin) | a position motor is not offered to games; adding one re-opens this |
+| contact coefficients | `CoefficientCombineRule::Max` on ±0 | no: we never set a combine rule (the default averages, which IEEE defines) | |
+| singular vectors | glamx `svd2.rs` | no: 2D | |
+| deformation damping, elasticity, cloth bending, tear smoothing, plasticity, elastic cap, disk / tube geometry, rest angle (9 repros) | soft bodies | no: no soft body is made | |
+| inverse kinematics | multibody | no | |
+| missed tear | `parallel` and soft bodies | no | |
+| Delaunay refinement, equal-key sorts ("suspicious") | soft bodies, spade | no (spade is not in our build) | |
+
+Also read in the sources and not in upstream's list: a convex hull's feature lookup takes the sine and cosine of
+one constant (tested equal to libm's); `Aabb::intersects_spiral` and the interval arithmetic under it have no
+caller in our build; the remaining method-syntax calls are in 2D or test code. Case 3 of
+`physics_core::check` (200 worlds: CCD on a trimesh, a kinematic body, fixed and ball joints, the answers of
+queries) is the evidence for the rest of the path: 200 of 200 equal natively and in wasm32, both ways. A new
+feature of the physics offered to games (soft bodies, position motors, multibody joints, another combine rule,
+trimesh flags) is checked against this table first.

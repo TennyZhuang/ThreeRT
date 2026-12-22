@@ -1,8 +1,8 @@
-// The voxel level's determinism, on the whole benchmark level (ROADMAP § 6 step 6): games/voxel-level's destruction game
+// The voxel level's determinism, on the whole benchmark level: games/voxel-level's destruction game
 // run twice in lockstep (every frame 1 / 60 s, so both runs tick alike) through the same events: the explosions of
 // `singles` (0.5 to 4 m, ground and walls), the saw cut of `fell` (trees, posts, cars and buildings cut loose, falling
 // and landing) and the 4 m `crater`. The level's hash (`voxelHash`: every object's placement, state and voxels) is
-// logged after each, and with it the physics world's (ROADMAP § 6 step 8: the loose parts are rigid bodies, so where
+// logged after each, and with it the physics world's (the loose parts are rigid bodies, so where
 // they are is the physics'); the two runs must agree, and the hash must change from event to event. Exit 1 otherwise.
 // (voxel-core's own check, native against wasm32, is tools/voxel-determinism.ts.) The GPU lock is held.
 //   node tools/voxel-determinism-level.ts

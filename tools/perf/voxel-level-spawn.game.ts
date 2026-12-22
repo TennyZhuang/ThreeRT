@@ -1,5 +1,5 @@
 // The benchmark level by day (games/voxel-level/level-native.game.ts) with objects spawned and removed every frame once
-// the `spawn` event comes (ROADMAP § 6 step 5's acceptance, tools/bench-hitches.ts): each frame three dynamicGeometry
+// the `spawn` event comes (tools/bench-hitches.ts): each frame three dynamicGeometry
 // boxes, an InstancedMesh of 16 boxes and a copy of a glTF model already in the scene (a cardboard box) appear ahead of
 // the camera, and those spawned a second (60 frames) before are removed. All in place: no rebuild.
 //   node tools/bench-hitches.ts --bundle out/bundles/voxel-level-spawn.js --events '[[1,"spawn"]]' --seconds 12

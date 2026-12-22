@@ -1,5 +1,5 @@
 //! What a game script can do to the physics (it is untrusted, and calls `__engine.physics` directly, not only through
-//! the scene binding): each test is one finding of the review of ROADMAP § 6 step 7, through `Bridge::call` as a
+//! the scene binding): each test is one finding of a review, through `Bridge::call` as a
 //! script's calls go, and fails (most by a panic in a tick) without its fix.
 
 use super::*;
@@ -494,7 +494,7 @@ fn random_calls_never_panic() {
     fuzz(false);
 }
 
-/// The same in a world that has the engine's voxel shapes (ROADMAP § 6 step 8): a ground of cells and lumps of cells
+/// The same in a world that has the engine's voxel shapes: a ground of cells and lumps of cells
 /// on bodies of the engine's ids, which the random calls name too (impulses, velocities, poses, joints to them, a
 /// `remove` that is refused), while the engine carves and fills their cells and takes them out, with ordinary and
 /// with absurd cells.

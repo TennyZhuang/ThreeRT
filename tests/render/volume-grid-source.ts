@@ -1,4 +1,4 @@
-// A grid program's sources (ROADMAP § 6 step 5b): a grid of zeros whose program adds to every cell inside a source's
+// A grid program's sources: a grid of zeros whose program adds to every cell inside a source's
 // sphere what the source gives (`s.a.x += source(k).a.x`). The game emits one source of 0.6 over the whole box in
 // setup. A frame is two half steps, and the source reaches the first alone, so the grid holds 0.6, not 1.2: a pure
 // absorber of extinction 2/m x the grid, 1 m thick, in front of a 2-nit wall reads 2 e^-1.2 = 0.6024 nits after 6

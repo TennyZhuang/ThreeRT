@@ -1,4 +1,4 @@
-//! Two CPU checks of the engine's own path through the voxel bodies and the physics (ROADMAP § 6 step 8), **with a
+//! Two CPU checks of the engine's own path through the voxel bodies and the physics, **with a
 //! watchdog**: a step that does not return is a failure, not a wait.
 //!
 //! - **The fuzz** (`--runs`): a small voxel level, and per iteration a random edit (carve, explosion, added voxels,

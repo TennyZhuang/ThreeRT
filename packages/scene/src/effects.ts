@@ -438,7 +438,7 @@ export class Fireball extends VolumeMesh {
 // ------------------------------------------------------------------------------------------------ simulated smoke
 
 /**
- * Smoke and fire simulated on a density grid (`DensityGrid` + `GridProgram`; ROADMAP § 6 step 5b): field A is (density,
+ * Smoke and fire simulated on a density grid (`DensityGrid` + `GridProgram`): field A is (density,
  * temperature), field B the velocity (m/s) and a pressure. Each half frame, per cell:
  * - semi-Lagrangian advection (the cell takes what was upstream of it);
  * - one Jacobi step of the pressure that takes the divergence out of the velocity, kept from step to step, so the air
@@ -705,7 +705,7 @@ export interface WindSwayOptions {
 }
 
 /**
- * Rigid wind sway for a placed plant (ROADMAP § 5 item 6.5): the renderer leans the model about its origin (put the
+ * Rigid wind sway for a placed plant: the renderer leans the model about its origin (put the
  * origin at the base of the stem) with scene time, downwind (`SwayDesc`, `windAngle`). The model becomes movable: its
  * triangles are re-transformed in place every frame, so this suits street-scale counts (tens of plants). For a plant
  * whose branches sway apart, call it on the branch nodes.

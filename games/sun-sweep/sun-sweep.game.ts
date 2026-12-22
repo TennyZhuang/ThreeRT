@@ -1,4 +1,4 @@
-// Time of day on a small scene (docs/ROADMAP.md, the dynamic sky): the sun room with its sun set by the frame script, a
+// Time of day on a small scene: the sun room with its sun set by the frame script, a
 // sweep from the afternoon through sunset into the night in 8 s, the exposure following it and the lamp switching on as
 // the sun goes down. The sky is `dynamic`: the live view moves the sun's light and re-bakes the sky in place (no scene
 // rebuild). tools/bench-sun.ts measures it.

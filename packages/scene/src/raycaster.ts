@@ -1,10 +1,10 @@
-// three.js Raycaster (ROADMAP § 6 step 2f): rays tested against the scene's own geometry in scene code, as three.js
+// three.js Raycaster: rays tested against the scene's own geometry in scene code, as three.js
 // does, so it runs wherever the game runs (the render node, the browser) and answers at once. The renderer's pick (a
 // click's `target` and `instanceId`) is the same Moller-Trumbore test over the built scene; scene code has the scene
 // graph, not the GPU scene. Meshes (several materials included), instanced meshes (`instanceId`) and procedural meshes
 // (their boxes) are hit; as in three.js, hidden objects too, and back faces only of double-sided materials.
 //
-// The physics world answers too (ROADMAP § 6 step 7): `Raycaster.intersectPhysics` is the ray against the colliders of
+// The physics world answers too: `Raycaster.intersectPhysics` is the ray against the colliders of
 // the objects with `physics`, in the engine (its tree of them, not a walk over triangles here), and `Shapecaster` asks
 // what a shape overlaps or meets when moved. Both see the world as the engine has it, with or without a tick since
 // the last change; what the running script changed in the scene reaches the engine when it returns (docs/RUNTIME.md,

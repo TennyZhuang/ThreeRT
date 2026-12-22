@@ -1,4 +1,4 @@
-// three.js compatibility (ROADMAP § 6 step 2f): the snippets of tests/three-compat run unchanged (built, bound, stepped,
+// three.js compatibility: the snippets of tests/three-compat run unchanged (built, bound, stepped,
 // their own checks; tools/three-compat.ts also renders them), and the API they rely on behaves as three.js's.
 import { test } from "node:test";
 import assert from "node:assert/strict";

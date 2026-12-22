@@ -1,4 +1,4 @@
-// InstancedMesh (ROADMAP § 6 step 2e): the matrix API three.js instancing code uses, what the binding sends, and the
+// InstancedMesh: the matrix API three.js instancing code uses, what the binding sends, and the
 // instancing code of three.js's official examples run unchanged.
 import { test } from "node:test";
 import assert from "node:assert/strict";

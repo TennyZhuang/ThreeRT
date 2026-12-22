@@ -1,4 +1,4 @@
-// Bistro tiled 3 x 3 (ROADMAP § 0 step 10; § 5 item 5's district on Bistro): nine copies of the exterior, 2.83 M
+// Bistro tiled 3 x 3 (the large-scene test on Bistro): nine copies of the exterior, 2.83 M
 // triangles each, 25.5 M in all, on a 180 x 190 m pitch (the exterior is 174 x 184 m), the middle one at the origin so
 // Bistro's own camera path runs through it (tools/bench-district.ts --scene bistro). The copies share one mesh per
 // glTF node (static instancing); their emitters are flattened per copy.

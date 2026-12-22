@@ -1622,7 +1622,7 @@ mod instanced_tests {
     use crate::world::{Geometry, Kind};
     use glam::Mat4;
 
-    /// Clicks pick what is drawn (ROADMAP § 6 step 5): an object added in place is picked, one removed in place no
+    /// Clicks pick what is drawn: an object added in place is picked, one removed in place no
     /// longer is, and a rebuild agrees. (Skipped without a GPU with hardware RT.)
     #[test]
     fn picks_follow_in_place_edits() {
@@ -1663,8 +1663,7 @@ mod instanced_tests {
         assert_eq!(picked(&core), None, "a rebuild agrees");
     }
 
-    /// A mesh a rigid body drives, added while the game runs with a material the scene did not have (ROADMAP § 6 step
-    /// 7): placed in place, and its body's moves are its instance's transform, with no rebuild; a rebuild places it the
+    /// A mesh a rigid body drives, added while the game runs with a material the scene did not have: placed in place, and its body's moves are its instance's transform, with no rebuild; a rebuild places it the
     /// same and it goes on moving in place. (Skipped without a GPU with hardware RT.)
     #[test]
     fn driven_meshes_added_in_place_move_as_instances() {

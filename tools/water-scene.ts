@@ -1,4 +1,4 @@
-// The water scene of ROADMAP § 5 item 6.4: a night canal. A WaterBody 6 m wide, 40 m long and 1.5 m deep (its
+// The water scene: a night canal. A WaterBody 6 m wide, 40 m long and 1.5 m deep (its
 // surface at y = 0) between concrete embankments whose walkways stand 0.6 m above it; a wooden pier from the left
 // walkway over the water on four posts down to the bed; on the right walkway two warm street lamps and a magenta neon
 // sign on a wall, both reflected in the water; a dim blue night sky. The camera stands on the left walkway at

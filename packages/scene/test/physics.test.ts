@@ -1,4 +1,4 @@
-// Physics in the DSL (ROADMAP § 6 step 7): what `Object3D.physics`, joints and the queries send to the engine, and how
+// Physics in the DSL: what `Object3D.physics`, joints and the queries send to the engine, and how
 // objects read their bodies' poses. The engine here records the calls and answers the queries from a table.
 import { test } from "node:test";
 import assert from "node:assert/strict";

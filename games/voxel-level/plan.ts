@@ -1,4 +1,4 @@
-// The benchmark level's plan (docs/VOXEL.md, "The benchmark level"; ROADMAP § 6 step 2): where everything is, decided
+// The benchmark level's plan (docs/VOXEL.md, "The benchmark level"): where everything is, decided
 // by a seed alone, with no voxels. tools/voxel-level/generate.ts builds each object's voxels from it into procedural
 // geometry assets (threert-assets, not the repo); the level game (level.game.ts) places the objects from the same plan,
 // referring to those assets by path, so the voxel data never passes through the scene runtime.
@@ -58,7 +58,7 @@ export const PALETTE: [string, number, number, number, number][] = [
   ["car yellow", 0xd8b020, 0.3, 0, 0],
   ["tyre", 0x1c1c1c, 0.9, 0, 0],
   // The lamps: as procedural boxes they light the level only through BSDF rays (procedural surfaces are not
-  // light-sampled); as the native meshes they are emitters (level-night.game.ts, ROADMAP § 6 step 4).
+  // light-sampled); as the native meshes they are emitters (level-night.game.ts).
   ["lamp", 0xfff0c8, 0.5, 0, 20000],
   ["crate", 0xa07a48, 0.8, 0, 0],
   ["barrel", 0x7a2a20, 0.6, 0, 0],
@@ -238,7 +238,7 @@ export type Variant = Granularity | "mesh";
 /**
  * The level's content version, in its asset directory's name: a change of what the generator builds takes a new
  * directory, so checkouts of other versions (the asset store is shared) keep their files.
- * 2 (ROADMAP § 6 step 6): pitched roofs' steps are three voxels deep. Before, a step touched the next, and the lowest
+ * 2: pitched roofs' steps are three voxels deep. Before, a step touched the next, and the lowest
  * the walls, by an edge only: by six-connectivity every pitched roof was 59–83 loose strips.
  */
 export const LEVEL_VERSION = 2;

@@ -1,4 +1,4 @@
-// Spark / debris burst against UE (ROADMAP § 5 item 6.2): renders tools/burst-scene.ts in lockstep at 60 fps, fires
+// Spark / debris burst against UE: renders tools/burst-scene.ts in lockstep at 60 fps, fires
 // the burst at frame 10 as ue5/burst.ts does in UE (SimpleExplosion), and compares per-frame statistics of the two
 // image sequences (out/ue-burst/frames from `bun ue5/burst.ts`):
 //   - burst pixels: luminance above the pre-burst frame by more than 0.03 (display 0..1);

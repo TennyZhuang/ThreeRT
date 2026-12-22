@@ -1,4 +1,4 @@
-//! Which collision shape voxel objects get (ROADMAP § 6 step 8; docs/VOXEL.md "Voxel bodies"): a measurement, no test.
+//! Which collision shape voxel objects get (docs/VOXEL.md "Voxel bodies"): a measurement, no test.
 //! The candidates, on Rapier as the world steps it (`enhanced-determinism`, one thread, the tick of 1 / 60 s):
 //!   voxels    parry's `Voxels` (8³ chunks of a byte a cell, each cell knowing which neighbours it has)
 //!   boxes     a compound of boxes, the cells merged greedily

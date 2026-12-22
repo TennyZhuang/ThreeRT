@@ -1,4 +1,4 @@
-//! A level of voxel objects and its edits (ROADMAP § 6 step 6): every object stands in one world lattice
+//! A level of voxel objects and its edits: every object stands in one world lattice
 //! (`Placement`), edits are shapes in world fixed point (`Shape`), and what an edit leaves without a chain of
 //! six-connected voxels to an anchor (the terrain, objects marked as anchors) becomes a new object that falls until it
 //! rests on something. Integers throughout: the same commands give the same voxels on every machine and in the browser
@@ -59,7 +59,7 @@ pub struct Edit {
     pub removed: Vec<u32>,
     pub debris: Vec<([i32; 3], u8)>,
     /// By object: the world cells it lost (carved away, or gone into a loose part or debris), in the order they went.
-    /// What a collider of the object's cells takes out (ROADMAP § 6 step 8): by the cells that changed, not by the
+    /// What a collider of the object's cells takes out: by the cells that changed, not by the
     /// object's size.
     pub cleared: BTreeMap<u32, Vec<[i32; 3]>>,
     /// Per changed object, the world cells (inclusive bounds) its removed voxels were in.
@@ -630,7 +630,7 @@ impl Level {
         out
     }
 
-    /// A falling object handed out of the level for good (ROADMAP § 6 step 8: it is a rigid body from here on, the
+    /// A falling object handed out of the level for good (it is a rigid body from here on, the
     /// physics world's to move): its grid and where it is. The level no longer holds, ticks or hashes it; its id is
     /// not used again. None: no such object, or one that is not falling.
     pub fn take(&mut self, id: u32) -> Option<Object> {

@@ -47,7 +47,7 @@ const git = (...a: string[]) => execFileSync("git", a, { cwd: repoRoot, encoding
 type Lines = Record<string, number>;
 const COMBOS: Record<string, string> = { "bistro rain + sparks": "tools/perf/bistro-sparks.ts", "bistro rain + smoke": "tools/perf/bistro-smoke.ts" };
 const SCENES = ["scenes/bistro.ts", "tools/perf/bistro-rain.ts", "games/bistro-district/bistro-district.game.ts", "games/bistro-crowd/bistro-crowd.game.ts"];
-/** The dynamic-content stress scene's measured counts (docs/ROADMAP.md § 0; tools/bench-crowd.ts). */
+/** The dynamic-content stress scene's measured counts (tools/bench-crowd.ts). */
 const CROWD_ROOM = "w150-v60";
 const bundleOf = (b: Build, src: string) => join(b.bundles, `${src.split("/").pop()!.replace(/\.(game\.)?ts$/, "")}.js`);
 const bistro = (b: Build, bundle: string) => stillAndMoving(b, bundle, bistroMove(STREET), { label: "bistro" });

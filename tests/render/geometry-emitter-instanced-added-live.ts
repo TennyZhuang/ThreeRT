@@ -1,4 +1,4 @@
-// An emitting instanced mesh added in place (live/edits.rs `edit_geometry`; ROADMAP § 6 step 3): after a few frames
+// An emitting instanced mesh added in place (live/edits.rs `edit_geometry`): after a few frames
 // the frame script adds the panel of geometry/emitter-instanced (four quads of 1 nit tiling 8 x 8 m, a fifth scaled
 // to 0, a sixth past `count`), 1 m above a Lambert 0.5 floor. Each copy's emitters come into the light list in
 // place, no rebuild, and the floor below the centre reads the same analytic value. The material is in the scene

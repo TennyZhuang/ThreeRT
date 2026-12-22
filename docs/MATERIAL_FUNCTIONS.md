@@ -279,8 +279,7 @@ A particle node whose material is `transparent` (three.js's flag) is drawn by th
 (`renderer/shaders/translucent.wgsl`), as UE draws translucent materials:
 
 - **Outside the scene.** Its mesh is in no acceleration structure the path tracer uses, only in the pass's own (an
-  instance of it a system). They cast no shadow and show in no reflection, refraction or GI (UE's default for translucency; docs/ROADMAP.md, Known
-  parity gaps).
+  instance of it a system). They cast no shadow and show in no reflection, refraction or GI (UE's default for translucency).
 - **Over the image.** Per output pixel, after the temporal filter (live) or over the converged image (offline), a ray
   goes as far as the opaque surface the pixel shows. Then:
   - nothing behind a wall shows;
@@ -317,7 +316,7 @@ radiance above.
 - The translucency pass trains them: 1 in 8 pixels showing a particle adds its nearest hit, at most 8192 points a
   frame (`vtrain` in `THREERT_PROFILE`).
 - Lookups take the finer level once it has 4 samples, else the coarser.
-- Nothing in the key or the lookup is specific to particles: participating media (ROADMAP item 6.3) can read and train
+- Nothing in the key or the lookup is specific to particles: participating media can read and train
   the same voxels.
 - Layer A `volume/lighting` checks the live voxels: a white particle at the centre of a closed cube with one lit
   wall reads 1/6 of the wall's radiance. `volume/lighting-offline` checks the same with the offline estimate.
@@ -330,7 +329,7 @@ profile, colour and distance fades.
 
 A `Particles` node's particle function places every particle from scratch each frame (its index, the time, its fixed
 random numbers): nothing carries over. A `GpuParticles` node keeps its particles' state on the GPU instead, so they can
-be born at any time, pushed by forces, collide and come to rest (ROADMAP § 6 step 5a;
+be born at any time, pushed by forces, collide and come to rest (
 `renderer/shaders/gpu_particles.wgsl`):
 
 - **State.** Per particle: position and age, velocity and life, colour, size (half the quad's side). The node has
@@ -508,7 +507,7 @@ Emissive media light their surroundings only through the surfaces' BSDF rays, si
 ### Density grids
 
 A volume function computes the medium from a position. A `DensityGrid` gives it stored data instead: a 3D grid of
-numbers across a box `VolumeMesh`, from the game or simulated on the GPU (ROADMAP § 6 step 5b).
+numbers across a box `VolumeMesh`, from the game or simulated on the GPU.
 
 ```ts
 const MEDIUM = new VolumeFunction("grid_medium", {
@@ -754,7 +753,7 @@ The function must answer the same for the same inputs: camera, shadow and indire
 and both traversals run it, and a hit it reports for one box is not checked against the box. A geometry holds up to
 2²³ − 1 boxes. Data words keep their exact bits, NaN patterns included (`procedural/data-bits`).
 
-What procedural surfaces are, today (ROADMAP § 6 step 1):
+What procedural surfaces are, today:
 - Opaque and untextured: the material's maps are not read; material functions run, with `i.uv` = the function's
   `o.attr`, and can work from `i.wp`, `i.n` and `i.custom` too. No transmission; clearcoat works.
 - Not light-sampled: an emissive procedural surface lights others only through their BSDF rays (as emissive media).

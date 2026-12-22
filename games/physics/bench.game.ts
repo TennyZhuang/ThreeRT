@@ -1,4 +1,4 @@
-// The cost of the boundary between the physics world and gameplay (ROADMAP § 6 step 7; tools/bench-physics.ts): N boxes
+// The cost of the boundary between the physics world and gameplay (tools/bench-physics.ts): N boxes
 // with dynamic bodies that all move every tick (weightless, turning, never asleep: every body's object is placed and
 // its instance moved every frame, the most the boundary can cost for N bodies), and a frame script that reads either
 // nothing or every box's position and quaternion (the `read` event switches). The room id gives N: "n1000". A room id

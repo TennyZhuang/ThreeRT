@@ -37,7 +37,7 @@
 //   (game.ts `executeEvent`). Who owns the physics when a room is the authority is not decided.
 // - What they add is not in the game state: a state restored on another node (`setState`, a render of a room's state)
 //   does not have it. Their changes all pass through the scene binding, which is where they will be logged and
-//   replayed from (ROADMAP § 6 step 9).
+//   replayed from.
 
 import type { Object3D, PerspectiveCamera, Scene } from "@threert/scene";
 import type { FrameRunner } from "./frame.ts";

@@ -1,4 +1,4 @@
-// Stateful GPU particles (gpu.rs `GpuParticlesGpu`; ROADMAP § 6 step 5a): each `GpuParticles` node's particles live in
+// Stateful GPU particles (gpu.rs `GpuParticlesGpu`): each `GpuParticles` node's particles live in
 // a state buffer on the GPU (position and age, velocity and life, colour and size), emitted, updated, collided and
 // retired here every frame; the CPU keeps no particle. Like `Particles` (particles.wgsl), a particle is a quad of two
 // triangles of its system's mesh and its own object (pivot, bounds, per-particle data: its colour, the material

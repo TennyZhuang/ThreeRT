@@ -1,4 +1,4 @@
-// Shared pieces of the atomic rendering tests (tools/test-render.ts runs them; see docs/ROADMAP.md § 3).
+// Shared pieces of the atomic rendering tests (tools/test-render.ts runs them).
 //
 // A test module exports `test` (metadata + the metric) and a default scene builder. Metrics read the renderer's linear
 // HDR radiance (nits, before exposure / post) over regions of the image given as [u0, v0, u1, v1] in 0..1 (v down).

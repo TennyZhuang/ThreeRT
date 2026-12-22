@@ -1,4 +1,4 @@
-// The voxel benchmark level's measurements (ROADMAP § 6 step 2; docs/VOXEL.md, "The benchmark level"): per variant
+// The voxel benchmark level's measurements (docs/VOXEL.md, "The benchmark level"): per variant
 // (box granularity, the distinct-props control) its GPU memory, load and first frame, then live at the 0.5 floor along
 // the level's camera path (60 s): the trace pass's GPU time per frame (frame log `trace`, from the frame timer's
 // timestamps: no THREERT_PROFILE stalls, so every variant is timed alike and frame start is the real one), the frame's

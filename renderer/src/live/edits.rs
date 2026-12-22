@@ -89,8 +89,7 @@ impl EditSplit {
 #[derive(Default)]
 pub(super) struct EditState {
     /// Triangles (GPU order), kernel records (a record's TLAS instance, or its unit, is at it) and object-table entries
-    /// edits can place: holes left by what they no longer draw, then the room, which grows past its end (ROADMAP § 6
-    /// step 5).
+    /// edits can place: holes left by what they no longer draw, then the room, which grows past its end.
     pub(super) tris: Holes,
     pub(super) records: Holes,
     pub(super) objects: Holes,
@@ -558,7 +557,7 @@ fn take_verts(edit: &mut EditState, grow: &Grow, vertices: &mut wgpu::Buffer, n:
     Err(if sw { "edit room: vertices (software traversal's does not grow)" } else { "edit room: vertices (particles, or the device's limits)" }.into())
 }
 
-/// The room's buffers past their end, doubled at least (ROADMAP § 6 step 5): new buffers, the old contents copied on
+/// The room's buffers past their end, doubled at least: new buffers, the old contents copied on
 /// the GPU; the scene bind group is made again after the edit (`EditState::rebind`). Not with particles, whose pass
 /// keeps a bind group of its own over these buffers.
 pub(super) struct Grow<'a> {
@@ -1989,7 +1988,7 @@ impl LiveCore {
     }
 
     /// Emitter entries for the materials that started emitting (`Tables::started_emitting`), in the power-share part
-    /// of the CDF (path code 0, as the light tree's moving emitters; ROADMAP § 6 step 3). Returns them (each one's
+    /// of the CDF (path code 0, as the light tree's moving emitters). Returns them (each one's
     /// index and triangle) for `write_emitters`.
     pub(super) fn add_material_emitters(&mut self) -> Vec<(u32, crate::GpuEmitterTri)> {
         let q = &self.g.queue;
@@ -2068,7 +2067,7 @@ impl LiveCore {
     /// The emitter CDF from `Tables::emitter_tris` (weights from materials and powers; entries added in place at its
     /// end, removed ones at area 0), the light tree refit to the new weights and its nodes after the CDF, the CDF's
     /// share of power, its count. With the tree's slot for emitters added in place (scenes that can edit geometry), their
-    /// subtree is grown again first and their entries go right after the static ones (ROADMAP § 6 step 4); without it
+    /// subtree is grown again first and their entries go right after the static ones; without it
     /// they stay at the end, by power share. `new`: the emitters made or made again since the last call (each one's
     /// index and triangle): their triangles into the list. The tables
     /// grow (and the scene bind group is made again) when entries were added past them: a scene that adds none keeps
@@ -3276,7 +3275,7 @@ impl LiveCore {
                         }
                     }
                     // An emitting material: a mesh as any other, each instance's emitters in the light list (given
-                    // below, where its record is known; scene.rs; ROADMAP § 6 step 3).
+                    // below, where its record is known; scene.rs).
                     let emits = scene::emissive(&tables.materials[mat as usize]);
                     let colored = ids.iter().any(|k| world.materials.get(k).is_some_and(|m| m.vertex_colors)) && !geo.colors.is_empty();
                     if colored && !vcolors {

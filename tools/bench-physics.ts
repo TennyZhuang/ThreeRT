@@ -1,4 +1,4 @@
-// What the boundary between the physics world and gameplay costs a frame (ROADMAP § 6 step 7): games/physics/
+// What the boundary between the physics world and gameplay costs a frame: games/physics/
 // bench.game.ts live in lockstep (1 / 60 s a frame: one tick) with 0, 100, 1,000 and 10,000 bodies that all move
 // every tick, the frame script reading nothing and then reading every body's position and quaternion. From the frame
 // log, the mean over 120 frames each of:

@@ -1,4 +1,4 @@
-// three.js MeshBasicMaterial (ROADMAP § 6 step 2f; the kernel's unlit switch): a plane of colour 0.5 seen straight on
+// three.js MeshBasicMaterial (the kernel's unlit switch): a plane of colour 0.5 seen straight on
 // under a black sky, with no light: it shows its colour regardless, radiance 0.5 (a lit material would be black).
 import { Color, MeshBasicMaterial } from "@threert/scene";
 import { CENTER, camera, plane, result, sceneWithSky, type TestMeta } from "./lib.ts";

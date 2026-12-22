@@ -1,4 +1,4 @@
-// Beeple's Zero-Day, Measure One, animated (ROADMAP § 0 step 8): scenes/zero-day.ts with the FBX take played on the
+// Beeple's Zero-Day, Measure One, animated: scenes/zero-day.ts with the FBX take played on the
 // game clock (13.7 s, looping): 551 objects move (the instruments, the camera's rig is not used: the scene's camera
 // holds its first pose).
 import { defineGame, type FrameContext } from "@threert/gameplay";

@@ -1,4 +1,4 @@
-// The dynamic-content stress scene measured (docs/ROADMAP.md § 0, step 1): games/bistro-crowd (Bistro night, walkers,
+// The dynamic-content stress scene measured: games/bistro-crowd (Bistro night, walkers,
 // vans with their lights on, moving props) along Bistro's FBX camera path at the 0.5 floor.
 //   node tools/bench-crowd.ts [--room w150-v60] [--seconds 50] [--curve] [--quality] [--truth-spp 2048] [--json out.json]
 // - Drive (always): camera commands at 60 Hz along the path's first --seconds; from the frame log, the frame interval

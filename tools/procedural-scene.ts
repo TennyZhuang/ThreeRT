@@ -1,4 +1,4 @@
-// The procedural geometry check scene (ROADMAP § 6 step 1; tools/unbiased-check.ts `procedural`): analytic spheres and
+// The procedural geometry check scene (tools/unbiased-check.ts `procedural`): analytic spheres and
 // boxes (packages/scene procedural.ts) beside their triangle versions on a triangle floor, in sun and sky. Covered: one
 // geometry function for many boxes (the spheres' data), several materials per mesh, clearcoat, a material function, an
 // emissive procedural sphere (lit surfaces get it by their BSDF rays only), a rotated, non-uniformly scaled instance

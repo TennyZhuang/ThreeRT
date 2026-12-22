@@ -1,4 +1,4 @@
-// Density grids' cost (ROADMAP § 6 step 5b): the benchmark level by day with simulated smoke on a 64³ and a 128³ grid
+// Density grids' cost: the benchmark level by day with simulated smoke on a 64³ and a 128³ grid
 // (tools/perf/voxel-level-smoke*.game.ts: a 12 m box ahead of the camera, smoke fed at its foot every frame) against the
 // level without it, live at the 0.5 floor, camera still. Per configuration and round: a profiled run (THREERT_PROFILE=1:
 // `gridsim`, the grid program's two half steps over every cell, and `media`, the media passes: the camera rays' march

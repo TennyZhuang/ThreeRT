@@ -27,9 +27,9 @@ const SCENES: Shot[] = [
   { id: "sun-room", view: "sun-room", title: "室内 · 窗外日光", ref: pt("sun-room"), refName: "UE 路径追踪" },
   { id: "neon-reflections", view: "neon-reflections", title: "夜景 · 霓虹 + 反射", ref: pt("neon-reflections"), refName: "UE 路径追踪" },
   { id: "glb-asset", view: "glb-asset", title: "glTF 模型 · 日光", ref: pt("glb-asset"), refName: "UE 路径追踪" },
-  // Bistro at night (ROADMAP § 0 milestone 1): its reference is the UE Path Tracer (node tools/ue-bistro.ts).
+  // Bistro at night (milestone 1): its reference is the UE Path Tracer (node tools/ue-bistro.ts).
   { id: "bistro", view: "bistro", title: "Bistro · 夜", ref: pt("bistro"), refName: "UE 路径追踪" },
-  // Zero Day, Measure One, static (ROADMAP § 0 step 6): its reference is the UE Path Tracer too.
+  // Zero Day, Measure One, static: its reference is the UE Path Tracer too.
   { id: "zero-day", view: "zero-day", title: "Zero Day · 静态", ref: pt("zero-day"), refName: "UE 路径追踪" },
 ];
 const arg = (k: string, d: string) => (process.argv.includes(k) ? process.argv[process.argv.indexOf(k) + 1] : d);

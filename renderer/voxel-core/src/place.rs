@@ -1,4 +1,4 @@
-//! Where a voxel object stands in the world lattice (ROADMAP § 6 step 6): every object's voxels are cells of one world
+//! Where a voxel object stands in the world lattice: every object's voxels are cells of one world
 //! grid of the voxel size, the object turned about y by quarter turns and moved by whole voxels. Integers only, so
 //! connectivity across objects and edits in world space are exact.
 

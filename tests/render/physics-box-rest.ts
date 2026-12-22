@@ -1,4 +1,4 @@
-// Physics (ROADMAP § 6 step 7): a rigid body drives a scene object. A box of 0.5 m (a mesh emitting 5 nits) with
+// Physics: a rigid body drives a scene object. A box of 0.5 m (a mesh emitting 5 nits) with
 // `physics = "dynamic"` (its collider is the box its geometry is), let go 2 m up over a fixed ground (its top the plane
 // y = 0), falls, lands and rests with its centre 0.25 m up. Seen from the side at that height after 2 s (120 ticks):
 // the region inside the box reads 5 nits (still in the air, or fallen through: 0). Black sky.

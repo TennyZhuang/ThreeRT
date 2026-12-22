@@ -1,4 +1,4 @@
-// A mesh with several materials (three.js's material array on a geometry's groups; ROADMAP § 6 step 2f): a box whose
+// A mesh with several materials (three.js's material array on a geometry's groups): a box whose
 // +x face is Lambert 0.5 and +z face Lambert 0.2, under a uniform sky of 1 nit, seen across the corner between them
 // (+x on the right): right / left = 2.5.
 import { BoxGeometry, Mesh } from "@threert/scene";

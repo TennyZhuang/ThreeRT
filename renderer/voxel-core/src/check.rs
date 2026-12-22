@@ -1,4 +1,4 @@
-//! A fixed script of edits on a small level, and the hash of what it leaves (ROADMAP § 6 step 6's determinism check):
+//! A fixed script of edits on a small level, and the hash of what it leaves (the determinism check):
 //! the unit tests, a native binary and a wasm32 module (examples/determinism*.rs) all run it and must agree.
 
 use crate::fixed::{to_fp, Shape, FP};

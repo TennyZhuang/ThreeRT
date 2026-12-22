@@ -17,8 +17,7 @@
 //! CDF: the kernel picks among them by power with the probability of their share of power (`Params::ltree.z`), the
 //! tree otherwise.
 //!
-//! Emitters added in place (the live view's geometry edits: a lamp blown up, its glowing pieces flying; ROADMAP § 6
-//! step 4) get a subtree of their own in scenes that can edit geometry (`build_slotted`): the root's right child, the
+//! Emitters added in place (the live view's geometry edits: a lamp blown up, its glowing pieces flying) get a subtree of their own in scenes that can edit geometry (`build_slotted`): the root's right child, the
 //! static subtree its left, grown again over them at every such edit (`set_dynamic`; the static subtree and its codes
 //! stay). By power share alone a lamp moved there by an edit read 2.3 times the variance it had in the tree.
 //!

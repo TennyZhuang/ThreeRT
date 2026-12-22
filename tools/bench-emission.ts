@@ -1,4 +1,4 @@
-// A material that starts emitting in Bistro (ROADMAP § 6 step 3): tools/emission/bistro-sign.game.ts live, the sign
+// A material that starts emitting in Bistro: tools/emission/bistro-sign.game.ts live, the sign
 // switched on once and off again, each frame's CPU and the rebuild it took (frame log), in place against
 // THREERT_EDIT_REBUILD=1 (every edit rebuilds: what a switch-on cost before), alternated over rounds. The GPU lock is
 // held.

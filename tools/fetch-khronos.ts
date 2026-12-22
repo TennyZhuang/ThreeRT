@@ -1,5 +1,5 @@
 // Fetches Khronos glTF Sample Assets (KhronosGroup/glTF-Sample-Assets, glTF-Binary variants) for layer B of the render
-// suite (docs/ROADMAP.md § 3): material test models whose look three.js, UE and ThreeRT are compared on.
+// suite: material test models whose look three.js, UE and ThreeRT are compared on.
 //
 //   node tools/fetch-khronos.ts [--out assets/khronos] [names...]   (default: the layer-B set)
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";

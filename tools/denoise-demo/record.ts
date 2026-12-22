@@ -16,7 +16,7 @@ const bundle = resolve(flag("--bundle", join(root, "out/kaleido-demo/kaleido-wai
 const out = resolve(flag("--out", join(root, "out/kaleido-demo")));
 const frames = Number(flag("--frames", "660"));
 const quality = flag("--quality", "performance");
-// The radiance cache over-brightens with hundreds of moving emitters (docs/ROADMAP.md): off for both methods.
+// The radiance cache over-brightens with hundreds of moving emitters: off for both methods.
 const env = { ...process.env, THREERT_SEED: "24301", THREERT_NO_GRAIN: "1", THREERT_MOTION_BLUR: "0,0,0", THREERT_CACHE: "0" };
 
 for (const method of flag("--methods", "off,builtin,metalfx-denoised").split(",")) {

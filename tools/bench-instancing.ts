@@ -1,4 +1,4 @@
-// 10 k instances against 10 k separate meshes (ROADMAP § 6 step 2e): games/instancing/bench*.game.ts live (1280 x 720,
+// 10 k instances against 10 k separate meshes: games/instancing/bench*.game.ts live (1280 x 720,
 // 0.5 scale), alternated over rounds. Setup: the scene graph in the game (`graph`), setup with the engine calls in the
 // node runtime (`setup`), the renderer's scene build and acceleration structures (`build`, `accel`, from its load
 // timings) and the first frame from launch (`first`). Then 3 s still and 8 s with every copy moving each frame (the

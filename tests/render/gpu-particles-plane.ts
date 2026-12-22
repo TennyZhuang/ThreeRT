@@ -1,4 +1,4 @@
-// Stateful GPU particles (ROADMAP § 6 step 5a): a particle the game spawns 2 m up falls under its program's gravity,
+// Stateful GPU particles: a particle the game spawns 2 m up falls under its program's gravity,
 // bounces on the collision plane (y = 0, restitution 0.3) and comes to rest on it, its centre its half side (0.25 m)
 // above: the quad spans y 0..0.5 m. Emitting 5 nits, seen from the side at its centre's height after 2 s (120 steps):
 // the region inside y 0.06..0.44 reads 5 nits. Fallen through, or resting with its centre on the plane (half of it under

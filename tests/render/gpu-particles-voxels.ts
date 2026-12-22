@@ -1,4 +1,4 @@
-// Stateful GPU particles on voxels (ROADMAP § 6 step 5a): a voxel slab (tests/render/data/voxel-slab.tpg: 16 x 4 x 16
+// Stateful GPU particles on voxels: a voxel slab (tests/render/data/voxel-slab.tpg: 16 x 4 x 16
 // voxels of 0.1 m, top at y = 0.4) in the native voxel level with its occupancy grid (0.2 m cells), and a particle the
 // game spawns 2 m up over it, colliding with the voxels only (no plane). It falls, bounces and rests on the slab, its
 // centre its half side (0.25 m) above the top: the quad spans y 0.4..0.9 m. Emitting 5 nits, seen from the side at its

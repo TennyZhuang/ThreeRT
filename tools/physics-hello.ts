@@ -1,4 +1,4 @@
-// The physics hello world without a window (ROADMAP § 6 step 7): games/physics/hello.game.ts in the live renderer,
+// The physics hello world without a window: games/physics/hello.game.ts in the live renderer,
 // in lockstep (every frame 1 / 60 s: one tick), with scripted clicks ({"cmd":"click"}: the same path a window's click
 // takes), checked on numbers:
 //   1. a click on the ground 1.5 m in front of the wall: a box is added and rests there, its centre 0.25 m up;

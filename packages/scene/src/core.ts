@@ -37,7 +37,7 @@ export function touched(o: Object3D): void {
   for (let i = 0; i < trackers.length; i++) trackers[i].objects.add(o);
 }
 
-// three.js compatibility notes (ROADMAP § 6 step 2f): what the DSL cannot do and ignores (`unsupported:`), and what
+// three.js compatibility notes: what the DSL cannot do and ignores (`unsupported:`), and what
 // it maps to its physically based counterpart (`mapped:`, the user's chosen mappings). Each is warned once; every
 // occurrence is recorded (tools/three-compat.ts reads them per snippet).
 const compat: string[] = [];
@@ -57,7 +57,7 @@ export function compatNotes(): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Physics (ROADMAP § 6 step 7)
+// Physics
 //
 // An object with `physics` has a rigid body in the engine's physics world from the moment it is in the scene
 // (`scene.add`) until it leaves it (`scene.remove`), whether the scene began with it or a script adds it later:
@@ -319,7 +319,7 @@ for (const k of ["x", "y", "z"] as const) {
 }
 
 /**
- * Rigid wind sway (ROADMAP § 5 item 6.5): the object leans downwind about its origin, around the horizontal axis across
+ * Rigid wind sway: the object leans downwind about its origin, around the horizontal axis across
  * the wind, by angle(t) = A (0.6 + 0.4 sin(w t + p) + 0.2 sin(2.7 w t + 2 p)) radians, A = strength / (1 + stiffness),
  * w = 2 pi frequency sqrt(1 + stiffness) (`windAngle`; renderer/src/world.rs `Sway`, keep in sync).
  */
@@ -756,7 +756,7 @@ export class Object3D {
     return this;
   }
 
-  // ---- three.js's everyday Object3D API (ROADMAP § 6 step 2f)
+  // ---- three.js's everyday Object3D API
 
   /** A copy of the object (and, `recursive`, of everything under it), sharing geometries and materials, as three.js. */
   clone(recursive = true): this {
@@ -1574,8 +1574,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   }
 }
 
-// three.js's other material classes, mapped to the physically based standard one (the user's choice, ROADMAP § 6
-// step 2f), each noted once.
+// three.js's other material classes, mapped to the physically based standard one (the user's choice), each noted once.
 
 export interface MeshPhongMaterialParameters extends MeshStandardMaterialParameters {
   shininess?: number;
