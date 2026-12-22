@@ -247,8 +247,9 @@ Copy `web/site/media/webview.webp` and `native.webp` as a pair into `site/media/
 `rt.webp`. The two views share a camera, pose and lighting inputs. The integration guide uses the project's
 `web/site/card.jpg` for link previews. Use the first 12 SHA-256 digits of each file for its `?v=` parameter.
 The Apple and Windows clients use `docs/after-rain.webp` from the project. Android packages a 512 × 256 WebP
-thumbnail of the native view. The [vehicle credits](https://github.com/threert/EdinburghRT/blob/main/notices/README.md#vehicles)
-document BloxBloger’s model, Showroom and the project’s adaptations.
+thumbnail of the native view. The [2026 Tesla Model Y Performance](https://sketchfab.com/3d-models/2026-tesla-model-y-performance-8a0bc252f9da4015a02a7bd99efd4847)
+by [BloxBloger](https://sketchfab.com/BloxBloger) is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). The [vehicle credits](https://github.com/threert/EdinburghRT/blob/main/notices/README.md#vehicles)
+list the changes made for the walk.
 
 Every image is a benchmark render, re-encoded and nothing else, except `media/desktop/`: the macOS launch film as rendered (it was shot live on a Mac's desktop) and frames of it, and the examples' own renders of the pets:
 
