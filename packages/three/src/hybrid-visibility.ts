@@ -1,6 +1,8 @@
 // WGSL for ThreeRT's native WebGPU ray-query extension. This is a visibility
 // pass, not a second lighting model. RGB holds one shadow factor per light;
 // alpha attenuates indirect light. Three.js still evaluates the material.
+import { emitterFields } from "./hybrid-emitter-sampling.ts";
+import { emitterFeedbackWGSL } from "./hybrid-emitter-feedback.ts";
 import { resolveWGSL, extraShadowCapacity } from "./hybrid-ray-resolve.ts";
 import { decodeNormal, reflectionGuide } from "./hybrid-guide.ts";
 import { depthWGSL } from "./hybrid-depth.ts";
@@ -24,6 +26,7 @@ export const extraShadowStride = 20;
 
 export interface VisibilityOptions {
   bounce?: string;
+  emitterFeedback?: boolean;
   coverage?: string;
   temporal?: boolean;
   reflectionDenoising?: boolean;
@@ -67,6 +70,7 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
   const reuse = reflection !== "hardware";
   const recovery = !!(options.coverageRepair && grid.hasHalf && bounce);
   const filterIrradiance = !!(bounce && temporal && options.filterIrradiance);
+  const filterReflections = !!(bounce && temporal && options.reflectionDenoising);
   const sampler = samplingWGSL(sampling, !!counters?.sampling, grid.mixed);
   const cache = options.radianceLibrary && bounce && temporal
     ? irradianceTrace(sampler.adaptive, !!counters?.sampling)
@@ -84,6 +88,10 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
     const tiled = options.materialBinning && !direct;
     const indirect = !!bounce && (!split || !direct);
     const thin = indirect && options.thinReflections;
+    const deferred = thin && !cache;
+    const call = enqueue ? "traceDirections" : deferred ? "query = EyeRay" : "radiance = indirect";
+    // Repair writes resolved RGB and roughness, discarding tap support.
+    const support = deferred ? "" : recovery ? ", !repair" : ", true";
     const target = direct ? "visibility" : "diffuseOut";
     return /* wgsl */ `@compute @workgroup_size(8, 8)
 fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u) {
@@ -99,6 +107,7 @@ fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u)
   let traceReflection = ${enabled(grid.reflection)};` : `const traceShadow = true;
   const traceDiffuse = true;
   const traceReflection = true;`}
+  ${indirect && options.emitterFeedback ? "emitterPosition = (vec2f(pixel) + 0.5) * vec2f(emitterTiles) / vec2f(size);" : ""}
   ${thin ? "let reflectionCell = vec2u(pixel / reflectionStride);" : ""}
   let z = textureLoad(depth, pixel, 0);
   let material = receiver(pixel);
@@ -130,7 +139,7 @@ ${direct ? `    if (traceShadow) {
     }` : ""}
     ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
     let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
-    ${enqueue ? "traceDirections" : thin && !cache ? "query = EyeRay" : "radiance = indirect"}(pos, bias, normal, lobe.xyz, phase, lobe.w, ${metalness}, ${thin && !cache ? "" : "id.xy, "}counts.y, counts.z);${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
+    ${call}(pos, bias, normal, lobe.xyz, phase, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
     if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
   }
   ${thin ? thinTrace(recovery) : ""}
@@ -188,6 +197,7 @@ struct Params {
   ${regionFields}
   ${gradientFields}
   ${mediaFields}
+  ${emitterFields}
   clipFromWorld: mat4x4f,${extraShadows ? `
   extra: array<ShadowLamp, ${extraShadowCapacity}>,` : ""}
 };
@@ -212,6 +222,7 @@ ${library}
 
 ${counters ? counterWGSL : ""}
 ${sampler.declarations}
+${bounce ? sampler.emitter : ""}
 ${cache ? options.radianceLibrary : ""}
 ${cache ? radianceWGSL : ""}
 
@@ -295,12 +306,13 @@ fn receiverBias(world: vec4f, n: vec3f, size: vec2u) -> f32 {
 ${scattering ? scatterWGSL : ""}
 ${options.thinReflections ? thinDeclarations : ""}
 ${recovery ? coverageWGSL : ""}
+${bounce ? emitterFeedbackWGSL(!!options.emitterFeedback) : ""}
 ${bounce}
 ${temporal || guide || options.thinReflections ? decodeNormal : ""}
 ${guide ? reflectionGuide : ""}
 ${temporal ? decodeMotion + temporalWGSL({
   bounce: !!bounce, reuse, adaptive: sampler.adaptive, deformed, cache: !!cache, guide, filterIrradiance,
-  independent: !!bounce && !!options.reflectionDenoising,
+  independent: filterReflections,
 }) : rawReceiver}
 
 // The same mapping is used when generating and when filtering the rays.
@@ -323,7 +335,7 @@ fn sourcePixel(cell: vec2i, size: vec2u) -> vec2i {
 
 ${trace("main")}${options.materialBinning ? "\n\n" + trace("traceHits") : ""}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
 
-${resolveWGSL(grid, { bounce: !!bounce, adaptive: sampler.adaptive, colored, extraShadows, filterIrradiance,
+${resolveWGSL(grid, { bounce: !!bounce, adaptive: sampler.adaptive, colored, extraShadows, filterIrradiance, filterReflections,
   filterFull: options.filterFull ?? true, guide, recovery })}
 `;
 }

@@ -36,6 +36,14 @@ export function samplingWGSL(mode: RaySampling, probe: boolean, mixed = false) {
   return {
     adaptive,
     declarations: (mode === "fixed" ? fixedSequence : progressiveSequence) + (adaptive ? adaptiveWGSL : ""),
+    // The emitter draw must not reuse the GGX pair. Keep the fixed
+    // per-cell scramble and give the progressive modes their own stream.
+    emitter: /* wgsl */ `
+fn emitterPoint(cell: vec2u) -> vec2f {
+  ${mode === "fixed" ? "return sobol_pair(u32(params.radii.w), hash_hp(cell.x + 65537u*cell.y));"
+    : "return progressivePoint(0u, 1u, cell, 31u);"}
+}
+`,
     budgets: `
     let ceilings = vec3u(u32(params.sampling.z), u32(params.bounce.x), u32(params.bounce.y));
     let limits = ${mixed ? "select(vec3u(0), ceilings, vec3<bool>(traceShadow, traceDiffuse, traceReflection))" : "ceilings"};

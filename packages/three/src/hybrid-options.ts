@@ -261,6 +261,8 @@ export interface HybridStats {
   irradianceProbeBytes: number;
   /** GPU bytes reserved for sparse ray coverage. Zero when disabled or unavailable. */
   coverageRepairBytes: number;
+  /** GPU storage for emissive geometry and reflection sampling feedback. */
+  reflectionEmitterBytes: number;
   movingInstances: number;
   motionUploadBytes: number;
   /** Shared dispatch size, followed by the effective sampling extents. */
@@ -322,6 +324,7 @@ export const emptyStats = (): HybridStats => ({
   localMotionRegions: 0,
   irradianceProbeBytes: 0,
   coverageRepairBytes: 0,
+  reflectionEmitterBytes: 0,
   movingInstances: 0,
   motionUploadBytes: 0,
   materialUploadBytes: 0,

@@ -71,7 +71,9 @@ export const thinTrace = (recover = false) => /* wgsl */ `
       let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
       query = EyeRay(p.xyz,receiverBias(p,n,size),n,n,phase,guide.w,guide.z,0u,u32(params.bounce.y));
     }
-    let light = indirect(query.position,query.bias,query.normal,query.gloss,query.phase,query.rough,query.metal,id.xy,query.diffuse,query.specular);
+    // A pane stores depth in alpha. Only opaque taps share the PDF weight.
+    let light = indirect(query.position,query.bias,query.normal,query.gloss,query.phase,query.rough,query.metal,
+                         id.xy,query.diffuse,query.specular,layer==0u${recover ? " && !repair" : ""});
     if (layer==0u) { radiance=light; }
     else { reflected=vec4f(light[1].rgb,reflected.a); }
   }

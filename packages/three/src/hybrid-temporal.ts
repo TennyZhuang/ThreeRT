@@ -557,6 +557,11 @@ export const temporalWGSL = ({
   bounce, reuse, adaptive, deformed, cache, guide, filterIrradiance, independent,
 }: TemporalOptions) => /* wgsl */ `
 ${deformed ? `@group(0) @binding(${motionBinding}) var vertexDelta: texture_2d<f32>;` : ""}
+fn historyPixel(p: vec2i, size: vec2u, motion: vec2f) -> vec2i {
+  let delta = floor(motion + params.jitter.xy - params.jitter.zw + 0.5);
+  return clamp(p + vec2i(delta), vec2i(0), vec2i(size)-1);
+}
+
 fn previousPose(p:vec2i, world:vec3f) -> vec4f {
   return vec4f(world${deformed ? " + textureLoad(vertexDelta,p,0).xyz" : ""},1);
 }
@@ -597,7 +602,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
         all(prevPixel >= vec2f(0)) && all(prevPixel < vec2f(size))) {
       ${reuse || adaptive || independent ? `// Validate the exact texel that the half-float velocity will address.
       let encoded = quantizeToF16(velocity + params.jitter.zw - params.jitter.xy);
-      let q = clamp(px + vec2i(floor(encoded + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);` : "let q = vec2i(prevPixel);"}
+      let q = historyPixel(px,size,encoded);` : "let q = vec2i(prevPixel);"}
       let prev = textureLoad(oldGuide, q, 0);
       let normal = decodeOct(unpack2x16snorm(prev.y));
       let uv = (vec2f(q) + 0.5) / vec2f(size);
@@ -640,7 +645,7 @@ ${bounce ? `
 @group(0) @binding(35) var previousSpecular: texture_2d<f32>;` : ""}
 
 ${adaptive ? classifyHistory(bounce) : ""}
-${bounce ? reflectionHistory(guide) : ""}
+${bounce ? reflectionHistory(guide, independent) : ""}
 ${independent ? reflectionTemporal : ""}
 // Radiance and its validated history coordinate travel together. Only
 // reflection returns acceptance in alpha. Preserve every other channel.
@@ -676,7 +681,11 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   let contrast = dot(difference,difference);
   let reactiveWeight = max(sharp, select(0.0, 1.0, params.relight.y > 0.0 || params.relight.x > 0.0));
   let reactive = reactiveWeight > 0.0 && (contrast > 1e-5 || (masks && value.a != filtered.a));
-  var change = vec4f(0.0);
+  var change = vec4f(0.0);${independent ? `
+  var projectedSquare = 0.0;
+  // Motion tightens the history bounds, but the current samples still
+  // share a ray footprint. Estimate changes across it even during a pan.
+  let lobe = select(0.0,1.0-sharp,signal == REFLECTION_SIGNAL);` : ""}
   var lo = value;
   var hi = value;
   let limit = vec2i(textureDimensions(image)) - 1;
@@ -684,7 +693,7 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   // lobes use the radius of the spatial kernel to estimate the range of
   // current light. Reuse these taps for diffuse light just outside the
   // radius-two resolve, rejecting other surfaces and strong light edges.
-  let jump = select(1 + i32(round(spread * f32(2 * signalStride - 1))),3*signalStride,incident);
+  let jump = select(1 + i32(round(${independent ? "max(spread,lobe)" : "spread"} * f32(2 * signalStride - 1))),3*signalStride,incident);
   for (var i = 0; i < 4; i++) {
     let d = array<vec2i,4>(vec2i(0,1),vec2i(0,-1),vec2i(1,0),vec2i(-1,0))[i];
     let tap = clamp(p+d*jump,vec2i(0),limit);
@@ -705,7 +714,12 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
       }
     }` : ""}
     if (reactive) {
-      change += c-textureLoad(previous,clamp(q+d*jump,vec2i(0),limit),0);
+      let delta = c-textureLoad(previous,clamp(q+d*jump,vec2i(0),limit),0);
+      change += delta;${independent ? `
+      if (lobe > 0.0) {
+        let projection = dot(difference,delta.rgb);
+        projectedSquare += projection*projection;
+      }` : ""}
     }
     lo = min(lo,c);
     hi = max(hi,c);
@@ -741,25 +755,39 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
     let trust = vec4f(1)-reactiveWeight*smoothstep(threshold,threshold+vec4f(0.24),shift/magnitude);
     return mix(value,old,maskWeight*trust);
   }
+  var radianceWeight = weight;
   var confidence = 1.0;
   if (reactive) {
     // A changing reflection can move independently of the reflector.
     // Opposing errors cancel under sampling noise. A coherent shift
     // across the same taps indicates stale radiance, even for equal
     // luminance color changes or transparent layers at a fixed depth.
-    let shift = max(0.0,dot(difference,change.rgb*0.25))*inverseSqrt(contrast);
-    // Changes inside a high-contrast footprint are also caused by
-    // stochastic coverage, especially with a rotating 2x2 ray grid.
+    let shift = max(0.0,dot(difference,change.rgb*0.25))*inverseSqrt(contrast);${independent ? `
+    let centerShift = sqrt(contrast);
+    let signalShift = reflectionShift(shift,0.25*projectedSquare/contrast,centerShift,lobe);
+    // A moving reflected feature can be far outside the receiver's
+    // motion bounds. Shorten the radiance tail towards four observations
+    // only when the centre and its neighbours agree on a relative shift.
+    // The reprojection can still be valid, so keep the variance history.
+    if (signal == REFLECTION_SIGNAL && weight > 0.75) {
+      let meanLevel = 0.5*(length(value.rgb)+length(filtered.rgb))+bias;
+      let lag = smoothstep(0.125,0.5,min(signalShift,centerShift)/meanLevel);
+      radianceWeight = mix(weight,0.75,lag);
+    }` : ""}
+    // The rotating 2x2 grid needs a wider tolerance for stochastic
+    // coverage. A broad reflection has already discounted that variation
+    // using its observed scatter. Applying both allowances leaves trails.
+    let coverage = select(0.0,${independent ? "1.0-lobe" : "1.0"},signalStride==2);
     let footprint = length(hi.rgb-lo.rgb);
-    let magnitude = 0.05+max(length(value.rgb),length(filtered.rgb))+select(0.20,0.48,signalStride==2)*footprint;
-    let threshold = select(0.18,0.35,signalStride==2);
-    confidence -= reactiveWeight*smoothstep(threshold,threshold+0.24,shift/magnitude);
+    let magnitude = 0.05+max(length(value.rgb),length(filtered.rgb))+mix(0.20,0.48,coverage)*footprint;
+    let threshold = mix(0.18,0.35,coverage);
+    confidence -= reactiveWeight*smoothstep(threshold,threshold+0.24,${independent ? "signalShift" : "shift"}/magnitude);
   }
   // A stable, unlit receiver can have two histories. If even the dimmest
   // neighbour has brightened substantially, let the new light in without
   // another frame of attenuation. An isolated bright ray cannot trigger it.
   if (${cache} && incident && any(lo.rgb > 1.5 * filtered.rgb + 2.0 * bias)) { confidence = 0.0; }
-  let result = mix(${filterIrradiance ? "vec4f(irradiance/support,value.a)" : "value"},old,weight*confidence);
+  let result = mix(${filterIrradiance ? "vec4f(irradiance/support,value.a)" : "value"},old,radianceWeight*confidence);
   return vec4f(result.rgb,select(result.w,confidence,signal == REFLECTION_SIGNAL));
 }
 
@@ -769,7 +797,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   if (any(gid.xy >= size)) { return; }
   let p = vec2i(gid.xy);
   let v = textureLoad(velocity,p,0);
-  let q = clamp(p + vec2i(floor(v.xy + params.jitter.xy - params.jitter.zw + 0.5)), vec2i(0), vec2i(size)-1);
+  let q = historyPixel(p,size,v.xy);
   let speed = length(v.xy);
   let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
   textureStore(visibility,p,bounded(raw,previousMask,p,q,textureLoad(previousMask,q,0),
@@ -786,7 +814,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   // this pixel. Trust an established, stationary footprint longer. A
   // rejected guide always starts at age one with zero weight.
   let trust = select(0.0,0.5,reflectionStride==2)*stable*smoothstep(4.0,10.0,v.z);
-  let mirror = mirrorHistory(p,q,size,weight+(1.0-weight)*trust,speed);
+  let mirror = mirrorHistory(p,q,size,weight+(1.0-weight)*trust,v.xy);
   ${independent ? `let history = reflectionSample(p,q,mirror,rough,v.z,v.xy);
   let specQ = history.pixel;
   let prior = history.color;
@@ -999,6 +1027,13 @@ export class TemporalFilter {
       }
     } else this.blends[0] = this.blends[1] = device.createBindGroup({ layout, entries });
     return this.filtered;
+  }
+
+  bindReflectionResolve(entries: GPUBindGroupEntry[]) {
+    entries.push(
+      { binding: 32, resource: this.velocity!.createView() },
+      { binding: 35, resource: this.history[2]!.createView() }
+    );
   }
 
   // Adaptive sampling and reflections can consume motion before shading. All

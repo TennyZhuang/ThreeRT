@@ -16,6 +16,9 @@ test("only the indirect dispatch traces panes and shares one material program wi
     assert.equal(main.split("textureStore(thinOutput").length-1,1);
     assert.ok(main.indexOf("paneZ>=z")>main.indexOf("fn indirectLight("));
     assert.ok(main.includes("query = EyeRay("));
+    assert.ok(main.includes("query.specular,layer==0u)"));
+    const repair=visibilityWGSL("",{...base,split,thinReflections:true,coverageRepair:true});
+    assert.ok(repair.includes("query.specular,layer==0u && !repair)"));
     const bindings=Array.from(code.matchAll(/@binding\((\d+)\)/g),m=>Number(m[1]));
     assert.equal(new Set(bindings).size,bindings.length);
   }

@@ -323,7 +323,9 @@ if (!log.includes("hardware ray queries: true")) {
       define: { __THREERT_SHOT_DIR__: JSON.stringify(join(out,"test")) },
       format: "iife", target: "es2022", bundle: true, outfile: script,
     });
-    assert.match(run(["--script",script],true),pass);
+    const log = run(["--script",script],true);
+    assert.match(log,pass);
+    return log;
   }
   function equivalent(a: string, b: string) {
     const x = PNG.sync.read(readFileSync(file(a))), y = PNG.sync.read(readFileSync(file(b)));
@@ -1154,7 +1156,8 @@ if (!log.includes("hardware ray queries: true")) {
     assert.ok(peak<=8 && reflectionError(a,b)<.02,"deformed reprojection "+kind+i+" peak "+peak);
     if (i===2 || i===3) equivalent("pose-"+kind+i,"pose-rigid"+i);
   }
-  await runFixture("history-motion",/reflection motion checks passed/);
+  await runFixture("emitter-ranking", /emitter ranking checks passed/);
+  const reflectedLog = await runFixture("history-motion",/reflection motion checks passed/);
   for (const method of ["sobol","adaptive"]) {
     const image=(name:string)=>PNG.sync.read(readFileSync(file(`motion-${method}-${name}`)));
     const error=(a:PNG,b:PNG)=>reflectionError(a,b,false);
@@ -1163,6 +1166,47 @@ if (!log.includes("hardware ray queries: true")) {
     const stable=error(image("still"),image("steady"));
     console.log("[hybrid] reflected animation",method,{cold,edit,stable});
     assert.ok(cold>0 && edit<cold*1.5 && stable<cold*.3,"stale reflection or loss of temporal stability");
+  }
+  const linear = (v: number) => v <= 10 ? v / (255 * 12.92) : ((v / 255 + 0.055) / 1.055) ** 2.4;
+  // Integrate the whole lobe in linear space. A single bright pixel or a
+  // vanishing reflection must not pass just because the image is stable.
+  const reflectedEnergy = (name: string) => {
+    const { data } = PNG.sync.read(readFileSync(file("emitter-" + name)));
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum += linear(data[i]);
+    return sum;
+  };
+  const visibleEnergy = reflectedEnergy("visible"), referenceEnergy = reflectedEnergy("reference");
+  assert.ok(referenceEnergy > 1 && Math.abs(visibleEnergy / referenceEnergy - 1) < 0.4,
+    "small emitter reflection energy " + visibleEnergy + " vs " + referenceEnergy);
+  assert.ok(reflectedEnergy("blocked") < 0.01 * referenceEnergy, "occluded emitter leaked through a blocker");
+  if (reflectedLog.includes("emitter grid captured")) {
+    const single = reflectedEnergy("single");
+    const cells = (frame: number) => {
+      const { data, width, height } = PNG.sync.read(readFileSync(file("emitter-grid-" + frame)));
+      const energy = Array<number>(32).fill(0);
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++)
+        energy[8 * Math.floor(4*y/height) + Math.floor(8*x/width)] += linear(data[4 * (y*width + x)]);
+      return energy;
+    };
+    const a = cells(28), b = cells(31);
+    // Every cell should retain a comparable lobe. Aggregate brightness
+    // alone cannot distinguish a stable bank from a few noisy highlights.
+    assert.ok(single > 1 && [...a, ...b].every(v => v > 0.45 * single && v < 1.6 * single),
+      "lost a reflected light " + JSON.stringify({ single, a, b }));
+    assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 0.3 * single), "unstable reflection after emitter changes");
+    assert.ok(reflectedEnergy("grid-blocked") < 0.01 * single, "stale reflection behind a blocker");
+    for (const grid of ["one-ray", "one-ray-full"]) {
+      const oneRay = reflectedEnergy(grid) / 32;
+      assert.ok(oneRay > 0.5 * single && oneRay < 1.5 * single,
+        grid + " reflection energy " + oneRay + " vs " + single);
+    }
+    for (const frame of [11, 25, 35]) {
+      const merged = reflectedEnergy("merged-" + frame);
+      const copies = reflectedEnergy("instanced-" + frame);
+      assert.ok(merged > 0.5 * 32 * single && Math.abs(copies / merged - 1) < 0.15,
+        "reflection changed with batching at " + frame + " (" + merged + " vs " + copies + ")");
+    }
   }
   await runFixture("history-reprojection", /mirror reprojection checks passed/);
   compare("reproject-ref-1", "reproject-ref-4");

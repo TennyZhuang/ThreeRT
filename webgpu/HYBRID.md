@@ -328,6 +328,20 @@ At low speed, diffuse light and rough reflections use a wider neighborhood to bo
 
 Feedback uses the existing velocity and diffuse history alpha channels. The reprojection dispatch runs before tracing. No per-pixel data goes back to JS in production. `stats.raySampling` is the effective mode, or `null` for a raster draw. Adaptive requests use `sobol` when the built-in lighting accumulation is off, including spatial filtering, OIDN and joint reconstruction such as active DLSS Ray Reconstruction. With no time accumulation or motion history, a still view keeps a stable pattern. Separate super-resolution can run after the built-in filter. Call `resetHistory()` on explicit cuts.
 
+### Small sources in glossy reflections
+
+[Direction sampling](../packages/three/src/hybrid-emitter-sampling.ts) can spend one of N reflection samples on a mixture of up to four small emissive regions. The other N - 1 samples use the ordinary visible-normal distribution. With lighting history, a single ray randomly picks either strategy with equal probability on full and half grids. The spatial resolve combines weighted radiance and tap weights across compatible opaque receivers. A lone ray keeps its original distribution on transparent panes, during sparse repair and whenever lighting history is disabled.
+
+Both strategies account for the full mixture density, including overlaps. When there is no useful proposal, or the surface is a mirror, the original sequence runs unchanged. Every sample follows the configured tracing and shading path, including visibility through transparent layers. Proposals never supply colour or visibility. The renderer still limits radiance and normalizes the glossy response, so residual bias is possible at low sample counts.
+
+The CPU fits connected components of rigid, single-section meshes with static vertex data and HDR emission (a linear colour component above one). It fits up to 4,096 triangles per geometry range. Instances share the local fit. Table capacity bounds the number of copies processed. A view without lighting accumulation or hardware support uses the 16-entry uniform budget without retaining a per-instance feedback table. Custom emission programs, deformations and other ineligible sources remain visible to ordinary rays.
+
+On the inline path with lighting history and a spare storage binding, [GPU feedback](../packages/three/src/hybrid-emitter-feedback.ts) uses ordinary reflection hits to prioritize sources in a 4 by 2 grid of screen tiles. The score favours high energy in a small solid angle. Decaying first and second moments of hit positions relative to each source refine the direction and aperture of partially visible emitters. Each tile shortlists up to 16 regions using the current transforms. A cold view, an unsupported device or a set of at most 16 regions uses the uniform shortlist.
+
+Each view tracks at most 16,384 regions, 65,536 instance slots and 262,144 triangle indices. `stats.reflectionEmitterBytes` reports allocated GPU bytes. The feedback buffer grows on demand to at most 4.32 MiB. Feedback stays on the GPU and uses the existing reflection direction budget. A path that reaches a source behind glass can issue additional intersection queries.
+
+A strong return in a broad lobe is checked against other valid cells and the hue and brightness of the reprojected reflection. This reduces isolated spikes while preserving supported highlights. Once surface history is validated, the overlap of the current glossy lobe with the previous mirror direction helps retain history during a camera pan. A coherent change across the footprint shortens the radiance history independently of the surface history. This lets a reflected feature move across a stationary surface.
+
 ### Independent ray resolutions
 
 Each effect inherits `rayScale` unless its own scale is set. The CLI accepts the same values at build time and launch. This example keeps mirror detail while reducing the number of shadow, AO and diffuse receivers.
@@ -435,6 +449,8 @@ The view keeps geometric motion across light edits. Each primary shadow channel 
 The filter compares the validated surface and virtual image samples against a local colour estimate. Roughness and hit distance still determine which candidates are reliable. At half rate the filter distinguishes the scheduled ray position from its interpolated neighbours. History age starts over on a rejected sample. Adaptive sampling uses the variance and acceptance of a visible reflection to raise the next frame's budget within its configured limit.
 
 Two `r32uint` textures store the mean and standard deviation of log energy, age and acceptance. `stats.reflectionDenoisingBytes` reports this allocation, eight bytes per internal pixel at steady state. A dynamic resize transfers the current record with the same nearest sample as its guide and radiance.
+
+At full acceptance, the same record stores the signed difference between a fast log-energy estimate and the long-term mean. The fast estimate uses an exponential average with an effective window of two to four frames, limited by the available history. Less overlap between reprojected ray footprints reduces the difference. When compatible neighbors agree on a change, the filter relaxes brightness stabilization toward the current estimate. Rejection resets both estimates.
 
 The display pass checks four or eight neighbours, extending to twelve taps across adjacent cells for newly exposed half-rate glossy receivers. It checks surface identity, plane separation, normals, lobe width and hit distance. Misses can contribute to a broad lobe. With at least three compatible hits, the local energy distribution limits isolated highlights and bounds the temporal brightness correction. Sharp mirrors bypass this pass. The next frame reads the temporal result, preserving the signed environment correction and the current hit distance.
 
