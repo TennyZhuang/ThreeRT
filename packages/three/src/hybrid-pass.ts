@@ -22,6 +22,8 @@ import { traceLayout } from "./hybrid-trace-layout.ts";
 import { CoverageRepair, repairBinding } from "./hybrid-coverage.ts";
 import { fieldBinding } from "./hybrid-fields.ts";
 import { Reconstruction } from "./hybrid-reconstruction.ts";
+import { directLights } from "./hybrid-highlights.ts";
+import { SpecularAA } from "./hybrid-specular-aa.ts";
 import { VisibilityPipelines } from "./hybrid-pipelines.ts";
 import { IrradianceProbes,probeBytes } from "./hybrid-probe-cache.ts";
 import { TemporalFilter, motionBinding } from "./hybrid-temporal.ts";
@@ -103,6 +105,13 @@ export class VisibilityPass {
   // the ray distribution, exposure, individual light state or specular paths.
   readonly diffuseVisibility = uniform(1);
   readonly specularVisibility = uniform(1);
+  private directSpecular = true;
+
+  setDirectSpecularVisible(visible: boolean) {
+    if (this.directSpecular === visible) return;
+    this.directSpecular = visible;
+    this.resetAccumulation();
+  }
   private gbuffer = normalTarget();
   private surface = surfaceLayout();
   private readonly retainedPrepass?: RetainedPrepass;
@@ -184,6 +193,8 @@ export class VisibilityPass {
   private dataContext?: Context;
   private dataSource?: Context;
   private dataVersion = -1;
+  private readonly specularAA?: SpecularAA;
+  private specularGradients?: SpecularAA["getTextureGradient"];
   private standardCoordinates = false;
   private previousContext?: Context;
   private lightKey = "";
@@ -237,6 +248,7 @@ export class VisibilityPass {
     this.settings = this.params.subarray(36, 40);
     this.bounceSamples = this.params.subarray(68, 72);
     if (plan.reconstruct) {
+      if (options.specularAA && options.denoiser !== "oidn") this.specularAA = new SpecularAA();
       this.reconstruction = new Reconstruction(renderer, device, rays, t => backend.get(t).texture, options);
     }
     if (plan.motion) {
@@ -284,6 +296,7 @@ export class VisibilityPass {
     this.scattered.generateMipmaps = false;
     this.paneRadiance.type = THREE.HalfFloatType;
     this.paneRadiance.generateMipmaps = false;
+    this.hits.lightWriter.finiteLightSpecular = options.finiteLightSpecular === true;
     if (options.lightRadius !== undefined) this.hits.lightWriter.defaultRadius = clamp(options.lightRadius, 0, 1000);
     if (this.temporal) this.temporal.lighting.writer = this.hits.lightWriter;
     this.sampling[1] = Math.floor(clamp(options.shadowSamples ?? 8, 1, 128));
@@ -819,12 +832,28 @@ export class VisibilityPass {
     }
     const { background, backgroundNode, matrixWorldAutoUpdate } = scene;
     const { autoClear, autoClearColor, autoClearDepth, contextNode, drawingPipeline } = renderer;
-    if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version) {
-      const { getOutput, shadow, shadowLight, ao, indirectDiffuse, indirectSpecular, ...coordinates } = flow(contextNode);
+    const aa = this.specularAA;
+    const hooks = aa && flow(contextNode);
+    const gradients = aa && hooks && !this.temporal?.joint && stats.outputWidth && stats.outputHeight &&
+      !("getUV" in hooks || "getTextureGradient" in hooks || "getTextureLevel" in hooks) &&
+      aa.begin(size.x, size.y, stats.outputWidth, stats.outputHeight) ? aa.getTextureGradient : undefined;
+    stats.specularAA = !!gradients;
+    if (this.dataSource !== contextNode || this.dataVersion !== contextNode.version ||
+        this.specularGradients !== gradients) {
+      const { getOutput, shadow, shadowLight, ao, indirectDiffuse, indirectSpecular, ...coordinates } = hooks ?? flow(contextNode);
       // A custom coordinate context can move camera-dependent uniforms
       // into the object group, including high-precision model-view matrices.
       this.standardCoordinates = Object.keys(coordinates).length === 0;
-      this.dataContext = context(coordinates);
+      this.specularGradients = gradients;
+      this.dataContext = context(gradients && aa ? {
+        ...coordinates,
+        getTextureGradient: gradients,
+        // The unlit material writes its guide after getOutput.
+        getOutput(input: THREE.Node<"vec4">, builder: Builder) {
+          aa.filterMaterial(builder.material);
+          return input;
+        },
+      } : coordinates);
       this.dataSource = contextNode;
       this.dataVersion = contextNode.version;
     }
@@ -1139,7 +1168,7 @@ export class VisibilityPass {
       light => light instanceof THREE.AmbientLight || light instanceof THREE.HemisphereLight
     );
     let key = `${original.version},${tracedEnvironment},${media.cameraCount},${this.scattering},${this.thinReflections},${this.colored},${routed}`;
-    key += "," + [poses?.id, !!this.projected, this.guides.mixed, distant].join(",");
+    key += "," + [poses?.id, !!this.projected, this.guides.mixed, distant, !!this.specularGradients, this.directSpecular].join(",");
     for (let i = 0; i < candidates.length; i++) key += "," + candidates[i].id;
     if (!this.lighting || original !== this.previousContext || this.lightKey !== key) {
       const [mask, diffuse, specular] = this.outputs.map(t => textureLoad(t, ivec2(screenCoordinate)));
@@ -1213,6 +1242,13 @@ export class VisibilityPass {
           const value = glossy ? base : vec4(base.rgb.add(rays), replace ? float(1) : base.a);
           return receiver ? receiver.select(value, base) : value;
         })();
+      const aa = this.specularGradients ? this.specularAA : undefined;
+      const direct = {
+        radius: this.hits.lightWriter.finiteLightSpecular ? this.hits.lightWriter.defaultRadius : undefined,
+        visible: this.directSpecular,
+        filter: aa,
+      };
+      const highlights = !!aa || !direct.visible || direct.radius !== undefined;
       const make = (rasterShadows: () => boolean) => {
         // Shadow nodes are allocated lazily by Three. Resolve at build
         // time without mutating lights shared with other cameras.
@@ -1220,7 +1256,13 @@ export class VisibilityPass {
           override get(node: THREE.Node) {
             const known = super.get(node);
             const shadow = node as THREE.Node & { isShadowNode?: boolean; light: Light };
-            if (known !== undefined || !shadow.isShadowNode) return known;
+            if (known !== undefined) return known;
+            if (highlights && node instanceof THREE.LightsNode) {
+              const resolve = (b: Builder) => directLights(b, node, direct);
+              this.set(node, resolve);
+              return resolve;
+            }
+            if (!shadow.isShadowNode) return known;
             const i = lights.indexOf(shadow.light);
             const resolve = (b: Builder) => {
               if (i < 0 || !accepts(b)) return rasterShadows() ? node : vec3(1);
@@ -1241,7 +1283,8 @@ export class VisibilityPass {
         if (poses) this.viewVelocity!.install(overrides, object => this.projected?.batch(object));
         return context({
           ...hooks,
-          ...((lights.length || poses) && { overrideNodes: overrides }),
+          ...((lights.length || poses || highlights) && { overrideNodes: overrides }),
+          ...(aa && { getTextureGradient: aa.getTextureGradient }),
           ...((this.sampling[2] || this.bounce) && { ao: aoSource }),
           ...(this.bounceSamples[0] && {
             indirectDiffuse: incident(hooks.indirectDiffuse, diffuse.rgb.mul(this.diffuseVisibility), false),
@@ -1252,7 +1295,7 @@ export class VisibilityPass {
           getOutput(input: THREE.Node<"vec4">, builder: Builder) {
             // A nested material context copies the map and loses lazy lookup.
             const merged = builder.context.overrideNodes;
-            if (lights.length && merged && merged !== overrides) builder.context.overrideNodes = new Overrides(merged);
+            if ((lights.length || highlights) && merged && merged !== overrides) builder.context.overrideNodes = new Overrides(merged);
             const mat = builder.material as THREE.MeshStandardMaterial & THREE.MeshStandardNodeMaterial;
             const finish = (color: THREE.Node<"vec4">) => {
               const air = media.camera(color, builder.object, mat, builder.camera);
