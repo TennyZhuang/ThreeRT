@@ -10,7 +10,7 @@ import {hybridLaunchOptions} from './policy.ts';
 // supply shadows, ambient occlusion, indirect light and reflections. Without
 // ray queries the extension stands aside and the renderer draws raster.
 const host=globalThis as any;
-const options=hybridLaunchOptions(host.__boot);
+const options=hybridLaunchOptions(host.__boot, problem=>console.warn('Ignored optional ray tracing setting: '+problem));
 // Read now: player.js deletes __boot before the game makes its renderer.
 const diagnostic=!!host.__boot?.diagnostic;
 // The person's ray tracing preference (docs/RAY-TRACING-SWITCH.md): off starts the project raster.

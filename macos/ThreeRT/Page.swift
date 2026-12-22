@@ -218,6 +218,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private var storageKey: String { "storage." + (launch?.id ?? "") }
+    private var rayTracingWanted: Bool { state.rayLocked || Preferences.shared.rayTracing }
 
     private func start() {
         guard let launch, let view, !started, !failed, drawable != .zero else { return }
@@ -250,12 +251,13 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "preset": "original",
             "frameLatency": 2,
             "tune": hybrid ? "stock" : "handheld",
-            "storage": UserDefaults.standard.string(forKey: storageKey) ?? "{}",
+            "storage": Paths.pageStorage(storageKey),
             "companion": false,
             "lang": pageLanguage(),
             "desktop": "macos",
             "input": ["capabilities": device.capabilities.sorted(), "mode": device.mode.rawValue, "scheme": scheme.rawValue],
         ]
+        if hybrid { boot["rayTracing"] = rayTracingWanted }
         if ProcessInfo.processInfo.environment["THREERT_DIAGNOSTIC"] == "1" { boot["diagnostic"] = true }
         threert_set_sink(sink, Unmanaged.passUnretained(self).toOpaque())
         started = true
@@ -327,8 +329,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// Tells a hybrid project's page the setting (traced when its lock holds); it answers with its report.
     private func askRayTracing() {
         guard launch?.renderer == "hybrid" else { return }
-        trace("ray tracing: asking the page (\(state.rayLocked || Preferences.shared.rayTracing ? "on" : "off"))")
-        send(["type": "rayTracing", "enabled": state.rayLocked || Preferences.shared.rayTracing])
+        trace("ray tracing: asking the page (\(rayTracingWanted ? "on" : "off"))")
+        send(["type": "rayTracing", "enabled": rayTracingWanted])
     }
 
     @discardableResult
@@ -406,7 +408,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "abort":
             if let id = m["id"] as? Int { resources?.abort(id) }
         case "storage":
-            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { UserDefaults.standard.set(value, forKey: storageKey) }
+            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { Paths.savePageStorage(value, for: storageKey) }
         case "error":
             let reason = (m["message"] as? String) ?? "The game stopped"
             DispatchQueue.main.async { self.fail(reason) }

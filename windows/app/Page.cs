@@ -302,6 +302,7 @@ public sealed class Page
     }
 
     string StorageKey => Launch?.Id ?? "";
+    bool RayTracingWanted => State.RayLocked || Preferences.Shared.RayTracing;
 
     void Start()
     {
@@ -348,6 +349,7 @@ public sealed class Page
                 ["scheme"] = admission.Scheme,
             },
         };
+        if (hybrid) boot["rayTracing"] = RayTracingWanted;
         if (diagnostic) boot["diagnostic"] = true;
         Native.threert_set_sink(sink, IntPtr.Zero);
         started = true;
@@ -417,7 +419,7 @@ public sealed class Page
     void AskRayTracing()
     {
         if (Launch?.Renderer != "hybrid") return;
-        var on = State.RayLocked || Preferences.Shared.RayTracing;
+        var on = RayTracingWanted;
         Log.Write($"ray tracing: asking the page ({(on ? "on" : "off")})");
         Send(new JsonObject { ["type"] = "rayTracing", ["enabled"] = on });
     }

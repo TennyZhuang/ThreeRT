@@ -213,7 +213,7 @@ private final class Engine: NSObject {
         case "abort":
             if let id = m["id"] as? Int { main { $0.abort(id) } }
         case "storage":
-            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { UserDefaults.standard.set(value, forKey: storageKey) }
+            if let value = m["value"] as? String, value.utf8.count < 1 << 20 { Paths.savePageStorage(value, for: storageKey) }
         case "error":
             let reason = (m["message"] as? String) ?? "The game stopped"
             main { $0.fail(reason) }
@@ -454,6 +454,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private var storageKey: String { "storage." + (launch?.id ?? "") }
+    private var rayTracingWanted: Bool { state.rayLocked || Preferences.shared.rayTracing }
 
     private func start() {
         guard let launch, let view, engine == nil, !failed, drawable != .zero else { return }
@@ -487,11 +488,12 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             "preset": "original",
             "frameLatency": 2,
             "tune": hybrid ? "stock" : "handheld",
-            "storage": UserDefaults.standard.string(forKey: storageKey) ?? "{}",
+            "storage": Paths.pageStorage(storageKey),
             "companion": false,
             "lang": pageLanguage(),
             "input": ["capabilities": device.capabilities.sorted(), "mode": device.mode.rawValue, "scheme": scheme.rawValue],
         ]
+        if hybrid { boot["rayTracing"] = rayTracingWanted }
         if diagnostic { boot["diagnostic"] = true }
         // First, what the page's GPU is and whether it traces (Settings' capability line).
         var scripts: [(code: String, url: String)] = [(RayDevice.probe, "gpu-probe.js")]
@@ -530,7 +532,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// Tells a hybrid project's page the setting (traced when its lock holds); it answers with its report.
     private func askRayTracing() {
         guard launch?.renderer == "hybrid" else { return }
-        send(["type": "rayTracing", "enabled": state.rayLocked || Preferences.shared.rayTracing])
+        send(["type": "rayTracing", "enabled": rayTracingWanted])
     }
 
     func fail(_ reason: String) {

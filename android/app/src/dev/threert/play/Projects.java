@@ -28,6 +28,7 @@ import static dev.threert.play.Support.*;
 final class Projects {
     static final String SOURCE = "github";
     private static final long MAX_FILE = 1L << 30;
+    private static final String INSTALLED_URL = "installedUrl:";
     private static final String AGENT = "ThreeRT (Android; arm64)";
     private final SharedPreferences store;
     final File root, blobs;
@@ -183,8 +184,13 @@ final class Projects {
         JSONObject all = stored();
         JSONObject prior = all.optJSONObject(repo);
         if (prior != null && prior.toString().equals(keep.toString())) return false;
+        // Older players cached only the file table. Preserve the last known
+        // package address before a repository refresh replaces its manifest.
+        SharedPreferences.Editor edit = store.edit();
+        if (prior != null && !prior.optString("package").isEmpty() && !store.contains(INSTALLED_URL + repo) && filesCopy(repo).isFile())
+            edit.putString(INSTALLED_URL + repo, prior.optString("package"));
         put(all, repo, keep);
-        store.edit().putString("manifests", all.toString()).apply();
+        edit.putString("manifests", all.toString()).apply();
         return true;
     }
 
@@ -198,14 +204,6 @@ final class Projects {
     // ---- Opening -------------------------------------------------------------------------------------
 
     private File filesCopy(String repo) { return new File(root, repo.replace('/', '_') + ".files.json"); }
-
-    /** The package's files.json address: `package` is a folder ending in "/" or the address of its files.json. */
-    static URI filesUri(JSONObject game) {
-        String p = game.optString("package");
-        if (!p.startsWith("https://")) return null;
-        URI u = URI.create(p);
-        return u.getPath().toLowerCase(Locale.ROOT).endsWith(".json") ? u : URI.create(p.endsWith("/") ? p + "files.json" : p + "/files.json");
-    }
 
     /**
      * Brings the project's package up to date (downloading what is missing, checking every digest) and hands
@@ -224,23 +222,32 @@ final class Projects {
 
     private JSONObject prepare(JSONObject game, AtomicBoolean cancelled, Listener l) throws Exception {
         String repo = game.optString("repo"), title = game.optString("title", repo);
-        URI files = filesUri(game);
-        if (files == null) throw new IOException(title + " has not published a ThreeRT package yet");
-        File copy = filesCopy(repo);
-        byte[] raw;
-        try {
-            raw = get(files, 8 << 20, 8000);
-            if (raw == null) throw new IOException("No package at " + files);
-        } catch (IOException e) {
-            if (!copy.exists()) throw new IOException("Could not reach " + files.getHost() + ": " + e.getMessage());
-            raw = bytes(new FileInputStream(copy), 8 << 20);
-        }
+        String key = INSTALLED_URL + repo;
+        var sources = new PackageUpdate.Sources(game.optString("package"), store.getString(key, null));
+        JSONObject ready = PackageUpdate.open(filesCopy(repo), cancelled, () -> {
+            URI files = sources.files(false);
+            byte[] data = get(files, 8 << 20, 8000);
+            if (data == null) throw new IOException("No package at " + files);
+            return data;
+        }, (raw, cached) -> preparePlan(game, sources.files(cached), title, raw, cached, cancelled, l),
+           warning -> { trace(warning); l.progress(warning); });
+        // The returned launch is the committed candidate or the working cached copy.
+        store.edit().putString(key, ready.getJSONObject("package").getString("files")).apply();
+        return ready;
+    }
+
+    private JSONObject preparePlan(JSONObject game, URI files, String title, byte[] raw, boolean cached,
+                                   AtomicBoolean cancelled, Listener l) throws Exception {
         JSONObject plan = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-        if (plan.optInt("format") != 1) throw new IOException("This package needs a newer ThreeRT (format " + plan.optInt("format") + ")");
+        PackageUpdate.requireFormat(plan.opt("format"));
         String entry = plan.optString("entry");
         JSONObject modules = plan.optJSONObject("modules"), list = plan.optJSONObject("files");
-        if (list == null || modules == null || modules.optJSONObject(entry) == null || modules.optJSONObject(entry).optString("sha256").isEmpty())
-            throw new IOException("The package's files.json has no plan for " + entry);
+        String renderer = plan.optString("renderer", game.optString("renderer", "webgpu"));
+        if (!"webgpu".equals(renderer) && !"hybrid".equals(renderer) && !"webgl".equals(renderer))
+            throw new IOException("This package needs a newer ThreeRT (renderer " + renderer + ")");
+        if (list == null || modules == null || modules.optJSONObject(entry) == null || list.optJSONObject(entry) == null ||
+            !modules.optJSONObject(entry).optString("sha256").equals(list.optJSONObject(entry).optString("sha256")))
+            throw new IOException("The package's files.json has no matching plan for " + entry);
         // What to fetch: files whose digest is not here yet.
         long total = 0;
         Map<String, JSONObject> missing = new LinkedHashMap<>();
@@ -252,13 +259,15 @@ final class Projects {
             if (!sha.matches("[0-9a-f]{64}")) throw new IOException("Invalid digest for " + path);
             URI u = files.resolve(path);
             if (!files.getHost().equals(u.getHost()) || !"https".equals(u.getScheme())) throw new IOException("The package lists a file outside its own site");
-            total += f.optLong("bytes");
+            long size = f.optLong("bytes", -1);
+            if (size < 0 || size > Long.MAX_VALUE - total) throw new IOException("Invalid size for " + path);
+            total += size;
             // Two paths with the same bytes download once.
             if (!new File(blobs, sha).isFile() && seen.add(sha)) missing.put(path, f);
         }
+        if (cached && !missing.isEmpty()) throw new IOException("The installed package is incomplete");
         if (!missing.isEmpty()) download(files, missing, total, title, cancelled, l);
         if (cancelled.get()) throw new InterruptedException();
-        try (OutputStream out = new FileOutputStream(copy)) { out.write(raw); }
         // The entry the page opens: index.html beside files.json, the module plan, every file pinned.
         JSONObject pins = new JSONObject();
         for (Iterator<String> it = list.keys(); it.hasNext(); ) {
@@ -269,12 +278,13 @@ final class Projects {
         JSONObject out = parse(game.toString());
         applyInput(out, plan);
         put(out, "entry", entry);
-        put(out, "renderer", plan.optString("renderer", game.optString("renderer", "webgpu")));
+        put(out, "renderer", renderer);
         put(out, "revision", json("modules", modules));
         put(out, "playUrl", index.toString());
         put(out, "package", json("files", files.toString(), "pins", pins));
         if (plan.optInt("resolution") > 0) put(out, "resolution", plan.optInt("resolution"));
         if (plan.optJSONObject("hybrid") != null) put(out, "hybrid", plan.optJSONObject("hybrid"));
+        if (plan.optJSONObject("hybridV2") != null) put(out, "hybridV2", plan.optJSONObject("hybridV2"));
         if (!plan.optString("version").isEmpty()) put(out, "version", plan.optString("version"));
         return out;
     }
@@ -432,5 +442,8 @@ final class Projects {
         for (int i = 0; all != null && i < all.length; i++) all[i].delete();
         File[] copies = root.listFiles((d, name) -> name.endsWith(".files.json"));
         for (int i = 0; copies != null && i < copies.length; i++) copies[i].delete();
+        SharedPreferences.Editor edit = store.edit();
+        for (String key : store.getAll().keySet()) if (key.startsWith(INSTALLED_URL)) edit.remove(key);
+        edit.apply();
     }
 }

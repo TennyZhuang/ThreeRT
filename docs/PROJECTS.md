@@ -82,13 +82,20 @@ node <ThreeRT>/cli/threert.ts package --project .        # writes .threert/packa
 | `<assets>/…` | The asset folder, at the same path below `root` as in the repository |
 | `files.json` | Every file with its size and SHA-256, the renderer and its settings, and the page's module plan |
 
-`files.json` (format 1):
+The CLI expands named lighting presets into portable values in `files.json`.
+Older players read `hybrid`. Updated players can also apply optional `hybridV2`
+settings. See the [compatibility contract and release checks](HYBRID-PACKAGES.md).
+
+A format-1 example follows.
 
 ```json
 {
   "format": 1, "name": "EdinburghRT", "id": "app.threert.edinburgh", "version": "1.0.0",
   "renderer": "hybrid", "entry": "game.js", "html": "index.html", "resolution": 1080,
-  "hybrid": { "quality": "high", "renderScale": 0.667, "upscaler": "auto", "targetFps": 60 },
+  "hybrid": { "renderScale": 0.667, "upscaler": "auto", "rayScale": 0.5,
+    "shadowSamples": 10, "aoSamples": 12, "diffuseSamples": 6, "reflectionSamples": 8,
+    "reflectionBounces": 1, "maxTransparentLayers": 8, "maxTransmissionCrossings": 8 },
+  "hybridV2": { "targetFps": 60 },
   "modules": { "game.js": { "sha256": "…", "length": 15312, "edits": [] } },
   "files": { "game.js": { "bytes": 15402, "sha256": "…" }, "scene/streets.bin": { "bytes": 52428800, "sha256": "…" } }
 }

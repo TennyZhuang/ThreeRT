@@ -38,3 +38,4 @@ var pad = InputModel.Admit(JsonNode.Parse("""{"gamepad":{"needs":["input.buttons
 Check(pad.Badge == "Controller only" && pad.Detail == "Plays with the controller · This title has no keyboard controls", pad.Detail);
 Check(InputModel.Mode(new HashSet<string> { "input.pointer", "input.text", "input.buttons" }, "keyboard") == "keyboard", "a PC's mode");
 Console.WriteLine($"admission: {n} fixtures pass");
+PackageTest.Run();

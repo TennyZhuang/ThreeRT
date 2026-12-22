@@ -15,6 +15,19 @@ enum Paths {
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
     }()
+    // A test run must neither import nor overwrite a person's saved project data.
+    // Its own folder can still be reused across client versions.
+    private static func pageFile(_ key: String) -> URL {
+        support.appendingPathComponent("storage-" + sha256Hex(Data(key.utf8)) + ".json")
+    }
+    static func pageStorage(_ key: String) -> String {
+        if data == nil { return UserDefaults.standard.string(forKey: key) ?? "{}" }
+        return (try? String(contentsOf: pageFile(key), encoding: .utf8)) ?? "{}"
+    }
+    static func savePageStorage(_ value: String, for key: String) {
+        if data == nil { UserDefaults.standard.set(value, forKey: key) }
+        else { try? value.write(to: pageFile(key), atomically: true, encoding: .utf8) }
+    }
     static let blobs: URL = {
         let dir = support.appendingPathComponent("Blobs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

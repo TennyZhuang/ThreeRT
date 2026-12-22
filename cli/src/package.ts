@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { threeGlobals } from "./bundle.ts";
 import { projectControls } from "../../android/catalog/manifest.ts";
+import { packageHybrid } from "../../android/catalog/hybrid-package.ts";
 import { projectInput, type AppManifest } from "./manifest.ts";
 
 const FILES = [".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".glb", ".gltf", ".bin", ".hdr", ".mp3", ".ogg", ".wav", ".m4a", ".txt", ".woff2", ".ttf"];
@@ -116,7 +117,7 @@ export async function packageProject(project: string, m: AppManifest, opts: Pack
     entry: "game.js",
     html: "index.html",
     resolution: m.resolution,
-    ...(m.hybrid ? { hybrid: m.hybrid } : {}),
+    ...(m.hybrid ? packageHybrid(m.hybrid) : {}),
     // android/runtime/modules.ts: the length is in UTF-16 code units, as the page's strings count.
     modules: { "game.js": { sha256: files["game.js"].sha256, length: code.length, edits: [] } },
     files,

@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 import type { Upscaler } from "./hybrid-reconstruction.ts";
-import { qualityProfiles, type RayTracingQuality } from "./hybrid-quality.ts";
+import { qualityProfiles, qualitySamples, type RayTracingQuality } from "./hybrid-quality.ts";
 import type { PipelineSource } from "./hybrid-pipelines.ts";
 import { hybridSettingError, hybridSettingKeys } from "./hybrid-settings.ts";
 import type { ReflectionMode } from "./hybrid-reflections.ts";
@@ -480,7 +480,7 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
   checkHybridOptions(options);
   const preset = qualityProfiles[quality];
   const overrides = Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined));
-  const result: HybridOptions = {
+  return {
     shadows: true,
     upscaler: "auto",
     denoiser: "temporal",
@@ -488,19 +488,6 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
     reflectionMode: "hardware",
     ...preset,
     ...overrides,
+    ...qualitySamples(preset, options),
   };
-  // A positive switch can enable a lobe omitted by a cheap profile. A zero
-  // sample override is intentional, and an explicit disable always wins.
-  const diffuse = globalIllumination === false ? 0 :
-    options.diffuseSamples ?? (globalIllumination && !preset.diffuseSamples ? 1 : preset.diffuseSamples);
-  const specular = reflections === false ? 0 :
-    options.reflectionSamples ?? (reflections && !preset.reflectionSamples ? 2 : preset.reflectionSamples);
-  // When both indirect lobes trace their own visibility, a separate AO
-  // pass counts local blockers twice. An explicit AO request still wins.
-  const complete = options.diffuseBounces && diffuse >= 1 && specular >= 1;
-  if (ambientOcclusion === false || (complete && ambientOcclusion !== true && options.aoSamples === undefined))
-    result.aoSamples = 0;
-  result.diffuseSamples = diffuse;
-  result.reflectionSamples = specular;
-  return result;
 }

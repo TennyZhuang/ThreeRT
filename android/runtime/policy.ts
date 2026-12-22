@@ -1,4 +1,5 @@
 import type {RayTracingOptions} from '../../packages/three/src/hybrid.ts';
+import {readPackageHybrid, type PackageLighting} from '../catalog/hybrid-package.ts';
 import type {DrawLimits} from './budget.ts';
 import type {GpuQualityStep} from '../catalog/manifest.ts';
 
@@ -38,9 +39,9 @@ export interface RenderPolicy {
 
 // The page bundle is shared with desktop hosts. Mobile defaults cover
 // partial launches before the device or project supplies individual fields.
-export function hybridLaunchOptions(boot?: {desktop?: string; game?: {hybrid?: RayTracingOptions}}): RayTracingOptions {
+export function hybridLaunchOptions(boot?: {desktop?: string; game?: PackageLighting}, warn?: (problem: string) => void): RayTracingOptions {
   const defaults: RayTracingOptions = boot?.desktop ? {} : {quality:'low', raySampling:'sobol'};
-  return {effects:'world', ...defaults, ...boot?.game?.hybrid};
+  return {effects:'world', ...defaults, ...readPackageHybrid(boot?.game, warn)};
 }
 
 const empty: RenderPolicy = Object.freeze({});
