@@ -30,6 +30,12 @@ function plain(object:any,name:string) {
   return proto && typeof proto[name]==='function' && !Object.getPrototypeOf(proto)?.[name];
 }
 
+// r188's Mesh.raycast reads getVertexAttribute directly. A custom position
+// can move a hit outside the bounds computed from the raw position array.
+function plainVertex(mesh:any) {
+  return plain(mesh,'getVertexPosition') && (!('getVertexAttribute' in mesh) || plain(mesh,'getVertexAttribute'));
+}
+
 // The planner supplies the guest's own BufferAttribute constructor from
 // Three's normal allocation. Custom readers, output formats and overrides
 // must continue through the unmodified JS method.
@@ -149,7 +155,7 @@ function targetBounds(targets:any,caster:any,raycast:any,config:Float64Array) {
       !geo?.isBufferGeometry || geo.morphAttributes?.position?.length || geo.boundsTree ||
       !geo.boundingSphere || !box?.isBox3 || !matrix?.isMatrix4 || !plain(matrix,'invert') ||
       typeof raycast!=='function' || obj.raycast!==raycast || !plain(obj,'_computeIntersections') ||
-      !plain(obj,'getVertexPosition') || !plain(obj.layers,'test') || !plain(caster,'intersectObjects') || !plain(caster,'set') || caster.near!==0) return false;
+      !plainVertex(obj) || !plain(obj.layers,'test') || !plain(caster,'intersectObjects') || !plain(caster,'set') || caster.near!==0) return false;
   const position=geo.attributes?.position;
   if (!position || !plain(position,'getX') ||
       !plain(position,'getY') || !plain(position,'getZ') || !plain(box,'containsPoint')) return false;
@@ -300,7 +306,7 @@ export function segmentBatch(native:any,original:Function,onHits:(n:number)=>voi
           mesh.isInstancedMesh || !plain(mesh,'_computeIntersections') || !plain(mesh.layers,'test') ||
           mesh.material?.side!==2 || geo?.boundsTree || geo?.morphAttributes?.position?.length ||
           !geo?.boundingSphere || !packed(geo.attributes?.position) ||
-          !plain(mesh,'getVertexPosition') || !(geo.index?.array instanceof Uint16Array) ||
+          !plainVertex(mesh) || !(geo.index?.array instanceof Uint16Array) ||
           !plain(geo.index,'getX')) return;
       for (const attr of [geo.attributes.uv,geo.attributes.uv1,geo.attributes.normal]) {
         if (attr && (!plain(attr,'getX') || !plain(attr,'getY') || !plain(attr,'getZ'))) return;
@@ -467,7 +473,7 @@ function indexedProbes(native:any,counts:Stats,versioned:boolean) {
     for (const obj of targets) {
       const geo=obj?.geometry;
       if (!obj?.isMesh || obj.isSkinnedMesh || obj.isInstancedMesh || obj.isBatchedMesh ||
-          obj.raycast!==method || !geo?.isBufferGeometry || !plain(obj,'getVertexPosition') ||
+          obj.raycast!==method || !geo?.isBufferGeometry || !plainVertex(obj) ||
           !plain(obj,'_computeIntersections') || !plain(obj.layers,'test') ||
           geo.boundsTree && (geo.boundsTree.geometry!==geo || Object.hasOwn(geo.boundsTree,'raycastObject3D'))) {
         return pairs;

@@ -10,7 +10,6 @@ import { classifyHistory, reflectionHistory } from "./hybrid-history.ts";
 import { historyControl, LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
 import type { IrradianceProbes } from "./hybrid-probe-cache.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
-import { motionSource } from "./hybrid-morph-view.ts";
 import { packNormal, receiverRoughness, zeroReflection } from "./hybrid-receiver.ts";
 import { Rows } from "./hybrid-surface.ts";
 import type { NativeWorld } from "./three-compat.ts";
@@ -34,6 +33,7 @@ type Previous = {
 type MotionBatch = {
   instances: Previous[];
   prevWorlds?: Float32Array;
+  registered: number;
   frame: number;
   frames?: Float64Array;
   copies: number;
@@ -217,7 +217,7 @@ export class MotionTable {
     if (material && !groups) this.groups.set(mesh, groups = new WeakMap());
     let batch = material ? groups!.get(material) : this.objects.get(mesh);
     if (!batch) {
-      batch = { offset: 0, instances: [], frame: 0, copies: 1, span: 1, roughness: 0,
+      batch = { offset: 0, instances: [], registered: this.frame, frame: 0, copies: 1, span: 1, roughness: 0,
         skipReflection: false, color: 0, metalness: 0, rewrite: false };
       if (material) groups!.set(material, batch);
       else this.objects.set(mesh, batch);
@@ -255,6 +255,7 @@ export class MotionTable {
     // Addresses can change on reordering even when TLAS slots stay put.
     batch.rewrite = batch.offset !== this.records || batch.span !== span || batch.roughness !== roughness ||
       batch.skipReflection !== skipReflection || batch.color !== color || batch.metalness !== metalness;
+    batch.registered = this.frame;
     batch.offset = this.records;
     batch.span = span;
     batch.roughness = roughness;
@@ -495,15 +496,21 @@ export class MotionTable {
     this.rows.set(batch.offset + instance, a);
   }
 
-  prepassOffset(object: THREE.Object3D, material?: THREE.Material) {
-    const source = motionSource(object);
-    const batch = material ? this.groups.get(source)?.get(material) : this.objects.get(source);
-    return batch && batch.span > 1 ? MAX_ROWS + batch.offset * batch.span : batch?.offset ?? 0;
+  offset(object: THREE.Object3D, material?: THREE.Material) {
+    const batch = material ? this.groups.get(object)?.get(material) : this.objects.get(object);
+    // An old batch retains the previous poses even when this view skipped
+    // its material. Its former row may already belong to another draw.
+    if (batch?.registered !== this.frame) return;
+    return batch.span > 1 ? MAX_ROWS + batch.offset * batch.span : batch.offset;
   }
 
-  pack(n: THREE.Node<"vec3">, material?: THREE.Material) {
-    const offset = uniform(0).onObjectUpdate(({ object }) => this.prepassOffset(object!, material));
-    const index = offset.add(instanceIndex.toFloat());
+  prepassOffset(object: THREE.Object3D, material?: THREE.Material) {
+    return this.offset(object, material) ?? 0;
+  }
+
+  pack(n: THREE.Node<"vec3">, material?: THREE.Material, row?: THREE.Node<"float">) {
+    const index = row ?? uniform(0).onObjectUpdate(({ object }) =>
+      this.prepassOffset(object!, material)).add(instanceIndex.toFloat());
     const oct = packNormal(n);
     // Binary16 represents every integer from -2048 through 2048 exactly.
     const high = index.div(2048).floor();
@@ -906,6 +913,10 @@ export class TemporalFilter {
   invalidateLighting() {
     this.probes?.invalidate();
     this.historyFrames = 0;
+  }
+
+  hasView(scene: THREE.Scene, camera: THREE.Camera) {
+    return this.scene === scene && this.camera === camera;
   }
 
   prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false) {

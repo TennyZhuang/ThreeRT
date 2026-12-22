@@ -577,6 +577,51 @@ test("enableHybridRayTracing wraps a single renderer before init and restores it
   assert.equal(r.render, bound);
 });
 
+test("ray-only source buffers follow geometry disposal and attribute replacement", () => {
+  const freed: THREE.BufferAttribute[] = [];
+  const table = new RayGeometry({ delete(a) { freed.push(a); } });
+  const p = new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3);
+  const i = new THREE.Uint16BufferAttribute([0,1,2], 1);
+  const a = new THREE.BufferGeometry().setAttribute("position", p).setIndex(i);
+  const b = new THREE.BufferGeometry().setAttribute("position", p).setIndex(i);
+  table.track(a, p, i);
+  table.track(a, p, i);
+  table.track(b, p, i);
+
+  a.dispose();
+  a.dispose();
+  assert.deepEqual(freed, []);
+  const changed = p.clone();
+  b.setAttribute("position", changed).setIndex(null);
+  table.track(b, changed, null);
+  assert.deepEqual(freed, [p, i]);
+
+  // A prepared position and a sliced index have their own lifetime.
+  table.track(b, p.clone(), i.clone());
+  assert.deepEqual(freed, [p, i]);
+  table.dispose();
+  b.dispose();
+  assert.deepEqual(freed, [p, i, changed]);
+});
+
+test("detaching ray passes keeps pre-existing and newly adopted raster buffers", () => {
+  const g = new THREE.PlaneGeometry(), h = new THREE.PlaneGeometry();
+  const p = g.getAttribute("position") as THREE.BufferAttribute;
+  const q = h.getAttribute("position") as THREE.BufferAttribute;
+  const raster = new WeakSet<THREE.BufferAttribute>();
+  const freed: THREE.BufferAttribute[] = [];
+  const attributes = {has: (a: THREE.BufferAttribute) => a===p, delete(a: THREE.BufferAttribute){freed.push(a);}};
+  const first = new RayGeometry(attributes,raster), second = new RayGeometry(attributes,raster);
+  first.track(g,p,g.index);
+  first.track(h,q,null);
+  second.track(h,q,null);
+  raster.add(g.index!);
+  first.dispose();
+  assert.deepEqual(freed,[]);
+  second.dispose();
+  assert.deepEqual(freed,[q]);
+});
+
 test("ray geometry packs interleaved vertices and caches poses without changing the raster source", () => {
   const table = new RayGeometry();
   const g = new THREE.BufferGeometry();

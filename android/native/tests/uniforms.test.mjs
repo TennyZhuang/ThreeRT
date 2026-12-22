@@ -44,7 +44,7 @@ function example(tune = 'handheld') {
   return {backend,group,bytes,gpu,writes,target,fallbacks:()=>fallbacks};
 }
 
-test('generated matrix ranges match stock r187 exactly including padding and view offset', () => {
+test('generated matrix ranges match stock r188 exactly including padding and view offset', () => {
   const stock = example('stock'), tuned = example();
   for (const {backend, group, bytes, gpu} of [stock,tuned]) {
     backend.bindingUtils = new WebGPUBindingUtils(backend);

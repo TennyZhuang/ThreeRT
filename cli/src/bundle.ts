@@ -11,15 +11,17 @@
 // The shells serve that folder at https://app.threert.local/, so a game reads
 // its files with relative URLs exactly as it would on a web server.
 //
-// three.js is not bundled. The runtime already carries r187 (THREE, TSL and the
+// three.js is not bundled. The runtime already carries r188 (THREE, TSL and the
 // native WebGPURenderer), so imports of three, three/webgpu and three/tsl read
 // those globals. Addons (three/addons/..., three/examples/jsm/...) are bundled
 // from this repository's own three package, the same release as the runtime.
 import { build, context, type Plugin, type BuildOptions, type BuildContext } from "esbuild";
-import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync, statSync, readdirSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { shellConfig, type AppManifest } from "./manifest.ts";
+import { rendererRequirements } from "../../android/catalog/manifest.ts";
+import { rendererEntry } from "../../tools/renderer-entry.ts";
+import { stagedApp, type AppManifest } from "./manifest.ts";
 
 export const REPO = resolve(import.meta.dirname, "../..");
 /** The single script the shells evaluate. Android reads assets of up to 24 MiB. */
@@ -28,7 +30,7 @@ const GLOBALS: Record<string, string> = { "three": "THREE", "three/webgpu": "THR
 const FILES = [".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".glb", ".gltf", ".bin", ".hdr", ".mp3", ".ogg", ".wav", ".m4a", ".json5", ".txt", ".woff2", ".ttf"];
 
 /** Maps three.js imports onto the runtime's globals and its own addons. */
-export function threeGlobals(): Plugin {
+export function threeGlobals({ allowHostSources = false }: { allowHostSources?: boolean } = {}): Plugin {
   const repoThree = createRequire(join(REPO, "package.json"));
   return {
     name: "threert-three",
@@ -36,13 +38,15 @@ export function threeGlobals(): Plugin {
       b.onResolve({ filter: /^three(\/.*)?$/ }, args => {
         const global = GLOBALS[args.path];
         if (global) return { path: global, namespace: "threert-global" };
+        // The catalog player's own geometry utilities import private Three.js modules.
+        if (allowHostSources && args.path.startsWith("three/src/")) return;
         const addon = /^three\/(?:addons|examples\/jsm)\/(.+)$/.exec(args.path);
-        if (!addon) return { errors: [{ text: `Import three.js as "three", "three/webgpu", "three/tsl" or "three/addons/…", not "${args.path}". The runtime provides three.js r187.` }] };
+        if (!addon) return { errors: [{ text: `Import three.js as "three", "three/webgpu", "three/tsl" or "three/addons/…", not "${args.path}". The runtime provides three.js r188.` }] };
         try {
           const file = addon[1].endsWith(".js") ? addon[1] : addon[1] + ".js";
           return { path: repoThree.resolve(`three/examples/jsm/${file}`) };
         } catch {
-          return { errors: [{ text: `three.js r187 has no addon ${addon[1]}` }] };
+          return { errors: [{ text: `three.js r188 has no addon ${addon[1]}` }] };
         }
       });
       b.onLoad({ filter: /.*/, namespace: "threert-global" }, args => ({
@@ -61,11 +65,19 @@ export interface BundleOptions {
 }
 
 function options(root: string, m: AppManifest, out: string, release: boolean, plugins: Plugin[] = []): BuildOptions {
+  const renderer = rendererRequirements(m);
+  const entry = resolve(root, m.entry);
   return {
-    entryPoints: [resolve(root, m.entry)],
+    // Link guarded games as modules so the deferred import can await the
+    // game's top-level initialization. Both shells evaluate a classic script.
+    ...(renderer ? {
+      stdin: { contents: rendererEntry(entry, renderer, "raster"), resolveDir: root },
+      format: "esm",
+      banner: { js: "(() => {" },
+      footer: { js: "})();" },
+    } : { entryPoints: [entry], format: "iife" }),
     outfile: join(out, "game.js"),
     bundle: true,
-    format: "iife",
     platform: "browser",
     target: "es2022",
     minify: release,
@@ -74,14 +86,20 @@ function options(root: string, m: AppManifest, out: string, release: boolean, pl
     logLevel: "silent",
     loader: Object.fromEntries(FILES.map(ext => [ext, "file"])),
     assetNames: "_imports/[name]-[hash]",
-    define: { "process.env.NODE_ENV": release ? '"production"' : '"development"', "__THREERT__": "true" },
+    define: { "process.env.NODE_ENV": release ? '"production"' : '"development"', "__THREERT__": "true",
+      ...(renderer && { "import.meta": "{}" }) },
     plugins: [threeGlobals(), ...plugins],
     absWorkingDir: root,
   };
 }
 
+function stageManifest(m: AppManifest, out: string) {
+  const app = stagedApp(m, readFileSync(join(out, "game.js")));
+  writeFileSync(join(out, "app.json"), JSON.stringify(app, null, 2) + "\n");
+}
+
 function stageStatic(root: string, m: AppManifest, out: string) {
-  writeFileSync(join(out, "app.json"), JSON.stringify(shellConfig(m), null, 2) + "\n");
+  stageManifest(m, out);
   if (m.assets) cpSync(resolve(root, m.assets), join(out, m.assets), { recursive: true, filter: src => !src.split(/[\\/]/).pop()!.startsWith(".") });
   if (m.icon) copyFileSync(resolve(root, m.icon), join(out, "icon.png"));
   if (typeof m.splash === "object" && m.splash.image) copyFileSync(resolve(root, m.splash.image), join(out, "splash.png"));
@@ -95,7 +113,9 @@ function checkSize(out: string) {
 
 /** Bundles the project once and stages it. Returns the staging folder. */
 export async function bundle(root: string, m: AppManifest, opts: BundleOptions = {}) {
-  const out = opts.out ?? join(root, ".threert", "bundle");
+  // esbuild resolves paths from the project. Resolve --out at the CLI's cwd
+  // first so the script and its digest always land in the same folder.
+  const out = resolve(opts.out ?? join(root, ".threert", "bundle"));
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   try {
@@ -116,7 +136,7 @@ export async function watch(root: string, m: AppManifest, out: string, changed: 
     setup(b) {
       b.onEnd(result => {
         if (result.errors.length) return changed(formatErrors({ errors: result.errors }));
-        try { writeFileSync(join(out, "app.json"), JSON.stringify(shellConfig(m), null, 2) + "\n"); checkSize(out); changed(); }
+        try { stageManifest(m, out); checkSize(out); changed(); }
         catch (e) { changed((e as Error).message); }
       });
     },

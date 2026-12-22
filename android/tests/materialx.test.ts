@@ -32,7 +32,10 @@ test('fast math recognizes two complete upstream functions and remains local to 
     assert.equal(full.code, before);
     assert.equal(original(shader), full);
     builder.setShaderStage('vertex');
-    assert.equal(builder.buildFunctionNode(shader), full);
+    // r188 caches a separate function graph for each shader stage.
+    const vertex = original(shader);
+    assert.notEqual(vertex, full);
+    assert.equal(builder.buildFunctionNode(shader), vertex);
     builder.setShaderStage('fragment');
     builder.currentFunctionNode = {};
     assert.equal(builder.buildFunctionNode(shader), full);

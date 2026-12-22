@@ -2,7 +2,6 @@
 // r187 integration points absent from the public types. Keep feature tests
 // here so a changed Three implementation can decline an optional operation.
 import * as T from "three/webgpu";
-import type { DirectLight as Light } from "./hybrid-lights.ts";
 import type { ReconstructionAPI } from "./hybrid-reconstruction.ts";
 
 // A shader builder can throw a full source dump or a non-Error value.
@@ -153,13 +152,17 @@ export function nativeBackend(renderer: T.WebGPURenderer) {
   return renderer.backend as unknown as NativeBackend;
 }
 
-// Update off-camera casters and storage through Three's own manager. r187
-// uses AttributeType.VERTEX / INDEX / STORAGE = 1 / 2 / 3.
+export function geometryManagers(renderer: T.WebGPURenderer) {
+  return renderer as unknown as { _geometries?: { attributeCall: WeakMap<T.BufferAttribute,number> }; _attributes: {
+    has(a: T.BufferAttribute): boolean;
+    update(a: T.BufferAttribute, type: number): void;
+    delete(a: T.BufferAttribute): void;
+  } };
+}
+
+// Update off-camera casters and storage through Three’s own manager.
 export function attributeBuffer(renderer: T.WebGPURenderer, attribute: T.BufferAttribute, type: 1 | 2 | 3) {
-  const { _attributes } = renderer as T.WebGPURenderer & {
-    _attributes: { update(attribute: T.BufferAttribute, type: 1 | 2 | 3): void };
-  };
-  _attributes.update(attribute, type);
+  geometryManagers(renderer)._attributes.update(attribute, type);
   return nativeBackend(renderer).get(attribute).buffer;
 }
 
@@ -169,8 +172,8 @@ export function rendererTime(renderer: T.WebGPURenderer) {
 }
 
 export type Context = T.WebGPURenderer["contextNode"];
-export type Shadow = { light: Light; baseColorNode: T.Node<"vec3">; shadowColorNode: T.Node<"vec3"> };
 export type Builder = {
+  context: LightingHooks;
   renderer: T.WebGPURenderer;
   material: T.Material;
   object: T.Object3D;
@@ -178,12 +181,15 @@ export type Builder = {
   camera: T.Camera;
 };
 export type LightingHooks = {
-  getShadow?(light: Shadow, builder: Builder): T.Node<"vec3">;
-  getGI?(input: T.Node<"vec3"> | null, builder: Builder): T.Node<"vec3"> | null;
-  getAO?(input: T.Node<"float"> | null, builder: Builder): T.Node<"float"> | null;
+  shadow?: T.Node;
+  shadowLight?: T.Light;
+  ao?: T.Node<"float">;
+  indirectDiffuse?: T.Node<"vec4">;
+  indirectSpecular?: T.Node<"vec4">;
+  overrideNodes?: Map<T.Node, (b: Builder) => T.Node>;
   getOutput?(input: T.Node<"vec4">, builder: Builder): T.Node<"vec4">;
 };
-// ContextNode.getFlowContextData is part of r187, missing in its declarations.
+// ContextNode.getFlowContextData is part of r188, missing in its declarations.
 export function flow(node: Context) {
   return (node as Context & { getFlowContextData(): LightingHooks }).getFlowContextData();
 }

@@ -4,7 +4,6 @@ import * as T from "three/webgpu";
 import { ComputePrograms } from "./hybrid-pipelines.ts";
 import { InstanceVertices, instanceNormalWGSL, trianglesPerCopy } from "./hybrid-instance-vertices.ts";
 import { drawInstances } from "./hybrid-attributes.ts";
-import { morphView, motionSource } from "./hybrid-morph-view.ts";
 import { MeshPose, poseWords, skinningWGSL } from "./hybrid-pose.ts";
 import { DeformationInputs, magnitude } from "./hybrid-deform-inputs.ts";
 import { instanceIndex, modelWorldMatrix, positionLocal, storage, uniform as nodeUniform, varying, vec3, vec4, vertexIndex } from "three/tsl";
@@ -499,7 +498,7 @@ function vertexReader(lookup: (object: T.Object3D, material: T.Material) => Defo
   // Bind on the node update, including when a render bundle replays
   // without calling the original render-object function again.
   result.onObjectUpdate(({ object, material }) => {
-    const d = object && material && lookup(motionSource(object), material);
+    const d = object && material && lookup(object, material);
     stride.value = d?.instances ? d.count : 0;
     plane.value = d ? d.capacity * d.resultWidth : 0;
     enabled.value = d?.enabled ?? 0;
@@ -894,12 +893,10 @@ export class DeformationPass {
     return this.prepassVertices;
   }
 
-  // Only draws collected for the current view. Grouped materials and
-  // morph views require their own object identity.
+  // Grouped materials require a separate binding for each draw.
   forEachDraw(visit: (o:T.Mesh, buffer:T.StorageBufferAttribute)=>void) {
     for (const [o,d] of this.draws) {
-      if (!(d instanceof Map) && o instanceof T.Mesh && !(o instanceof T.InstancedMesh && o.morphTexture))
-        visit(o,d.output);
+      if (!(d instanceof Map) && o instanceof T.Mesh) visit(o,d.output);
     }
   }
 
@@ -908,6 +905,12 @@ export class DeformationPass {
   // Forward live properties (including TSL uniforms) without editing the
   // app's material, changing its version or cloning custom material classes.
   material(o: T.Object3D, source: T.Material, output: T.Material) {
+    const view = this.materialView(o,source,output);
+    if (Array.isArray((o as T.Mesh).material)) this.groupSources.set(view, source);
+    return view;
+  }
+
+  private materialView(o: T.Object3D, source: T.Material, output: T.Material) {
     const d = this.lookup(o,source);
     if (d) {
       for (let parent = o.parent; parent; parent = parent.parent) {
@@ -967,11 +970,7 @@ export class DeformationPass {
     passId: string
   ) {
     output = this.material(o,source,output);
-    if (Array.isArray((o as T.Mesh).material)) this.groupSources.set(output, source);
-    if (o instanceof T.InstancedMesh && o.morphTexture) {
-      const view = morphView(o,output);
-      renderer.renderObject(view,scene,camera,view.geometry,output,group,lights,clip,passId);
-    } else renderer.renderObject(o,scene,camera,geometry,output,group,lights,clip,passId);
+    renderer.renderObject(o,scene,camera,geometry,output,group,lights,clip,passId);
   }
 
   end() {

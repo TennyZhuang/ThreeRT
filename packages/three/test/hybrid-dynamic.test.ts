@@ -4,10 +4,9 @@ import * as T from "three/webgpu";
 import { normalLocal, positionGeometry, texture, uniform, uv, vec3, vertexIndex } from "three/tsl";
 import { compileNodeMaterial } from "../src/tsl.ts";
 import { blendLayer, drawSections, geometryIssue, materialIssue, PositionGroups, sectionPacket, type DrawSection } from "../src/hybrid-sections.ts";
-import { deformationIssue } from "../src/hybrid-deform.ts";
+import { DeformationPass, deformationIssue } from "../src/hybrid-deform.ts";
 import { DeformationInputs } from "../src/hybrid-deform-inputs.ts";
 import { effectSettings, RayEffects } from "../src/hybrid-effects.ts";
-import { morphView, motionSource } from "../src/hybrid-morph-view.ts";
 import { MeshPose, meshPose, poseWords } from "../src/hybrid-pose.ts";
 import { MotionTable } from "../src/hybrid-temporal.ts";
 
@@ -43,79 +42,58 @@ test("instance morphs accept both coordinate modes, colors and one active slot, 
   assert.equal(geometryIssue(o),"instanced-morph");
 });
 
-test("the instanced morph view preserves authored inputs while adapting per-copy base influence",()=>{
-  const g=new T.PlaneGeometry();
-  const m=new T.MeshBasicMaterial({vertexColors:true});
+test("r188 receives the original instanced morphs, even with one visible copy",()=>{
+  const g=new T.PlaneGeometry(), m=new T.MeshBasicMaterial({vertexColors:true});
   const p=g.attributes.position;
-  g.morphAttributes.position=[new T.Float32BufferAttribute([1,0,0,1,1,0,0,1,0,0,0,1],3)];
-  g.morphAttributes.color=[new T.Float32BufferAttribute([1,1,1,1,1,1,1,1,1,1,1,1],3)];
-  const a=new T.Mesh(g,m), o=new T.InstancedMesh(g,m,2);
-  for(let i=0;i<2;i++) {
-    a.morphTargetInfluences![0]=.25+i;
-    o.setMorphAt(i,a);
-    o.setColorAt(i,new T.Color(.5,0,1));
-  }
-  const original=o.morphTargetInfluences;
-  const view=morphView(o,m);
-  assert.equal(motionSource(view),o);
-  assert.equal(view.geometry.morphTargetsRelative,true);
-  assert.equal(view.geometry.attributes.position,p);
-  assert.equal(view.geometry.morphAttributes.position![0].getX(0),1-p.getX(0));
-  assert.equal(view.instanceColor!.getX(0),.625);
-  assert.equal(view.instanceColor!.getX(1),1.125);
-  assert.equal(view.instanceColor!.getY(1),1.25);
-  assert.equal(o.geometry,g);
-  assert.equal(g.morphTargetsRelative,false);
-  assert.equal(o.instanceColor!.getX(0),.5);
-  assert.equal(morphView(o,m),view);
-  o.count=1;
-  const single=morphView(o,m);
-  assert.equal(single.geometry,g);
-  assert.deepEqual(single.morphTargetInfluences,[.25]);
-  a.morphTargetInfluences![0]=.5;
-  o.setMorphAt(0,a);
-  o.morphTexture!.needsUpdate=true;
-  assert.equal(morphView(o,m),single);
-  assert.deepEqual(single.morphTargetInfluences,[.5]);
-  assert.equal(o.morphTargetInfluences,original);
-  o.count=2;
-  assert.equal(morphView(o,m),view);
-  assert.equal(view.instanceColor!.getX(0),.75);
-  o.dispose();
-});
-
-test("absolute instance targets follow base edits without disposing the shared geometry",()=>{
-  const g=new T.PlaneGeometry();
-  const m=new T.MeshBasicMaterial({vertexColors:true});
-  const p=g.attributes.position;
-  const data=new T.InterleavedBuffer(new Float32Array(p.count*4),4);
-  const a=new T.InterleavedBufferAttribute(data,3,1);
-  g.setAttribute("color",a);
+  const base=new T.InterleavedBufferAttribute(new T.InterleavedBuffer(new Float32Array(p.count*4),4),3,1);
+  g.setAttribute("color",base);
   g.morphAttributes.position=[p.clone() as T.BufferAttribute];
   g.morphAttributes.color=[new T.Float32BufferAttribute(new Float32Array(p.count*3).fill(1),3)];
   const source=new T.Mesh(g,m), mesh=new T.InstancedMesh(g,m,2);
-  mesh.setMorphAt(0,source);
-  let retired=0,disposed=0;
-  const first=morphView(mesh,m);
+  for (const i of [0,1]) {
+    source.morphTargetInfluences![0]=.25+i;
+    mesh.setMorphAt(i,source);
+    mesh.setColorAt(i,new T.Color(.5,0,1));
+  }
+  const target=mesh.morphTexture!, original=mesh.morphTargetInfluences;
+  let calls=0, disposed=0;
   g.addEventListener("dispose",()=>disposed++);
-  first.geometry.addEventListener("dispose",()=>retired++);
-  assert.equal(morphView(mesh,m),first);
-  a.setXYZ(0,.25,0,.5);
-  a.needsUpdate=true;
-  const next=morphView(mesh,m);
-  assert.notEqual(next,first);
-  assert.equal(next.geometry.morphAttributes.color![0].getX(0),.75);
-  assert.equal(retired,1);
-  assert.equal(disposed,0);
+  const renderer={renderObject(o:T.InstancedMesh,_s:unknown,_c:unknown,geometry:T.BufferGeometry){
+    calls++;
+    assert.equal(o,mesh);
+    assert.equal(geometry,g);
+    assert.equal(geometry.getAttribute("position"),p);
+    assert.equal(geometry.morphTargetsRelative,false);
+    assert.equal(geometry.morphAttributes.color![0].getX(0),1);
+    assert.equal(geometry.getAttribute("color").getX(0),[0,.25,.5][calls-1]);
+    assert.equal(o.morphTexture,target);
+    assert.equal(o.morphTargetInfluences,original);
+    const weight=calls===1 ? .25 : .5;
+    assert.deepEqual(Array.from(target.image.data as Float32Array),[1-weight,weight,-.25,1.25]);
+    assert.equal(o.instanceColor!.getX(0),.5);
+    assert.equal(o.instanceColor!.getY(1),0);
+  }} as unknown as T.WebGPURenderer;
+  const unused=():never=>assert.fail("unexpected GPU allocation");
+  const pass=new DeformationPass({} as GPUDevice,renderer,unused,unused);
+  const draw=(count:number)=>{
+    mesh.count=count;
+    pass.draw(renderer,mesh,new T.Scene(),new T.Camera(),g,m,null,null!,null!,m,"lit");
+  };
+  draw(2);
+  source.morphTargetInfluences![0]=.5;
+  mesh.setMorphAt(0,source);
+  target.needsUpdate=true;
+  base.setXYZ(0,.25,0,.5);
+  base.needsUpdate=true;
+  draw(1);
   g.setAttribute("color",new T.Float32BufferAttribute(new Float32Array(p.count*3).fill(.5),3));
-  const last=morphView(mesh,m);
-  assert.equal(last.geometry.morphAttributes.color![0].getX(0),.5);
-  last.geometry.addEventListener("dispose",()=>retired++);
-  assert.equal(g.getAttribute("position"),p);
-  g.dispose();
-  assert.equal(retired,2);
-  assert.equal(disposed,1);
+  draw(2);
+  assert.equal(calls,3);
+  pass.dispose();
   mesh.dispose();
+  assert.equal(disposed,0);
+  g.dispose();
+  assert.equal(disposed,1);
 });
 
 test("a shared material refreshes all histories while UV and normal edits stay on their own mesh", () => {

@@ -25,7 +25,7 @@ type State = {
 };
 type Update = (draw: Prepared) => void;
 
-// Isolate the r187 adapter here. A backend without this exact contract uses
+// Isolate the r188 adapter here. A backend without this exact contract uses
 // the ordinary renderObject path. No shared renderer prototype is changed.
 interface Adapter {
   renderObject: Draw;
@@ -151,7 +151,7 @@ export class RetainedPrepass {
   render(callback: Draw, stats: HybridStats, render: () => void) {
     const r = this.renderer, original = r._renderObjects;
     const own = Object.getOwnPropertyDescriptor(r, "_renderObjects");
-    if (T.REVISION !== "187" || (own ? !own.configurable : !Object.isExtensible(r)) ||
+    if (T.REVISION !== "188" || (own ? !own.configurable : !Object.isExtensible(r)) ||
         typeof original !== "function" || !r._objects?.get || !r._nodes?.needsRefresh ||
         !r._geometries?.updateForRender || !r._nodes.updateForRender || !r._nodes.updateBefore || !r._nodes.updateAfter ||
         !r._bindings?.updateSharedForRender || !r._bindings.updateForRender || !r._pipelines?.isReady ||

@@ -276,6 +276,7 @@ public sealed class Library
         if (J.S(m["name"]) is { Length: > 0 } name) p.Name = name;
         if (J.S(m["description"]) is { } d) p.Summary = d;
         if (J.S(m["renderer"]) is { } r) p.Renderer = r;
+        else if (m["renderer"] is JsonObject) p.Renderer = "webgpu";
         if (J.S(m["package"]) is { } pkg) p.Package = pkg;
         if (J.S(m["web"]) is { } web) p.Web = web;
         if (J.S(m["version"]) is { } v) p.Version = v;

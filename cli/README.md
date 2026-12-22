@@ -24,7 +24,7 @@ For HTML controls on macOS and Windows, build [Knot studio](../webgpu/sample/dom
 
 The ThreeRT app on a handheld is a player: it subscribes to catalogs and opens the games they list. `threert` packages
 **one** game as its own app instead. The app has the game's name, icon, id and version, and it opens straight into
-the game with no library, catalog or network. The game is ordinary three.js r187 code (WebGPU renderer, TSL) bundled
+the game with no library, catalog or network. The game is ordinary three.js r188 code (WebGPU renderer, TSL) bundled
 into one script. ThreeRT's native renderer and UI layer run it on Vulkan (Android) or Metal (iOS).
 
 ```sh
@@ -55,7 +55,7 @@ threert doctor                 # what this machine has for each platform
 
 ```
 star-hop/
-  threert.json       name, id, version, entry, assets, icon, splash, resolution, input
+  threert.json       name, id, version, entry, assets, icon, splash, resolution, input, rendererRequirements
   src/main.ts        the entry; imports are bundled into one script
   src/threert.d.ts   types for ThreeRT, the HUD hooks and __boot
   assets/            copied beside the script; fetched by relative URL
@@ -74,6 +74,8 @@ star-hop/
 | `icon` | A square PNG, 1024 px. Without one the app uses the ThreeRT mark. |
 | `splash` | What shows from launch to the game's first frame. Without it, the ThreeRT mark turns on a dark screen. See [Splash](#splash). |
 | `resolution` | Height of the image the game draws: 540, 720 (default), 900 or 1080. The shell scales it to the screen. |
+| `renderer` | Select `"webgpu"` (default) or `"hybrid"` for downloadable projects. |
+| `rendererRequirements` | Optional features and preferences the runtime checks before starting the game. |
 | `input` | How the game is played and what each way needs, as in [android/INPUT.md](../android/INPUT.md) |
 
 `threert init` fills in the name and id from the folder name. Change them before the first release: the id is how
@@ -102,6 +104,24 @@ out when you are ready. `"splash": "threert"` is the default spelled out.
 
 iOS keeps a launch screen until the app is deleted. After changing `background`, delete the app from the device or
 simulator to see the new colour at launch.
+
+### Rendering requirements
+
+For a game that depends on Meshlet, add `rendererRequirements` to `threert.json`.
+
+```json
+{ "rendererRequirements": { "requiredFeatures": ["meshlet"] } }
+```
+
+Use `--project` to build the desktop hybrid app from this manifest. The desktop app, mobile
+shells and downloadable projects run a test draw before any game code runs. If the test
+succeeds, the native renderer installs the verified pipeline on `init()` when the game
+keeps the standard pipeline. Add `"hw-rt"` only when hardware ray queries are essential.
+
+Keep `renderer` set to `"hybrid"` for projects that also supply `hybrid` settings.
+Standalone builds also accept an object in `renderer` as shorthand for `rendererRequirements`.
+See [device qualification and private distribution](../docs/GAME-DELIVERY.md) for the
+build, catalog and download commands.
 
 ## Commands
 
@@ -156,7 +176,7 @@ ThreeRT's hardware ray tracing where the GPU has it. The fields and the publishi
 
 The game runs in a JavaScriptCore realm, not a browser. It has:
 
-- `THREE` and `TSL`: three.js r187 with its `WebGPURenderer`. Import `three`, `three/webgpu` or `three/tsl` as usual;
+- `THREE` and `TSL`: three.js r188 with its `WebGPURenderer`. Import `three`, `three/webgpu` or `three/tsl` as usual;
   the bundler maps them to the runtime's copy. Addons (`three/addons/...`) are bundled from the same release.
 - `ThreeRT.createRenderer({ prefer: ["raster"], fallback: "throw" })`: the native renderer, a `WebGPURenderer`.
 - The HUD hooks from `ThreeRT.extensions.get("pocket").hooks`: `panel`, `label`, `button` and `onInput`, on a 960 × 540

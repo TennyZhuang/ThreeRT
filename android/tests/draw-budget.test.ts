@@ -78,7 +78,7 @@ test('heavy procedural base layers retain the authored mask, overlay and emissio
     assert.equal(simplifyBaseLayer({...source,...change},object),false);
 });
 
-test('mobileTone binds r187 TSL mix weights and split-tone grading in correct operand order',()=>{
+test('mobileTone binds r188 TSL mix weights and split-tone grading in correct operand order',()=>{
   const exposure=TSL.uniform(1.5);
   const grade={
     tint:TSL.uniform(new THREE.Vector3(1.02,1.0,0.97)),

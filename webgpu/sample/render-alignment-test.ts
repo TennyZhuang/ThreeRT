@@ -159,11 +159,18 @@ async function main() {
   const mesh = new T.Mesh(g, m);
   mesh.position.z = 4;
   scene.add(probe, mesh);
+  // r188 ignores scene LightProbe objects. The reflected panels must stay
+  // dark until an active light illuminates their per-instance colors.
+  await shot("probe", 2);
+  scene.remove(probe);
+  const ambient = new T.AmbientLight(0xffffff, Math.PI);
+  m.lightsNode = lights([ambient]);
+  m.needsUpdate = true;
   await shot("instances", 2);
   colors[40].z = 1;
   offsets[41].y = 4;
   await shot("shift", 2);
-  probe.intensity = 0.1;
+  ambient.intensity *= 0.1;
   g.instanceCount = 2;
   await shot("shrink", 2);
   g.instanceCount = 0;

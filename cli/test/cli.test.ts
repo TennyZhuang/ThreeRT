@@ -28,7 +28,7 @@ test("desktop builds forward the project entry, staged assets and render options
   assert.deepEqual(args, ["--renderer", "hybrid", "--quality", "ultra", "--reflection-mode", "hit-reuse", "--effects", "world", "--denoiser", "temporal", "--ray-sampling", "adaptive", "--reflection-samples", "3",
     "--diffuse-bounces", "2", "--shadow-lights", "11", "--bounces", "3", "--transparent-layers", "13", "--transmission-crossings", "7",
     "--shadow-ray-scale", "0.5", "--diffuse-ray-scale", "0.5", "--reflection-ray-scale", "1",
-    "--render-scale", "0.75", "--upscaler", "fsr", "--js-only", "--base", root, "--entry", join(root, "src/main.ts"),
+    "--render-scale", "0.75", "--upscaler", "fsr", "--js-only", "--project", root, "--entry", join(root, "src/main.ts"),
     "--out", join(root, ".threert/desktop"), "--assets", join(root, "museum")]);
   assert.throws(() => desktopArgs(parseArgs(["build", "android", "--renderer", "hybrid"])), /desktop/);
   assert.throws(() => desktopArgs(parseArgs(["build", "--renderer", "hybrid", "--entry", "--js-only"])), /needs a value/);
@@ -97,7 +97,7 @@ test("analyze supports a positional hybrid entry and rejects conflicting paths",
   const args = desktopArgs(parseArgs(["build","play.ts","--renderer","hybrid","--project",root,
     "--analyze","--analyze-frame","12"]));
   assert.deepEqual(args, ["--renderer","hybrid","--analyze","--analyze-frame","12",
-    "--base",root,"--entry",join(root,"play.ts"),"--out",join(root,".threert/desktop")]);
+    "--project",root,"--entry",join(root,"play.ts"),"--out",join(root,".threert/desktop")]);
   assert.throws(() => desktopArgs(parseArgs(["build","a.ts","--renderer","hybrid","--entry","b.ts"])), /positional/);
   const timeline = desktopArgs(parseArgs(["build","play.ts","--renderer","hybrid","--project",root,
     "--analyze-frames","30"]));

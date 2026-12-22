@@ -1,10 +1,11 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
+import { installDrawingPipeline } from '../../webgpu/js/admission.ts';
 import { createExposureMeter, createMotionResolve, enableHybridRayTracing } from '../../packages/three/src/hybrid.ts';
 import {hybridLaunchOptions} from './policy.ts';
 
 // The three.js a client gives a project that asks for hybrid ray
-// tracing (threert.json "renderer": "hybrid"). It is three.js r187's own
+// tracing (threert.json "renderer": "hybrid"). It is three.js r188's own
 // WebGPURenderer with ThreeRT's ray-traced lighting enabled on it
 // (webgpu/HYBRID.md): three.js still draws the picture; the GPU's ray queries
 // supply shadows, ambient occlusion, indirect light and reflections. Without
@@ -59,6 +60,7 @@ class WebGPURenderer extends THREE.WebGPURenderer {
     rasterFallback(this);
   }
   async init(){
+    if(!this.initialized) installDrawingPipeline(this, THREE.StandardDrawingPipeline);
     const ready=await super.init();
     // The shell's switch learns whether this GPU traces, and the state the project starts in (dom.ts).
     host.__rayTracingReport?.();

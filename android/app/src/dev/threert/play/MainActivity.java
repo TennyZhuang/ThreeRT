@@ -314,6 +314,9 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(code!=null)url=appMode?Bundled.PAGE:"https://threert.invalid/local/"+sha256(code)+"/index.html";
         if(!direct)store.edit().putString("selected",selected).apply();
         String backend=bench&&development()?target:"native";
+        if(game.has("rendererRequirements") && !"native".equals(backend)){
+            problem("This version requires the native renderer check"); return;
+        }
         String requested=direct&&development()?getIntent().getStringExtra("tune"):null;
         String tune="stock".equals(requested)||"bridge".equals(requested)?requested:"handheld";
         // A GitHub project's package (Projects): its plan came with it. A hybrid project runs three.js's own

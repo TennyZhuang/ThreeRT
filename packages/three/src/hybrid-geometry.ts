@@ -107,7 +107,84 @@ type Slice = {
   frame: number;
 };
 
+type Upload = {
+  source: WeakRef<THREE.BufferGeometry>;
+  position?: THREE.BufferAttribute;
+  index?: THREE.BufferAttribute;
+};
+type Attributes = { has?(a: THREE.BufferAttribute): boolean; delete(a: THREE.BufferAttribute): void };
+type Owners = WeakMap<THREE.BufferAttribute, { count: number; borrowed: boolean }>;
+const sharedOwners = new WeakMap<Attributes,Owners>();
+
 export class RayGeometry {
+  // Off-screen casters and meshlet-only draws bypass the ordinary geometry
+  // registration. Own just the source attributes bound by ray queries.
+  private readonly uploads = new WeakMap<THREE.BufferGeometry, Upload>();
+  private readonly active = new Set<Upload>();
+  private readonly owners: Owners;
+  private readonly collected = new FinalizationRegistry<Upload>(entry => this.remove(entry));
+  private readonly attributes?: Attributes;
+  private readonly raster?: { has(a: THREE.BufferAttribute): boolean };
+
+  constructor(attributes?: Attributes, raster?: { has(a: THREE.BufferAttribute): boolean }) {
+    this.attributes = attributes;
+    this.raster = raster;
+    this.owners = (attributes && sharedOwners.get(attributes)) ?? new WeakMap();
+    if (attributes) sharedOwners.set(attributes,this.owners);
+  }
+
+  track(g: THREE.BufferGeometry, p: THREE.BufferAttribute | undefined, i: THREE.BufferAttribute | null) {
+    // Prepared poses, slice indices and placed instances own their copies.
+    const position = p === g.attributes.position ? p : undefined;
+    const index = i && i === g.index ? i : undefined;
+    let entry = this.uploads.get(g);
+    if (!entry) {
+      if (!position && !index) return;
+      entry = { source: new WeakRef(g) };
+      this.uploads.set(g, entry);
+      this.active.add(entry);
+      this.collected.register(g, entry, entry);
+      g.addEventListener("dispose", this.release);
+    }
+    if (entry.position !== g.attributes.position) entry.position = this.replace(entry.position, position);
+    if (entry.index !== (g.index ?? undefined)) entry.index = this.replace(entry.index, index);
+  }
+
+  private replace(old?: THREE.BufferAttribute, next?: THREE.BufferAttribute) {
+    if (old) {
+      const owner = this.owners.get(old)!;
+      if (--owner.count === 0) {
+        this.owners.delete(old);
+        // A raster draw can also adopt a buffer first uploaded for rays.
+        // In particular, recorded bundles still refer to the original handle.
+        if (!owner.borrowed && !this.raster?.has(old)) this.attributes?.delete(old);
+      }
+    }
+    if (next) {
+      const owner = this.owners.get(next);
+      if (owner) owner.count++;
+      else this.owners.set(next,{count:1, borrowed:!!this.attributes?.has?.(next)});
+    }
+    return next;
+  }
+
+  private readonly release = ({ target }: { target: THREE.BufferGeometry }) => {
+    const entry = this.uploads.get(target);
+    if (entry) this.remove(entry);
+  };
+
+  private remove(entry: Upload) {
+    if (!this.active.delete(entry)) return;
+    const g = entry.source.deref();
+    if (g) {
+      g.removeEventListener("dispose", this.release);
+      this.uploads.delete(g);
+      this.collected.unregister(entry);
+    }
+    this.replace(entry.position);
+    this.replace(entry.index);
+  }
+
   private readonly slices = new Map<object, Slice>();
   private readonly copies = new Map<Source, Prepared>();
   private frame = 0;
@@ -181,6 +258,7 @@ export class RayGeometry {
   }
 
   dispose() {
+    for (const entry of this.active) this.remove(entry);
     for (const entry of this.copies.values()) entry.dispose();
     this.copies.clear();
     for (const entry of this.slices.values()) entry.geometry.index?.dispose();

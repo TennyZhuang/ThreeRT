@@ -18,7 +18,9 @@ async function main() {
   const mirror = new T.Mesh(new T.PlaneGeometry(10,6),
     new T.MeshStandardMaterial({metalness:1,roughness:0.035,color:0xffffff,fog:false}));
   const blue = new T.Color().setRGB(0.08,0.28,0.9);
-  const smoke = new T.Color().setRGB(0.92,0.09,0.06);
+  // Half transmission gives 0.49 red. At 0.50 the tiny change of fog
+  // distance from normalBias crosses an 8-bit sRGB rounding boundary.
+  const smoke = new T.Color().setRGB(0.90,0.09,0.06);
   const back = new T.Mesh(new T.PlaneGeometry(16,10),new T.MeshBasicMaterial({ color:blue, side:T.DoubleSide }));
   back.position.z = 6;
   const medium = new T.Object3D();

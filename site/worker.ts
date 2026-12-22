@@ -7,6 +7,8 @@
 // repository whose releases could carry it. The bucket holds every client's file under its name (the disk image, the
 // Linux tarball, the Android APK); this Worker serves them at the URL the Download page links, /releases/<file>, as
 // downloads (a phone's browser saves an APK instead of trying to show it), with ranges (a resumed download).
+import { games } from "./games.ts";
+
 interface R2Range {
   offset?: number;
   length?: number;
@@ -21,7 +23,7 @@ interface R2Object {
 interface R2ObjectBody extends R2Object {
   body: ReadableStream;
 }
-interface R2Bucket {
+export interface R2Bucket {
   head(key: string): Promise<R2Object | null>;
   get(key: string, options?: { range?: Headers; onlyIf?: Headers }): Promise<R2ObjectBody | R2Object | null>;
 }
@@ -129,6 +131,7 @@ export default {
       url.hostname = "threert.dev";
       return Response.redirect(url.toString(), 301);
     }
+    if (url.pathname === "/games" || url.pathname.startsWith("/games/")) return games(request, env.RELEASES, url.pathname);
     const client = clientFile(url.pathname);
     if (client) return file(request, env, client.key, client.type);
     if (isClip(url.pathname)) return clip(request, env);

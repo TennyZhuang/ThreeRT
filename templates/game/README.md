@@ -1,6 +1,6 @@
 # Firefly Field
 
-A ThreeRT game project: three.js r187 code that `threert` packages as an Android app and an iOS app. Steer a lantern
+A ThreeRT game project: three.js r188 code that `threert` packages as an Android app and an iOS app. Steer a lantern
 across a meadow at dusk and catch fireflies before the time runs out.
 
 ```sh

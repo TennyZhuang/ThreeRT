@@ -89,7 +89,7 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
     const indirect = !!bounce && (!split || !direct);
     const thin = indirect && options.thinReflections;
     const deferred = thin && !cache;
-    const call = enqueue ? "traceDirections" : deferred ? "query = EyeRay" : "radiance = indirect";
+    const call = enqueue ? "traceDirections(" : deferred ? "query = EyeRay(" : "radiance = indirect(false, ";
     // Repair writes resolved RGB and roughness, discarding tap support.
     const support = deferred ? "" : recovery ? ", !repair" : ", true";
     const target = direct ? "visibility" : "diffuseOut";
@@ -120,9 +120,27 @@ fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u)
     let pos = world.xyz;
     let normal = normalize(material.xyz);
     let bias = receiverBias(world, normal, size);
-    ${direct ? "let origin = pos + normal * bias;" : ""}
+    ${direct ? "var origin = pos + normal * bias;" : ""}
     let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
-    ${direct && origins ? "let delta = textureLoad(shadowDelta,pixel,0).xyz;" : ""}
+    ${direct && origins ? `let shadowOrigin = textureLoad(shadowDelta,pixel,0);
+    let delta = select(shadowOrigin.xyz,vec3f(0),shadowOrigin.w != 0.0);
+    if (traceShadow && shadowOrigin.w != 0.0 && any(shadowOrigin.xyz != vec3f(0))) {
+      // Simplification may leave a raster triangle inside its full-detail
+      // BLAS. Cross only the same instance, within one pixel footprint.
+      let surface = u32(dot(abs(shadowOrigin.xyz),vec3f(1,2048,4194304)));
+      let reversed = any(shadowOrigin.xyz < vec3f(0));
+      let span = length(unproject(pixel+vec2i(0,1), size, z).xyz-pos);
+      if (span > bias) {
+        var q: ray_query;
+        // Include all three shadow camera masks (1,64,128) and AO (2).
+        rayQueryInitialize(&q, scene, RayDesc(1u,195u,0.0,span,origin,normal));
+        rayQueryProceed(&q);
+        let hit = rayQueryGetCommittedIntersection(&q);
+        if (hit.kind != 0u && hit.front_face == reversed && hit.instance_custom_data + 1u == surface) {
+          origin += normal * (hit.t + bias);
+        }
+      }
+    }` : ""}
     ${direct ? sampler.budgets : samplingWGSL(sampling, false, grid.mixed).budgets}${direct && !cache ? sampler.indirect : ""}
 ${direct ? `    if (traceShadow) {
       let shadowCell = id.xy / u32(shadowStride / stride);
@@ -139,7 +157,7 @@ ${direct ? `    if (traceShadow) {
     }` : ""}
     ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
     let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
-    ${call}(pos, bias, normal, lobe.xyz, phase, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
+    ${call}pos, bias, normal, lobe.xyz, phase, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
     if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
   }
   ${thin ? thinTrace(recovery) : ""}
@@ -256,11 +274,16 @@ fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, lamp: ShadowLamp, phase: f32
   let radius = lamp.shape.x;
   ${sampler.shadow}
   let casterMask = u32(lamp.shape.y);
-  if (radius == 0.0) { return lightVisibility(origin,dir,limit,casterMask); }
-  let frame = basis(dir);
+  // A point light already has count == 1. Keep one call site so drivers
+  // inline the candidate material program only once.
+  var frame: mat3x3f;
+  if (radius != 0.0) { frame = basis(dir); }
   var lit = vec3f(0);
   for (var i = 0u; i < count; i++) {
-    let d = normalize(frame * vec3f(disk(i, count, phase, cell, lightIndex) * radius, lengthToLight));
+    var d = dir;
+    if (radius != 0.0) {
+      d = normalize(frame * vec3f(disk(i, count, phase, cell, lightIndex) * radius, lengthToLight));
+    }
     lit += lightVisibility(origin,d,limit,casterMask);
   }
   return lit / f32(count);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {installPipelineCache,pipelineStats} from '../../raster/js/cache.ts';
 
-// r187's real private pipeline manager, with tiny mock GPU handles. Exercise
+// r188's real private pipeline manager, with tiny mock GPU handles. Exercise
 // its reference counters and stage IDs, including revived shared stages.
 const path='three/src/renderers/common/Pipelines.js';
 const Pipelines=(await import(path)).default;

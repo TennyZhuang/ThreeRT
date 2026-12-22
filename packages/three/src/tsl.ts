@@ -98,6 +98,7 @@ const HYBRID_SLOTS: typeof SLOTS = [
   ["maskShadowNode", "bool", v => "fx.shadowKeep = " + v + ";"],
   ["castShadowNode", "vec4", v => "fx.shadowInk = " + v + ";"],
   ["alphaTestNode", "float", v => "fx.cut = " + v + ";"],
+  ["lightMapNode", "vec3", v => "fx.irradiance = " + v + ";"],
   ["aoNode", "float", v => `fx.ao = saturate(${v});`],
   // Three replaces only diffuse light. Preserve specular, coat and emission.
   ["backdropNode", "vec3", v => `fx.backdrop = vec4f(${v}, 1.0);`],

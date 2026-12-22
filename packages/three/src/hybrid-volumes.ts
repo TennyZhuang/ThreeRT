@@ -1,4 +1,4 @@
-// Bounded, secondary-ray evaluation of the r187 VolumeNodeMaterial graph.
+// Bounded, secondary-ray evaluation of the r188 VolumeNodeMaterial graph.
 // Three still runs the complete primary volumetric lighting model. Reuse
 // the same positionRay callback, current uniforms and scene light records.
 import * as T from "three/webgpu";
@@ -6,7 +6,7 @@ import { float, positionWorld, vec3 } from "three/tsl";
 import { compileNodeMaterial } from "./tsl.ts";
 
 type Field = (args:{positionRay:T.Node<"vec3">})=>T.Node<"float"> | T.Node<"vec3">;
-type Source = T.VolumeNodeMaterial & {scatteringEmissiveNode?: Field};
+type Source = T.VolumeNodeMaterial & {scatteringEmissiveNode?: Field;scatteringAnisotropyNode?: unknown};
 
 export function compileVolume(m: T.VolumeNodeMaterial) {
   const material = m as Source;
@@ -29,6 +29,7 @@ export function compileVolume(m: T.VolumeNodeMaterial) {
     program = compileNodeMaterial(graph,{hybrid:{}});
     program.approximations.push("offsetNode uses the step midpoint");
   } else if (material.offsetNode) used.push("offsetNode");
+  if (material.scatteringAnisotropyNode) program.approximations.push("scatteringAnisotropyNode uses isotropic secondary scattering");
   graph.dispose();
   if (program.discards) throw new Error("Volume samples cannot discard a surface");
   const bad = program.dropped[0];

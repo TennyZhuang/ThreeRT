@@ -4,15 +4,17 @@ import {installForward} from '../../raster/js/forward.ts';
 import {hudUpdater} from './handheld.ts';
 import {installRuntime,installThreeRTCapabilities} from '../../runtime/js/index.ts';
 import {installWebGPU} from '../../webgpu/js/webgpu.ts';
+import {supportsRayQueries} from '../../webgpu/js/admission.ts';
 import {installRaster} from '../../raster/js/index.ts';
 
 installRuntime();
 installWebGPU();
 const rt=installThreeRTCapabilities();
-rt.setPlatform('android');
+const desktop=sessionBoot?.desktop;
+rt.setPlatform(desktop==='macos'||desktop==='windows' ? desktop : sessionBoot?.platform==='ios' ? 'ios' : 'android');
 rt.extensions.register({id:'handheld',slot:'custom',hooks:{hudUpdater}});
-rt.setComputeCapabilities({backend:'webgpu-compute',workers:1});
 const g=globalThis as any;
+if(g.__native?.gpu)rt.setComputeCapabilities({backend:'webgpu-compute',workers:1});
 g.__threeRTAttributeBudget=(renderer:any,attributeBudget:(s:any,c:any)=>boolean)=>{
   const report=sessionBoot.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
   installForward(renderer,{preset:'rapid',attributeBudget,report});
@@ -23,10 +25,13 @@ g.__threeRTRaster=(renderer:any,quality?:'standard'|'performance')=>{
   const report=b.diagnostic?(s:any)=>g.__androidPost?.(JSON.stringify({type:'diagnostic',...s})):undefined;
   return installRaster(renderer,{quality:initialRasterQuality(b,quality),report});
 };
-rt.registerRenderer({
+// Clients send the person's ray tracing choice only to hybrid projects, whose
+// renderer runs the traced pass (three-hybrid.ts). Everything else draws raster.
+const rays=sessionBoot?.rayTracing===true&&supportsRayQueries(g.__native?.gpu);
+if(g.__native?.gpu)rt.registerRenderer({
   descriptor:{
     id:'raster',paradigm:'raster',priority:80,installed:true,
-    features:['tsl','compute','custom-postfx','native-scene'],
+    features:['tsl','compute','custom-postfx','native-scene',...(rays?['hw-rt' as const]:[])],
     label:'ThreeRT Raster'
   },
   create(options?:Record<string,unknown>){

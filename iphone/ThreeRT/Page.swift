@@ -462,8 +462,8 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             return fail("ThreeRT is missing its page runtime. Reinstall the app.")
         }
         let hybrid = launch.renderer == "hybrid"
-        let three = asset(hybrid ? "three-hybrid.js" : "three.js")
-        if (hybrid || launch.renderer == "webgl"), three == nil { return fail("ThreeRT is missing three.js. Reinstall the app.") }
+        let three = launch.needsThree ? asset(hybrid ? "three-hybrid.js" : "three.js") : nil
+        if launch.needsThree, three == nil { return fail("ThreeRT is missing three.js. Reinstall the app.") }
         // What the phone has and the scheme the title declares for it (android/INPUT.md). The page shows the controls
         // that scheme calls for (its own touch controls on a coarse pointer); the app adds none. The library has
         // already said when a title cannot be played here; this refuses one that got past it.
@@ -473,6 +473,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard admission.ok, let scheme = admission.scheme else { return fail("\(launch.title): \(admission.reason)") }
         RunLog.line("input \(device.mode.rawValue) [\(device.capabilities.sorted().joined(separator: ","))] → \(scheme.rawValue), pointer \(admission.pointer)")
         var boot: [String: Any] = [
+            "platform": "ios",
             "game": launch.game,
             "url": launch.url.absoluteString,
             "title": launch.title,
@@ -497,7 +498,7 @@ final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if diagnostic { boot["diagnostic"] = true }
         // First, what the page's GPU is and whether it traces (Settings' capability line).
         var scripts: [(code: String, url: String)] = [(RayDevice.probe, "gpu-probe.js")]
-        if let three, hybrid || launch.renderer == "webgl" { scripts.append((three, hybrid ? "three-hybrid.js" : "three.js")) }
+        if let three { scripts.append((three, hybrid ? "three-hybrid.js" : "three.js")) }
         scripts += [(pad, "pad.js"), (player, "player.js")]
         let engine = Engine(page: self, layer: view.game.metal, size: drawable, paused: background, diagnostic: diagnostic, storageKey: storageKey)
         self.engine = engine

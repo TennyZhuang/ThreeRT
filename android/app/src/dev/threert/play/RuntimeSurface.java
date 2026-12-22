@@ -158,20 +158,20 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                 started=true;
                 if(!library) {
                     if(boot.optBoolean("optimize"))check(NativeHost.eval(asset(activity,"portable.js"),"portable.js"));
-                    String id=boot.optJSONObject("game").optString("slug");
+                    JSONObject game=boot.optJSONObject("game");
+                    String id=game.optString("slug");
                     boolean project=id.equals("open")||id.equals("app");
-                    String renderer=boot.optJSONObject("game").optString("renderer");
+                    String renderer=game.optString("renderer");
                     // A GitHub project's package gets three.js from the app (docs/PROJECTS.md): with ThreeRT's
                     // ray-traced lighting for "hybrid" (three-hybrid.ts), as on the Mac and iPhone.
-                    boolean pkg=boot.optJSONObject("game").has("package");
+                    boolean pkg=game.has("package");
                     if (pkg && renderer.equals("hybrid")) check(NativeHost.eval(asset(activity,"three-hybrid.js"),"three-hybrid.js"));
-                    else if (id.equals("showcase") || project || pkg || renderer.equals("webgl")) {
+                    else if (id.equals("showcase") || project || pkg || renderer.equals("webgl") || game.has("rendererRequirements")) {
                         check(NativeHost.eval(asset(activity,"three.js"),"three.js"));
                     }
-                    JSONObject game=boot.optJSONObject("game");
                     if (id.equals("showcase")) check(NativeHost.eval(asset(activity,"showcase.js"),"sample.js"));
                     else if (project) {
-                        if(game!=null&&(game.has("controlSpec")||game.has("trialSpec"))){
+                        if(game.has("controlSpec")||game.has("trialSpec")){
                             check(NativeHost.eval(asset(activity,"pad.js"),"pad.js"));
                         }
                         check(NativeHost.eval(local,id.equals("app")?"game.js":"project.js"));

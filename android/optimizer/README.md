@@ -1,6 +1,6 @@
 # Portable Three.js optimizer
 
-This opt-in JavaScript module runs alongside a Three.js r187 renderer. It can run in a browser, in WebView, or in ThreeRT's JavaScriptCore host. The host still owns the graphics device, page lifecycle, scheduling, input, and asset loading. The optimizer receives a renderer and optionally its render pipeline. It has no game manifest, device model or game-specific settings.
+This opt-in JavaScript module runs alongside a Three.js r188 renderer. It can run in a browser, in WebView, or in ThreeRT's JavaScriptCore host. The host still owns the graphics device, page lifecycle, scheduling, input, and asset loading. The optimizer receives a renderer and optionally its render pipeline. It has no game manifest, device model or game-specific settings.
 
 ## Try it on a page
 

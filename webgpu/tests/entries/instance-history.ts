@@ -1,15 +1,22 @@
 // A subclass with a custom pose getter takes the general path. Comparing
 // that run with stock InstancedMesh exercises reuse without a renderer flag.
 import * as THREE from "three/webgpu";
+import { MeshletDrawingPipeline } from "three/addons/pipelines/MeshletDrawingPipeline.js";
+import { VisibilityBufferDrawingPipeline } from "three/addons/pipelines/VisibilityBufferDrawingPipeline.js";
 
 class ReadThrough extends THREE.InstancedMesh {
   override getMatrixAt(index: number, matrix: THREE.Matrix4) {
     return super.getMatrixAt(index, matrix);
   }
 }
-const Mesh = (globalThis as typeof globalThis & { readThrough: boolean }).readThrough
-  ? ReadThrough : THREE.InstancedMesh;
+const { historyMode } = globalThis as typeof globalThis & { historyMode: string };
+const Mesh = historyMode === "rescan" ? ReadThrough : THREE.InstancedMesh;
 const renderer = new THREE.WebGPURenderer();
+// Exact LOD leaves one guide attachment. The visibility buffer still needs
+// the hardware vertex path for that attachment, including the uncolored mesh.
+const pipeline = historyMode === "visibility" ? new VisibilityBufferDrawingPipeline({ lodThreshold: 0 })
+  : historyMode === "meshlet" ? new MeshletDrawingPipeline() : null;
+if (pipeline) renderer.drawingPipeline = pipeline;
 await renderer.init();
 renderer.setSize(innerWidth, innerHeight);
 const scene = new THREE.Scene();
@@ -24,8 +31,14 @@ let view = camera;
 const sun = new THREE.DirectionalLight(0xffefdd, 3);
 sun.position.set(-2, 4, 1);
 sun.castShadow = true;
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12),
-  new THREE.MeshStandardMaterial({ color: 0x7799aa, roughness: 0.05, metalness: 0.7 }));
+// Opaque graphs can discard pixels even when alphaTest is zero. Keep this
+// receiver on its original material while the cubes draw indirectly.
+const ground = new THREE.MeshStandardNodeMaterial({ color: 0x7799aa, roughness: 0.05, metalness: 0.7 });
+ground.opacityNode = THREE.TSL.Fn(() => {
+  THREE.TSL.Discard(THREE.TSL.uv().x.lessThan(0.36));
+  return THREE.TSL.float(1);
+})();
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12),ground);
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 const parent = new THREE.Group();
@@ -51,6 +64,21 @@ for (let i = 4; i < copies; i++) {
 other.position.set(0, 0.45, -1.25);
 parent.add(cubes);
 scene.add(sun, new THREE.HemisphereLight(0xaabbee, 0x493326), floor, parent, other);
+// A coherent fallback can produce exactly the same image. Exercise the
+// actual addon and require indirect draws in both submissions as well.
+let guides = 0, color = 0, receivers = 0;
+if (pipeline) {
+  await renderer.compileAsync(scene, camera);
+  const draw = renderer.renderObject.bind(renderer);
+  renderer.renderObject = (object, world, eye, geometry, material, ...args) => {
+    if (world === scene && eye === view && object === floor && !geometry.indirect) receivers++;
+    if (world === scene && eye === view && geometry.indirect) {
+      if (material instanceof THREE.MeshBasicNodeMaterial) guides++;
+      else color++;
+    }
+    draw(object, world, eye, geometry, material, ...args);
+  };
+}
 let frame = 0;
 renderer.setAnimationLoop(() => {
   switch (frame++) {
@@ -85,5 +113,11 @@ renderer.setAnimationLoop(() => {
     case 29: view = camera; break;
     case 30: cubes.layers.set(0); cubes.castShadow = true; break;
   }
+  // The boxes have just one detail level. Changing the guide attachments
+  // during motion must leave the image and accumulated history unchanged.
+  if (pipeline) pipeline.lodThreshold = frame >= 3 && frame < 12 ? 0 : 1;
+  guides = color = receivers = 0;
   renderer.render(scene, view);
+  if (pipeline && receivers !== 2) throw new Error(`Missing direct coverage at frame ${frame}`);
+  if (pipeline && (!guides || guides !== color)) throw new Error(`Meshlet frame ${frame} drew ${guides} guides and ${color} color batches`);
 });

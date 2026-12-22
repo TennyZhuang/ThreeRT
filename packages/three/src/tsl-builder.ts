@@ -6,6 +6,7 @@ import {
   Builder,
   OverrideContext,
   builderRenderer,
+  assignmentScope,
   textureMatrixUniform,
   T,
   type BuildContext,
@@ -14,7 +15,16 @@ import {
   type SampledTexture,
   type Uniform,
 } from "./tsl-compat.ts";
-import { Overrides, NestedOverrides, ColorCheck, SurfaceOutputs, UniformRead, StorageRead } from "./tsl-overrides.ts";
+import {
+  Overrides,
+  NestedOverrides,
+  ColorCheck,
+  SurfaceOutputs,
+  UniformRead,
+  StorageRead,
+  isStorageElement,
+  isUniformElement,
+} from "./tsl-overrides.ts";
 import {
   ATTRIBUTES,
   VERTEX_ATTRIBUTES,
@@ -163,13 +173,13 @@ export class HitBuilder extends Builder {
   /** The nodes three.js updates as a frame, a render or an object begins, as the slots built have them. */
   override addNode(node: Node): void {
     super.addNode(node);
-    this.colorCheck?.visit(node);
-    if (this.hybrid?.surfaceFootprint && node.isAssignNode) this.assigned.add(node.targetNode.getScope());
+    const target = node.isAssignNode ? assignmentScope(node.targetNode, this) : undefined;
+    this.colorCheck?.visit(node, target);
+    if (this.hybrid?.surfaceFootprint && target) this.assigned.add(target);
     if (this.directInputs) {
       // A TSL assignment target is resolved before overrideNodes replaces
       // the corresponding read with an immutable function parameter.
-      if (node.isAssignNode) {
-        const target = node.targetNode.getScope();
+      if (target) {
         if (
           this.directInputs.has(target) ||
           (!target.isVarNode &&
@@ -380,7 +390,7 @@ export class HitBuilder extends Builder {
       this.inputs.litOutput = false;
       this.readsField = false;
       this.readsStorage = false;
-      const overrides = new Overrides(inputs, n => this.attributeBuffer(n));
+      const overrides = new Overrides(this, inputs, n => this.attributeBuffer(n));
       const mode = this.hybrid?.surfaceFootprint;
       const checked = mode === "rgb" && value instanceof ColorCheck ? value : undefined;
       if ((mode === true || checked) && !this.carries && this.kind === "hit" && !this.directInputs) {
@@ -489,7 +499,7 @@ export class HitBuilder extends Builder {
   attributeBuffer(node: Node): Node {
     const type: string = node.getNodeType(this);
     const zero = () => T.expression(this.generateConst(type), type);
-    if (node.isArrayBufferElementNode && node.node?.isArrayBufferNode) {
+    if (isUniformElement(node)) {
       const source = node.node,
         length = source.array.length;
       const element: string = source.elementType;
@@ -536,7 +546,7 @@ export class HitBuilder extends Builder {
       );
       return integer || width === 4 ? read : read["xyzw".slice(0, width)];
     }
-    if (node.isStorageArrayElementNode) {
+    if (isStorageElement(node)) {
       // Only a direct element is constant over the quad. An arbitrary
       // gather can address a different particle and needs its own binding.
       const input = node.node.value;
@@ -658,7 +668,7 @@ export class HitBuilder extends Builder {
         // Do not probe a gameplay callback with synthetic objects. The
         // compute path can allocate a distinct output per mesh when needed.
         if (owner.updateType === "object" && !owner.isTextureNode &&
-            !(this.kind === "hit" && textureMatrixUniform(owner, this.textureUniforms.values()))) {
+            !(this.kind === "hit" && uniform.type === "mat3" && textureMatrixUniform(owner, this.textureUniforms.values()))) {
           this.perObject = true;
         }
       } else if (owner !== null && this.kind !== "particle" && ofEachObject(owner, this)) {

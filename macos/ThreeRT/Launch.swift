@@ -20,6 +20,11 @@ struct Launch {
     let url: URL
     /// "webgpu" | "webgl" | "hybrid".
     let renderer: String
+    /// Packages import the host's Three.js. A hosted WebGPU title typically
+    /// carries its own copy, but its feature check uses the host renderer.
+    var needsThree: Bool {
+        kind == .package || renderer == "hybrid" || renderer == "webgl" || game["rendererRequirements"] != nil
+    }
     let scope: Resources.Scope
     let pins: [URL: String]
     /// The most pixels (height) the title asks for.

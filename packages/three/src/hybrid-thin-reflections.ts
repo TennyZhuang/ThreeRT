@@ -1,6 +1,5 @@
 import type * as THREE from "three/webgpu";
-import { Fn, cameraNear, float, ivec2, positionView, screenCoordinate, textureLoad, vec2, vec3 } from "three/tsl";
-import { replaceRadiance } from "./hybrid-receiver.ts";
+import { Fn, cameraNear, float, ivec2, positionView, screenCoordinate, textureLoad, vec2, vec3, vec4 } from "three/tsl";
 
 // A second depth buffer keeps alpha-blended geometry out of the opaque
 // motion history, the irradiance cache and the screen-space shadow mask.
@@ -72,7 +71,7 @@ export const thinTrace = (recover = false) => /* wgsl */ `
       query = EyeRay(p.xyz,receiverBias(p,n,size),n,n,phase,guide.w,guide.z,0u,u32(params.bounce.y));
     }
     // A pane stores depth in alpha. Only opaque taps share the PDF weight.
-    let light = indirect(query.position,query.bias,query.normal,query.gloss,query.phase,query.rough,query.metal,
+    let light = indirect(layer==1u,query.position,query.bias,query.normal,query.gloss,query.phase,query.rough,query.metal,
                          id.xy,query.diffuse,query.specular,layer==0u${recover ? " && !repair" : ""});
     if (layer==0u) { radiance=light; }
     else { reflected=vec4f(light[1].rgb,reflected.a); }
@@ -81,10 +80,10 @@ export const thinTrace = (recover = false) => /* wgsl */ `
 
 // Only the front pane owns the sample. Depth-gate each tap and retain
 // Three's radiance on deeper layers, at silhouettes or when no ray fits.
-export function replaceThinRadiance(
+export function resolveThinRadiance(
   target: THREE.StorageTexture, half: boolean, ortho: boolean, visible: THREE.Node<"float">
 ) {
-  return Fn((builder) => {
+  return Fn(() => {
     const range = (ortho ? positionView.z.negate().sub(cameraNear) : positionView.length()).toVar();
     const coord = screenCoordinate.xy.mul(half ? 0.5 : 1).sub(0.5).toVar();
     const base = coord.floor().toVar(), delta = coord.fract().toVar();
@@ -98,8 +97,7 @@ export function replaceThinRadiance(
       sum.addAssign(tap.rgb.mul(w));
       mass.addAssign(w);
     }
-    const radiance = sum.div(mass.max(0.0001)).max(0).mul(visible);
-    replaceRadiance(builder, radiance, mass.mul(5).saturate());
-    return vec3(0);
+    const radiance = sum.div(mass.max(0.0001)).mul(visible);
+    return vec4(radiance, mass.mul(5).saturate());
   })();
 }

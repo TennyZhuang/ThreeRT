@@ -8,6 +8,7 @@ import { installRuntime, installThreeRTCapabilities } from "../../runtime/js/ind
 import { defineHandlers } from "../../runtime/js/core/events.ts";
 import { surfaces } from "../../runtime/js/shared/surfaces.ts";
 import { installWebGPU } from "./webgpu.ts";
+import { supportsRayQueries } from "./admission.ts";
 
 installRuntime();
 installWebGPU();
@@ -16,13 +17,17 @@ installWebGPU();
 if (__native.sys.readAsset) Object.assign(__native.sys, { surfaces, defineHandlers });
 
 const rt = installThreeRTCapabilities();
-rt.setComputeCapabilities({ backend: "webgpu-compute", workers: 1 });
-rt.registerRenderer({
+const native = (globalThis as { __native?: {
+  gpu?: { createRayScene?: unknown; rayLibrary?: string }; sys?: { mode?: string };
+} }).__native;
+const rays = supportsRayQueries(native?.gpu) && native?.sys?.mode !== "raster" && native?.sys?.mode !== "maps";
+if (native?.gpu) rt.setComputeCapabilities({ backend: "webgpu-compute", workers: 1 });
+if (native?.gpu) rt.registerRenderer({
   descriptor: {
     id: "webgpu",
     paradigm: "raster",
     priority: 80,
-    features: ["tsl", "compute", "custom-postfx", "npr", "fp16-hdr"],
+    features: ["tsl", "compute", "custom-postfx", "npr", "fp16-hdr", ...(rays ? ["hw-rt"] : [])],
     installed: true,
     label: "Native WebGPU (wgpu)",
   },

@@ -73,7 +73,22 @@ const stereoChoice = ThreeRT.resolveRenderer({
 });
 ```
 
-### App manifest (`ThreeRTManifest`)
+### App and distribution manifests
 
-The same `RendererPreference` shape is used by `ThreeRTManifest` (`schemaVersion: 1`) so build-time
-bundlers and future on-demand hosts can inspect an app's preference before booting the guest.
+Use `rendererRequirements` in a project's `threert.json` to pass a `RendererPreference`.
+For example, `"rendererRequirements": { "requiredFeatures": ["meshlet", "hw-rt"] }`
+requires both clustered drawing and hardware ray queries. The delivery service and the
+local resolver share `matchRenderer`. One installed backend has to meet every requirement,
+including when `fallback` is `"best"`.
+
+The string `renderer` selects the project mode (`"webgpu"` or `"hybrid"`). For standalone
+builds, an object in `renderer` is shorthand for `rendererRequirements`. Use only one
+requirements object. Downloadable projects keep the mode and requirements separate in
+`files.json`. A standalone build writes the requirements to `app.json` as `renderer`
+and binds them to the game script with `entryDigest`.
+
+The WebGPU hybrid host reports `hw-rt` when the native device exposes the ray-query path.
+Library clients do the same for hybrid packages, unless the person turned ray tracing off.
+The Meshlet check waits for meshoptimizer, submits culled geometry and reads back a test pixel.
+Only a successful check adds `meshlet` to the active renderer. A fresh host starts without that result.
+See [Game delivery](GAME-DELIVERY.md) for publisher order, probe lifetime and launch checks.

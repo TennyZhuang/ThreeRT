@@ -3,6 +3,8 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { TitleInput } from "./capabilities.ts";
+import type { RendererPreference } from "../../runtime/js/core/capabilities.ts";
+import { rendererPreference } from "../../runtime/js/core/requirements.ts";
 import {
   manifestToCatalogGame,
   projectControls,
@@ -13,7 +15,7 @@ import {
 } from "./manifest.ts";
 import type { Entry } from "../tools/plan-cache.ts";
 
-type Listing = { slug: string; title: string; input?: TitleInput; badge?: string };
+type Listing = { slug: string; title: string; input?: TitleInput; badge?: string; rendererRequirements?: RendererPreference };
 export type Hosted = Entry & Listing & { shortTitle?: string; aliases?: string[] } & Record<string, any>;
 type Source = { id: string; name?: string; default?: boolean; kind: string; url?: string; updated?: string; description?: string; collection?: string;
   /** Listed by default only on game handhelds (Menu.java defaultHidden): elsewhere the user turns it on. */
@@ -109,6 +111,7 @@ export function readSources(root = import.meta.dirname) {
         });
       }
       for (const entry of installed(feed)) {
+        if (entry.rendererRequirements !== undefined) rendererPreference(entry.rendererRequirements);
         const game = { ...entry, source: source.id };
         if (game.roomRequired) game.badge = "Room required";
         hosted.push(game);
@@ -116,6 +119,7 @@ export function readSources(root = import.meta.dirname) {
       }
     }
     for (const { cover, ...entry } of listed as (Listing & { cover?: string; controls?: ControlsSpec })[]) {
+      if (entry.rendererRequirements !== undefined) rendererPreference(entry.rendererRequirements);
       // A listed title's cover (a file beside sources.json) travels in catalog.json as hosted covers do.
       if (cover) {
         const type = coverTypes[extname(cover).toLowerCase()];

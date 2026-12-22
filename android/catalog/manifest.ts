@@ -3,6 +3,8 @@
 // Pure TypeScript with no Node fs imports so both build tools and JSC guests share it.
 import { validateInput, type TitleInput } from "./capabilities.ts";
 import { hybridSettingError } from "../../packages/three/src/hybrid-settings.ts";
+import type { RendererPreference } from "../../runtime/js/core/capabilities.ts";
+import { rendererPreference } from "../../runtime/js/core/requirements.ts";
 
 export const RESOLUTIONS = [540, 720, 900, 1080] as const;
 export type ResolutionHeight = typeof RESOLUTIONS[number];
@@ -281,7 +283,9 @@ export interface ThreeRTManifest {
   html?: string;
   /** "webgpu" (default), or "hybrid": three.js WebGPURenderer with ThreeRT's ray-traced
    * lighting in the desktop clients (webgpu/HYBRID.md); raster where there are no ray queries. */
-  renderer?: "webgpu" | "hybrid";
+  renderer?: "webgpu" | "hybrid" | RendererPreference;
+  /** Required device features and renderer preferences, independent of the source Web API. */
+  rendererRequirements?: RendererPreference;
   /** Ray tracing settings for "hybrid" (packages/three/src/hybrid.ts RayTracingOptions). */
   hybrid?: Record<string, string | number | boolean>;
   /** A 16:9 picture for libraries: a PNG, JPEG or WebP inside the project, or an https URL. */
@@ -301,8 +305,23 @@ const KNOWN_FIELDS = new Set([
   "$schema", "schemaVersion", "id", "aliases", "name", "shortName", "author", "genre", "badge",
   "version", "build", "entry", "assets", "icon", "cover", "splash", "resolution", "origin",
   "input", "limits", "controls", "guide", "companion", "quality", "trial", "pgo",
-  "description", "root", "html", "renderer", "hybrid", "poster", "web", "package",
+  "description", "root", "html", "renderer", "rendererRequirements", "hybrid", "poster", "web", "package",
 ]);
+
+/** A renderer object is shorthand for rendererRequirements. Keep the project's
+ * renderer mode and the hosted origin's Web API separate from these constraints. */
+export function rendererRequirements(m: { renderer?: unknown; rendererRequirements?: unknown }): RendererPreference | undefined {
+  if (typeof m.renderer === "string") {
+    if (m.renderer !== "webgpu" && m.renderer !== "hybrid") {
+      throw new TypeError('renderer must be "webgpu", "hybrid" or a renderer requirements object');
+    }
+  } else if (m.renderer !== undefined) {
+    if (m.rendererRequirements !== undefined) throw new TypeError("Specify renderer requirements only once, in renderer or rendererRequirements");
+    return rendererPreference(m.renderer);
+  }
+  return m.rendererRequirements === undefined ? undefined : rendererPreference(m.rendererRequirements);
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -490,9 +509,7 @@ export function validateManifestSchema(raw: unknown, opts: { requireBuild?: bool
   if (m.description !== undefined && (typeof m.description !== "string" || !m.description.trim() || m.description.length > 400)) {
     problems.push("description must be 1 to 400 characters");
   }
-  if (m.renderer !== undefined && m.renderer !== "webgpu" && m.renderer !== "hybrid") {
-    problems.push('renderer must be "webgpu" or "hybrid"');
-  }
+  try { rendererRequirements(m); } catch (error) { problems.push((error as Error).message); }
   if (m.hybrid !== undefined) {
     if (!isRecord(m.hybrid)) problems.push("hybrid must be an object of ray tracing settings");
     else {
@@ -768,6 +785,7 @@ export function manifestToCatalogGame(m: ThreeRTManifest, sourceId: string, slug
   const externalLobby = m.origin?.mode === "external-lobby";
   const slug = slugOverride ?? m.origin?.slug ?? m.id;
   const { resolution, quality } = normalizeQuality(m);
+  const requirements = rendererRequirements(m);
   return {
     id: m.id,
     slug,
@@ -790,6 +808,7 @@ export function manifestToCatalogGame(m: ThreeRTManifest, sourceId: string, slug
     ...(m.origin?.pageUrl ? { pageUrl: m.origin.pageUrl } : {}),
     ...(m.origin?.playUrl ? { playUrl: m.origin.playUrl } : {}),
     ...(m.origin?.renderer ? { renderer: m.origin.renderer } : {}),
+    ...(requirements ? { rendererRequirements: requirements } : {}),
     ...(!externalLobby && m.entry ? { entry: m.entry } : {}),
     ...(m.origin?.entrySha256 ? { entrySha256: m.origin.entrySha256 } : {}),
     ...(m.origin?.pageFiles?.length ? { pageFiles: m.origin.pageFiles } : {}),

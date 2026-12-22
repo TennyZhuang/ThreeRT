@@ -5,10 +5,12 @@
 // game is played, adapted and scaled (android/INPUT.md, android/catalog/manifest.ts).
 // The Android build, the iOS build and hosted catalog sources read the same
 // validated contract, staged next to a standalone bundle as app.json.
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, readFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import {
   normalizeQuality,
+  rendererRequirements,
   validateManifestSchema,
   type ThreeRTManifest,
   type ResolutionHeight,
@@ -95,6 +97,7 @@ export function projectInput(m: AppManifest, controls = m.controls) {
 
 /** The part of the manifest the shells read at launch (staged as app.json). */
 export function shellConfig(m: AppManifest) {
+  const renderer = rendererRequirements(m);
   return {
     name: m.name,
     id: m.id,
@@ -102,6 +105,7 @@ export function shellConfig(m: AppManifest) {
     build: m.build,
     ...normalizeQuality(m),
     ...projectInput(m),
+    ...(renderer ? { renderer } : {}),
     ...(m.shortName ? { shortName: m.shortName } : {}),
     ...(m.limits ? { limits: m.limits } : {}),
     ...(m.trial ? { trial: m.trial } : {}),
@@ -109,4 +113,28 @@ export function shellConfig(m: AppManifest) {
     // The bundle stages a splash image as splash.png beside app.json.
     ...(typeof m.splash === "object" ? { splash: { ...m.splash, ...(m.splash.image ? { image: "splash.png" } : {}) } } : {}),
   };
+}
+
+// Bind the staged requirements to the exact script the host will evaluate.
+// This catches stale build folders. Authenticating a release is the publisher's job.
+export function entryDigest(m: Pick<ReturnType<typeof shellConfig>, "id" | "version" | "build" | "renderer">, source: Uint8Array | string) {
+  const metadata = [m.id, m.version, m.build, m.renderer ?? {}];
+  return createHash("sha256").update(JSON.stringify(metadata)).update("\0").update(source).digest("hex");
+}
+
+export function stagedApp(m: AppManifest, source: Uint8Array | string) {
+  const app = shellConfig(m);
+  return { ...app, entryDigest: entryDigest(app, source) };
+}
+
+// Mobile apps share a shell even when their game IDs and signing identities differ.
+// Hash only the host inputs so a probe and game built together can be matched.
+export async function nativeHostDigest(target: string, files: string[]) {
+  const host = createHash("sha256").update(target);
+  for (const file of files) {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    host.update(hash.digest());
+  }
+  return host.digest("hex");
 }

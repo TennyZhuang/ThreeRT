@@ -24,7 +24,40 @@ For full path tracing, use `PathTracedRenderer` and `PathTracedRendererParameter
 
 ## Hybrid ray tracing for WebGPURenderer
 
-For three.js **r187** applications using `three/webgpu`, the optional `@threert/three/hybrid` entry adds ray-traced lighting to the main view. The ThreeRT hybrid host exposes native ray queries. With an ordinary WebGPU device the pass forwards the draw to the existing renderer.
+For three.js **r188** applications using `three/webgpu`, the optional `@threert/three/hybrid` entry adds ray-traced lighting to the main view. The ThreeRT hybrid host exposes native ray queries. With an ordinary WebGPU device the pass forwards the draw to the existing renderer.
+
+```ts
+import { HybridRenderer } from "@threert/three/hybrid";
+
+const renderer = new HybridRenderer();
+await renderer.init();
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+```
+
+`HybridRenderer` extends `WebGPURenderer`. Three.js creates the device. The first eligible main view creates the ray pass. Inspect `renderer.hybridStats?.active` after rendering.
+
+If your game requires Meshlet, declare `rendererRequirements.requiredFeatures` with `["meshlet"]` in `threert.json`. The host verifies support before loading game code and installs the pipeline during initialization. You can also supply your own instance before calling `init()`.
+
+```ts
+import { HybridRenderer } from "@threert/three/hybrid";
+import { MeshletDrawingPipeline } from "three/addons/pipelines/MeshletDrawingPipeline.js";
+
+const renderer = new HybridRenderer();
+renderer.drawingPipeline = new MeshletDrawingPipeline();
+await renderer.init();
+```
+
+Standard drawing remains the default. Three.js prepares meshlets progressively. To prepare them before the first draw, call `await renderer.compileAsync(scene, camera)` once the scene is ready.
+
+The guide and color passes share one meshlet selection, including culling, detail levels and instance transforms. Skinned meshes and materials with custom coverage, including `Discard()` in color or opacity graphs, use ordinary draws alongside eligible batches. Prewarming and coverage inspection may require ordinary draws for a whole view. An application render-object hook or an unknown drawing pipeline keeps control of drawing and skips ray tracing.
+
+For an application MRT named `velocity`, rigid motion follows each camera, source object and local instance across batch reordering and transitions to ordinary drawing. The pass reuses compatible batches from the scene and camera render list, including those prepared by Three.js. Detaching the pass releases its own lookup buffers. Three.js still owns and invalidates its batches when the view changes.
+
+With `VisibilityBufferDrawingPipeline`, hybrid draws use hardware rasterization. A camera that also uses software visibility keeps separate batches for the two modes.
+
+Ray queries keep the original triangles of the selected scene objects, including offscreen casters. Simplified surfaces can differ from this geometry. To reduce self-intersection, the pass checks the source instance and face orientation within a pixel of the visible surface. Meshes with multiple detail levels can incur one short ray per shaded sample and an extra attachment. To compare against the original geometry, set both `lodThreshold` and `coarseScreenRadius` to zero in Three's drawing pipeline. This also removes the attachment for meshlet surface IDs.
+
+For an existing plain `WebGPURenderer`, install a detachable pass once per renderer. A renderer created by the native entry already manages its main view.
 
 ```ts
 import { enableHybridRayTracing } from "@threert/three/hybrid";
@@ -307,7 +340,7 @@ Nothing is put in its place for the application: what the path tracer is to have
 (`rayTraced`, below), and the warning names it where it is what the slot's nodes read (`dropped[].alternative`).
 A node material is compiled when it is first drawn and again when `material.needsUpdate` is set; materials with the
 same nodes share one function. Where `emissiveNode` is set the material's own `emissive` colour is not used, as in
-three.js. The compiler was written against three.js r187 (its `overrideNodes` and `inlineVaryings` context).
+three.js. The compiler targets three.js r188 (its `overrideNodes` and `inlineVaryings` context).
 
 ### A node of the path tracer's own: `rayTraced`
 

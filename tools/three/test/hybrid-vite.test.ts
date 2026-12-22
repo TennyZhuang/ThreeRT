@@ -97,14 +97,16 @@ test("desktop project assets are served relative to the declared site root", t =
     input: { gamepad: { needs: ["input.buttons"] }, touch: { needs: ["input.touch"], controls: "page" } },
   };
   const args = ["build", "desktop", "--renderer", "hybrid", "--project", root, "--out", out, "--js-only"];
-  save("threert.json", JSON.stringify(app));
-  const plain = desktopArgs(parseArgs(args));
-  assert.equal(plain[plain.indexOf("--base") + 1], join(root, "src"));
-  save("threert.json", JSON.stringify({ ...app, hybrid: { quality: "high" } }));
-  const result = spawnSync(process.execPath, [desktop, ...args], { encoding: "utf8", windowsHide: true });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  const { files } = pageOf(readFileSync(join(out, "sample.js"), "utf8"));
-  assert.deepEqual(Object.keys(files), ["/scene/data.txt"]);
+  for (const hybrid of [undefined, { quality: "high" }]) {
+    save("threert.json", JSON.stringify({ ...app, hybrid }));
+    const result = spawnSync(process.execPath, [desktop, ...args], { encoding: "utf8", windowsHide: true });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const { files } = pageOf(readFileSync(join(out, "sample.js"), "utf8"));
+    assert.deepEqual(Object.keys(files), ["/scene/data.txt"]);
+    const staged = JSON.parse(readFileSync(join(out, "app.json"), "utf8"));
+    assert.equal(staged.id, app.id);
+    assert.equal(staged.renderer, undefined);
+  }
 });
 
 test("standalone CLI entries respect nested package boundaries and asset mounts", async t => {
@@ -171,6 +173,13 @@ test("explicit esbuild skips Vite, the HTML adapter and automatic public assets"
   assert.ok(!existsSync(out));
 });
 
+test("the Meshlet probe cannot stand in for an application's renderer import", async t => {
+  const { save } = fixture(t);
+  const entry = save("src/main.ts", "globalThis.entered = true;");
+  await assert.rejects(bundleHybridEntry(entry, { renderer: { requiredFeatures: ["meshlet"] } }),
+    /Expected a source entry importing WebGPURenderer or HybridRenderer/);
+});
+
 test("an invalid entry, linked asset destination or overlapping output cannot modify the project", async t => {
   const { root, save, entry, out } = fixture(t);
   const assets = join(root, "assets");
@@ -211,6 +220,20 @@ test("an invalid entry, linked asset destination or overlapping output cannot mo
   assert.match(imported.stderr, /Refusing to overwrite imported source/);
   assert.equal(readFileSync(original, "utf8"), sample);
   assert.ok(!existsSync(join(root, "sample.js")));
+  const config = save("app.json", '{"title":"original"}');
+  save("src/main.ts", sample + ' import config from "../app.json"; console.log(config);');
+  // Linking a loose script leaves the imported JSON file alone.
+  await bundleHybridEntry(entry, { base: root, out: root });
+  save("threert.json", JSON.stringify({ name: "Game", id: "com.example.game", version: "1", build: 1,
+    entry: "src/main.ts", input: { gamepad: { needs: ["input.buttons"] } } }));
+  const metadata = spawnSync(
+    process.execPath,
+    [cli, "--renderer", "hybrid", "--js-only", "--project", root, "--out", root],
+    { encoding: "utf8", windowsHide: true }
+  );
+  assert.notEqual(metadata.status, 0);
+  assert.match(metadata.stderr, /Refusing to overwrite imported source/);
+  assert.equal(readFileSync(config, "utf8"), '{"title":"original"}');
 });
 
 test("missing Vite is actionable and config errors clean up the isolated directory", async t => {
@@ -294,6 +317,7 @@ test(
       "src/main.ts",
       [
         'import * as THREE from "three";',
+        'import { HybridRenderer } from "@threert/three/hybrid";',
         'import { float } from "three/tsl";',
         'import feature from "virtual:fixture";',
         'import alias from "@fixture";',
@@ -301,7 +325,7 @@ test(
         'const files = import.meta.glob("./data/*.ts", { eager: true });',
         'if (import.meta.hot) console.log("marker-hot");',
         'const logo = new URL("./mark.svg", import.meta.url);',
-        "console.log(THREE.WebGPURenderer, float, feature, alias, files, import.meta.env.VITE_MARKER, logo, import.meta.url);",
+        "console.log(HybridRenderer, THREE.WebGPURenderer, float, feature, alias, files, import.meta.env.VITE_MARKER, logo, import.meta.url);",
       ].join("\r\n")
     );
     const code = await bundleHybridEntry(entry, { out, assets: join(root, "public") });
@@ -342,6 +366,7 @@ test(
         build: 1,
         entry: "src/main.ts",
         assets: "public",
+        rendererRequirements: { requiredFeatures: ["meshlet"] },
         input: { gamepad: { needs: ["input.buttons"] } },
       })
     );
@@ -365,6 +390,8 @@ test(
     const rebuilt = readFileSync(join(out, "sample.js"), "utf8");
     assert.equal(rebuilt.split("\n", 1)[0], manifestLine);
     assert.ok(rebuilt.includes("prewarm:!0"));
+    assert.match(rebuilt, /Meshlet draw/);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "app.json"), "utf8")).renderer, { requiredFeatures: ["meshlet"] });
     assert.ok(existsSync(join(out, "runtime.js")));
     assert.ok(existsSync(join(out, "hud.js")));
     const alt = save("ui/start.html", "<main>alternate</main>");

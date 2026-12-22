@@ -312,8 +312,9 @@ public sealed class Page
         var pad = Asset("pad.js");
         if (runtime == null || player == null || pad == null) { Fail("ThreeRT is missing its page runtime. Reinstall the app."); return; }
         var hybrid = launch.Renderer == "hybrid";
-        var three = Asset(hybrid ? "three-hybrid.js" : "three.js");
-        if ((hybrid || launch.Renderer == "webgl") && three == null) { Fail("ThreeRT is missing three.js. Reinstall the app."); return; }
+        var needsThree = launch.Scope is Resources.Scope.Package || hybrid || launch.Renderer == "webgl" || launch.Game["rendererRequirements"] != null;
+        var three = needsThree ? Asset(hybrid ? "three-hybrid.js" : "three.js") : null;
+        if (needsThree && three == null) { Fail("ThreeRT is missing three.js. Reinstall the app."); return; }
         // What this PC has and the scheme the title declares for it (android/INPUT.md): the keyboard mode, so the page
         // runs as the desktop page it was written as. The library has already said when a title cannot be played
         // here; this refuses one that got past it.
@@ -360,7 +361,7 @@ public sealed class Page
         if (!Check(Native.threert_start(layer, drawable.Item1, drawable.Item2, (float)(drawable.Item2 / PlayerView.StageHeight), boot.ToJsonString(), runtime))) return;
         // What the page's GPU is and whether it traces (Settings' capability line, the lock's adapter).
         if (!Check(Native.threert_eval(RayDevice.Probe, "gpu-probe.js"))) return;
-        if (three != null && (hybrid || launch.Renderer == "webgl") && !Check(Native.threert_eval(three, hybrid ? "three-hybrid.js" : "three.js"))) return;
+        if (three != null && !Check(Native.threert_eval(three, hybrid ? "three-hybrid.js" : "three.js"))) return;
         if (!Check(Native.threert_eval(pad, "pad.js"))) return;
         if (!Check(Native.threert_eval(player, "player.js"))) return;
         if (!visible) Check(Native.threert_visible(0));

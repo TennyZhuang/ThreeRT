@@ -355,7 +355,9 @@ export class BounceMaterials {
   get materialLightsChanged() { return this.lightLists?.materialChanged ?? false; }
 
   sceneLight(light: THREE.Light) {
-    this.lists().scene.push(light);
+    // r188 keeps LightProbe for loading old scenes, but the camera no
+    // longer evaluates it. An explicit material-local list is still checked.
+    if (light.constructor !== THREE.LightProbe) this.lists().scene.push(light);
   }
 
   finishLights(lights: readonly THREE.Light[], params: Float32Array) {
@@ -1445,6 +1447,24 @@ fn environment(d: vec3f) -> vec3f {
   return mapAt(params.env.x, vec2f(st.x,1.0-st.y), false).rgb * radiance;
 }
 
+// Since r188, ambient and hemisphere lights also illuminate the specular
+// lobe. Remove their distant radiance only along blocked directions.
+fn distantLight(d: vec3f) -> vec3f {
+  ${listed ? `let list = u32(params.sky.w);
+  if (list != 0u) {
+    let header = materialLights[list].source;
+    var light = header.rgb;
+    for (var i = 0u; i < u32(header.w); i++) {
+      let l = materialLights[list+1u+i];
+      if (l.source.w == -1.0) {
+        light += select(l.falloff.rgb,l.energy.rgb,dot(d,l.source.xyz) > 0.0);
+      }
+    }
+    return light / PI;
+  }` : ""}
+  return select(params.ground.rgb,params.sky.rgb,dot(d,params.up.xyz) > 0.0) / PI;
+}
+
 // Soft shoulder on isolated, extremely bright indirect samples. Preserve
 // hue and leave ordinary HDR colours and sharp reflections alone.
 fn limitRadiance(value: vec3f, ceiling: f32) -> vec3f {
@@ -1544,22 +1564,33 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let nov = saturate(dot(-d, m.normal));
     let coatF = coat.x * f_schlick(vec3f(0.04), vec3f(1), saturate(dot(-d,fx.coatNormal))).x;
     let baseWeight = 1.0 - coatF;
-    ${layers ? `if (row.optics.z >= 2.0) {
+    let sheet = ${layers ? "row.optics.z >= 2.0" : "false"};
+    var coverage = 1.0;
+    if (sheet || (u32(row.inputs.w) & 2u) != 0u) {
       setChannels(row,resolved.triangle,hit.barycentrics);
-      let vertexAlpha = select(1.0,-1.0-row.optics.w,row.optics.w < 0.0);
-      var alpha = saturate(vertexAlpha * m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
-      lastSheet = hit.t;
-      if (alpha <= 0.0 && row.optics.z < 17.0) { continue; }
-      ${queued ? "" : "if (step == 0u && specularRay) { noteEmitter(hit.instance_custom_data, hit.primitive_index, p, throughput * alpha * baseWeight * m.emissive); }"}
+      let vertexAlpha = select(1.0,-1.0-row.optics.w,sheet && row.optics.w < 0.0);
+      coverage = saturate(vertexAlpha * m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
+      ${layers ? `if (sheet) {
+        lastSheet = hit.t;
+        if (coverage <= 0.0 && row.optics.z < 17.0) { continue; }
+      }` : ""}
+    }
+    // Continue through primary transmission and sheets, stopping at
+    // the first scattering event. A window can hide a bright source.
+    ${queued ? "" : "if (step == 0u && specularRay) { noteEmitter(hit.instance_custom_data, hit.primitive_index, p, throughput * coverage * baseWeight * m.emissive); }"}
+    // Share lighting and its shadow queries across opaque and layered hits
+    // so drivers only inline the secondary material program once.
+    let f0 = specularBase(m,fx);
+    let transmission = select(saturate(fx.transmission * (1.0-m.metallic)),0.0,sheet);
+    var lit = vec4f(0.0,0.0,0.0,1.0);
+    if (row.geometry.w <= 0.5) {
+      lit = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,transmission,u32(row.inputs.w)${directCases || lightCases ? ",h.input" : ""}${directCases ? ",props,u32(h.row.emission.w)" : ""});
+    }
+    ${layers ? `if (sheet) {
       // An additive emitter leaves the background untouched.
       let additive = row.optics.z >= 5.0 && row.optics.z < 8.0;
-      var radiance = baseWeight * m.emissive;
-      if (row.geometry.w <= 0.5) {
-        let f0 = specularBase(m,fx);
-        let lit = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,0.0,u32(row.inputs.w)${directCases || lightCases ? ",h.input" : ""}${directCases ? ",props,u32(h.row.emission.w)" : ""});
-        radiance += lit.rgb;
-        alpha *= lit.a;
-      }
+      var radiance = baseWeight * m.emissive + lit.rgb;
+      var alpha = coverage * lit.a;
       ${outputCases ? `let adjusted = finalColor(h.input,h.row,props,vec4f(radiance,alpha));
       radiance = adjusted.rgb;
       alpha = saturate(adjusted.a);` : ""}
@@ -1579,23 +1610,13 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       if (all(abs(throughput) < vec3f(0.001))) { ${reflection.event("attenuatedStops")} break; }
       continue;
     }` : ""}
-    var coverage = 1.0;
-    if ((u32(row.inputs.w) & 2u) != 0u) {
-      setChannels(row,resolved.triangle,hit.barycentrics);
-      coverage = saturate(m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
-    }
-    // Continue through primary transmission and sheets, stopping at
-    // the first scattering event. A window can hide a bright source.
-    ${queued ? "" : "if (step == 0u && specularRay) { noteEmitter(hit.instance_custom_data, hit.primitive_index, p, throughput * coverage * baseWeight * m.emissive); }"}
     ${outputCases ? `var radiance = baseWeight*m.emissive;
     if (row.geometry.w > 0.5) {
       result += throughput * coverage * finalColor(h.input,h.row,props,vec4f(radiance,coverage)).rgb;
       break;
     }` : `result += throughput * coverage * baseWeight * m.emissive;
     if (row.geometry.w > 0.5) { break; }`}
-    let f0 = specularBase(m,fx);
-    let transmission = saturate(fx.transmission * (1.0-m.metallic));
-    let shaded = lighting(p,m,ng,-d,f0,coat,baseWeight,fx,tangent,transmission,u32(row.inputs.w)${directCases || lightCases ? ",h.input" : ""}${directCases ? ",props,u32(h.row.emission.w)" : ""}).rgb;
+    let shaded = lit.rgb;
     ${outputCases ? `let adjusted = finalColor(h.input,h.row,props,vec4f(radiance+shaded,coverage));
     if ((u32(row.inputs.w) & 2u) != 0u) { coverage = saturate(adjusted.a); }
     result += throughput * coverage * adjusted.rgb;` : "result += throughput * coverage * shaded;"}
@@ -1713,7 +1734,7 @@ ${sampleDirections(diffuseBounces, true)}
     classifyHit(origin, d, sampleAddress(cell, ${diffuseBounces > 1 ? "sampleSlot" : "ray"}), mirror);
   }
 }` : ""}
-fn indirect(${sampleArguments}) -> mat2x4f {
+fn indirect(pane: bool, ${sampleArguments}) -> mat2x4f {
   var diffuse = vec3f(0);
   var specular = vec4f(0);
   var hits = 0.0;
@@ -1727,18 +1748,22 @@ ${sampleDirections(diffuseBounces, false)}
       // ceiling as a smooth reflector and test the footprint at resolve.
       diffuse += limitRadiance(hit.rgb, select(6.0,48.0,filterIrradiance));
     } else {
-      var light = limitRadiance(hit.rgb, mix(48.0, 5.0, smoothstep(0.0,0.34,rough)));
+      let ceiling = mix(48.0, 5.0, smoothstep(0.0,0.34,rough));
+      var light = limitRadiance(hit.rgb, ceiling);
       ${queued ? "" : `// Only the ordinary sequence trains the distribution. Undo MIS
       // here so that successfully guiding a light cannot erase its vote.
       if (primaryEmitter != 0u && !fromCone) {
         learnEmitter(origin, light, weight / max(pdfRatio, 1e-12), rough);
       }`}
-      ${diffuseBounces ? "" : `// Three already shades the environment. For a ray blocked by a
-      // nearby object, replace its distant radiance with that object's.
-      if (hit.w > 0.0 && params.env.x != 0.0) {
-        light -= limitRadiance(environment(d), 48.0);
-      }`}
-      if (hit.w > 0.0) { hits += pdfRatio; }
+      if (hit.w > 0.0) {
+        hits += pdfRatio;
+        // Replace Three's distant radiance only along blocked directions.
+        ${diffuseBounces ? "if (params.env.x == 0.0 || pane) { light -= distantLight(d); }" : `light -= distantLight(d);
+        if (params.env.x != 0.0) { light -= limitRadiance(environment(d), 48.0); }`}
+      }${diffuseBounces ? ` else if (params.env.x != 0.0 && !pane) { light += distantLight(d); }
+      // Three keeps the primary sky on transparent draws. Return only
+      // the change to it, including attenuation on an unobstructed ray.
+      if (pane && params.env.x != 0.0) { light -= limitRadiance(environment(d), ceiling); }` : ""}
       specular += vec4f(light * weight, hit.w * pdfRatio);
     }
   }

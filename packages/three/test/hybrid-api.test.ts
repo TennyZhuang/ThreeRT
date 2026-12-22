@@ -3,7 +3,7 @@ import test from "node:test";
 import * as T from "three/webgpu";
 import { context, Discard, float, Fn, lights, mrt, normalView, output, pass, positionGeometry, positionWorld,
   screenUV, texture, uniform, uv, vec2, vec3, vec4, wgsl, wgslFn } from "three/tsl";
-import { compileHybridView, enableHybridRayTracing, HybridViews } from "@threert/three/hybrid";
+import { compileHybridView, enableHybridRayTracing, HybridRenderer, HybridViews } from "@threert/three/hybrid";
 import { hasBeautyOutput, isRayTracingView } from "../src/hybrid-views.ts";
 import { VisibilityPipelines } from "../src/hybrid-pipelines.ts";
 import { MaterialLights } from "../src/hybrid-lights.ts";
@@ -36,18 +36,18 @@ const api = new Map<Function,string>([
   [T.WebGPURenderer,`
     clear/0 clearAsync/0 clearColor/0 clearColorAsync/0 clearDepth/0 clearDepthAsync/0 clearStencil/0
     clearStencilAsync/0 compile:r compileAsync/2 compileComputeAsync/1 compute/1 computeAsync/1 coordinateSystem:r
-    copyFramebufferToTexture/1 copyTextureToTexture/2 currentColorSpace:r currentSamples:r currentToneMapping:r
+    copyFramebufferToTexture/1 copyTextureToTexture/2 currentColorSpace:r currentDithering:r currentSamples:r currentToneMapping:r
     dispose/0 domElement:r drawingPipeline:rw getActiveCubeFace/0 getActiveMipmapLevel/0 getAnimationLoop/0
-    getArrayBufferAsync/1 getCanvasTarget/0 getClearAlpha/0 getClearColor/1 getClearDepth/0 getClearStencil/0
+    getArrayBufferAsync/1 getBackgroundBlurGenerator/0 getCanvasTarget/0 getClearAlpha/0 getClearColor/1 getClearDepth/0 getClearStencil/0
     getColorBufferType/0 getContext/0 getDrawingBufferSize/1 getMRT/0 getMaxAnisotropy/0 getOutputBufferType/0
-    getOutputRenderTarget/0 getPixelRatio/0 getRenderObjectFunction/0 getRenderTarget/0 getScissor/1
+    getOutputRenderTarget/0 getPMREMGenerator/0 getPixelRatio/0 getRenderObjectFunction/0 getRenderTarget/0 getScissor/1
     getScissorTest/0 getSize/1 getViewport/1 hasCompatibility/1 hasFeature/1 hasFeatureAsync/1 hasInitialized/0
     highPrecision:rw init/0 initRenderTarget/1 initTexture/1 initTextureAsync/1 initialized:r inspector:rw
     isOccluded/1 isOutputTarget:r needsFrameBufferTarget:r readRenderTargetPixelsAsync/5 render/2 renderAsync/2
     renderObject/7 resetState/0 resolveTimestampsAsync/0 samples:r setAnimationLoop/1 setCanvasTarget/1
     setClearAlpha/1 setClearColor/1 setClearDepth/1 setClearStencil/1 setDrawingBufferSize/3 setMRT/1
     setOpaqueSort/1 setOutputRenderTarget/1 setPixelRatio/0 setRenderObjectFunction/1 setRenderTarget/1
-    setScissor/4 setScissorTest/1 setSize/2 setTransparentSort/1 setViewport/4 waitForGPU/0`],
+    setScissor/4 setScissorTest/1 setSize/2 setTransparentSort/1 setViewport/4 updateFrame/1 waitForGPU/0`],
   [T.PassNode,`
     compileAsync/1 dispose/0 getLayers/0 getLinearDepthNode/0 getMRT/0 getPreviousTexture/1
     getPreviousTextureNode/0 getResolution/0 getResolutionScale/0 getTexture/1 getTextureNode/0 getViewZNode/0
@@ -69,8 +69,8 @@ const api = new Map<Function,string>([
     setLights/1 setup/1 setupDirectLight/3 setupDirectRectAreaLight/3 setupLights/2 setupLightsNode/1`],
 ]);
 
-test("Three r187 renderer, post-processing and material contracts",()=>{
-  assert.equal(T.REVISION,"187","Review the API inventory and native rendering fixtures on Three upgrades");
+test("Three r188 renderer, post-processing and material contracts",()=>{
+  assert.equal(T.REVISION,"188","Review the API inventory and native rendering fixtures on Three upgrades");
   const bases = [Object.prototype,T.Material.prototype,T.Node.prototype,T.EventDispatcher.prototype];
   for(const [cls,names] of api){
     const actual:string[]=[];
@@ -86,9 +86,9 @@ test("Three r187 renderer, post-processing and material contracts",()=>{
   }
 });
 
-test("every physical NodeMaterial slot has an explicit r187 route",()=>{
+test("every physical NodeMaterial slot has an explicit r188 route",()=>{
   const inputs = {
-    colorNode:vec3(0.4), normalNode:vec3(0,0,1), opacityNode:float(.5),
+    colorNode:vec3(0.4), lightMapNode:vec3(.25), normalNode:vec3(0,0,1), opacityNode:float(.5),
     alphaTestNode:float(.2), maskNode:uv().x.greaterThan(.25),
     aoNode:float(.7), envNode:vec3(.5), emissiveNode:vec3(.5), metalnessNode:float(.3), roughnessNode:float(.6),
     clearcoatNode:float(.25), clearcoatRoughnessNode:float(.3), clearcoatNormalNode:vec3(0,0,1),
@@ -106,7 +106,7 @@ test("every physical NodeMaterial slot has an explicit r187 route",()=>{
   const raster=["geometryNode","vertexNode","depthNode"];
   const all=[...Object.keys(inputs),...positions,...lighting,...custom,...raster];
   const actual=Object.keys(new T.MeshPhysicalNodeMaterial()).filter(k=>k.endsWith("Node"));
-  assert.equal(all.length,45);
+  assert.equal(all.length,46);
   assert.deepEqual(all.sort(),actual.sort());
   for(const [slot,node] of Object.entries(inputs)){
     const m=Object.assign(new T.MeshPhysicalNodeMaterial(),{[slot]:node});
@@ -123,7 +123,7 @@ test("every physical NodeMaterial slot has an explicit r187 route",()=>{
   extra.mrtNode=mrt({normal:normalView});
   assert.deepEqual(compileNodeMaterial(extra,{hybrid:{}}).dropped,[]);
   extra.mrtNode=mrt({output:vec4(0)});
-  extra.contextNode=context({getAO:()=>float(.3)});
+  extra.contextNode=context({ao:float(.3)});
   assert.deepEqual(compileNodeMaterial(extra,{hybrid:{}}).dropped.map(x=>x.slot).sort(),custom.sort());
 });
 
@@ -294,6 +294,41 @@ test("a current beauty PassNode is recognized only during its actual presentatio
   assert.deepEqual(a.texture.userData,{});
 });
 
+test("a rebuilt pipeline with an unchanged root reselects its current color input",()=>{
+  const {views,scene,camera,renderer}=testView();
+  const a=pass(scene,camera),b=pass(scene,camera);
+  const root=a.getTextureNode().context({});
+  const pipeline=new T.RenderPipeline(renderer,root);
+  pipeline.outputColorTransform=false;
+  let expected=a;
+  Object.assign(renderer,{
+    xr:{enabled:false},
+    render(quad:T.QuadMesh) {
+      views.present(renderer,quad,()=>{
+        for (const p of [a,b]) assert.equal(views.matches(p.renderTarget,scene,camera),p===expected);
+      });
+    },
+  });
+  pipeline.render();
+  expected=b;
+  Object.assign(root,{node:b.getTextureNode()});
+  pipeline.needsUpdate=true;
+  pipeline.render();
+  pipeline.dispose(); a.dispose(); b.dispose();
+});
+
+test("a pass context is auxiliary and a velocity or previous input never promotes its owner",()=>{
+  const {views,scene,camera,present}=testView();
+  const a=pass(scene,camera),b=pass(scene,camera);
+  a.contextNode=context({ao:b.getTextureNode().r});
+  const matches=(p:T.PassNode)=>views.matches(p.renderTarget,scene,camera);
+  for(const data of [a.getTextureNode("velocity"),a.getPreviousTextureNode()]) {
+    present(data,()=>assert.ok(!matches(a)&&!matches(b)));
+    present(a.getTextureNode().add(data),()=>assert.ok(matches(a)&&!matches(b)));
+  }
+  a.dispose(); b.dispose();
+});
+
 test("a manual target must be uniquely presented at full size by the same scene and camera",()=>{
   const {views,scene,camera,present}=testView();
   const a=new T.RenderTarget(320,200,{type:T.HalfFloatType,count:2,depthTexture:new T.DepthTexture(320,200)});
@@ -363,6 +398,38 @@ test("a pane reserves its two sampled bindings as a unit",()=>{
   assert.equal(maps.reserveGuides(2),true);
   assert.equal(maps.direct,9);
   assert.equal(maps.packed,3);
+});
+
+test("HybridRenderer leaves custom pipelines alone until the first standard draw",t=>{
+  const canvas = { width: 8, height: 8, style: {} } as HTMLCanvasElement;
+  const renderer = new HybridRenderer({canvas});
+  assert.ok(renderer instanceof T.WebGPURenderer);
+  assert.equal(renderer.initialized,false);
+  assert.equal(renderer.hybridStats,null);
+  assert.throws(()=>enableHybridRayTracing(renderer),/already manages/);
+  const standard = renderer.drawingPipeline;
+  class Custom extends T.StandardDrawingPipeline {}
+  renderer.drawingPipeline = new Custom();
+  const draws = t.mock.method(T.WebGPURenderer.prototype,"render",()=>{});
+  let requests = 0;
+  Object.defineProperty(renderer, "initialized", { value:true });
+  Object.defineProperty(renderer.backend, "device", { value:{ createRayScene(){ requests++; } } });
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera();
+  const reason = () => renderer.hybridStats?.rasterReason;
+  renderer.render(scene,camera);
+  assert.equal(reason(),"drawing-pipeline");
+  assert.equal(requests,0);
+  renderer.drawingPipeline = standard;
+  renderer.render(scene,camera);
+  assert.equal(reason(),"ray-query-unavailable");
+  assert.equal(requests,1);
+  renderer.drawingPipeline = new Custom();
+  renderer.render(scene,camera);
+  assert.equal(reason(),"drawing-pipeline");
+  assert.equal(requests,1);
+  assert.equal(draws.mock.callCount(),3);
+  renderer.dispose();
+  assert.equal(renderer.hybridStats,null);
 });
 
 test("instance installation forwards compile arguments, rejections, termination and application overrides",async()=>{

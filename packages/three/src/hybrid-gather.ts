@@ -3,7 +3,8 @@
 // Previews stop after selection. Only a live draw can advance instance and
 // motion history or submit acceleration-structure inputs.
 import * as THREE from "three/webgpu";
-import { attributeBuffer, rendererTime, type RayScene } from "./three-compat.ts";
+import type { MeshletView, MeshletVelocity } from "./hybrid-meshlet.ts";
+import { attributeBuffer, geometryManagers, rendererTime, type RayScene } from "./three-compat.ts";
 import type { TemporalFilter } from "./hybrid-temporal.ts";
 import type { HybridStats } from "./hybrid-options.ts";
 import type { ReflectionEmitters } from "./hybrid-emitter-sampling.ts";
@@ -132,6 +133,11 @@ interface View extends ScenePrograms {
   params: Float32Array;
   inspector?: HybridInspector;
   origins: boolean;
+  customOrigin?: boolean;
+  projection?: MeshletView;
+  velocity?: MeshletVelocity;
+  seedVelocity?: boolean;
+  rasterPoses?: THREE.Mesh[];
   untracedEnvironment?: boolean;
   vertexMotion: boolean;
   pending?: ReadonlySet<number>;
@@ -183,7 +189,7 @@ export class SceneDraws {
     deformed?: ReturnType<DeformationPass["add"]>;
     batch?: ParticleBatch;
   }[] = [];
-  private readonly geometry = new RayGeometry();
+  private readonly geometry: RayGeometry;
   private readonly instances = new InstanceTracker();
   private readonly sections = new WeakMap<object, Uint32Array>();
   private opaqueCache = new WeakMap<THREE.Mesh, CachedOpaquePlan>();
@@ -197,6 +203,8 @@ export class SceneDraws {
   }
   constructor(input: SceneInput) {
     this.input = input;
+    const { _attributes, _geometries } = geometryManagers(input.renderer);
+    this.geometry = new RayGeometry(_attributes, _geometries?.attributeCall);
   }
 
   receives(object: THREE.Object3D, material: THREE.Material) {
@@ -237,6 +245,7 @@ export class SceneDraws {
     particles.begin(scene, camera, clock, size.width, size.height);
     if (!preview) this.input.deformations.begin(scene, camera, clock);
     hits.begin(scene, camera, params, clock);
+    if (view.projection?.canSimplify) view.origins = !this.input.reflections?.reuse || hits.textures.reserveOrigin();
     view.untracedEnvironment = untracedEnvironment(scene, !!params[96]);
     // A shadow proxy is often on a layer the main camera never draws.
     // Defer only those meshes until we know the lights, in either scene order.
@@ -244,6 +253,7 @@ export class SceneDraws {
     params[95] = 0;
     params.fill(0, 52, 64);
     if (!preview && scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
+    if (!preview && !camera.parent && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
     const addMesh = (o: THREE.Mesh, shadowOnly = false) => {
       if (!preview && !inspector && !shadowOnly && !Array.isArray(o.material)) {
         const cached = this.opaqueCache.get(o);
@@ -279,6 +289,8 @@ export class SceneDraws {
           inspector.other(o, "camera-layers");
         return;
       }
+      // Match the LOD the subsequent raster projection will select.
+      if (!preview && o instanceof THREE.LOD && o.autoUpdate) o.update(camera);
       if (this.input.bounce && o.userData.threeRTVolume) hits.media.add(o, o.userData.threeRTVolume, params);
       if (this.input.bounce && o instanceof THREE.Light) hits.sceneLight(o);
       if (
@@ -306,7 +318,9 @@ export class SceneDraws {
         return;
       }
       if (o instanceof THREE.Mesh && (Array.isArray(o.material) || !particleDraw(o, o.material))) {
+        if (!preview) view.projection?.rays.delete(o);
         addMesh(o);
+        if (view.velocity && (!this.input.motion || !this.receivers.has(o))) (view.rasterPoses ??= []).push(o);
       } else if (
         o instanceof THREE.Points ||
         o instanceof THREE.Sprite ||
@@ -445,7 +459,7 @@ export class SceneDraws {
       if (typeof m.receivedShadowNode === "function") diagnostic?.compiled.push("receivedShadowNode");
       if (m.receivedShadowPositionNode) {
         if (view.origins || !this.input.reflections?.reuse || hits.textures.reserveOrigin()) {
-          view.origins = true;
+          view.origins = view.customOrigin = true;
           diagnostic?.compiled.push("receivedShadowPositionNode");
         } else if (diagnostic) {
           diagnostic.coverage = "partial";
@@ -1056,11 +1070,14 @@ export class SceneDraws {
           ((!!deformed.pose || !!(o instanceof THREE.InstancedMesh && o.morphTexture)) &&
             !parts.some(({ material }) => (material as Surface).positionNode || (material as Surface).displacementMap)));
       const idx = particle ? null : (placed?.index ?? geometry.index);
+      if (mask) this.geometry.track(o.geometry, particle || deformed ? undefined : p, idx);
       const positions = mask ? (particle?.buffer ?? deformed?.buffer ?? attributeBuffer(renderer, p, 1)) : null;
       const indices = mask && idx ? attributeBuffer(renderer, idx, 2) : null;
       const instances = o instanceof THREE.InstancedMesh ? o : null;
       const tint = instances?.instanceColor;
       const count = placed?.count ?? (instances ? drawInstances(instances) : 1);
+      const rayIds = !shadowOnly && !placed && view.origins && view.projection?.canSimplify
+        ? view.projection.instances(o, count) : undefined;
       const array = Array.isArray(o.material);
       const first = parts[0];
       let emitter: ReturnType<ReflectionEmitters["prepare"]>;
@@ -1082,6 +1099,11 @@ export class SceneDraws {
           tracks?.set(part.material, part.history);
         }
       const history = first.history;
+      if (view.velocity && motion && !shadowOnly && !deformed && !particle && !placed && this.receivers.has(o)) {
+        for (const part of parts) if (part.history)
+          view.velocity.add(o, count, part.history.offset, view.seedVelocity ? part.history.instances : undefined,
+            part.history.prevWorlds);
+      }
       // DynamicDrawUsage re-uploads even if the attribute version did not change.
       const pv =
         particle?.revision ?? deformed?.revision ?? (p.usage === THREE.DynamicDrawUsage ? this.frame : p.version);
@@ -1255,6 +1277,7 @@ export class SceneDraws {
           stats.instances++;
         }
         if (cursor < count) retainRun(cursor, count);
+        if (rayIds) for (let i = 0; i < count; i++) rayIds[i] = slots[i] + 1;
         stats.triangles += triangles * (stats.instances - start);
         continue;
       }
@@ -1331,6 +1354,7 @@ export class SceneDraws {
             let end = i + 2;
             while (end < count && runs[end] >= 0) end++;
             const highest = rays.retainRange!(runs, i, end);
+            if (rayIds) for (let j = i; j < end; j++) rayIds[j] = runs[j] + 1;
             if (emitter) emitters!.retainRange(emitter, o, runs, i, end);
             if (history) motion!.retainRange(history, i, end);
             if (first.hit) hits.retain(highest);
@@ -1378,6 +1402,7 @@ export class SceneDraws {
           if (batch) batch.slots[i] = slot;
           if (emitter) emitters!.place(emitter, o, i, slot, world);
         }
+        if (rayIds) rayIds[i] = slot + 1;
         if (first.hit) {
           if (!surface) {
             hits.startGroup(slot);
@@ -1392,6 +1417,7 @@ export class SceneDraws {
       }
       stats.triangles += triangles * (stats.instances - start);
     }
+    if (view.velocity && view.rasterPoses) for (const mesh of view.rasterPoses) view.velocity.rigid(mesh);
     emitters?.feedback?.end();
     stats.pendingMeshes = waiting?.size ?? 0;
     visible.length = 0;

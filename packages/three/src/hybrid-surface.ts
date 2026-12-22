@@ -301,21 +301,26 @@ export class HitTextures {
   private readonly view: (t: THREE.Texture) => GPUTexture;
   private readonly limit: number;
   private reserved = 0;
-  private get budget() { return this.limit - this.reserved - this.volumes; }
+  private get samplerLimit() { return this.device.limits.maxSamplersPerShaderStage ?? 16; }
+  private budget(cubes = this.cubes, volumes = this.volumes, reserved = this.reserved) {
+    // Direct textures and fields each use a sampler. Cubes share a single
+    // sampler with the overflow bank, independent of their texture count.
+    const textures = this.device.limits.maxSampledTexturesPerShaderStage - 4 - reserved - cubes - volumes;
+    return Math.max(0, Math.min(this.limit, textures, this.samplerLimit - volumes));
+  }
   get volumes() { return this.fields.count; }
   discardFields() { this.fields.begin(); }
   // Reserve any extra sampled views only after accounting for the texture
   // bank. Never evict an existing secondary map to enable a camera guide.
   reserveOrigin() { return this.reserveGuides(1); }
   reserveGuides(extra: number) {
-    const capacity = Math.min(this.limit, this.device.limits.maxSampledTexturesPerShaderStage - 4 - extra);
-    const n = Math.min(12, capacity - this.cubes - this.volumes);
+    const n = this.budget(this.cubes, this.volumes, extra);
     if (n < 1 || this.count > n + Math.max(0,this.bank.limit-1)) return false;
-    this.reserved = this.limit - capacity;
+    this.reserved = extra;
     return true;
   }
   // Reserve room for depth, normal, previous guide and previous HDR.
-  private get max() { return Math.min(12, this.budget - this.probes.length); }
+  private get max() { return this.budget(); }
   get cubes() { return this.probes.length; }
   version = 0;
   count = 0;
@@ -326,10 +331,8 @@ export class HitTextures {
     this.device = device;
     this.view = get;
     this.bank = new HitTextureArray(device);
-    // Each direct map and volume uses one sampler. Reserve one more for
-    // cubes and the overflow array. All direct maps share at most 8 states.
-    this.limit = Math.max(0, Math.min(device.limits.maxSampledTexturesPerShaderStage - 4,
-      (device.limits.maxSamplersPerShaderStage ?? 16) - 1));
+    // Leave one sampler available for shared maps even on compact layouts.
+    this.limit = Math.max(0, Math.min(12, this.samplerLimit - 1));
   }
   private filter(bits: number) {
     return this.filters[bits] ??= this.device.createSampler({
@@ -338,14 +341,18 @@ export class HitTextures {
       mipmapFilter: bits & 4 ? "linear" : "nearest",
     });
   }
-  get direct() { return this.count > this.max ? this.max - 1 : this.count; }
+  private get directLimit() { return this.samplerLimit - this.volumes - Number(this.cubes > 0); }
+  get direct() {
+    const n = this.max;
+    return this.count > n ? n - 1 : Math.min(this.count, this.directLimit);
+  }
   get packed() { return this.count - this.direct; }
   // LOD and visibility often add or drop a single texture. Grow the
   // binding layout geometrically, keeping the real table and the exact
   // array boundary unchanged. No extra textures or copies are allocated.
   get bindings() {
     if (!this.count || this.packed) return this.direct;
-    return Math.min(this.max, 2 ** Math.ceil(Math.log2(this.count)));
+    return Math.min(this.max, this.directLimit, 2 ** Math.ceil(Math.log2(this.count)));
   }
   get copies() { return this.bank.copied; }
   status(t: THREE.Texture) {
@@ -382,7 +389,7 @@ export class HitTextures {
       if (!(t as THREE.CubeTexture).isCubeTexture && !t.renderTarget?.textures.includes(t)) return skip();
     }
     if (isField(t)) {
-      const remaining = Math.min(12, this.budget - this.cubes - 1);
+      const remaining = this.budget(this.cubes, this.volumes + 1);
       const image = t.image as {width?:number;height?:number;depth?:number} | null;
       if (this.volumes >= 8 || this.volumes + 3 > this.device.limits.maxSamplersPerShaderStage ||
           remaining < 1 || this.count > remaining + Math.max(0,this.bank.limit-1) || t.isRenderTargetTexture ||
@@ -397,7 +404,7 @@ export class HitTextures {
     // Negative slots are native cube views. A CubeCamera updates the same
     // resource in the GPU queue. Never upload it again or read it back.
     if ((t as THREE.CubeTexture).isCubeTexture) {
-      const remaining = Math.min(12, this.budget - this.cubes - 1);
+      const remaining = this.budget(this.cubes + 1);
       if (this.cubes >= 8 || remaining < 1 || this.count > remaining + Math.max(0, this.bank.limit - 1) ||
           (t as THREE.DepthTexture).isDepthTexture) return skip();
       if (!t.isRenderTargetTexture) {
@@ -440,7 +447,6 @@ export class HitTextures {
       }
     }
     if (this.fields.changed()) this.version++;
-    if (!this.count && !this.cubes) return 0;
     if (!this.count) return 0;
     for (let i = 0; i < this.count; ++i) {
       const gpu = this.textures[i], t = this.images[i];

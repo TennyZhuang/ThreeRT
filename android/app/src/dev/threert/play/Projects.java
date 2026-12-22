@@ -109,7 +109,9 @@ final class Projects {
         if (!m.optString("name").isEmpty()) put(g, "title", m.optString("name"));
         String about = m.optString("description");
         if (!about.isEmpty()) { put(g, "hint", about); put(g, "description", about); }
-        for (String k : new String[]{"renderer", "package", "web", "version"}) if (!m.optString(k).isEmpty()) put(g, k, m.optString(k));
+        for (String k : new String[]{"package", "web", "version"}) if (!m.optString(k).isEmpty()) put(g, k, m.optString(k));
+        String mode = m.optJSONObject("renderer") == null ? m.optString("renderer") : "webgpu";
+        if (!mode.isEmpty()) put(g, "renderer", mode);
         if (m.optInt("resolution") > 0) put(g, "resolution", m.optInt("resolution"));
         if (m.optInt("build") > 0) put(g, "build", m.optInt("build"));
         applyInput(g, m);

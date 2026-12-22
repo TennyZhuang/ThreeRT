@@ -1,4 +1,4 @@
-// Inventory the 29 concrete material classes with an r187 WebGPU path.
+// Inventory the 29 concrete material classes with a WebGPU path.
 // Keep this a normal Three application. Extra draw is the reference floor.
 import * as T from "three/webgpu";
 import { float, vec3 } from "three/tsl";
@@ -6,7 +6,7 @@ import { Line2 } from "three/addons/lines/webgpu/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { materialSamples } from "./material-samples.ts";
 
-const {add,render} = await materialSamples("r187 material catalog");
+const {add,render} = await materialSamples(`r${T.REVISION} material catalog`);
 const points = [new T.Vector3(-.53,-.34,0),new T.Vector3(.07,.26,0),new T.Vector3(.56,-.19,0)];
 for (const m of [new T.LineBasicMaterial(),new T.LineBasicNodeMaterial(),
   new T.LineDashedMaterial(),new T.LineDashedNodeMaterial()]) {

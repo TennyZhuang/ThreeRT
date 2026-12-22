@@ -304,8 +304,8 @@ fn main() {
         c,
         "__boot",
         c.json(&format!(
-            r#"{{"url":"http://localhost/","width":{},"height":{},"dpr":{},"lang":"en-US","title":"ThreeRT WebGPU Sample"}}"#,
-            o.width, o.height, o.dpr
+            r#"{{"platform":"{}","arch":"{}","url":"http://localhost/","width":{},"height":{},"dpr":{},"lang":"en-US","title":"ThreeRT WebGPU Sample"}}"#,
+            std::env::consts::OS, std::env::consts::ARCH, o.width, o.height, o.dpr
         )),
     );
 

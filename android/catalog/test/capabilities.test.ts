@@ -29,7 +29,7 @@ function expected(admission: Admission): string {
 }
 
 test("admission follows the shared fixtures", () => {
-  const lines = readFileSync(join(import.meta.dirname, "admission.tsv"), "utf8").split("\n").filter(l => l && !l.startsWith("#"));
+  const lines = readFileSync(join(import.meta.dirname, "admission.tsv"), "utf8").split(/\r?\n/).filter(l => l && !l.startsWith("#"));
   assert.ok(lines.length >= 10);
   for (const line of lines) {
     const [input, caps, mode, want] = line.split("\t");

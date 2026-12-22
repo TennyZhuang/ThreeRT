@@ -148,8 +148,8 @@ run(["--script", adapted, "--frames", "4", "--shot", file("autoFallback")], fals
 run(["--script", adapted, "--frames", "4", "--mode", "raster", "--shot", file("autoOff")], true);
 compare("original", "autoFallback", true);
 compare("original", "autoOff", true);
-// Independent entries do not import this host, the demonstration scenes,
-// or any renderer extensions. Test actual frame boundaries and fallback.
+// Exercise an explicit HybridRenderer and a standard WebGPURenderer entry
+// without the demonstration scenes. Check frame boundaries and fallback.
 const [still, canvas] = await Promise.all(["still", "canvas"].map(async name => {
   const output = join(out, "test", name + ".js");
   const source = join(root, "webgpu/tests/entries", name + ".ts");
@@ -158,6 +158,7 @@ const [still, canvas] = await Promise.all(["still", "canvas"].map(async name => 
 }));
 const one = run(["--script", still, "--shot", file("still")], true);
 assert.match(one, /frames=1 elapsed=/);
+assert.match(one, one.includes("hardware ray queries: true") ? /hybrid entry true/ : /hybrid entry false/);
 const image = PNG.sync.read(readFileSync(file("still")));
 assert.equal(image.width, 641);
 assert.equal(image.height, 401);
@@ -382,6 +383,7 @@ if (!log.includes("hardware ray queries: true")) {
   assert.ok(uniform[2][0]>both[2][0]+45 && uniform[2][1]>both[2][1]+45);
   assert.deepEqual(uniform.slice(0,2),both.slice(0,2));
   assert.ok(off.flat().every(x=>x<5));
+  assert.ok(panels("probe").flat().every(x=>x<5), "r188 ignores scene light probes");
   const [instances,shift,shrink,empty] = ["instances","shift","shrink","empty"].map(panels);
   assert.ok(instances.every((row,i)=>row.every((c,j)=>i===j ? c>150 : c<5)));
   assert.ok(shift[0][2]>150 && shift[1].every(x=>x<5) && shift[2][2]>150);
@@ -1353,20 +1355,20 @@ if (!log.includes("hardware ray queries: true")) {
   }
 
 
-  // The same Three.js application runs once with an overridden transform
-  // getter (always recompute) and once with ordinary cached instances.
+  // Compare an overridden transform getter (always recompute) with
+  // cached instances on both standard and meshlet drawing pipelines.
   const history = await bundleHybridEntry(join(root, "webgpu/tests/entries/instance-history.ts"),
     { defaults: { quality: "medium", upscaler: "off" } });
   const frames = 32;
   const baseline: Buffer[] = [];
-  for (const readThrough of [true, false]) {
-    const mode = readThrough ? "rescan" : "tracked";
+  for (const mode of ["rescan", "tracked", "meshlet", "visibility"]) {
+    const readThrough = mode === "rescan";
     const dir = join(out, "test", mode);
     mkdirSync(dir, { recursive: true });
     const paths = Array.from({ length: frames }, (_, i) => join(dir, String(i).padStart(5, "0") + ".png"));
     for (const p of paths) if (existsSync(p)) unlinkSync(p);
     const source = dir + ".js";
-    writeFileSync(source, `globalThis.readThrough=${readThrough};\n` + history);
+    writeFileSync(source, `globalThis.historyMode=${JSON.stringify(mode)};\n` + history);
     const samples = readings(run(["--script", source, "--frames", String(frames), "--sequence", dir], true));
     assert.ok(samples.every(f => f.active));
     // The floor is retained either way. Stock getters additionally retain
@@ -1376,10 +1378,10 @@ if (!log.includes("hardware ray queries: true")) {
     for (const [i, path] of paths.entries()) {
       const data = PNG.sync.read(readFileSync(path)).data;
       if (readThrough) baseline.push(data);
-      else assert.ok(data.equals(baseline[i]), "retained instance mismatch at frame " + i);
+      else assert.ok(data.equals(baseline[i]), mode + " instance mismatch at frame " + i);
     }
   }
-  console.log("[hybrid] Retained and recomputed instance images match for", frames, "frames");
+  console.log("[hybrid] Recomputed, retained, meshlet and visibility buffer instance images match for", frames, "frames");
   // The images would also match if every frame silently fell back. A single
   // copy moves in frame 2, then the parent moves all 36 copies in frame 4.
   const motionLog = run(["--script", join(out, "test", "tracked.js"), "--frames", "6", "--cpu-profile"], true);
