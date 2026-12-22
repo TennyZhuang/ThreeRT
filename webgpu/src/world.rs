@@ -358,10 +358,21 @@ fn invert_mat4_f64(m: &[f64; 16]) -> Option<[f64; 16]> {
     }
 }
 
-/// Preserve the precision of Three's Matrix4 until the parent and local
-/// translation have been combined. Local attributes and GPU records remain f32.
+// A valid high-precision transform can collapse when packed for the TLAS.
+// Validate the actual 3x4 basis, independently of the inverse used for motion.
 #[inline]
-fn compose_instance(parent: &[f64; 16], local: &[u32]) -> [f32; 16] {
+fn gpu_basis_valid(m: &[f32; 12]) -> bool {
+    // Evaluate the packed coefficients in f64 so large and tiny finite
+    // scales cannot overflow or underflow during the determinant test.
+    let m = m.map(f64::from);
+    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    m.iter().all(|v| v.is_finite()) && det != 0.0
+}
+
+/// Keep the composed pose at the parent matrix's precision through reprojection.
+#[inline]
+fn compose_instance(parent: &[f64; 16], local: &[u32]) -> [f64; 16] {
     let mut out = [0.0; 16];
     for col in (0..16).step_by(4) {
         let x = f64::from(f32::from_bits(local[col]));
@@ -369,10 +380,8 @@ fn compose_instance(parent: &[f64; 16], local: &[u32]) -> [f32; 16] {
         let z = f64::from(f32::from_bits(local[col + 2]));
         let w = f64::from(f32::from_bits(local[col + 3]));
         for row in 0..4 {
-            out[col + row] = (parent[row] * x
-                + parent[row + 4] * y
-                + parent[row + 8] * z
-                + parent[row + 12] * w) as f32;
+            out[col + row] =
+                parent[row] * x + parent[row + 4] * y + parent[row + 8] * z + parent[row + 12] * w;
         }
     }
     out
@@ -421,8 +430,6 @@ struct InstanceShadow {
     local_bits: Vec<u32>,
     /// Raw bit snapshot of `instanceColor` (`3 * count` words) when tinted.
     color_bits: Vec<u32>,
-    /// Previous-frame resolved world matrix per instance (`16 * count` f32s).
-    prev_worlds: Vec<[f32; 16]>,
     /// Whether each instance had a valid matrix on the previous frame.
     has_prev: Vec<bool>,
     /// Whether each instance emitted a non-identity `motion_3x4` on the previous
@@ -448,7 +455,6 @@ impl InstanceShadow {
         } else {
             self.color_bits.clear();
         }
-        self.prev_worlds.resize(count, IDENTITY_4X4);
         self.has_prev.resize(count, false);
         self.was_moving.resize(count, false);
         self.valid.resize(count, false);
@@ -1379,13 +1385,13 @@ impl RetainedWorld {
         let had_color = !shadow.color_bits.is_empty();
         let has_color = local_colors.is_some();
         let instanced_changed = was_instanced != is_instanced;
-        if shadow.prev_worlds.len() != count
+        if shadow.has_prev.len() != count
             || (is_instanced && shadow.local_bits.len() != count * 16)
-            || (!is_instanced && was_instanced)
             || (has_color && shadow.color_bits.len() != count * 3)
             || (!has_color && had_color)
         {
-            shadow.resize(count, is_instanced, has_color);
+            // A switch to a single parent still needs the previous local pose.
+            shadow.resize(count, is_instanced || was_instanced, has_color);
         }
 
         let force_all = (sync_flags & SYNC_FORCE_ALL) != 0;
@@ -1393,6 +1399,7 @@ impl RetainedWorld {
             shadow.reset_history();
         }
 
+        let previous_parent = self.prims.world_matrix[idx];
         let world_unchanged = (sync_flags & SYNC_WORLD_UNCHANGED) != 0;
         let parent_changed = !shadow.has_world
             || (!world_unchanged && self.prims.world_matrix[idx] != *world_matrix);
@@ -1402,7 +1409,7 @@ impl RetainedWorld {
         // per-copy errors into the temporal filter.
         let parent_motion = if parent_changed && shadow.has_world && !instanced_changed {
             invert_mat4_f64(world_matrix).and_then(|inverse| {
-                let delta = mul_mat4_f64(&self.prims.world_matrix[idx], &inverse);
+                let delta = mul_mat4_f64(&previous_parent, &inverse);
                 let motion = col_major_to_row_major_3x4(&delta.map(|v| v as f32));
                 motion.iter().all(|v| v.is_finite()).then_some(motion)
             })
@@ -1442,15 +1449,10 @@ impl RetainedWorld {
             let slot = base_offset + i as u32;
             let rec = &mut self.instances.records[slot as usize];
 
-            let mut local_changed = false;
-            if let Some(lm) = local_matrices {
-                let src = &lm[i * 16..(i + 1) * 16];
-                let dst = &mut shadow.local_bits[i * 16..(i + 1) * 16];
-                if !shadow.has_prev[i] || dst != src {
-                    dst.copy_from_slice(src);
-                    local_changed = true;
-                }
-            }
+            let range = i * 16..(i + 1) * 16;
+            let local = local_matrices.map(|lm| &lm[range.clone()]);
+            let local_changed = local
+                .is_some_and(|src| !shadow.has_prev[i] || shadow.local_bits[range.clone()] != *src);
 
             let mut color_changed = false;
             if let Some(lc) = local_colors {
@@ -1476,12 +1478,16 @@ impl RetainedWorld {
             let was_moving = shadow.was_moving[i];
             let mut moved = false;
             if transform_dirty {
-                let curr_world = match local_matrices {
-                    Some(lm) => compose_instance(world_matrix, &lm[i * 16..(i + 1) * 16]),
-                    None => world_matrix.map(|x| x as f32),
-                };
-                if let Some(inv_curr) = invert_mat4(&curr_world) {
-                    let transform = col_major_to_row_major_3x4(&curr_world);
+                // Reconstruct the previous pose from the inputs already held for
+                // change detection. Rounding either world before the relative
+                // transform loses small translations and perturbs reprojection.
+                let parent = &self.prims.world_matrix[idx];
+                let current = local.map_or_else(|| *parent, |m| compose_instance(parent, m));
+                let transform = col_major_to_row_major_3x4(&current.map(|v| v as f32));
+                if gpu_basis_valid(&transform)
+                    && let Some(inv) = invert_mat4_f64(&current)
+                    && inv.iter().all(|v| (*v as f32).is_finite())
+                {
                     if batch {
                         if slots[i] == u32::MAX {
                             batch = false;
@@ -1491,16 +1497,28 @@ impl RetainedWorld {
                     }
                     rec.world_3x4 = transform;
                     rec.meta = meta;
-                    let shared = parent_motion.filter(|_| !local_changed);
-                    moved = shadow.has_prev[i]
-                        && shadow.valid[i]
-                        && (shared.is_some() || shadow.prev_worlds[i] != curr_world);
-                    if moved {
-                        rec.motion_3x4 = shared.unwrap_or_else(|| {
-                            col_major_to_row_major_3x4(&mul_mat4(&shadow.prev_worlds[i], &inv_curr))
-                        });
+                    if shadow.has_prev[i] && shadow.valid[i] {
+                        if let Some(motion) = parent_motion.filter(|_| !local_changed) {
+                            rec.motion_3x4 = motion;
+                            moved = true;
+                        } else {
+                            let previous = if was_instanced {
+                                compose_instance(
+                                    &previous_parent,
+                                    &shadow.local_bits[range.clone()],
+                                )
+                            } else {
+                                previous_parent
+                            };
+                            if previous != current {
+                                let delta = mul_mat4_f64(&previous, &inv).map(|v| v as f32);
+                                if delta.iter().all(|v| v.is_finite()) {
+                                    rec.motion_3x4 = col_major_to_row_major_3x4(&delta);
+                                    moved = true;
+                                }
+                            }
+                        }
                     }
-                    shadow.prev_worlds[i] = curr_world;
                     shadow.valid[i] = true;
                 } else {
                     // Any membership change takes the regular path for this whole batch.
@@ -1511,6 +1529,9 @@ impl RetainedWorld {
                     rec.world_3x4 = [0.0; 12];
                     rec.meta = [0; 4];
                     shadow.valid[i] = false;
+                }
+                if local_changed && let Some(src) = local {
+                    shadow.local_bits[range].copy_from_slice(src);
                 }
                 shadow.has_prev[i] = true;
             }
@@ -1561,6 +1582,9 @@ impl RetainedWorld {
             }
         }
 
+        if !is_instanced {
+            shadow.local_bits.clear();
+        }
         if outcome.updated > 0 {
             self.prims.dirty_epoch[idx] = self.epoch;
         }
@@ -2296,6 +2320,75 @@ pub(crate) mod tests {
         let delta = world.ray_changes().unwrap();
         assert!(!delta.snapshot);
         assert!(delta.added.is_empty() && delta.removed.is_empty());
+    }
+
+    #[test]
+    fn packed_basis_checks_do_not_lose_extreme_finite_scales() {
+        for scale in [1e-16_f32, -1e16_f32] {
+            let mut m = IDENTITY_3X4;
+            m[0] = scale;
+            m[5] = scale;
+            m[10] = scale;
+            assert!(gpu_basis_valid(&m));
+            m[10] = 0.0;
+            assert!(!gpu_basis_valid(&m));
+        }
+        let mut m = IDENTITY_3X4;
+        m[3] = f32::INFINITY;
+        assert!(!gpu_basis_valid(&m));
+    }
+
+    #[test]
+    fn motion_uses_previous_parent_and_local_before_narrowing() {
+        let mut world = RetainedWorld::new();
+        let desc = PrimitiveDesc {
+            object_id: 1,
+            flags: PrimFlags::VISIBLE,
+            layers: 1,
+            rt_mask: 1,
+            mesh: world.insert_mesh(unit_mesh()).unwrap(),
+            material: world.insert_material(std_material()).unwrap(),
+            group_order: 0.0,
+            render_order: 0.0,
+            instance_count: 1,
+            local_cull_sphere: None,
+        };
+        let id = world.insert_primitive(desc).unwrap();
+        let mut out = [0; WORLD_SYNC_STRIDE];
+        let mut parent = IDENTITY_4X4.map(f64::from);
+        let mut sync = |matrix: &[f64; 16], local_x: Option<f32>, flags| {
+            world.begin_frame();
+            let local = local_x.map(|x| translate(x, 0.0, 0.0).map(f32::to_bits));
+            let bits = local.as_ref().map(|m| m.as_slice());
+            assert_eq!(
+                world.sync_primitive_transforms_packed(id, flags, matrix, bits, None, &mut out),
+                Some(1)
+            );
+            (f32::from_bits(out[5]), f32::from_bits(out[17]))
+        };
+        // Both world translations round to the same f32. Their relative
+        // translation remains representable in the motion table.
+        parent[12] = 1_000_000.0;
+        assert_eq!(sync(&parent, Some(1.0), 0), (1_000_001.0, 0.0));
+        parent[12] += 0.015625;
+        assert_eq!(sync(&parent, Some(1.0), 0), (1_000_001.0, -0.015625));
+        parent[12] += 0.015625;
+        assert_eq!(sync(&parent, Some(2.0), 0), (1_000_002.0, -1.015625));
+        let ignored = IDENTITY_4X4.map(f64::from);
+        assert_eq!(
+            sync(&ignored, Some(1.0), SYNC_WORLD_UNCHANGED),
+            (1_000_001.0, 1.0)
+        );
+        assert_eq!(sync(&parent, None, 0), (1_000_000.0, 1.0));
+        assert_eq!(sync(&parent, Some(1.0), 0), (1_000_001.0, -1.0));
+
+        // Two different columns in f64 become identical in the GPU record.
+        parent[1] = 1.0;
+        parent[4] = 1.0;
+        parent[5] = 1.0 + f64::from(f32::EPSILON) / 4.0;
+        assert!(invert_mat4_f64(&parent).is_some());
+        assert_eq!(sync(&parent, None, 0), (0.0, 0.0));
+        assert_eq!(world.instance_records()[0].world_3x4, [0.0; 12]);
     }
 
     #[test]
