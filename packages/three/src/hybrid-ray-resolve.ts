@@ -8,13 +8,14 @@ interface ResolveOptions {
   colored: boolean;
   extraShadows: boolean;
   filterIrradiance: boolean;
+  filterReflections: boolean;
   filterFull: boolean;
   guide: boolean;
   recovery: boolean;
 }
 
 export function resolveWGSL(grid: RayGrid, options: ResolveOptions) {
-  const { bounce, adaptive, colored, extraShadows, filterIrradiance, guide, recovery } = options;
+  const { bounce, adaptive, colored, extraShadows, filterIrradiance, filterReflections, guide, recovery } = options;
   // With many lamps most receivers only need a few layers. Iterate set
   // bits in increasing order on every tap, including the half-rate repair.
   const eachLayer = extraShadows
@@ -76,7 +77,14 @@ export function resolveWGSL(grid: RayGrid, options: ResolveOptions) {
       let alignment = min(similarity, saturate(dot(centerLobe.xyz, nextLobe.xyz)));
       let planeWeight = area * pow(alignment, 32.0);` : ""}
       let ws = ${guide ? "planeWeight" : "w"} * indirectLight.a * exp2(-sharp * r2 - 32.0 * gap * gap);
-      specular += sample * ws;
+${filterReflections ? `      // Count each raw ray cell once, including on a partial edge tile.
+      if (any(tile != logical)) { continue; }
+      let contribution = sample.rgb * ws;
+      let level = max(contribution.r,max(contribution.g,contribution.b));
+      strongest = select(strongest,vec4f(contribution,ws),level > specPeak);
+      specPeak = max(specPeak,level);
+      specSum += max(0.0,level);
+` : ""}      specular += sample * ws;
       specWeight += ws;
       hitWeight += select(0.0,ws,sample.w > 0.0);` : ""}
     }
@@ -127,7 +135,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   var peak = 0.0;` : ""}
   var specular = vec4f(0);
   var specWeight = 0.0;
-  var hitWeight = 0.0;
+  var hitWeight = 0.0;${filterReflections ? `
+  var strongest = vec4f(0);
+  var specPeak = 0.0;
+  var specSum = 0.0;` : ""}
   // A smooth mirror should retain narrow lines and contact detail. Broader
   // lobes need the larger footprint used for diffuse illumination.
   let centerLobe = ${guide ? "reflectionLobe(p,receiver(p))" : "receiver(p)"};
@@ -162,7 +173,19 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let ceiling = 6.0 * PI * brightest.w + max(rest.r,max(rest.g,rest.b));
   let incident = rest + limitRadiance(brightest.rgb,max(ceiling,1e-6));` : "let incident = diffuse.rgb;"}
   textureStore(diffuseOut, p, vec4f(incident / max(${filterIrradiance ? "diffuse.w" : "total" + grid.diffuse}, 1e-6), rough));
-  // Misses still contribute to radiance normalization, never to hit depth.
+${filterReflections ? `  // Consult radiance only for a dominant tap on a validated receiver.
+  // History can protect a real highlight but never adds light or colour.
+  let motion = textureLoad(velocity,p,0);
+  let broad = smoothstep(MIRROR_WIDTH,0.16,rough);
+  var trust = 0.0;
+  if (broad > 0.0 && motion.z > 1.0 && specPeak > 0.5*specSum) {
+    let previous = textureLoad(previousSpecular,historyPixel(p,size,motion.xy),0).rgb;
+    let warm = smoothstep(1.0,clamp(params.history.z,2.0,4.0),motion.z);
+    trust = warm * reflectionStability(length(motion.xy)) * reflectionSupport(previous,specular.rgb,specWeight);
+  }
+  let excess = reflectionOutlier(specPeak,specSum,strongest.w,specWeight,broad,trust);
+  specular = vec4f(specular.rgb - strongest.rgb * excess,specular.w);
+` : ""}  // Misses still contribute to radiance normalization, never to hit depth.
   textureStore(specularOut, p, specular / max(vec4f(vec3f(specWeight),hitWeight),vec4f(1e-5)));` : ""}
 }
 `;

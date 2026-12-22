@@ -24,6 +24,7 @@ import { hitQueueWGSL } from "./hybrid-hit-queue-wgsl.ts";
 import { hitRowsWGSL } from "./hybrid-hit-rows.ts";
 import { HitNormals } from "./hybrid-normals.ts";
 import type { EmissionHistory } from "./hybrid-light-history.ts";
+import { emitterSampling } from "./hybrid-emitter-sampling.ts";
 import { LightWriter, MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
 import { attributeBuffer } from "./three-compat.ts";
 import { LightingSelection, RegisteredLights } from "./hybrid-node-lights.ts";
@@ -1155,7 +1156,7 @@ fn ${name}(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
   return HitMaterial(o, saturate(coat), localEnv, fx);` : "return layer;"}
 }`;
 
-const sampleArguments = "position: vec3f, bias: f32, n: vec3f, mapped: vec3f, phase: f32, width: f32, metalness: f32, cell: vec2u, samples: u32, mirrors: u32";
+const sampleArguments = "position: vec3f, bias: f32, n: vec3f, mapped: vec3f, phase: f32, width: f32, metalness: f32, cell: vec2u, samples: u32, mirrors: u32, sharedWeight: bool";
 const sampleDirections = (diffuseBounces: number, enqueue: boolean) => /* wgsl */ `  let frame = basis(n);
   // A polished standard material reaches us as 0.045 in the motion table
   // or its binary16 neighbour in the G-buffer. Use Three's exact minimum
@@ -1172,22 +1173,26 @@ const sampleDirections = (diffuseBounces: number, enqueue: boolean) => /* wgsl *
   // Keep the geometric frame for diffuse light, ray bias and sidedness.
   let gloss = select(n, mapped, dot(view, mapped) > 0.0);
   let glossyFrame = basis(gloss);
-${!enqueue && diffuseBounces ? `
-  var specWeight = 0.0;
+  let reflectionCell = cell / u32(reflectionStride / stride);
+  let cones = reflectionCones(origin, gloss, view, a, mirrors, sharedWeight);
+  let guided = cones.mass.x > 0.0;
+${!enqueue ? `
   let nv = clamp(dot(gloss,view), 1e-4, 1.0);
   let gv = sqrt(mix(nv*nv, 1.0, a*a));
+${diffuseBounces ? `  var specWeight = 0.0;
   // Estimate the angular shape only. Use the standard dielectric F0,
   // and keep the mean of the F0=0 and F0=1 curves for colored metals
   // sharing one RGB lobe. Three applies the actual colored BRDF later.
   let guideF0 = mix(0.04, 0.5, saturate(metalness));
-  let referenceF = mix(guideF0, 1.0, pow(1.0-nv, 5.0));` : ""}
+  let referenceF = mix(guideF0, 1.0, pow(1.0-nv, 5.0));` : ""}` : ""}
   // Keep a single call site for the full path and material switch. Drivers
   // may inline the entire scene into each caller. Preserve both sequences
   // and their independent sample counts (including zero).
   for (var ray = 0u; ray < samples + mirrors; ray++) {
     let mirror = ray >= samples;
+    var fromCone = false;
     var d: vec3f;
-    ${!enqueue && diffuseBounces ? "var weight = 1.0;" : ""}
+    ${!enqueue ? "var weight = 1.0; var pdfRatio = 1.0;" : ""}
     ${diffuseBounces > 1 ? `// On separate grids the diffuse prefix may be absent at a mirror
     // receiver. Reserve its logical slots so the mirror sequence stays fixed.
     let sampleSlot = ray + select(0u, u32(params.bounce.x) - samples, mirror && diffuseStride != reflectionStride);
@@ -1195,19 +1200,43 @@ ${!enqueue && diffuseBounces ? `
     if (mirror) {
       // A single tap without history can't resolve a subpixel lobe.
       var h = gloss;
-      if (rough > MIRROR_WIDTH || mirrors > 1u || params.history.z != 0.0) {
-        let point = specularPoint(ray - samples, mirrors, phase, cell / u32(reflectionStride / stride));
-        h = sample_vndf(view, glossyFrame, a, point.x, point.y);
+      var selected = 4u; // the ordinary visible-normal sequence
+      var point: vec2f;
+      if (guided && ray + 1u == samples + mirrors) {
+        point = emitterPoint(reflectionCell);
+        fromCone = true;
+        // With one ray, split the sample interval between both strategies.
+        // Remap either half to a full uniform variate before sampling.
+        if (mirrors == 1u) {
+          fromCone = point.x < 0.5;
+          point.x = fract(2.0 * point.x);
+        }
+      } else {
+        point = specularPoint(ray-samples,mirrors-u32(guided),phase,reflectionCell);
       }
-      d = reflect(-view, h);
-      if (dot(n,d) <= 0.0 || dot(gloss,d) <= 0.0) { continue; }${!enqueue && diffuseBounces ? `
+      if (fromCone) {
+        let sample = sampleCone(cones, point);
+        d = sample.direction;
+        selected = sample.selected;
+        h = normalize(view+d);
+      } else {
+        if (rough > MIRROR_WIDTH || mirrors > 1u || params.history.z != 0.0) {
+          h = sample_vndf(view,glossyFrame,a,point.x,point.y);
+        }
+        d = reflect(-view,h);
+      }
+      if (dot(n,d) <= 0.0 || dot(gloss,d) <= 0.0) { continue; }${!enqueue ? `
+      if (guided) {
+        pdfRatio = reflectionPdfRatio(cones, d, selected, mirrors, a*a, saturate(dot(gloss,h)), nv+gv);
+        weight = pdfRatio;
+      }` : ""}${!enqueue && diffuseBounces ? `
       // The visible-normal PDF is D*G1/(4*N.V). Cancel D and use
       // the path tracer's Smith visibility. Normalize Schlick at the
       // macro normal so a metal does not dominate nearby dielectric taps.
       let nl = saturate(dot(gloss,d));
       let grazing = pow(1.0-saturate(dot(view,h)), 5.0);
       let smith = 2.0*(nv+gv)*nl*vis_smith_joint_approx(a*a,nv,nl);
-      weight = smith * mix(guideF0,1.0,grazing) / referenceF;
+      weight *= smith * mix(guideF0,1.0,grazing) / referenceF;
       specWeight += weight;` : ""}
     } else {
       let xy = disk(ray, samples, phase, diffuseCell, 4u);
@@ -1218,6 +1247,7 @@ const bounceWGSL = (cases: string, decalCases: string,
     reflection: ReturnType<typeof reflectionWGSL>, candidates: boolean, decals: boolean, layers: boolean, physicalFlags: number,
     sceneFog: boolean, localMedia: number, listed: boolean, volumes: string, soft: boolean, solidCandidates: boolean,
     outputCases: string, directCases: string, lightCases: string, diffuseBounces: number, reflected: boolean, queued: boolean) => /* wgsl */ `
+${emitterSampling}
 @group(0) @binding(7) var diffuseOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var specularOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var diffuseIn: texture_2d<f32>;
@@ -1520,6 +1550,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       var alpha = saturate(vertexAlpha * m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
       lastSheet = hit.t;
       if (alpha <= 0.0 && row.optics.z < 17.0) { continue; }
+      ${queued ? "" : "if (step == 0u && specularRay) { noteEmitter(hit.instance_custom_data, hit.primitive_index, p, throughput * alpha * baseWeight * m.emissive); }"}
       // An additive emitter leaves the background untouched.
       let additive = row.optics.z >= 5.0 && row.optics.z < 8.0;
       var radiance = baseWeight * m.emissive;
@@ -1553,6 +1584,9 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       setChannels(row,resolved.triangle,hit.barycentrics);
       coverage = saturate(m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
     }
+    // Continue through primary transmission and sheets, stopping at
+    // the first scattering event. A window can hide a bright source.
+    ${queued ? "" : "if (step == 0u && specularRay) { noteEmitter(hit.instance_custom_data, hit.primitive_index, p, throughput * coverage * baseWeight * m.emissive); }"}
     ${outputCases ? `var radiance = baseWeight*m.emissive;
     if (row.geometry.w > 0.5) {
       result += throughput * coverage * finalColor(h.input,h.row,props,vec4f(radiance,coverage)).rgb;
@@ -1684,6 +1718,7 @@ fn indirect(${sampleArguments}) -> mat2x4f {
   var specular = vec4f(0);
   var hits = 0.0;
 ${sampleDirections(diffuseBounces, false)}
+    ${queued ? "" : "primaryEmitter = 0u; primaryEmission = 0.0;"}
     ${queued ? `let hit = rayValues[sampleAddress(cell, ${diffuseBounces > 1 ? "sampleSlot" : "ray"})];` :
       `let hit = incoming(origin, d, select(${diffuseBounces || 1}u,u32(params.bounce.z),mirror), mirror);`}
     if (!mirror) {
@@ -1693,19 +1728,24 @@ ${sampleDirections(diffuseBounces, false)}
       diffuse += limitRadiance(hit.rgb, select(6.0,48.0,filterIrradiance));
     } else {
       var light = limitRadiance(hit.rgb, mix(48.0, 5.0, smoothstep(0.0,0.34,rough)));
+      ${queued ? "" : `// Only the ordinary sequence trains the distribution. Undo MIS
+      // here so that successfully guiding a light cannot erase its vote.
+      if (primaryEmitter != 0u && !fromCone) {
+        learnEmitter(origin, light, weight / max(pdfRatio, 1e-12), rough);
+      }`}
       ${diffuseBounces ? "" : `// Three already shades the environment. For a ray blocked by a
       // nearby object, replace its distant radiance with that object's.
       if (hit.w > 0.0 && params.env.x != 0.0) {
         light -= limitRadiance(environment(d), 48.0);
       }`}
-      if (hit.w > 0.0) { hits += 1.0; }
-      specular += vec4f(light${diffuseBounces ? " * weight" : ""}, hit.w);
+      if (hit.w > 0.0) { hits += pdfRatio; }
+      specular += vec4f(light * weight, hit.w * pdfRatio);
     }
   }
   // A miss has no hit distance. Counting it as a zero-distance hit would
   // move the virtual image whenever the sample budget changed.
   let divisor = ${diffuseBounces ? "max(specWeight, 1e-5)" : "max(f32(mirrors), 1.0)"};
-  let resolved = specular / vec4f(vec3f(divisor), max(1.0, hits));
+  let resolved = specular / vec4f(vec3f(divisor), max(1e-30, hits));
   // Keep RGB normalized for passes that bypass spatial reconstruction.
   // Diffuse alpha carries the mean glossy sample weight to the resolve.
   // Dividing by the budget avoids favouring cells that fired more rays.

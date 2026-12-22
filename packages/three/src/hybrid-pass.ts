@@ -34,6 +34,8 @@ import { DeformationPass } from "./hybrid-deform.ts";
 import { scatterBinding, fogResolve, compositeFog } from "./hybrid-fog-scattering.ts";
 import { thinBinding, replaceThinRadiance } from "./hybrid-thin-reflections.ts";
 import { mediaFloats } from "./hybrid-media.ts";
+import { emitterFloats, ReflectionEmitters } from "./hybrid-emitter-sampling.ts";
+import { EmitterFeedback, emitterBinding, supportsEmitterFeedback } from "./hybrid-emitter-feedback.ts";
 import { MaterialWarmup } from "./hybrid-warmup.ts";
 import { DeformationWarmup } from "./hybrid-deformation-warmup.ts";
 import type { Surface } from "./hybrid-sections.ts";
@@ -115,11 +117,12 @@ export class VisibilityPass {
   private readonly particles: ParticlePass;
   private readonly outputs = [new THREE.StorageTexture()];
   // Float offsets of the aligned vec4s in hybrid-visibility.ts::Params.
-  // The optional projection is last, leaving media offsets identical for
-  // all variants and the ordinary visibility upload the same size.
-  private readonly projectedParams = new Float32Array(gradientStart + gradientFloats + mediaFloats + 16 + extraShadowCapacity * extraShadowStride);
+  // Keep the media view fixed. Emitters, projection and extra shadow
+  // lights extend it in that order, all at vec4 boundaries.
+  private readonly projectedParams = new Float32Array(gradientStart + gradientFloats + mediaFloats + emitterFloats + 16 + extraShadowCapacity * extraShadowStride);
   private readonly params = this.projectedParams.subarray(0, gradientStart + gradientFloats + mediaFloats);
-  private readonly withProjection = this.projectedParams.subarray(0, this.params.length + 16);
+  private readonly withEmitters = this.projectedParams.subarray(0, this.params.length + emitterFloats);
+  private readonly withProjection = this.projectedParams.subarray(0, this.withEmitters.length + 16);
   private shadowLayers = 3;
   private readonly sampling: Float32Array;
   private readonly settings: Float32Array;
@@ -141,6 +144,7 @@ export class VisibilityPass {
   private readonly queue?: HitQueue;
   private readonly queueSize = new THREE.Vector2();
   private readonly draws: SceneDraws;
+  private readonly emitters?: ReflectionEmitters;
   private readonly lights: Light[] = [];
   private shadowSlots?: ReturnType<typeof shadowSlot>[];
   private readonly pipelines: VisibilityPipelines;
@@ -287,6 +291,16 @@ export class VisibilityPass {
     this.settings[2] = clamp(options.shadowDistance ?? 1000, 0.001, 1e8);
     const limit = options.secondaryDistance ?? options.shadowDistance;
     if (limit !== undefined) this.secondaryDistance = clamp(limit, 0.001, 1e8);
+    // With lighting history, both full and half grids resolve the
+    // reflection numerator and weight across nearby opaque receivers.
+    const samples = this.bounceSamples[1];
+    if (samples >= 2 || (samples === 1 && plan.accumulate)) {
+      // Skip instance history on uniform-only views. The final shader
+      // layout can still require the spare binding for other resources.
+      const feedback = plan.accumulate && supportsEmitterFeedback(device.limits, this.traceBuffers(this.hits, false))
+        ? new EmitterFeedback() : undefined;
+      this.emitters = new ReflectionEmitters(this.withEmitters.subarray(this.params.length), feedback);
+    }
     this.draws = new SceneDraws({
       renderer,
       device,
@@ -299,6 +313,7 @@ export class VisibilityPass {
       bounce: !!this.bounce,
       occlusion: this.sampling[2] > 0,
       reflections: this.reflections,
+      emitters: this.emitters,
       traceReflections: this.bounceSamples[1] > 0 && options.reflectionGuide !== false,
     });
     this.uniform = device.createBuffer({
@@ -361,7 +376,7 @@ export class VisibilityPass {
       this.resolve = batch.resolve;
       this.temporal?.usePipelines(batch.reproject!, batch.accumulate, batch.filterReflections);
     }
-    return { ...batch, coverageRepair: variant.coverageRepair };
+    return { ...batch, coverageRepair: variant.coverageRepair, emitterFeedback: variant.emitterFeedback };
   }
 
   readReflectionDebug(view: ReflectionDebugView, sampling: HybridStats["raySampling"]) {
@@ -409,10 +424,15 @@ export class VisibilityPass {
     const coverageRepair = !!this.repair && !!bounceCode &&
       this.traceBuffers(bounce, groups) + Number(radianceCache) < this.device.limits.maxStorageBuffersPerShaderStage &&
       fieldBinding + 2 * bounce.textures.volumes <= repairBinding;
+    // Observing a source needs the first hit and its sampler in the same invocation.
+    const emitterFeedback = !!this.emitters?.feedback && !!bounceCode && history && !materialBinning &&
+      supportsEmitterFeedback(this.device.limits,
+        this.traceBuffers(bounce, groups) + Number(radianceCache) + Number(coverageRepair));
     const features =
       sampling +
       Number(radianceCache) +
       Number(coverageRepair) +
+      Number(emitterFeedback) +
       Number(this.samplingPlan.grid.mixed && !!this.temporal?.joint) +
       Number(filterIrradiance) +
       Number(reflectionDenoising) +
@@ -434,6 +454,7 @@ export class VisibilityPass {
         grid: this.samplingPlan.grid,
         filterFull: this.samplingPlan.filter !== "off" && !this.temporal?.joint,
         coverageRepair,
+        emitterFeedback,
         temporal: !!this.temporal,
         filterIrradiance,
         reflectionDenoising,
@@ -461,7 +482,7 @@ export class VisibilityPass {
         thin: stats.thinReflections && this.samplingPlan.resolve,
       };
     };
-    return { key, code, features, coverageRepair };
+    return { key, code, features, coverageRepair, emitterFeedback };
   }
 
   // The optional cache gets a spare binding only after accounting for
@@ -802,7 +823,11 @@ export class VisibilityPass {
     const repair = coverageRepair ? this.repair : undefined;
     const adaptive = stats.raySampling === "adaptive";
     if (!adaptive) stats.rayBudgetLevel = 0;
-    const earlyMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
+    const traceMotion = adaptive || !!resolveIrradiance || !!this.reflections?.reuse;
+    // The reflection resolve uses receiver age before spreading a ray over
+    // the footprint. Reproject once, even when tracing also needs motion.
+    const resolveReflections = !!batch.filterReflections && !!batch.resolve;
+    const earlyMotion = traceMotion || resolveReflections;
     if (!stats.outputWidth) {
       stats.outputWidth = size.x;
       stats.outputHeight = size.y;
@@ -879,11 +904,18 @@ export class VisibilityPass {
     if (projected)
       this.matrix
         .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-        .toArray(this.projectedParams, params.length);
+        .toArray(this.projectedParams, this.withEmitters.length);
     // history.y is zero after a reset. Positive values carry the current
     // quality level to the validated-history classifier only.
     if (adaptive && params[145] > 0) params[145] = 1 + stats.rayBudgetLevel;
-    device.queue.writeBuffer(uniform, 0, lights.length > 3 ? this.projectedParams : projected ? this.withProjection : params);
+    const feedback = batch.emitterFeedback ? this.emitters?.feedback : undefined;
+    if (feedback) {
+      const previous = feedback.buffer;
+      stats.materialUploadBytes += feedback.prepare(device, this.withEmitters.subarray(params.length));
+      if (previous !== feedback.buffer) this.group = undefined;
+    }
+    stats.reflectionEmitterBytes = this.emitters?.feedback?.buffer?.size ?? 0;
+    device.queue.writeBuffer(uniform, 0, lights.length > 3 ? this.projectedParams : projected ? this.withProjection : this.withEmitters);
     // A joint provider receives noisy lighting and handles its own history.
     // Half-rate tracing still needs the edge-aware expansion to render size.
     const joint = !!this.temporal?.joint;
@@ -900,6 +932,7 @@ export class VisibilityPass {
       if (this.guide)
         shared.push({ binding: reflectionBinding, resource: backend.get(gbuffer.textures.at(-1)!).texture.createView() });
       const trace: GPUBindGroupEntry[] = [...shared, { binding: 0, resource: rays as unknown as GPUBindingResource }];
+      if (feedback) trace.push({ binding: emitterBinding, resource: { buffer: feedback.buffer! } });
       const filter: GPUBindGroupEntry[] = [...shared];
       if (this.origins) trace.push({ binding: 51, resource: backend.get(gbuffer.textures[1]).texture.createView() });
       if (this.scattering) {
@@ -948,7 +981,8 @@ export class VisibilityPass {
       const targets = this.temporal?.bind(device, shared, this.outputTextures, adaptive) ?? this.outputTextures;
       this.temporal?.bindProbes(uniform, this.outputTextures);
       reflections?.bind(trace, depth, this.temporal?.velocity);
-      if (earlyMotion && !reflections?.reuse)
+      if (resolveReflections) this.temporal!.bindReflectionResolve(filter);
+      if (traceMotion && !reflections?.reuse)
         trace.push({ binding: 32, resource: this.temporal!.velocity!.createView() });
       if (resolveIrradiance) this.radiance!.bind(device, trace, resolveIrradiance);
       if (this.probe) trace.push({ binding: counterBinding, resource: { buffer: this.probe.buffer } });
@@ -1006,6 +1040,7 @@ export class VisibilityPass {
     stats.reflectionDenoisingBytes = this.temporal?.reflectionBytes ?? 0;
     stats.coverageRepairBytes = this.repairBytes;
     repair?.clear(encoder);
+    feedback?.encode(encoder, stats.historyFrames <= 1);
     if (this.probe) encoder.clearBuffer(this.probe.buffer);
     if (resolveIrradiance) this.radiance!.begin(encoder, stats.historyFrames);
     if (earlyMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
@@ -1378,6 +1413,7 @@ export class VisibilityPass {
     this.radiance?.dispose();
     this.queue?.dispose();
     this.repair?.dispose();
+    this.emitters?.feedback?.dispose();
     this.reflections?.dispose();
     this.reconstruction?.dispose();
     this.temporal?.dispose();

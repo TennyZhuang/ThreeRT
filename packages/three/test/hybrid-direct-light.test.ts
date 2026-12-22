@@ -23,7 +23,8 @@ import { BounceMaterials } from "../src/hybrid-bounce.ts";
 import { HybridInspector } from "../src/hybrid-diagnostics.ts";
 import { hitModel } from "../src/hybrid-models.ts";
 import { SurfacePrograms } from "../src/hybrid-programs.ts";
-import { mediaFloats } from "../src/hybrid-media.ts";
+import { emitterFields } from "../src/hybrid-emitter-sampling.ts";
+import { mediaFields, mediaFloats } from "../src/hybrid-media.ts";
 import { visibilityWGSL } from "../src/hybrid-visibility.ts";
 
 type LightData = Parameters<T.LightingModel["direct"]>[0];
@@ -212,7 +213,9 @@ test("the dispatch is present only in views with a custom model and reports proj
   assert.equal(hits.projectedLighting, false);
   for (const reuse of [true, false]) {
     const code = visibilityWGSL("", { bounce: hits.code, temporal: true, reflection: reuse ? "hit-reuse" : "hardware" });
-    assert.match(code, /media: array<LocalMedium,\d+>,\s*clipFromWorld: mat4x4f/);
+    const layout = code.replace(/\s+/g, " ");
+    const fields = [mediaFields, emitterFields, "clipFromWorld: mat4x4f"].join(" ").replace(/\s+/g, " ").trim();
+    assert.ok(layout.includes(fields), "projection must follow the media and emitter uniforms");
   }
   hits.dispose();
   geometry.dispose();

@@ -1,6 +1,6 @@
 // The auxiliary history follows the radiance sample, not necessarily the
-// receiver. Pack a log mean, standard deviation, age and last acceptance in
-// one word. The signed HDR signal itself stays in the original FP16 texture.
+// receiver. Keep the two log-energy estimates in one word alongside
+// deviation, age and last acceptance. Signed HDR radiance stays in FP16.
 export const reflectionStateBinding = 91;
 
 export const reflectionMoments = /* wgsl */ `
@@ -9,22 +9,94 @@ struct ReflectionMoments {
   variance: f32,
   age: f32,
   confidence: f32,
+  drift: f32,
+}
+
+// Low 27 bits keep 11/10/6 bits for mean, deviation and age. Codes 0..14
+// in the top five bits store incomplete acceptance. At full acceptance,
+// 15..31 store the fast minus slow log energy in sixteenths of a stop.
+const REFLECTION_DRIFT_STEP = 1.0/16.0;
+
+fn reflectionDrift(bits: u32) -> f32 {
+  let status = bits >> 27u;
+  return select(0.0,(f32(status)-23.0)*REFLECTION_DRIFT_STEP,status >= 15u);
 }
 
 fn unpackMoments(bits: u32) -> ReflectionMoments {
+  let mean = f32(bits & 2047u) * (22.0/2047.0);
   let sigma = f32((bits >> 11u) & 1023u) * (11.0/1023.0);
-  return ReflectionMoments(f32(bits & 2047u) * (22.0/2047.0), sigma*sigma,
-    f32((bits >> 21u) & 63u), f32(bits >> 27u) / 31.0);
+  let confidence = min(1.0,f32(bits >> 27u)/15.0);
+  return ReflectionMoments(mean,sigma*sigma,f32((bits >> 21u) & 63u),confidence,reflectionDrift(bits));
 }
 
 fn packMoments(m: ReflectionMoments) -> u32 {
+  let confidence = u32(round(saturate(m.confidence)*15.0));
+  // Round toward zero so an unsupported change cannot persist forever.
+  let offset = u32(trunc(clamp(m.drift,-0.5,0.5)/REFLECTION_DRIFT_STEP)+23.0);
   return u32(round(saturate(m.mean/22.0)*2047.0)) |
     (u32(round(saturate(sqrt(max(0.0,m.variance))/11.0)*1023.0)) << 11u) |
-    (u32(m.age) << 21u) | (u32(round(saturate(m.confidence)*31.0)) << 27u);
+    (u32(m.age) << 21u) | (select(confidence,offset,confidence == 15u) << 27u);
 }
 `;
 
 export const reflectionWeights = /* wgsl */ `
+// Keep a faster log-energy estimate even when local motion has shortened
+// the normal window to four frames. Subtracting the two weighted means
+// gives the recurrence below. A rejected sample starts both at the same
+// value and a changing footprint attenuates their difference.
+fn updateReflectionDrift(previous: f32, diff: f32, weight: f32, confidence: f32, count: f32, overlap: f32) -> f32 {
+  let window = clamp(0.5*count,2.0,4.0);
+  let recent = min(weight,confidence*(1.0-1.0/window));
+  return overlap*((weight-recent)*diff+recent*previous);
+}
+
+// Use differences from each tap's own long-term level so a gradient does
+// not imply motion. Bound zero by the neighborhood interval expanded to
+// include the center. Only relax stabilization toward the current value.
+fn supportedReflectionDrift(drift: f32, gap: f32, changes: vec2f, taps: f32) -> f32 {
+  let shift = changes.x/taps;
+  let scatter = sqrt(max(0.0,changes.y/taps-shift*shift));
+  let width = max(REFLECTION_DRIFT_STEP,1.5*scatter);
+  let correction = clamp(0.0,min(shift-width,drift),max(shift+width,drift));
+  return clamp(correction,min(gap,0.0),max(gap,0.0));
+}
+
+fn reflectionStability(speed: f32) -> f32 {
+  return 1.0-smoothstep(0.2,5.0,speed);
+}
+
+// A stationary receiver does not guarantee a stationary reflection. Project
+// old radiance onto the positive current colour so an unrelated hue cannot
+// protect a new spike. Give full support within one stop, none beyond two.
+fn reflectionSupport(previous: vec3f, sum: vec3f, weight: f32) -> f32 {
+  let current = max(sum,vec3f(0));
+  let aligned = dot(max(previous,vec3f(0)),current) * weight;
+  return smoothstep(0.25,0.5,aligned / max(dot(current,current),1e-12));
+}
+
+// Both the peak and the other cells are in weighted radiance units.
+// Leave dim returns and any peak with substantial independent support
+// alone. The weight test also protects silhouettes with just one valid tap.
+fn reflectionOutlier(peak: f32, total: f32, w: f32, weight: f32, broad: f32, trust: f32) -> f32 {
+  let peers = max(0.0,total-peak);
+  // Allow a dim return even on black. A single cell must carry more
+  // than twice the energy of every other compatible cell combined.
+  let limit = w/16.0 + 2.0*peers;
+  let excess = saturate(1.0-limit/max(peak,1e-6));
+  let coverage = smoothstep(0.5,2.0,(weight-w)/max(w,1e-5));
+  return excess*coverage*broad*(1.0-trust);
+}
+
+// Four changes projected onto the centre's colour shift. Subtract one
+// estimated standard error of the mean. A single extreme change then has
+// no evidence of coherent motion. Neighbours cannot justify a larger
+// change than the one observed at the centre of a broad lobe.
+fn reflectionShift(shift: f32, secondMoment: f32, center: f32, broad: f32) -> f32 {
+  let variance = max(0.0,secondMoment-shift*shift);
+  let supported = clamp(shift-sqrt(variance/3.0),0.0,center);
+  return mix(shift,supported,broad);
+}
+
 fn reflectionBaseWeight(count: f32, reconstructed: bool, stable: f32, supported: f32, limit: f32) -> f32 {
   // Neither a still camera nor a good match makes a newly visible sample warm.
   let extra = select(0.0,0.5,reconstructed)*max(stable,supported)*smoothstep(4.0,10.0,count);
@@ -42,6 +114,7 @@ struct ReflectionHistory {
   color: vec4f,
   moments: ReflectionMoments,
   pixel: vec2i,
+  overlap: f32,
   weight: f32,
   confidence: f32,
 }
@@ -112,17 +185,22 @@ fn reflectionSample(p: vec2i, q: vec2i, mirror: vec3f, rough: f32, age: f32, mot
     if (t >= 0.5) { history.pixel = k; history.moments = other; }
     let gap = receiver.mean-other.mean;
     history.moments.mean = mix(receiver.mean,other.mean,t);
+    history.moments.drift = mix(receiver.drift,other.drift,t);
     history.moments.variance = mix(receiver.variance,other.variance,t)+t*(1.0-t)*gap*gap;
   }
   // Rebuild trust after disocclusion even if the surface has been visible
   // for many frames. Keep the existing subpixel allowance for a warm grid.
   let count = min(age,history.moments.age+1.0);
-  let stable = 1.0-smoothstep(0.2,5.0,speed);
+  let stable = reflectionStability(speed);
   // Interpolated pixels contain fewer independent observations. A
   // validated moving receiver can still borrow its previous footprint.
   let agreement = 1.0-smoothstep(0.08,0.55,reflectionMismatch(current.rgb,history.color.rgb));
   let supported = agreement*smoothstep(1.0,4.0,count)*confidence;
   history.confidence = confidence;
+  // When the projected footprint changes, neighbouring cells no longer
+  // sample the same region. Keep the normal radiance history in that case.
+  let overlap = saturate(vec2f(1.0)-abs(motion)/f32(reflectionStride));
+  history.overlap = overlap.x*overlap.y;
   let noise = smoothstep(0.04,0.35,sqrt(history.moments.variance));
   let allowance = smoothstep(MIRROR_WIDTH,0.18,rough)*stable*noise*smoothstep(3.0,8.0,count);
   let limit = mix(mirror.z,0.96,supported);
@@ -160,7 +238,8 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
   // visible without subtracting nearly equal squares in bright highlights.
   let variance = weight*(h.moments.variance+(1.0-weight)*diff*diff);
   let count = min(age,1.0+round(h.moments.age*confidence));
-  let m = ReflectionMoments(mix(energy,h.moments.mean,weight),variance,count,confidence);
+  let drift = updateReflectionDrift(h.moments.drift,diff,weight,confidence,count,h.overlap);
+  let m = ReflectionMoments(mix(energy,h.moments.mean,weight),variance,count,confidence,drift);
   textureStore(newMoments,p,vec4u(packMoments(m)));
   return m;
 }
@@ -172,13 +251,15 @@ fn updateReflection(p: vec2i, h: ReflectionHistory, age: f32, acceptance: f32, r
 export const reflectionSpatial = (guide: boolean) => /* wgsl */ `
 // Limit the log-luminance excursion of a noisy display estimate. Scale
 // all signed channels together, and never turn a miss into a reflection.
-fn stabilizeReflection(value: vec3f, state: ReflectionMoments, strength: f32, neighborhood: vec3f) -> vec3f {
+fn stabilizeReflection(value: vec3f, state: ReflectionMoments, strength: f32,
+                       neighborhood: vec3f, changes: vec2f) -> vec3f {
   let energy = reflectionEnergy(value);
   let sigma = sqrt(state.variance);
   let mean = neighborhood.x / neighborhood.z;
   let spread = sqrt(max(neighborhood.y / neighborhood.z - mean*mean,0.0));
   let radius = max(0.08,1.5*spread);
-  let reference = clamp(state.mean,mean-radius,mean+radius);
+  let correction = supportedReflectionDrift(state.drift,energy-state.mean,changes,neighborhood.z);
+  let reference = clamp(state.mean+correction,mean-radius,mean+radius);
   let delta = clamp(reference-energy,-0.5,0.5);
   let support = smoothstep(1.0,4.0,state.age)*state.confidence;
   let inlier = 1.0-smoothstep(1.5,3.0,abs(energy-state.mean)/max(sigma,0.05));
@@ -211,6 +292,7 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
   var sum = vec3f(0);
   var total = 0.0;
   var neighborhood = vec3f(0);
+  var changes = vec2f(0);
   var peak = 0.0;
   // The initial resolve has already averaged adjacent ray cells. Sample
   // across a cell for high-variance rough lobes, within it for glossy ones.
@@ -244,6 +326,10 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
     if (bothHit) {
       let energy = reflectionEnergy(c.rgb);
       neighborhood += vec3f(energy,energy*energy,1.0);
+      if (state.drift != 0.0) {
+        let change = reflectionDrift(textureLoad(oldMoments,q,0).x);
+        changes += vec2f(change,change*change);
+      }
       peak = max(peak,energy);
     }
     // Measure chromatic contrast in the signed signal. Never clamp away
@@ -261,7 +347,7 @@ fn filterReflections(@builtin(global_invocation_id) gid: vec3u) {
     // the centre's hue and never invent light when the neighbours miss.
     let excursion = clamp(reflectionEnergy(value)-peak-0.5,0.0,1.5);
     value *= exp2(-excursion*strength);
-    value = stabilizeReflection(value,state,broad*noise,neighborhood);
+    value = stabilizeReflection(value,state,broad*noise,neighborhood,changes);
   }
   textureStore(specularOut,p,vec4f(value,center.w));
 }

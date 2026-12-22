@@ -6,6 +6,7 @@ import { reflectionBinding } from "./hybrid-guide.ts";
 import { radianceBinding } from "./hybrid-radiance.ts";
 import { counterBinding } from "./hybrid-counters.ts";
 import { repairBinding } from "./hybrid-coverage.ts";
+import { emitterBinding } from "./hybrid-emitter-feedback.ts";
 import { fieldBinding } from "./hybrid-fields.ts";
 import { mapSamplerBinding } from "./hybrid-surface.ts";
 import { scatterBinding } from "./hybrid-fog-scattering.ts";
@@ -38,6 +39,7 @@ export function traceLayout(device: GPUDevice, hits: BounceMaterials, inputs: Vi
   if (inputs.reflection === "screen-first") read(37);
   if (inputs.counters) add(counterBinding, { buffer: { type: "storage" } });
   if (inputs.coverageRepair) add(repairBinding, { buffer: { type: "storage" } });
+  if (inputs.emitterFeedback) add(emitterBinding, { buffer: { type: "storage" } });
   if (inputs.colored) add(48, { storageTexture: { format: "rgba8unorm", viewDimension: "2d-array" } });
   if (inputs.scattering) add(scatterBinding, { storageTexture: { format: "rgba16float" } });
   if (inputs.thinReflections) {

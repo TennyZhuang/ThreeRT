@@ -5,6 +5,8 @@ import { float, positionLocal, uniform } from "three/tsl";
 import { RayUpdates } from "../../../webgpu/js/ray-updates.ts";
 import { BounceMaterials } from "../src/hybrid-bounce.ts";
 import { DeformationPass } from "../src/hybrid-deform.ts";
+import { EmitterFeedback } from "../src/hybrid-emitter-feedback.ts";
+import { emitterCapacity, emitterFloats, ReflectionEmitters } from "../src/hybrid-emitter-sampling.ts";
 import { RayEffects } from "../src/hybrid-effects.ts";
 import { SceneDraws } from "../src/hybrid-gather.ts";
 import { emptyStats } from "../src/hybrid-options.ts";
@@ -24,6 +26,7 @@ import {
   SYNC_FORCE_ALL,
   SYNC_HAS_COLORS,
   SYNC_RESET_HISTORY,
+  SYNC_WORLD_UNCHANGED,
   WORLD_SYNC_STRIDE,
 } from "../src/hybrid-instances.ts";
 
@@ -708,6 +711,7 @@ function nativeFixture() {
   let nextId = 1;
   const prims = new Map<number, {
     count: number;
+    parent?: T.Matrix4;
     prevWorld: T.Matrix4[];
     hasPrev: boolean[];
     wasMoving: boolean[];
@@ -797,7 +801,10 @@ function nativeFixture() {
       const localU32 = new Uint32Array(localMats.buffer, localMats.byteOffset, count * 16);
       const colU32 = hasCols ? new Uint32Array(localCols!.buffer, localCols!.byteOffset, count * 3) : null;
       const outF32 = new Float32Array(outWords.buffer, outWords.byteOffset, outWords.length);
-      mWorld.fromArray(worldMat);
+      if (p.parent && (syncFlags & SYNC_WORLD_UNCHANGED)) mWorld.copy(p.parent);
+      else mWorld.fromArray(worldMat);
+      const parentChanged = !p.parent?.equals(mWorld);
+      if (parentChanged) (p.parent ??= new T.Matrix4()).copy(mWorld);
       let emitted = 0;
       for (let i = 0; i < count; i++) {
         let localChanged = !p.hasPrev[i];
@@ -814,7 +821,7 @@ function nativeFixture() {
           }
         } else if (p.hasColor) colorChanged = true;
 
-        if (!localChanged) {
+        if (!localChanged && !parentChanged) {
           const stopped = p.wasMoving[i];
           if (stopped) p.wasMoving[i] = false;
           if (forceAll || colorChanged || stopped) {
@@ -899,6 +906,54 @@ function nativeFixture() {
     set failSync(value: boolean) { failSync = value; },
   };
 }
+
+test("retained light batches can exceed the uniform shortlist and preserve sparse ray slots", () => {
+  for (const make of [fixture, nativeFixture]) {
+    const { scene, frame, input } = make();
+    const data = new Float32Array(emitterFloats);
+    const feedback = new EmitterFeedback();
+    const emitters = new ReflectionEmitters(data, feedback);
+    Object.assign(input, { emitters });
+    const mesh = new T.InstancedMesh(new T.PlaneGeometry(),
+      new T.MeshBasicMaterial({ color: new T.Color(8, 5, 3) }), 64);
+    const matrix = new T.Matrix4();
+    for (let i = 0; i < 64; i++) mesh.setMatrixAt(i, matrix.makeTranslation(i, 0, 0));
+    scene.add(mesh);
+    frame();
+    const pose = (i: number) => feedback.retained(i, mesh.id, i)?.elements[12];
+    assert.equal(data[0], emitterCapacity);
+    assert.equal(pose(63), 63);
+    assert.equal(frame().reusedInstances, 64);
+    assert.equal(pose(63), 63);
+    mesh.setMatrixAt(32, matrix.makeScale(0, 0, 0));
+    mesh.setMatrixAt(53, matrix.makeTranslation(85, 0, 0));
+    assert.equal(frame().instances, 63);
+    assert.equal(pose(32), undefined);
+    assert.equal(pose(53), 85);
+    mesh.position.x = 2;
+    frame();
+    assert.equal(pose(53), 87);
+    mesh.count = 18;
+    frame();
+    assert.equal(pose(53), undefined);
+    assert.equal(pose(17), 19);
+  }
+});
+
+test("a custom instance pose is evaluated once for the ray and its direction proposal", () => {
+  const { scene, frame, input } = fixture();
+  const data = new Float32Array(emitterFloats);
+  Object.assign(input, { emitters: new ReflectionEmitters(data) });
+  const mesh = new T.InstancedMesh(new T.PlaneGeometry(),
+    new T.MeshBasicMaterial({ color: new T.Color(3, 2, 1) }), 1);
+  let reads = 0;
+  mesh.getMatrixAt = (_, target) => target.makeTranslation(++reads, 0, 0);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  frame();
+  assert.equal(reads, 1);
+  assert.equal(data[4 + emitterCapacity], 1);
+});
 
 test("native RetainedWorld instanced sync streams dirty deltas, retains runs, handles colors/singulars, and falls back on error", () => {
   const f = nativeFixture();

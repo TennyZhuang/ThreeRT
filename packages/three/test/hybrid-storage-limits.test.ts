@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import * as T from "three/webgpu";
-import { attribute, lights, positionLocal, texture, uv, vec3 } from "three/tsl";
+import { attribute, instanceIndex, lights, positionLocal, storage, texture, uv, vec3 } from "three/tsl";
 import { createHybridPass, type HybridOptions } from "../src/hybrid.ts";
+import { emitterBinding } from "../src/hybrid-emitter-feedback.ts";
 
 // Exercise the real preview and draw gathers, stopping at the first
 // background request. No GPU or native host is needed.
@@ -25,6 +26,9 @@ function fixture(limit: number, options: HybridOptions = {}, cutout = false, cac
       maxUniformBuffersPerShaderStage: 12,
       maxDynamicUniformBuffersPerPipelineLayout: 8,
       maxComputeWorkgroupsPerDimension: 65535,
+      maxBindingsPerBindGroup: 1000,
+      maxComputeWorkgroupSizeX: 256,
+      maxComputeInvocationsPerWorkgroup: 256,
       minUniformBufferOffsetAlignment: 256,
       maxColorAttachments: 4,
       maxColorAttachmentBytesPerSample: 32,
@@ -183,6 +187,57 @@ test("compileAsync includes reflection filtering only for eligible temporal view
     } finally {
       view.dispose();
     }
+  }
+});
+
+test("emitter proposals require a spare storage binding without changing the ray path", async t => {
+  installUsageFlags(t);
+  const cases: [number, HybridOptions, boolean][] = [
+    [9, {}, false],
+    [10, {}, true],
+    [10, { reflectionSamples: 1 }, true],
+    [10, { reflectionSamples: 1, denoiser: "spatial" }, false],
+    [10, { reflectionSamples: 1, reflectionRayScale: 0.5 }, true],
+    [10, { reflectionSamples: 1, reflectionRayScale: 0.5, denoiser: "spatial" }, false],
+    [10, { denoiser: "spatial" }, false],
+    [10, { coverageRepair: true, rayScale: 0.5 }, false],
+    [11, { coverageRepair: true, rayScale: 0.5 }, true],
+  ];
+  for (const [limit, options, active] of cases) {
+    const view = fixture(limit, { splitVisibility: true, reflectionSamples: 4, ...options });
+    try {
+      assert.equal(view.draw(), "pipeline-compiling");
+      await view.compile();
+      assert.equal(view.modules.length, 1);
+      const wgsl = view.modules[0];
+      assert.equal(wgsl.includes("var<storage, read_write> sources: EmitterTable"), active);
+      // Sparse repairs dispatch full-resolution pixel IDs on a coarse grid.
+      assert.equal(wgsl.includes("emitterPosition = (vec2f(pixel)"), active);
+      assert.equal(view.layouts.some(entries => entries.some(e => e.binding === emitterBinding)), active);
+      assert.match(wgsl, /fn reflectionPdfRatio/);
+    } finally {
+      view.dispose();
+    }
+  }
+});
+
+test("reflection feedback leaves the material storage binding range open", async t => {
+  installUsageFlags(t);
+  const view = fixture(16, { splitVisibility: true, reflectionSamples: 4 });
+  try {
+    const colors = new T.StorageBufferAttribute(new Float32Array(12), 3);
+    const indices = new T.StorageBufferAttribute(new Uint32Array([2, 1, 0]), 1);
+    const color = storage(colors, "vec3", 4).toReadOnly();
+    const index = storage(indices, "uint", 3).toReadOnly();
+    view.material.colorNode = color.element(index.element(instanceIndex));
+    assert.equal(view.draw(), "pipeline-compiling");
+    await view.compile();
+    assert.match(view.modules[0], /var<storage,read> rtWords1/);
+    const layout = view.layouts.find(entries => entries.some(e => e.binding === emitterBinding))!;
+    assert.ok(layout);
+    assert.equal(new Set(layout.map(e => e.binding)).size, layout.length);
+  } finally {
+    view.dispose();
   }
 });
 

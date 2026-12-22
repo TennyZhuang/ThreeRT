@@ -6,6 +6,7 @@ import * as THREE from "three/webgpu";
 import { attributeBuffer, rendererTime, type RayScene } from "./three-compat.ts";
 import type { TemporalFilter } from "./hybrid-temporal.ts";
 import type { HybridStats } from "./hybrid-options.ts";
+import type { ReflectionEmitters } from "./hybrid-emitter-sampling.ts";
 import type { ReflectionPass } from "./hybrid-reflections.ts";
 import { type ParticlePass, particleDraw, type ParticleBatch } from "./hybrid-particles.ts";
 import { effectSettings, type RayEffects } from "./hybrid-effects.ts";
@@ -104,6 +105,7 @@ interface SceneInput {
   bounce: boolean;
   occlusion: boolean;
   reflections?: ReflectionPass;
+  emitters?: ReflectionEmitters;
   traceReflections?: boolean;
 }
 
@@ -1011,6 +1013,8 @@ export class SceneDraws {
     const { renderer, rays, motion } = this.input;
     const { matrix, local, visible } = this;
     const { hits, inspector, stats, particles, pending } = view;
+    const emitters = this.input.emitters;
+    emitters?.begin();
     const waiting = pending && new Set<THREE.Mesh>();
     for (const {
       o,
@@ -1059,6 +1063,16 @@ export class SceneDraws {
       const count = placed?.count ?? (instances ? drawInstances(instances) : 1);
       const array = Array.isArray(o.material);
       const first = parts[0];
+      let emitter: ReturnType<ReflectionEmitters["prepare"]>;
+      if (emitters && (mask & 4) && parts.length === 1 && !deformed && !particle && first.hit) {
+        const { values, info } = first.hit;
+        // Spend directional samples on HDR sources. Ordinary surface
+        // colours and weak self-lighting keep the same sample pattern
+        // whether the mesh is rigid, baked or deformed on the GPU.
+        const power = Math.max(values[4], values[5], values[6]);
+        if (!info.fn && power > 1)
+          emitter = emitters.prepare(geometry, power, count, first.start, first.count);
+      }
       // A material used by several groups shares a single motion identity.
       const tracks = array && motion ? new Map<THREE.Material, NonNullable<Part["history"]>>() : undefined;
       if (motion && !shadowOnly)
@@ -1128,6 +1142,7 @@ export class SceneDraws {
         const retainRun = (runStart: number, runEnd: number) => {
           const len = runEnd - runStart;
           if (len <= 0) return;
+          if (emitter) emitters!.retainRange(emitter, o, slots, runStart, runEnd);
           if (fastRuns && batch.singularCount === 0) {
             if (len === 1) {
               const s = slots[runStart];
@@ -1226,6 +1241,7 @@ export class SceneDraws {
             if (!direct) rays.retain!(slot);
             stats.reusedInstances++;
           }
+          if (emitter) emitters!.placeRowMajor(emitter, o, i, slot, outF32, off + 2);
           if (first.hit) {
             if (!surface) {
               hits.startGroup(slot);
@@ -1315,6 +1331,7 @@ export class SceneDraws {
             let end = i + 2;
             while (end < count && runs[end] >= 0) end++;
             const highest = rays.retainRange!(runs, i, end);
+            if (emitter) emitters!.retainRange(emitter, o, runs, i, end);
             if (history) motion!.retainRange(history, i, end);
             if (first.hit) hits.retain(highest);
             stats.reusedInstances += end - i;
@@ -1323,6 +1340,7 @@ export class SceneDraws {
             continue;
           }
           rays.retain!(slot);
+          if (emitter) emitters!.retainRange(emitter, o, batch!.slots, i, i + 1);
           if (tracks) {
             for (const track of tracks.values()) motion!.retain(track, i);
           } else if (history) motion!.retain(history, i);
@@ -1358,6 +1376,7 @@ export class SceneDraws {
             deforming
           );
           if (batch) batch.slots[i] = slot;
+          if (emitter) emitters!.place(emitter, o, i, slot, world);
         }
         if (first.hit) {
           if (!surface) {
@@ -1373,6 +1392,7 @@ export class SceneDraws {
       }
       stats.triangles += triangles * (stats.instances - start);
     }
+    emitters?.feedback?.end();
     stats.pendingMeshes = waiting?.size ?? 0;
     visible.length = 0;
     this.input.deformations.end();

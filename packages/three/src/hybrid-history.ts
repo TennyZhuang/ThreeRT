@@ -61,7 +61,31 @@ fn budgetFlags(q: vec2i, speed: f32, info: vec4f, facing: f32, response: f32, me
 }
 `;
 
-export const reflectionHistory = (guide:boolean) => /* wgsl */ `
+export const reflectionAngular = /* wgsl */ `
+// Differentiate the homogeneous world position along depth. The
+// direction is independent of the depth origin, including orthographic
+// views and projection matrices stored relative to the far plane.
+fn historyRay(m: mat4x4f, uv: vec2f) -> vec3f {
+  let h = m * vec4f(uv * vec2f(2,-2) + vec2f(-1,1), 0, 1);
+  return normalize(m[2].xyz*h.w - h.xyz*m[2].w);
+}
+
+// How well does the new lobe cover the previous mirror direction?
+// Evaluate the GGX slope density relative to its peak. Use the
+// unnormalized half vector to avoid a singularity at grazing angles.
+fn lobeOverlap(incoming: vec3f, reflected: vec3f, n: vec3f, rough: f32) -> f32 {
+  let h = reflected - incoming;
+  let nh = dot(n,h);
+  let a = rough*rough;
+  let projected = nh*nh*a*a;
+  let tangent = max(0.0,dot(h,h)-nh*nh);
+  let ratio = projected/max(1e-12,projected+tangent);
+  return ratio*ratio;
+}
+`;
+
+export const reflectionHistory = (guide: boolean, independent: boolean) => /* wgsl */ `
+${guide && independent ? reflectionAngular : ""}
 // Error relative to the last estimate before neighbourhood clamping. Keep
 // negative environment corrections. A small dark-region floor avoids
 // allocating extra samples to imperceptible changes near black.
@@ -88,15 +112,30 @@ fn encodeResidual(p: vec2i, q: vec2i, specQ: vec2i, age: f32, risk: f32) -> f32 
 // Approximate a local mirror only when the old receiver is still visible
 // on the same surface. Curvature shortens the virtual image distance.
 // Motion of the reflected object itself still needs neighbourhood clamping.
-fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, speed: f32) -> vec3f {
-  let fallback = vec3f(vec2f(q), min(weight,mix(0.96,0.28,saturate(speed / 4.0))));
+fn mirrorHistory(p: vec2i, q: vec2i, size: vec2u, weight: f32, motion: vec2f) -> vec3f {
+  let speed = length(motion);
+  var fallback = vec3f(vec2f(q), min(weight,mix(0.96,0.28,saturate(speed / 4.0))));
   if (weight <= 0.0 || params.bounce.y == 0.0) { return fallback; }
   let attr = textureLoad(normals,p,0);
   let row = movementAt(attr);
   ${guide ? `let surface = textureLoad(reflectionSurface,p,0);
   let tag = reflectionTag(surface);
-  if (!sameReflection(tag,textureLoad(oldGuide,q,0).w)) { return vec3f(vec2f(q),0.0); }
-  let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));` : ""}
+  let oldReceiver = textureLoad(oldGuide,q,0);
+  if (!sameReflection(tag,oldReceiver.w)) { return vec3f(vec2f(q),0.0); }
+  let lobe = resolvedLobe(surface,vec4f(decodeOct(attr.xy),row.info.y));${independent ? `
+  // A camera pan can move a valid receiver many pixels without
+  // changing the viewing direction at the surface. Only relax the
+  // speed limit after depth, material and normal validation.
+  if (lobe.w > 0.08 && surface.z > 0.0 && fallback.z < weight) {
+    let pixel = vec2f(p)+0.5;
+    let prior = pixel+motion+params.jitter.xy-params.jitter.zw;
+    let now = historyRay(params.worldFromClip,pixel/vec2f(size));
+    let before = historyRay(params.prevWorldFromClip,prior/vec2f(size));
+    let encoded = oldReceiver.w >> 16u;
+    let normal = select(decodeOct(unpack4x8snorm(encoded).xy),lobe.xyz,(tag >> 16u) == encoded);
+    let overlap = lobeOverlap(now,reflect(before,normal),lobe.xyz,lobe.w);
+    fallback.z = mix(fallback.z,weight,overlap*smoothstep(0.08,0.20,lobe.w));
+  }` : ""}` : ""}
   let rough = ${guide ? "lobe.w" : "row.info.y"};
   if (rough < 0.0 || rough > 0.20) { return fallback; }
   let dist = textureLoad(specularIn,p,0).a;

@@ -4,6 +4,7 @@ import { physicalSurface, physicalTypes } from "./hybrid-physical.ts";
 import { footprintWGSL } from "./hybrid-footprint.ts";
 
 // 53..68 belong to 3D fields, 69..72 to guides, 73..84 to 2D samplers.
+// 85 holds optional reflection emitter feedback.
 // 86–90 hold optional scattering and thin reflection images.
 // 91..92 are the sampled and storage views of reflection moments.
 export const storageBinding = 93;

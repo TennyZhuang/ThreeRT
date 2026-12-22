@@ -1,5 +1,7 @@
 /// <reference types="@webgpu/types" />
-import { reflectionWeights } from "../../packages/three/src/hybrid-reflection-filter.ts";
+import { reflectionAngular } from "../../packages/three/src/hybrid-history.ts";
+import { reflectionPdfWGSL } from "../../packages/three/src/hybrid-emitter-sampling.ts";
+import { reflectionMoments, reflectionWeights } from "../../packages/three/src/hybrid-reflection-filter.ts";
 import { TemporalUpscale } from "../../packages/three/src/hybrid-upscale.ts";
 import type { ViewTiming } from "../../packages/three/src/hybrid-resolution.ts";
 
@@ -8,7 +10,10 @@ declare const __native: { sys: { exit(code: number): void } };
 // Use the production WGSL so a static camera cannot bypass per-pixel warm-up.
 async function checkReflectionWeights(device: GPUDevice, read: GPUBuffer) {
   const module = device.createShaderModule({ code: `
+${reflectionMoments}
 ${reflectionWeights}
+${reflectionPdfWGSL}
+${reflectionAngular}
 @group(0) @binding(0) var<storage,read_write> weights: array<f32>;
 @compute @workgroup_size(1) fn check() {
   weights[0] = reflectionBaseWeight(2.0,true,1.0,0.0,1.0);
@@ -17,8 +22,94 @@ ${reflectionWeights}
   weights[3] = reflectionBaseWeight(10.0,true,0.0,1.0,1.0);
   weights[4] = reflectionBaseWeight(10.0,true,0.0,0.0,1.0);
   weights[5] = reflectionBaseWeight(10.0,false,1.0,1.0,1.0);
+  // A lone bright ray on a newly visible rough surface, followed by the
+  // same return supported by another cell, a silhouette, a mirror and
+  // a warm receiver. None of the latter four should lose energy.
+  weights[6] = reflectionOutlier(4.0,4.0,1.0,4.0,1.0,0.0);
+  weights[7] = reflectionOutlier(4.0,8.0,1.0,4.0,1.0,0.0);
+  weights[8] = reflectionOutlier(4.0,4.0,1.0,1.0,1.0,0.0);
+  weights[9] = reflectionOutlier(4.0,4.0,1.0,4.0,0.0,0.0);
+  weights[10] = reflectionOutlier(4.0,4.0,1.0,4.0,1.0,reflectionStability(0.0));
+  // Four equal shifts and one outlier have the same mean but different variance.
+  weights[11] = reflectionShift(1.0,1.0,1.0,1.0);
+  weights[12] = reflectionShift(1.0,4.0,1.0,1.0);
+  weights[13] = reflectionShift(1.0,4.0,1.0,0.0);
+  // At normal incidence this cap has four times the reflected GGX
+  // density. The same direction must receive the same weight either way.
+  let cone = vec4f(0,0,1,0.125);
+  var p: EmitterCones;
+  p.a = cone;
+  p.mass.x = 1.0;
+  weights[14] = reflectionPdfRatio(p, cone.xyz, 4u, 4u, 0.25, 1.0, 2.0);
+  p.b = vec4f(0,0,1,0.25);
+  p.mass = vec4f(0.25,0.75,0,0);
+  // At the center both caps contribute, even when drawn via GGX.
+  weights[15] = reflectionPdfRatio(p, cone.xyz, 4u, 4u, 0.25, 1.0, 2.0);
+  weights[16] = reflectionPdfRatio(p, vec3f(1,0,0), 4u, 4u, 0.25, 0.7071, 2.0);
+
+  // A four-frame history under motion still needs a faster response.
+  // Rejection and non-overlapping footprints must clear the difference.
+  weights[17] = updateReflectionDrift(0.0,2.0,0.75,1.0,4.0,1.0);
+  weights[18] = updateReflectionDrift(0.5,2.0,0.0,0.0,1.0,1.0);
+  weights[19] = updateReflectionDrift(0.5,2.0,0.875,1.0,8.0,0.0);
+  // Packing preserves both signs, caps extreme changes and never lets
+  // a partial acceptance masquerade as a lighting change.
+  var m = ReflectionMoments(3.0,0.25,32.0,1.0,-0.5);
+  let dim = unpackMoments(packMoments(m));
+  weights[20] = dim.drift;
+  weights[21] = dim.age;
+  weights[22] = dim.confidence;
+  m.drift = 4.0;
+  weights[23] = unpackMoments(packMoments(m)).drift;
+  m.confidence = 0.8;
+  let partial = unpackMoments(packMoments(m));
+  weights[24] = partial.drift;
+  weights[25] = partial.confidence;
+  m.confidence = 1.0;
+  m.drift = updateReflectionDrift(REFLECTION_DRIFT_STEP,0.0,0.95,1.0,12.0,1.0);
+  weights[26] = unpackMoments(packMoments(m)).drift;
+  // Four agreeing taps, a lone spike, an opposing center, and a small
+  // negative gap. Even coherent change must stop at the displayed value.
+  weights[27] = supportedReflectionDrift(0.5,1.0,vec2f(2.0,1.0),4.0);
+  weights[28] = supportedReflectionDrift(0.5,1.0,vec2f(0.5,0.25),4.0);
+  weights[29] = supportedReflectionDrift(-0.5,1.0,vec2f(2.0,1.0),4.0);
+  weights[30] = supportedReflectionDrift(-0.5,-0.125,vec2f(-2.0,1.0),4.0);
+  // Just outside A by rounding, still inside B. Include both densities
+  // when A drew the sample. A regular sample there only sees B.
+  let rim = vec3f(sqrt(1.0 - 0.874999*0.874999), 0.0, 0.874999);
+  weights[31] = reflectionPdfRatio(p, rim, 0u, 4u, 0.25, 1.0, 2.0);
+  weights[32] = reflectionPdfRatio(p, rim, 4u, 4u, 0.25, 1.0, 2.0);
+  weights[33] = reflectionPdfRatio(p, cone.xyz, 1u, 4u, 0.25, 1.0, 2.0);
+  // Four weighted taps at the same red highlight. Stationary geometry
+  // alone, another hue, or a negative correction cannot vouch for it.
+  let red = vec3f(1,0,0);
+  weights[34] = reflectionSupport(red,4.0*red,4.0);
+  weights[35] = reflectionSupport(vec3f(0),4.0*red,4.0);
+  weights[36] = reflectionSupport(vec3f(0,9,0),4.0*red,4.0);
+  weights[37] = reflectionSupport(-red,4.0*red,4.0);
+  weights[38] = reflectionSupport(red,vec3f(0),4.0);
+  weights[39] = reflectionSupport(0.375*red,4.0*red,4.0);
+  // A one-ray draw must retain both the overlapping and the GGX-only support.
+  weights[40] = reflectionPdfRatio(p, cone.xyz, 0u, 1u, 0.25, 1.0, 2.0);
+  weights[41] = reflectionPdfRatio(p, cone.xyz, 4u, 1u, 0.25, 1.0, 2.0);
+  weights[42] = reflectionPdfRatio(p, vec3f(1,0,0), 4u, 1u, 0.25, 0.7071, 2.0);
+  let z = vec3f(0,0,1);
+  // Slopes of zero, one lobe width and an undefined half-vector.
+  weights[43] = lobeOverlap(-z, z, z, 0.5);
+  weights[44] = lobeOverlap(-z, vec3f(8,0,15)/17.0, z, 0.5);
+  weights[45] = lobeOverlap(-z, -z, z, 0.5);
+  let ortho = mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,-2,0),vec4f(4,5,6,1));
+  weights[46] = dot(historyRay(ortho,vec2f(0)),historyRay(ortho,vec2f(1)));
+  let camera = mat4x4f(ortho[0],ortho[1],vec4f(-4,-5,-6,-1),vec4f(0,0,-1,0));
+  weights[47] = dot(historyRay(camera,vec2f(0.5)), -z);
+  // A bright neighbour crossing a dim centre must not reset it.
+  weights[48] = reflectionShift(1.0,1.0,0.125,1.0);
+  weights[49] = reflectionShift(1.0,1.0,0.125,0.0);
 }` });
-  const expected = [0.5, 0.75, 1 - 0.75 / 7, 0.95, 0.9, 0.9];
+  const expected = [0.5, 0.75, 1 - 0.75 / 7, 0.95, 0.9, 0.9,
+    1 - 1 / 64, 0, 0, 0, 0, 1, 0, 1, 4 / 7, 4 / 5.5, 4 / 3,
+    0.5, 0, 0, -0.5, 32, 1, 0.5, 0, 0.8, 0, 0.4375, 0, 0, -0.125, 4 / 5.5, 4 / 4.5, 4 / 5.5,
+    1, 0, 0, 0, 0, 0.5, 2 / 3.5, 2 / 3.5, 2, 1, 0.25, 0, 1, 1, 0.125, 1];
   const size = 4 * expected.length;
   const weights = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
   const pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "check" } });
