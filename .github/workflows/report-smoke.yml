@@ -31,7 +31,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           Add-Type 'using System; using System.Runtime.InteropServices; public static class Input { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, UIntPtr e); public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(80); mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(4,0,0,0,UIntPtr.Zero); } public static void Wheel(int x, int y, int d) { SetCursorPos(x, y); for (int i = 0; i < 12; i++) { mouse_event(0x0800, 0, 0, d, UIntPtr.Zero); System.Threading.Thread.Sleep(60); } } }'
-          $out = 'C:\smoke\out'
+          $out = 'C:\smoke\out'; $exe = 'C:\smoke\zip\ThreeRT\ThreeRT.exe'
           New-Item -ItemType Directory -Force $out | Out-Null
           function Shot($name) {
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -50,7 +50,7 @@ jobs:
           function Start-App($drive) {
             Remove-Item "$out\state.json" -ErrorAction SilentlyContinue
             $env:THREERT_STATE = "$out\state.json"; $env:THREERT_OPEN = 'github.com/threert/EdinburghRT'; $env:THREERT_INSTALLED = '1'; $env:THREERT_DRIVE = $drive
-            $script:p = Start-Process -FilePath C:\smoke\zip\ThreeRT\ThreeRT.exe -PassThru
+            $script:p = Start-Process -FilePath $exe -PassThru
           }
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
           function Press($name) {
@@ -69,25 +69,26 @@ jobs:
             if (-not $gone) { Stop-Process -Id $p.Id -Force; Start-Sleep 3 }
           }
           $kept = Join-Path $env:LOCALAPPDATA 'ThreeRT\reports'
-          $c = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          Start-App '[[30000,{"type":"compatibilityReport"}]]'
-          WaitFor 'drawn' 420 { param($s) $s.drawn }
-          Start-Sleep 40; Shot '1-report'
-          Press 'Copy'; Start-Sleep 5; Shot '2-copied'
-          Write-Host "CLIPBOARD"; Get-Clipboard -Raw | Write-Host
-          for ($i = 0; $i -lt 3; $i++) { [Input]::Wheel([int]($c.Width / 2), [int]($c.Height / 2), -120); Start-Sleep 2 }
-          Shot '3-report-end'
-          Copy-Item "$out\state.json" "$out\state-1.json"
-          Stop-Process -Id $p.Id -Force; Start-Sleep 3
-          Start-App '[[20000,{"type":"settings"}]]'
-          WaitFor 'drawn again' 240 { param($s) $s.drawn }
-          Start-Sleep 25; Shot '4-settings'
-          Close-App 'with a dialog'
-          Start-App '[]'
-          WaitFor 'drawn a third time' 240 { param($s) $s.drawn }
-          Start-Sleep 5; Close-App 'plain'
-          Get-ChildItem $kept -Filter *.json | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; Write-Host "KEPT $($r.id) closed=$($r.closed) failure=$($r.failure) $($r.page.verdict.title)" }
-          Copy-Item -Recurse $kept "$out\reports"
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          Write-Host "cdb: $(Test-Path $cdb)"
+          function Close-App($what, $seconds) {
+            $t = Get-Date; $asked = $p.CloseMainWindow(); $gone = $p.WaitForExit($seconds * 1000)
+            Write-Host "$what close: asked=$asked exited=$gone after $([int]((Get-Date) - $t).TotalSeconds) s"
+            if (-not $gone) {
+              $p.Refresh(); Write-Host "$what cpu=$([int]$p.TotalProcessorTime.TotalSeconds)s memory=$([int]($p.WorkingSet64/1MB))MB"
+              if (Test-Path $cdb) { & $cdb -p $p.Id -pv -y 'srv*C:\sym*https://msdl.microsoft.com/download/symbols' -c '~*k 30; q' 2>&1 | Out-File "$out\$what-stacks.txt" }
+              $gone = $p.WaitForExit(90000); Write-Host "$what later: exited=$gone after $([int]((Get-Date) - $t).TotalSeconds) s"
+              if (-not $gone) { Stop-Process -Id $p.Id -Force; Start-Sleep 3 }
+            }
+          }
+          $new = 'C:\smoke\zip\ThreeRT\ThreeRT.exe'
+          Invoke-WebRequest https://threert.dev/releases/ThreeRT-0.6.6-windows-x64.zip -OutFile C:\smoke\old.zip; Expand-Archive C:\smoke\old.zip C:\smoke\old
+          $old = (Get-ChildItem C:\smoke\old -Recurse -Filter ThreeRT.exe | Select-Object -First 1).FullName
+          # The library alone, then a project that has drawn, in this build and in the released one.
+          $env:THREERT_STATE = "$out\state.json"; $env:THREERT_OPEN = $null
+          $script:p = Start-Process -FilePath $new -PassThru; Start-Sleep 12; Close-App 'library' 30
+          Start-App '[]'; WaitFor 'drawn' 420 { param($s) $s.drawn }; Start-Sleep 5; Close-App 'new' 60
+          $exe = $old; Start-App '[]'; WaitFor 'old drawn' 240 { param($s) $s.drawn }; Start-Sleep 5; Close-App 'old' 60
           Get-Process ThreeRT -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Content "$env:LOCALAPPDATA\ThreeRT\Logs\client.log" | Select-Object -Last 40
       - uses: actions/upload-artifact@v7
