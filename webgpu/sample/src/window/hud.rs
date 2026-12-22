@@ -47,12 +47,36 @@ fn asset(files: &Files, dir: &Path, path: &str) -> Option<Response<Cow<'static, 
         .ok()
 }
 
+/// How long the system view may take to report ready. Only time in which the
+/// event loop turns counts: the ready message cannot arrive while a first frame
+/// compiles its shaders on this thread, and that can outlast the whole limit.
+struct Startup {
+    waited: Duration,
+    seen: Instant,
+}
+
+impl Startup {
+    const LIMIT: Duration = Duration::from_secs(15);
+    /// The most one turn of the loop can add.
+    const TURN: Duration = Duration::from_millis(100);
+
+    fn new(now: Instant) -> Self {
+        Self { waited: Duration::ZERO, seen: now }
+    }
+
+    fn expired(&mut self, now: Instant) -> bool {
+        self.waited += now.saturating_duration_since(self.seen).min(Self::TURN);
+        self.seen = now;
+        self.waited > Self::LIMIT
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Hud {
     view: Option<WebView>,
     #[cfg(target_os = "windows")]
     context: Option<wry::WebContext>,
-    loading: Option<Instant>,
+    loading: Option<Startup>,
     inbox: Rc<RefCell<Vec<String>>>,
     next_flush: f64,
 }
@@ -202,7 +226,7 @@ impl Preview<'_> {
             format!("open WebView2 on the interactive Windows desktop (WebView2 Runtime required): {err}")
         });
         self.hud.view = Some(view?);
-        self.hud.loading = Some(Instant::now());
+        self.hud.loading = Some(Startup::new(Instant::now()));
         self.hud.scale(self.opts.dpr, window.scale_factor())?;
         Ok(())
     }
@@ -253,8 +277,8 @@ impl Preview<'_> {
                 _ => {}
             }
         }
-        if let Some(start) = self.hud.loading {
-            if start.elapsed() > Duration::from_secs(15) {
+        if let Some(startup) = &mut self.hud.loading {
+            if startup.expired(Instant::now()) {
                 return Err("system WebView did not start".into());
             }
             return Ok(());
@@ -288,6 +312,23 @@ impl Preview<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocked_event_loop_does_not_use_up_the_startup_limit() {
+        let mut now = Instant::now();
+        let mut startup = Startup::new(now);
+        // One long shader compilation, then the loop turns again.
+        now += Duration::from_secs(60);
+        assert!(!startup.expired(now));
+        // A view that never answers still ends the wait.
+        let mut turns = 0;
+        while !startup.expired(now) {
+            now += Duration::from_millis(10);
+            turns += 1;
+            assert!(turns < 2_000);
+        }
+        assert!(turns >= 1_490);
+    }
 
     #[test]
     fn the_view_can_only_read_indexed_presentation_assets() {
