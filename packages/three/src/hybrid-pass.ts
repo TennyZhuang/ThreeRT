@@ -12,7 +12,7 @@ import {
   type Builder,
 } from "./three-compat.ts";
 import { MeshletTables, MeshletVelocity, MeshletView, meshletPipeline } from "./hybrid-meshlet.ts";
-import { Fn, float, mrt, uniform, context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
+import { Fn, float, mrt, uniform, context, ivec2, output, roughness, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
 import type { ReflectionDebugView } from "./hybrid-reflection-debug.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
 import { cameraReflection, reflectionResponse, replaceRadiance, untracedEnvironment } from "./hybrid-receiver.ts";
@@ -91,7 +91,9 @@ class ShadowContext {
   }
 }
 
-const shadowSlot = () => uniform(-1, "int");
+// Selection can change with the camera even when the receiver is static.
+// r188 refreshes only shared uniforms on otherwise unchanged draws.
+const shadowSlot = () => uniform(-1, "int").setGroup(THREE.TSL.renderGroup);
 
 export class VisibilityPass {
   private readonly diffuseBounces?: number;
@@ -1123,8 +1125,11 @@ export class VisibilityPass {
     const routed = !enabled && pool.length > 0 && this.lights.length > 0 && !flow(original).overrideNodes;
     const candidates = routed ? pool : this.lights;
     const poses = this.viewVelocity?.finish();
+    const distant = !!this.bounceSamples[1] && !!this.hits.sceneLights?.some(
+      light => light instanceof THREE.AmbientLight || light instanceof THREE.HemisphereLight
+    );
     let key = `${original.version},${tracedEnvironment},${media.cameraCount},${this.scattering},${this.thinReflections},${this.colored},${routed}`;
-    key += "," + [poses?.id, !!this.projected, this.guides.mixed].join(",");
+    key += "," + [poses?.id, !!this.projected, this.guides.mixed, distant].join(",");
     for (let i = 0; i < candidates.length; i++) key += "," + candidates[i].id;
     if (!this.lighting || original !== this.previousContext || this.lightKey !== key) {
       const [mask, diffuse, specular] = this.outputs.map(t => textureLoad(t, ivec2(screenCoordinate)));
@@ -1162,12 +1167,20 @@ export class VisibilityPass {
       const fogLight = this.scattering ? this.scattered : undefined;
       const { grid } = this.samplingPlan;
       const pane = this.thinReflections ? this.paneRadiance : undefined;
-      const paneVisibility = this.specularVisibility;
+      const specularVisibility = this.specularVisibility;
       const draws = this.draws;
       const receiver = this.guides.mixed ? uniform(0).onObjectUpdate(({object, material}) =>
         this.receives(object!, material!) ? 1 : 0).greaterThan(0) : null;
       const accepts = (b: Builder) => acceptsLighting(b.material) &&
         (!!receiver || this.receives(b.object, b.material));
+      // r188 evaluates ambient and hemisphere light through the specular
+      // BRDF. Remove their blocked directions through that same BRDF.
+      // Clearcoat has its own radiance input and keeps the two-lobe path.
+      const additiveGloss = (b: Builder) => {
+        const m = b.material as Surface;
+        return distant && !m.lightsNode && !(m.clearcoat > 0 || m.clearcoatNode) &&
+          cameraReflection(m, untracedEnvironment(b.scene, tracedEnvironment));
+      };
       const ao = hooks.ao ?? float(1);
       const aoSource = Fn((builder) => accepts(builder as unknown as Builder)
         ? ao.mul(receiver ? receiver.select(mask.a, float(1)) : mask.a) : ao)();
@@ -1179,9 +1192,14 @@ export class VisibilityPass {
           if (!accepts(b)) return base;
           const replace = traceSky && m.isMeshStandardMaterial;
           if (replace && (m.envMap || m.envNode || b.scene.environmentNode)) return base;
-          // The traced sky includes misses. Otherwise only add the incident
-          // diffuse term. The alpha in the source texture is hit distance.
-          if (glossy) replaceRadiance(builder, rays, receiver?.select(float(1), float(0)));
+          // The traced sky includes misses. Otherwise add a signed delta
+          // and leave application coverage intact. Alpha holds hit distance.
+          if (glossy && !replace) {
+            if (!additiveGloss(b)) return base;
+            const lit = vec4(base.rgb.add(roughness.lessThan(1).select(rays, vec3(0))), base.a);
+            return receiver ? receiver.select(lit, base) : lit;
+          }
+          if (glossy) replaceRadiance(builder, rays.max(0), receiver?.select(float(1), float(0)));
           const value = glossy ? base : vec4(base.rgb.add(rays), replace ? float(1) : base.a);
           return receiver ? receiver.select(value, base) : value;
         })();
@@ -1218,8 +1236,8 @@ export class VisibilityPass {
           ...(this.bounceSamples[0] && {
             indirectDiffuse: incident(hooks.indirectDiffuse, diffuse.rgb.mul(this.diffuseVisibility), false),
           }),
-          ...(traceSpecular && {
-            indirectSpecular: incident(hooks.indirectSpecular, specular.rgb.max(0).mul(this.specularVisibility), true),
+          ...((traceSpecular || distant) && {
+            indirectSpecular: incident(hooks.indirectSpecular, specular.rgb.mul(specularVisibility), true),
           }),
           getOutput(input: THREE.Node<"vec4">, builder: Builder) {
             // A nested material context copies the map and loses lazy lookup.
@@ -1237,12 +1255,12 @@ export class VisibilityPass {
               return result;
             };
             if (pane && draws.thinReceiver(builder.object, mat)) {
-              const hit = resolveThinRadiance(pane, grid.reflection === 2, builder.camera instanceof THREE.OrthographicCamera, paneVisibility);
+              const hit = resolveThinRadiance(pane, grid.reflection === 2, builder.camera instanceof THREE.OrthographicCamera, specularVisibility);
               return finish(vec4(input.rgb.add(hit.rgb.mul(hit.a, reflectionResponse(mat))).max(0), input.a));
             }
-            if (!specular || traceSpecular || !accepts(builder) ||
+            if (!specular || traceSpecular || additiveGloss(builder) || !accepts(builder) ||
                 !cameraReflection(mat, untracedEnvironment(builder.scene, tracedEnvironment))) return finish(input);
-            const delta = specular.rgb.mul(reflectionResponse(mat));
+            const delta = specular.rgb.mul(specularVisibility, reflectionResponse(mat));
             return finish(vec4(input.rgb.add(receiver ? receiver.select(delta, vec3(0)) : delta).max(0), input.a));
           },
         });
