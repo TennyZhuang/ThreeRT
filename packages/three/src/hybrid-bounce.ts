@@ -25,6 +25,7 @@ import { hitRowsWGSL } from "./hybrid-hit-rows.ts";
 import { HitNormals } from "./hybrid-normals.ts";
 import type { EmissionHistory } from "./hybrid-light-history.ts";
 import { emitterSampling } from "./hybrid-emitter-sampling.ts";
+import { diskWGSL } from "./hybrid-highlights.ts";
 import { LightWriter, MaterialLights, ShadowLayers, lightListsWGSL, type LightResult } from "./hybrid-lights.ts";
 import { attributeBuffer } from "./three-compat.ts";
 import { LightingSelection, RegisteredLights } from "./hybrid-node-lights.ts";
@@ -930,7 +931,7 @@ export class BounceMaterials {
     const programs = this.functions.finish();
     if (chooseBinning && !this.visibilityOnly)
       this.materialBinning = chooseBinning(this.separateCoverage && this.functions.textureHeavy);
-    let layout = `${this.materialBinning},${diffuseBounces},${reflected},${listed},${textures.bindings},${!!textures.packed},${textures.cubes},${textures.volumes},${!!corners.bytes},${groups},${this.candidates},${this.decals},${this.layers},${this.tintedShadows},${this.physicalFlags},${this.mapFlags},${!!attributes.bytes},${this.channels},${this.particles},${this.soft},${this.soft && this.solidCandidates},${this.media.fog},${mediumLayout},vol`;
+    let layout = `${this.lightWriter.finiteLightSpecular},${this.materialBinning},${diffuseBounces},${reflected},${listed},${textures.bindings},${!!textures.packed},${textures.cubes},${textures.volumes},${!!corners.bytes},${groups},${this.candidates},${this.decals},${this.layers},${this.tintedShadows},${this.physicalFlags},${this.mapFlags},${!!attributes.bytes},${this.channels},${this.particles},${this.soft},${this.soft && this.solidCandidates},${this.media.fog},${mediumLayout},vol`;
     if (this.volumeSlots.size === 1) {
       for (const s of this.volumeSlots) layout += "," + s;
     } else if (this.volumeSlots.size > 1) {
@@ -975,7 +976,7 @@ export class BounceMaterials {
     if (!this.visibilityOnly) {
       this.code = tables + inputs + bounceWGSL(functions.cases(false),functions.cases(true),this.reflection,
         this.candidates,this.decals,this.layers,this.physicalFlags,this.media.fog,mediumLayout,listed,functions.cases(false,this.volumeSlots),this.soft,this.solidCandidates,functions.outputCases(),
-        this.physicalFlags & directLighting ? functions.directCases() : "",functions.cases(false,this.lightSlots),diffuseBounces,reflected,this.materialBinning);
+        this.physicalFlags & directLighting ? functions.directCases() : "",functions.cases(false,this.lightSlots),diffuseBounces,reflected,this.materialBinning,this.lightWriter.finiteLightSpecular);
     }
   }
 
@@ -1248,7 +1249,9 @@ ${diffuseBounces ? `  var specWeight = 0.0;
 const bounceWGSL = (cases: string, decalCases: string,
     reflection: ReturnType<typeof reflectionWGSL>, candidates: boolean, decals: boolean, layers: boolean, physicalFlags: number,
     sceneFog: boolean, localMedia: number, listed: boolean, volumes: string, soft: boolean, solidCandidates: boolean,
-    outputCases: string, directCases: string, lightCases: string, diffuseBounces: number, reflected: boolean, queued: boolean) => /* wgsl */ `
+    outputCases: string, directCases: string, lightCases: string, diffuseBounces: number, reflected: boolean, queued: boolean,
+    finiteLightSpecular: boolean) => /* wgsl */ `
+${finiteLightSpecular ? diskWGSL : ""}
 ${emitterSampling}
 @group(0) @binding(7) var diffuseOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var specularOut: texture_storage_2d<rgba16float, write>;
@@ -1400,7 +1403,10 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
         continue;
       }` : ""}
       let h = unitOr(view + l,n);
-      let a = clamp(max(m.roughness*m.roughness, radius / dist), 0.035, 1.0);
+      ${finiteLightSpecular ? `let disk = source.w == 1.0 && radius > 0.0 && dot(fx.grain,fx.grain) < 1e-6 &&
+        fx.retro <= 0.0${listed ? " && localIndex == 0u" : ""};
+      let spread = select(radius / dist, 0.0, disk);` : "let spread = radius / dist;"}
+      let a = clamp(max(m.roughness*m.roughness, spread), 0.035, 1.0);
       var response = vec3f(0);
       ${physicalFlags & modelLighting ? `if (model == TOON) {
         response = diffuse * diffuseWeight * toonIrradiance(fx.model,dot(n,l));
@@ -1409,6 +1415,9 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
         if (model == PHONG) { response += phongLobe(fx,n,h,view) * m.specular * nol; }
       } else` : ""} if (frontLit && nol > 0.0) {
         var spec = specularBRDF(f0,f90,fx,n,tangent,view,l,h,a,nov,nol);
+        ${finiteLightSpecular ? `if (disk) {
+          spec *= diskSpecularWeight(a,saturate(dot(n,h)),saturate(dot(view,h)),dot(n,view),dist*dist,radius);
+        }` : ""}
         if (fx.retro > 0.0) {
           let v = reflect(-view,n);
           let retro = specularBRDF(f0,f90,fx,n,tangent,v,l,unitOr(v+l,n),a,nov,nol);
@@ -1423,9 +1432,13 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
       }
       ${physicalFlags & modelLighting ? "if (model == SSS) { response += subsurface(fx,n,view,l) * diffuseWeight * baseWeight; }" : ""}
       if (frontLit && coat.x > 0.0 && col > 0.0) {
-        let ca = clamp(max(coat.y * coat.y, radius / dist), 0.035, 1.0);
+        let ca = clamp(max(coat.y * coat.y, spread), 0.035, 1.0);
         let cov = max(1e-4,dot(view,fx.coatNormal));
-        response += vec3f(col * coat.x * clearcoat_ggx(ca*ca,saturate(dot(fx.coatNormal,h)),cov,col,saturate(dot(view,h))));
+        let cnh = saturate(dot(fx.coatNormal,h));
+        let vh = saturate(dot(view,h));
+        let lobe = clearcoat_ggx(ca*ca,cnh,cov,col,vh);
+        ${finiteLightSpecular ? "let weight = diskSpecularWeight(ca,cnh,vh,dot(fx.coatNormal,view),dist*dist,select(0.0,radius,disk));" : ""}
+        response += vec3f(col * coat.x * lobe${finiteLightSpecular ? " * weight" : ""});
       }
       light += response * energy.rgb * attenuation * mix(vec3f(1), visibility, energy.w);
     }
