@@ -1169,6 +1169,7 @@ if (!log.includes("hardware ray queries: true")) {
     console.log("[hybrid] reflected animation",method,{cold,edit,stable});
     assert.ok(cold>0 && edit<cold*1.5 && stable<cold*.3,"stale reflection or loss of temporal stability");
   }
+  await runFixture("reflection-history", /reflection history checks passed/);
   const linear = (v: number) => v <= 10 ? v / (255 * 12.92) : ((v / 255 + 0.055) / 1.055) ** 2.4;
   // Integrate the whole lobe in linear space. A single bright pixel or a
   // vanishing reflection must not pass just because the image is stable.
