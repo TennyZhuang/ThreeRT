@@ -7,9 +7,11 @@ import {
   createReceiver,
   receiverRoughness,
   reflectionSurface,
+  materialAlbedo,
   syncReceiver,
   updatesMaterial,
 } from "./hybrid-receiver.ts";
+import { surfaceLayout } from "./hybrid-gbuffer.ts";
 import type { MotionTable } from "./hybrid-temporal.ts";
 
 type Entry = {
@@ -39,47 +41,8 @@ export function mutePrepassCallbacks(object: THREE.Object3D) {
   return () => { for (const reset of restore) reset(); };
 }
 
-// Keep each attachment at a stable index. The last slot is optional and
-// contains the shading normal, width and response for reflection rays only.
-// Name even the single output. Three keys a render context by MRT identity
-// and color layout, omitting depth format. A default MRT could replay a
-// prepass bundle into the camera's color pass.
-const combinations = Array.from({ length: 8 }, (_, mask) =>
-  mrt({
-    output,
-    ...(mask & 1 ? { shadowDelta: vec4(0) } : {}),
-    ...(mask & 2 ? { vertexDelta: vec4(0) } : {}),
-    ...(mask & 4 ? { reflectionSurface: vec4(0, 0, -1, 0) } : {}),
-  })
-);
-export function normalMRT(origins: boolean, motion: boolean, guide = false) {
-  return combinations[Number(origins) + 2 * Number(motion) + 4 * Number(guide)];
-}
-
-// Thin surfaces draw a different set of objects. A separate MRT identity
-// keeps their bundles independent even for two single-output targets.
+// Thin surfaces have an independent render context and bundle identity.
 export const paneMRT = mrt({ output });
-
-export function normalTarget(origins = false, motion = false, guide = false, scalar = false) {
-  const target = new THREE.RenderTarget(1, 1, {
-    type: THREE.HalfFloatType,
-    count: 1 + Number(origins) + Number(motion) + Number(guide),
-    depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType),
-    minFilter: THREE.NearestFilter,
-    magFilter: THREE.NearestFilter,
-  });
-  target.texture.name = "output";
-  if (origins) {
-    target.textures[1].name = "shadowDelta";
-    if (scalar) {
-      target.textures[1].format = THREE.RedFormat;
-      target.textures[1].type = THREE.FloatType;
-    }
-  }
-  if (motion) target.textures[1 + Number(origins)].name = "vertexDelta";
-  if (guide) target.textures.at(-1)!.name = "reflectionSurface";
-  return target;
-}
 
 // The standard pipeline and a meshlet batch submit the same draw arguments.
 type Item = Parameters<THREE.StandardDrawingPipeline["pushRenderItem"]>;
@@ -129,22 +92,20 @@ export class NormalMaterials {
   private cachePerFrame = false;
 
   private surfaces?: ReadonlySet<THREE.Material>;
+  private albedos?: ReadonlySet<THREE.Material>;
 
-  begin(
-    origins = false,
-    motion = false,
-    surfaces?: ReadonlySet<THREE.Material>,
-    cachePerFrame = false,
-    scalar = false,
-    frame = this.frame + 1
-  ) {
+  begin(layout = surfaceLayout(), sources?: {
+    reflectionSurfaces?: ReadonlySet<THREE.Material>;
+    albedoSurfaces?: ReadonlySet<THREE.Material>;
+  }, cachePerFrame = false, frame = this.frame + 1) {
     // Age by animation frame, but synchronize once for each camera.
     this.frame = frame;
     this.view++;
-    this.origins = origins;
-    this.scalar = scalar;
-    this.surfaces = surfaces;
-    this.attachments = origins || motion || !!surfaces;
+    this.origins = layout.origins;
+    this.scalar = layout.scalar;
+    this.surfaces = layout.guide ? sources?.reflectionSurfaces : undefined;
+    this.albedos = layout.albedo ? sources?.albedoSurfaces : undefined;
+    this.attachments = layout.names.length > 1;
     this.cachePerFrame = cachePerFrame;
   }
 
@@ -165,21 +126,22 @@ export class NormalMaterials {
     const cutout = hasCutout(mat) || discards;
     const id = this.origins ? pulled?.surface : undefined;
     const origin = this.origins && !this.scalar && !id ? ((source as Surface).receivedShadowPositionNode ?? null) : null;
-    const surface = this.surfaces?.has(pulled?.source ?? source) && !updatesMaterial(object);
-    const coat = surface && ((source as Surface).clearcoat > 0 || (source as Surface).clearcoatNode);
-    const base =
-      mat.side +
-      (flat ? 3 : 0) +
-      (grouped ? 6 : 0) +
-      (cutout ? 12 : 0) +
-      (this.attachments ? 24 : 0) +
-      (surface ? (coat ? 96 : 48) : 0);
-    const variant = grouped || cutout || origin || surface || pulled ? base + 144 * (mat.id + 1) : base;
+    // A meshlet batch draws with its own material. Eligibility was decided
+    // for the application's material behind it.
+    const original = pulled?.source ?? source;
+    const surface = !!this.surfaces?.has(original) && !updatesMaterial(object);
+    const albedo = !!this.albedos?.has(original) && !updatesMaterial(object);
+    const shaded = surface || albedo;
+    const coat = shaded && ((source as Surface).clearcoat > 0 || (source as Surface).clearcoatNode);
+    // 48 geometry variants per material and shading output combination.
+    const base = mat.side + (flat ? 3 : 0) + (grouped ? 6 : 0) + (cutout ? 12 : 0) + (this.attachments ? 24 : 0);
+    const flags = Number(surface) + 2 * Number(albedo) + (coat ? 4 : 0);
+    const variant = grouped || cutout || origin || shaded || pulled ? base + 48 * (flags + 8 * (mat.id + 1)) : base;
     const key = pulled ? variant + (this.scalar ? "r" : "s") + (id?.id ?? "") + ":" + (pulled.row?.id ?? "") :
       delta || position ? variant + ":" + (delta?.id ?? "") + ":" + (position?.id ?? "") : variant;
     let entry = this.entries.get(key);
     if (!entry) {
-      const normal = surface ? createReceiver(source) : new THREE.MeshBasicNodeMaterial();
+      const normal = shaded ? createReceiver(source) : new THREE.MeshBasicNodeMaterial();
       normal.side = mat.side;
       if (pulled) {
         // Indirect draws have placeholder attributes. Use the color draw's
@@ -212,17 +174,17 @@ export class NormalMaterials {
     if (this.cachePerFrame && entry.view === this.view) return normal;
     entry.frame = this.frame;
     entry.view = this.view;
-    if (surface) {
+    if (shaded) {
       if (entry.version !== source.version) {
         normal.needsUpdate = true;
         entry.version = source.version;
       }
-      syncReceiver(normal as THREE.MeshStandardNodeMaterial, source, cutout);
+      syncReceiver(normal as THREE.MeshStandardNodeMaterial, source, cutout, albedo);
     }
     if (entry.origin !== origin) {
       entry.origin = origin;
       normal.mrtNode =
-        origin || id || delta || surface
+        origin || id || delta || shaded
           ? mrt({
               ...(origin
                 ? { shadowDelta: vec4(vec3(sourceGraph(source, origin) as THREE.Node<"vec3">).sub(positionWorld), 0) }
@@ -230,6 +192,7 @@ export class NormalMaterials {
               ...(id ? { shadowDelta: meshletSurface(id, this.scalar) } : {}),
               ...(delta ? { vertexDelta: vec4(delta, 1) } : {}),
               ...(surface ? { reflectionSurface: reflectionSurface(source) } : {}),
+              ...(albedo ? { materialAlbedo: materialAlbedo(source) } : {}),
             })
           : null;
       normal.needsUpdate = true;
