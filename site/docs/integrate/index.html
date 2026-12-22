@@ -11,10 +11,13 @@
 <meta property="og:title" content="Keep your three.js web build. Add a download button.">
 <meta property="og:description" content="Players try your three.js project in the browser, then open the same project in ThreeRT with hardware ray tracing. Your code doesn’t change; the native build adds one small file.">
 <meta property="og:url" content="https://threert.dev/docs/integrate/">
-<meta property="og:image" content="https://threert.dev/media/edinburgh/rt.webp">
-<meta property="og:image:width" content="1600">
-<meta property="og:image:height" content="900">
-<meta property="og:image:alt" content="EdinburghRT’s Royal Mile, ray traced in ThreeRT">
+<meta property="og:image" content="https://threert.dev/media/edinburgh/card.jpg?v=2d62ffbd2a7a">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A red Tesla Model Y approaches a visitor in white armour outside St Giles’ Cathedral">
+<meta name="twitter:image" content="https://threert.dev/media/edinburgh/card.jpg?v=2d62ffbd2a7a">
+<meta name="twitter:image:alt" content="A red Tesla Model Y approaches a visitor in white armour outside St Giles’ Cathedral">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@ThreeRT3D">
 <link rel="icon" href="../../brand/favicon.svg" type="image/svg+xml">
@@ -257,7 +260,7 @@
               <li><b>Your site</b><span>any host</span></li>
               <li><b>Any browser</b><span>WebGPU, or WebGL&nbsp;2</span></li>
             </ol>
-            <figure class="out"><img src="../../media/edinburgh/web.webp" width="1600" height="900" alt="EdinburghRT in Chrome: flat light on the cobbles" loading="lazy" decoding="async"><figcaption><i></i><span>Raster<span class="x">: shadow maps, environment light</span></span></figcaption></figure>
+            <figure class="out"><img src="../../media/edinburgh/web.webp?v=161c4fb34a0d" width="1600" height="900" alt="Browser view of a visitor in white armour between a red and a white Model Y" loading="lazy" decoding="async"><figcaption><i></i><span>Raster<span class="x">: shadow maps, environment light</span></span></figcaption></figure>
           </div>
           <div class="lane rt">
             <h4>In ThreeRT <small>+ threert.json</small></h4>
@@ -266,11 +269,11 @@
               <li><b>Any https host</b><span>R2, Pages, S3, …</span></li>
               <li><b>ThreeRT app</b><span>Mac, Windows, iPhone, Android</span></li>
             </ol>
-            <figure class="out"><img src="../../media/edinburgh/rt.webp" width="1600" height="900" alt="The same EdinburghRT pose in ThreeRT: wet cobbles reflect the street" loading="lazy" decoding="async"><figcaption><i></i><span>Ray traced<span class="x">: shadows, reflections, indirect light</span></span></figcaption></figure>
+            <figure class="out"><img src="../../media/edinburgh/rt.webp?v=386e3c01be39" width="1600" height="900" alt="Ray-traced reflections of both cars on the wet cobbles in ThreeRT" loading="lazy" decoding="async"><figcaption><i></i><span>Ray traced<span class="x">: shadows, reflections, indirect light</span></span></figcaption></figure>
           </div>
         </div>
       </figure>
-      <p class="fig-cap">EdinburghRT at the same pose: in Chrome (WebGPU, raster) and in ThreeRT for macOS on an Apple M3 Max with hardware ray queries.</p>
+      <p class="fig-cap">The same moment on High Street in EdinburghRT. The camera, pose and lighting inputs match. Exposure and temporal reconstruction differ.</p>
 
       <h3 id="where">What runs in the browser, and what in the app?</h3>
       <p>The browser runs your build as it does today. Nothing of ThreeRT loads there. The app downloads your package once, checks every file against its SHA-256 and plays it in a native page: JavaScriptCore with a browser-shaped DOM, three.js <code>WebGPURenderer</code> on Metal, Direct3D&nbsp;12 or Vulkan, and your HTML in a web view over the scene.</p>
@@ -370,7 +373,7 @@
       <p>The same project draws raster: three.js <code>WebGPURenderer</code> on the native renderer, with your own lights and shadow maps. Nothing in your code changes. In hybrid projects players can flip the ray tracing switch to compare.</p>
 
       <h3 id="size">How big is the download?</h3>
-      <p>The app is small. Your project downloads once, the first time a player opens it, every file checked against its digest, and the app shows both sizes before it starts: EdinburghRT is about 206&nbsp;MB to download and 643&nbsp;MB on disk. After that an update fetches only the files that changed.</p>
+      <p>The app is small. Your project downloads once, the first time a player opens it, every file checked against its digest, and the app shows both sizes before it starts: EdinburghRT Build 5 is about 216&nbsp;MB to download and 664&nbsp;MB on disk. After that an update fetches only the files that changed.</p>
       <p class="sizes" data-sizes hidden>macOS <b data-size="macos"></b> · Windows <b data-size="windows"></b> · Android <b data-size="android"></b> · iPhone from TestFlight</p>
     </section>
 
@@ -435,7 +438,7 @@ threert package              <span class="c"># → .threert/package</span></pre>
     </div>
     <div class="note">
       <p>The engine, runtime and clients are open source: <a href="https://github.com/meshy-dev/ThreeRT" rel="noopener">meshy-dev/ThreeRT</a>, MIT. EdinburghRT: <a href="https://github.com/threert/EdinburghRT" rel="noopener">threert/EdinburghRT</a>.</p>
-      <p>The pictures are EdinburghRT at its first viewpoint on an Apple M3 Max: the browser version in Chrome (WebGPU, raster) and ThreeRT for macOS with hardware ray queries, cropped alike.</p>
+      <p>The <a href="https://edinburgh.threert.app/#light">High Street captures</a> compare WebGPU rasterization with ThreeRT HybridRenderer. The <a href="https://github.com/threert/EdinburghRT/blob/main/notices/README.md#vehicles">Model Y vehicles</a> use BloxBloger’s model via jamesalmeida and jeantimex/showroom, with finishes, lights and motion by EdinburghRT.</p>
       <p>iPhone, Mac, macOS and TestFlight are trademarks of Apple Inc. Android is a trademark of Google LLC. three.js is an independent open-source project; ThreeRT is not affiliated with it.</p>
     </div>
   </div>

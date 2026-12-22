@@ -1,7 +1,27 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import worker, { clientFile } from "./worker.ts";
 import { releaseArtifacts } from "./tools/releases.ts";
+
+test("Edinburgh comparison and social cards reference the current captures", () => {
+  const home = readFileSync(new URL("index.html", import.meta.url), "utf8");
+  const guide = readFileSync(new URL("docs/integrate/index.html", import.meta.url), "utf8");
+  const asset = (file: string) => {
+    const path = "media/edinburgh/" + file;
+    const data = readFileSync(new URL(path, import.meta.url));
+    return path + "?v=" + createHash("sha256").update(data).digest("hex").slice(0, 12);
+  };
+  for (const [side, file] of [["a", "web.webp"], ["b", "rt.webp"]] as const) {
+    const url = asset(file);
+    assert.ok(home.includes(`data-${side}="${url}"`), file);
+    assert.ok(guide.includes(`src="../../${url}"`), file);
+  }
+  const preview = "https://threert.dev/" + asset("card.jpg");
+  assert.ok(guide.includes(`property="og:image" content="${preview}"`));
+  assert.ok(guide.includes(`name="twitter:image" content="${preview}"`));
+});
 
 test("Windows downloads are attachments from R2, with HEAD and resume support", async () => {
   const env = {

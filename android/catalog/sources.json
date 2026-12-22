@@ -44,7 +44,7 @@
             }
           },
           "cover": "github/edinburghrt.webp",
-          "build": 3,
+          "build": 5,
           "version": "2.0.0",
           "controls": {
             "gamepad": "standard"

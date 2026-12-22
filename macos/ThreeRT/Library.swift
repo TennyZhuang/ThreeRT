@@ -83,7 +83,7 @@ struct Project: Codable, Hashable, Identifiable {
         repo: "threert/EdinburghRT", name: "EdinburghRT",
         summary: "Walk the Royal Mile past St Giles' Cathedral, ray traced: 3.95 million triangles of Edinburgh's Old Town, with hardware ray-traced shadows, reflections and indirect light.",
         renderer: "hybrid", package: "https://edinburgh.threert.app/threert/", web: "https://edinburgh.threert.app/play/",
-        poster: "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/royal-mile.webp", version: nil, resolution: 1080, featured: true,
+        poster: "https://raw.githubusercontent.com/threert/EdinburghRT/HEAD/docs/after-rain.webp", version: nil, resolution: 1080, featured: true,
         input: InputDeclaration(touch: .init(needs: ["input.touch"], controls: "page"), keyboard: .init(needs: ["input.text", "input.pointer"])))
 }
 

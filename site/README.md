@@ -242,6 +242,14 @@ where it is served:
 
 ## Media
 
+The EdinburghRT stills come from the [Build 5 project](https://github.com/threert/EdinburghRT/tree/8740aae1ae5c71e94bb3cb0e4e37d2ebbcf4c79c).
+Copy `web/site/media/webview.webp` and `native.webp` as a pair into `site/media/edinburgh/` as `web.webp` and
+`rt.webp`. The two views share a camera, pose and lighting inputs. The integration guide uses the project's
+`web/site/card.jpg` for link previews. Use the first 12 SHA-256 digits of each file for its `?v=` parameter.
+The Apple and Windows clients use `docs/after-rain.webp` from the project. Android packages a 512 × 256 WebP
+thumbnail of the native view. The [vehicle credits](https://github.com/threert/EdinburghRT/blob/main/notices/README.md#vehicles)
+document BloxBloger’s model, Showroom and the project’s adaptations.
+
 Every image is a benchmark render, re-encoded and nothing else, except `media/desktop/`: the macOS launch film as rendered (it was shot live on a Mac's desktop) and frames of it, and the examples' own renders of the pets:
 
 ```bash
