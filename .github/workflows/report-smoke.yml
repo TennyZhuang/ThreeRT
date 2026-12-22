@@ -1,0 +1,82 @@
+name: report smoke
+
+# Temporary (branch ci/report-smoke): a windows-client build of the compatibility report on a hosted runner (no GPU:
+# WARP). It opens EdinburghRT and its report, is killed there, and opens again to show Settings › Reports.
+
+on:
+  push:
+    branches: [ci/report-smoke]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      BUILD_RUN: "51030796412"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\smoke | Out-Null
+          gh run download $env:BUILD_RUN -R ${{ github.repository }} -n ThreeRT-0.6.8-windows-x64 -D C:\smoke\dl
+          Expand-Archive C:\smoke\dl\ThreeRT-0.6.8-windows-x64.zip C:\smoke\zip
+      - name: Run
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class Input { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, UIntPtr e); public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(80); mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(4,0,0,0,UIntPtr.Zero); } public static void Wheel(int x, int y, int d) { SetCursorPos(x, y); for (int i = 0; i < 12; i++) { mouse_event(0x0800, 0, 0, d, UIntPtr.Zero); System.Threading.Thread.Sleep(60); } } }'
+          $out = 'C:\smoke\out'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          function Shot($name) {
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save("$out\$name.png"); $g.Dispose(); $bmp.Dispose()
+            Write-Host "SHOT $name $($b.Width)x$($b.Height)"
+          }
+          function State { try { Get-Content "$out\state.json" -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
+          function WaitFor($what, $seconds, [scriptblock]$ok) {
+            $end = (Get-Date).AddSeconds($seconds)
+            while ((Get-Date) -lt $end -and -not $script:p.HasExited) { $s = State; if ($s -and (& $ok $s)) { Write-Host "${what}: yes"; return }; Start-Sleep -Milliseconds 500 }
+            Write-Host "${what}: NO (exited=$($script:p.HasExited))"
+          }
+          function Start-App($drive) {
+            Remove-Item "$out\state.json" -ErrorAction SilentlyContinue
+            $env:THREERT_STATE = "$out\state.json"; $env:THREERT_OPEN = 'github.com/threert/EdinburghRT'; $env:THREERT_INSTALLED = '1'; $env:THREERT_DRIVE = $drive
+            $script:p = Start-Process -FilePath C:\smoke\zip\ThreeRT\ThreeRT.exe -PassThru
+          }
+          Start-App '[[30000,{"type":"compatibilityReport"}]]'
+          WaitFor 'drawn' 420 { param($s) $s.drawn }
+          Start-Sleep 40; Shot '1-report'
+          $c = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          [Input]::Wheel([int]($c.Width / 2), [int]($c.Height / 2), -120); Start-Sleep 5; Shot '2-report-down'
+          (State).report | Select-Object level, title, reasons | ConvertTo-Json | Write-Host
+          (State).report.text | Write-Host
+          Copy-Item "$out\state.json" "$out\state-1.json"
+          Stop-Process -Id $p.Id -Force; Start-Sleep 3
+          Start-App '[[20000,{"type":"settings"}]]'
+          WaitFor 'drawn again' 240 { param($s) $s.drawn }
+          Start-Sleep 30; [Input]::Wheel([int]($c.Width / 2), [int]($c.Height / 2), -120); Start-Sleep 5; Shot '3-settings'
+          $kept = Join-Path $env:LOCALAPPDATA 'ThreeRT\reports'
+          Get-ChildItem $kept | Format-Table Name, Length
+          Get-ChildItem $kept -Filter *.json | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; Write-Host "KEPT $($r.id) closed=$($r.closed) failure=$($r.failure) $($r.page.verdict.title)" }
+          Copy-Item -Recurse $kept "$out\reports"
+          # The title bar's close button's own path: the session closes.
+          $p.CloseMainWindow() | Out-Null; $p.WaitForExit(20000) | Out-Null
+          Write-Host "closed by its window: $($p.HasExited)"
+          Get-ChildItem $kept -Filter *.json | Sort-Object Name | Select-Object -Last 1 | ForEach-Object { $r = Get-Content $_.FullName -Raw | ConvertFrom-Json; Write-Host "LAST closed=$($r.closed)" }
+          Get-Process ThreeRT -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Content "$env:LOCALAPPDATA\ThreeRT\Logs\client.log" | Select-Object -Last 40
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: report-smoke
+          path: C:\smoke\out
+          retention-days: 3
