@@ -7,11 +7,8 @@ import { Script, createContext } from "node:vm";
 import { packageHybrid, type PackageLighting } from "../android/catalog/hybrid-package.ts";
 import { qualityNames } from "../packages/three/src/hybrid-quality.ts";
 
-const [current, ...released] = process.argv.slice(2);
-if (!current) throw new Error("Usage: node tools/check-package-compat.ts <current three-hybrid.js> [released three-hybrid.js ...]");
-
-for (const file of [current, ...released]) {
-  const script = new Script(readFileSync(file, "utf8"), { filename: "three-hybrid.js" });
+export function checkPackageCompatibility(source: string, file: string, released = false) {
+  const script = new Script(source, { filename: "three-hybrid.js" });
   let count = 0;
   function launch(game: PackageLighting, enabled = true) {
     const canvas = {
@@ -30,7 +27,7 @@ for (const file of [current, ...released]) {
     const renderer = new page.THREE.WebGPURenderer({ canvas });
     assert.ok(renderer.rayTracing, file + " rejected " + JSON.stringify(game) + ": " + page.__hybridError);
     assert.equal(renderer.rayTracing.enabled, enabled, "wrong initial ray tracing state for " + file);
-    if (file === current) {
+    if (!released) {
       page.__rayTracingApply(!enabled);
       assert.equal(renderer.rayTracing.enabled, !enabled);
       page.__rayTracingApply(enabled);
@@ -46,14 +43,23 @@ for (const file of [current, ...released]) {
     });
     assert.equal("quality" in plan.hybrid, false);
     launch({ hybrid: plan.hybrid });
-    if (file === current) launch(plan);
+    if (!released) launch(plan);
   }
-  if (file === current) {
+  if (!released) {
     for (const quality of ["performance", "balanced", "quality", "ultra", "high"]) launch({ hybrid: { quality } });
     launch({ hybrid: { quality: "future", effects: "world" }, hybridV2: { upscaler: "future" } });
     launch({ hybrid: { quality: "performance" } }, false);
     launch({ hybrid: { quality: "high" } }, false);
     launch(packageHybrid({ quality: "high" }), false);
   }
-  console.log("Package compatibility:", count, "renderer launches passed for", file);
+  return count;
+}
+
+if (import.meta.main) {
+  const [current, ...released] = process.argv.slice(2);
+  if (!current) throw new Error("Usage: node tools/check-package-compat.ts <current three-hybrid.js> [released three-hybrid.js ...]");
+  for (const file of [current, ...released]) {
+    const count = checkPackageCompatibility(readFileSync(file, "utf8"), file, file !== current);
+    console.log("Package compatibility:", count, "renderer launches passed for", file);
+  }
 }

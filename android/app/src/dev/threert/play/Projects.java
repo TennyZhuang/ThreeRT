@@ -28,6 +28,7 @@ import static dev.threert.play.Support.*;
 final class Projects {
     static final String SOURCE = "github";
     private static final long MAX_FILE = 1L << 30;
+    private static final String INSTALLED_URL = "installedUrl:";
     private static final String AGENT = "ThreeRT (Android; arm64)";
     private final SharedPreferences store;
     final File root, blobs;
@@ -183,8 +184,13 @@ final class Projects {
         JSONObject all = stored();
         JSONObject prior = all.optJSONObject(repo);
         if (prior != null && prior.toString().equals(keep.toString())) return false;
+        // Older players cached only the file table. Preserve the last known
+        // package address before a repository refresh replaces its manifest.
+        SharedPreferences.Editor edit = store.edit();
+        if (prior != null && !prior.optString("package").isEmpty() && !store.contains(INSTALLED_URL + repo) && filesCopy(repo).isFile())
+            edit.putString(INSTALLED_URL + repo, prior.optString("package"));
         put(all, repo, keep);
-        store.edit().putString("manifests", all.toString()).apply();
+        edit.putString("manifests", all.toString()).apply();
         return true;
     }
 
@@ -198,14 +204,6 @@ final class Projects {
     // ---- Opening -------------------------------------------------------------------------------------
 
     private File filesCopy(String repo) { return new File(root, repo.replace('/', '_') + ".files.json"); }
-
-    /** The package's files.json address: `package` is a folder ending in "/" or the address of its files.json. */
-    static URI filesUri(JSONObject game) {
-        String p = game.optString("package");
-        if (!p.startsWith("https://")) return null;
-        URI u = URI.create(p);
-        return u.getPath().toLowerCase(Locale.ROOT).endsWith(".json") ? u : URI.create(p.endsWith("/") ? p + "files.json" : p + "/files.json");
-    }
 
     /**
      * Brings the project's package up to date (downloading what is missing, checking every digest) and hands
@@ -224,20 +222,24 @@ final class Projects {
 
     private JSONObject prepare(JSONObject game, AtomicBoolean cancelled, Listener l) throws Exception {
         String repo = game.optString("repo"), title = game.optString("title", repo);
-        URI files = filesUri(game);
-        if (files == null) throw new IOException(title + " has not published a ThreeRT package yet");
-        return PackageUpdate.open(filesCopy(repo), cancelled, () -> {
+        String key = INSTALLED_URL + repo;
+        var sources = new PackageUpdate.Sources(game.optString("package"), store.getString(key, null));
+        JSONObject ready = PackageUpdate.open(filesCopy(repo), cancelled, () -> {
+            URI files = sources.files(false);
             byte[] data = get(files, 8 << 20, 8000);
             if (data == null) throw new IOException("No package at " + files);
             return data;
-        }, (raw, cached) -> preparePlan(game, files, title, raw, cached, cancelled, l),
+        }, (raw, cached) -> preparePlan(game, sources.files(cached), title, raw, cached, cancelled, l),
            warning -> { trace(warning); l.progress(warning); });
+        // The returned launch is the committed candidate or the working cached copy.
+        store.edit().putString(key, ready.getJSONObject("package").getString("files")).apply();
+        return ready;
     }
 
     private JSONObject preparePlan(JSONObject game, URI files, String title, byte[] raw, boolean cached,
                                    AtomicBoolean cancelled, Listener l) throws Exception {
         JSONObject plan = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-        if (plan.optInt("format") != 1) throw new IOException("This package needs a newer ThreeRT (format " + plan.optInt("format") + ")");
+        PackageUpdate.requireFormat(plan.opt("format"));
         String entry = plan.optString("entry");
         JSONObject modules = plan.optJSONObject("modules"), list = plan.optJSONObject("files");
         String renderer = plan.optString("renderer", game.optString("renderer", "webgpu"));
@@ -440,5 +442,8 @@ final class Projects {
         for (int i = 0; all != null && i < all.length; i++) all[i].delete();
         File[] copies = root.listFiles((d, name) -> name.endsWith(".files.json"));
         for (int i = 0; copies != null && i < copies.length; i++) copies[i].delete();
+        SharedPreferences.Editor edit = store.edit();
+        for (String key : store.getAll().keySet()) if (key.startsWith(INSTALLED_URL)) edit.remove(key);
+        edit.apply();
     }
 }

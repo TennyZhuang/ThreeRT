@@ -94,7 +94,7 @@ has an allowlist and cannot change the ray tracing switch.
 | quality | 10 / 12 / 6 / 8 | 2 | 1 | 0.75 |
 | ultra | 16 / 24 / 12 / 12 | 2 | 1 | 1 |
 
-The [compatibility tests](../android/tests/hybrid-package.test.ts) freeze
+The [compatibility tests](../tools/three/test/hybrid-package.test.ts) freeze
 these values separately from the current SDK, including the layer limits.
 Explicit effect switches and bounce rules can still change the final sample
 counts. Android applies its handheld budget before the page boots, removing
@@ -110,9 +110,10 @@ of the package. GPU support and native setup are still checked normally.
   incompatible candidate or incomplete file set leaves the previous plan
   available. A first install without a usable plan reports an error. Cancelling
   an Android install must not start the game.
-* Apple and Windows remember the installed plan's URL separately from the
+* Apple, Windows and Android remember the installed plan's URL separately from the
   repository's latest URL. A changed GitHub manifest cannot redirect a
-  cached launch to a new root while an update is pending. Prefer the installed
+  cached launch to a new root while an update is pending. If a legacy cache
+  lacks that URL, use the last known project address. Prefer the installed
   package's input declaration, with the repository declaration for older plans.
 * The commit point certifies an intact, understood package. It cannot predict
   arbitrary game logic or driver failures after launch. Keep the last known
@@ -141,8 +142,9 @@ support decision.
   Both Apple builds run the [Swift cache tests](../macos/tests/packages.swift).
   `dotnet run --project windows/tests -- android/catalog/test/admission.tsv`
   exercises the Windows reader on any .NET 8 machine.
-* Client builds instantiate the bundled renderer against archived, portable
-  and unknown preferences. To include older clients, supply their trusted
+* The root test suite builds a minified player and checks the renderer with
+  historical, portable and unknown preferences. Client builds run the same
+  check against their own bundle. To include older clients, supply their trusted
   page scripts as additional arguments. This executes the supplied JS.
   No GPU is involved in this construction check.
 

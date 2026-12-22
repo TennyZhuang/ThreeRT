@@ -37,7 +37,7 @@ public sealed class PackageFiles
         if (JsonNode.Parse(data) is not JsonObject o) throw new Failure("The package's files.json is not valid");
         var f = new PackageFiles(data)
         {
-            Format = J.I(o["format"]) ?? 0,
+            Format = o["format"] is JsonValue format && format.TryGetValue<int>(out var version) ? version : 0,
             Name = J.S(o["name"]), Version = J.S(o["version"]), Renderer = J.S(o["renderer"]), Html = J.S(o["html"]),
             Entry = J.S(o["entry"]) ?? "",
             Resolution = J.I(o["resolution"]),
@@ -47,7 +47,7 @@ public sealed class PackageFiles
             HybridV2 = o["hybridV2"]?.DeepClone() as JsonObject,
         };
         if (f.Format != 1) throw new Failure($"This package needs a newer ThreeRT (format {f.Format})");
-        if (f.Renderer is not (null or "webgpu" or "hybrid" or "webgl"))
+        if ((o["renderer"] != null && f.Renderer == null) || f.Renderer is not (null or "webgpu" or "hybrid" or "webgl"))
             throw new Failure($"This package needs a newer ThreeRT (renderer {f.Renderer})");
         if (o["files"] is JsonObject files)
             foreach (var (path, v) in files)

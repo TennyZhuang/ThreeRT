@@ -40,7 +40,12 @@ static class PackageTest
             Expect(J.S(old.Hybrid?["quality"]) == "performance" && old.HybridV2 == null);
             old.Commit(copy, digest => digest == sha);
             Reject(new JsonObject { ["format"] = 2 }, "newer ThreeRT");
+            var fractional = (JsonObject)plan.DeepClone();
+            fractional["format"] = 1.5;
+            Reject(fractional, "newer ThreeRT");
             var requirements = (JsonObject)plan.DeepClone();
+            requirements["renderer"] = true;
+            Reject(requirements, "newer ThreeRT");
             requirements["renderer"] = "future";
             Reject(requirements, "newer ThreeRT");
             var broken = (JsonObject)plan.DeepClone();

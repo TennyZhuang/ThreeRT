@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import test from "node:test";
-import { packageHybrid, readPackageHybrid } from "../catalog/hybrid-package.ts";
-import { hybridLaunchOptions } from "../runtime/policy.ts";
-import { rayTracingOptions } from "../../packages/three/src/hybrid-options.ts";
-import { qualityProfiles } from "../../packages/three/src/hybrid-quality.ts";
-import { hybridChoices } from "../../packages/three/src/hybrid-settings.ts";
+import { build } from "esbuild";
+import { packageHybrid, readPackageHybrid } from "../../../android/catalog/hybrid-package.ts";
+import { hybridLaunchOptions } from "../../../android/runtime/policy.ts";
+import { nativeThree } from "../../../android/tools/three-plugin.ts";
+import { rayTracingOptions } from "../../../packages/three/src/hybrid-options.ts";
+import { qualityProfiles } from "../../../packages/three/src/hybrid-quality.ts";
+import { hybridChoices } from "../../../packages/three/src/hybrid-settings.ts";
+import { checkPackageCompatibility } from "../../check-package-compat.ts";
+
+test("the minified player can create and toggle a renderer for old and new projects", async () => {
+  const bundle = await build({
+    entryPoints: [join(import.meta.dirname, "../../../android/runtime/three-hybrid.ts")],
+    bundle: true, write: false, minify: true, target: "es2020", platform: "browser", format: "iife",
+    define: { __ANDROID_HOST__: "true", __DEVELOPMENT__: "false", "process.env.NODE_ENV": '"production"' },
+    plugins: [nativeThree()],
+  });
+  checkPackageCompatibility(bundle.outputFiles[0].text, "three-hybrid.js");
+});
 
 test("format 1 can run with only the original hybrid object, without a preset vocabulary", () => {
   const game = packageHybrid({
@@ -24,6 +38,25 @@ test("format 1 can run with only the original hybrid object, without a preset vo
   assert.deepEqual(readPackageHybrid({hybrid: game.hybrid}), game.hybrid);
   assert.deepEqual(readPackageHybrid(game), {...game.hybrid, ...game.hybridV2});
   assert.deepEqual(packageHybrid({effects: "world"}), {hybrid: {effects: "world"}});
+});
+
+test("the format-1 writer never exposes a new enum to a released reader", () => {
+  // Frozen independently of the authoring vocabulary. Older renderer setup
+  // rejects an unfamiliar value, disabling all traced effects for the game.
+  const accepted: Record<string, string[]> = {
+    effects: ["marked", "world"],
+    raySampling: ["fixed", "sobol", "adaptive"],
+    reflectionMode: ["hardware", "screen-first", "hit-reuse"],
+    upscaler: ["auto", "off", "fsr", "dlss", "metalfx"],
+    denoiser: ["auto", "off", "spatial", "temporal", "oidn", "dlss-rr", "metalfx-denoised"],
+  };
+  for (const [key, choices] of Object.entries(hybridChoices)) for (const value of choices) {
+    const plan = packageHybrid({ [key]: value });
+    for (const [name, item] of Object.entries(plan.hybrid)) {
+      if (typeof item === "string") assert.ok(accepted[name]?.includes(item), name + " = " + item);
+    }
+    if (key !== "quality") assert.equal(readPackageHybrid(plan)[key], value);
+  }
 });
 
 test("the packaged and direct rendering paths agree for every preset and effect override", () => {

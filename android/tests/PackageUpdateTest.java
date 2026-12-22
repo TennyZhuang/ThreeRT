@@ -7,6 +7,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PackageUpdateTest {
     public static void main(String[] args) throws Exception {
+        PackageUpdate.requireFormat(1);
+        for (Object value : new Object[]{null, "1", 1.5, 2, 4294967297L}) {
+            try { PackageUpdate.requireFormat(value); throw new AssertionError("accepted format " + value); }
+            catch (IOException expected) { assert expected.getMessage().contains("newer ThreeRT"); }
+        }
+        String installed = "https://old.example/package/files.json";
+        var moved = new PackageUpdate.Sources("https://new.example/version2/", installed);
+        assert moved.files(false).toString().equals("https://new.example/version2/files.json");
+        assert moved.files(true).toString().equals(installed);
+        assert new PackageUpdate.Sources(installed, null).files(true).toString().equals(installed);
         Path dir = Files.createTempDirectory("package-test");
         File copy = dir.resolve("files.json").toFile();
         var stop = new AtomicBoolean();
@@ -35,6 +45,13 @@ public final class PackageUpdateTest {
             } catch (InterruptedException expected) { assert Files.readAllBytes(copy.toPath())[0] == 1; }
             stop.set(false);
             assert warnings.size() == 3;
+            var broken = new PackageUpdate.Sources("https://bad address", installed);
+            var address = PackageUpdate.open(copy, stop, () -> {
+                broken.files(false);
+                throw new AssertionError("invalid URL was accepted");
+            }, (raw, cached) -> broken.files(cached), warnings::add);
+            assert address.toString().equals(installed);
+            assert Files.readAllBytes(copy.toPath())[0] == 1;
             assert PackageUpdate.open(copy, stop, () -> new byte[]{5}, check, warnings::add) == 5;
             assert Files.readAllBytes(copy.toPath())[0] == 5;
             System.out.println("PackageUpdateTest passed");
