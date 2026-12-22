@@ -19,7 +19,7 @@ const device = String(timings.adapter).replace("NVIDIA GeForce ","").replace(" (
   .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 async function card(scene: string, limit: number, index: number) {
   const find = (mode:string)=>timings.results.find(r=>r.scene===scene && r.mode===mode);
-  const a=find("fixed-"+limit), b=find("adaptive-4");
+  const a=find("sobol-"+limit), b=find("adaptive-4");
   const average=(b.counts.reflectionSamples/b.counts.receivers).toFixed(2);
   const reduction=100*(1-b.gpu.p50/a.gpu.p50);
   const delta=(reduction>=0?"减少 ":"增加 ")+Math.abs(reduction).toFixed(1)+"%";
@@ -48,9 +48,9 @@ try {
     const [,x,y]=views[scene];
     const base=await card(scene,limit,++index);
     for (let i=settings.warmup;i<settings.warmup+settings.measured;i++) {
-      await push(base,shot(scene,"fixed-"+limit,i),shot(scene,"adaptive-4",i),x,y);
+      await push(base,shot(scene,"sobol-"+limit,i),shot(scene,"adaptive-4",i),x,y);
     }
-    console.log("encoded",scene,"fixed-"+limit);
+    console.log("encoded",scene,"sobol-"+limit);
   }
 } finally {
   await finish();

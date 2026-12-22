@@ -33,7 +33,7 @@ async function main() {
   for (const adaptive of [false,true]) {
     const pass = createHybridPass(renderer,{shadows:true, lightRadius:0, shadowSamples:1, aoSamples:0,
       maxShadowLights:11, denoiser:adaptive ? "temporal" : "off", rayScale:adaptive ? 0.5 : 1,
-      raySampling:adaptive ? "adaptive" : "fixed"});
+      raySampling:adaptive ? "adaptive" : "sobol"});
     const draw = async (n:number, name:string) => {
       for(const [i,l] of lamps.entries()) l.visible = i < n;
       await next();

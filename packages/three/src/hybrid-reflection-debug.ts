@@ -24,7 +24,7 @@ ${interleavedPhaseWGSL}
 
 struct Settings {
   mode: u32, limit: u32, phase: i32, spacing: i32,
-  samples: u32, adaptive: u32, interleaved: u32,
+  samples: u32, adaptive: u32,
 }
 @group(0) @binding(0) var<uniform> settings: Settings;
 @group(0) @binding(1) var velocity: texture_2d<f32>;
@@ -35,7 +35,7 @@ struct Settings {
 
 fn budget(p: vec2i) -> f32 {
   let cell = p/settings.spacing;
-  let phase = select(settings.phase,interleavedPhase(cell,settings.phase),settings.interleaved != 0u);
+  let phase = interleavedPhase(cell,settings.phase);
   let offset = vec2i(phase & 1,phase >> 1u)*(settings.spacing-1);
   let q = min(cell*settings.spacing+offset,vec2i(textureDimensions(velocity))-1);
   if (textureLoad(moments,q,0).x == 0u) { return 0.0; }
@@ -96,7 +96,7 @@ export async function readReflectionDebug(device: GPUDevice, view: ReflectionDeb
     const output = allocate(size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
     const staging = allocate(size, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
     device.queue.writeBuffer(settings, 0, new Uint32Array([mode, limit, grid.phase, grid.spacing, grid.samples,
-      Number(grid.sampling === "adaptive"), Number(grid.sampling !== "fixed"), 0]));
+      Number(grid.sampling === "adaptive"), 0, 0]));
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     pass.setPipeline(kernel);

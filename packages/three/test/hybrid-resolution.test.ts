@@ -24,7 +24,7 @@ test("adaptive resolution is opt-in and always requests the reconstruction guide
   assert.equal(viewUpscaler({}), "off");
   assert.equal(viewUpscaler(rayTracingOptions()), "auto");
   assert.equal(planSampling({targetFps:60}).requested, "adaptive");
-  assert.equal(planSampling({targetFps:60, raySampling:"fixed"}).requested, "fixed");
+  assert.equal(planSampling({targetFps:60, raySampling:"sobol"}).requested, "sobol");
   assert.throws(() => rayTracingOptions({upscaler:"invalid" as never}), /upscaler/);
   assert.equal(viewUpscaler({upscaler:"off",targetFps:60}), "off");
   assert.equal(viewUpscaler({upscaler:"dlss",targetFps:60}), "dlss");
@@ -156,7 +156,7 @@ test("a budget step transfers valid history but cuts and output resizes restart 
 });
 
 test("fixed ray budgets survive overload and resizing respects the view ceiling", () => {
-  const b = new ViewBudget({maxRenderPixels:400*200,targetFps:60,raySampling:"fixed"},0.75);
+  const b = new ViewBudget({maxRenderPixels:400*200,targetFps:60,raySampling:"sobol"},0.75);
   b.resize(1600,800);
   for (let i=0;i<40;i++) b.sample(75,b.generation,false);
   assert.deepEqual(b.size(),[400,200]);

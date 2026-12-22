@@ -99,11 +99,12 @@ async function main() {
   const plane = new T.MeshStandardMaterial({ roughness: r });
   const varnish = new T.MeshPhysicalMaterial({
     roughness: 1,
+    specularIntensity: 0,
     clearcoat: 1,
     clearcoatRoughness: 1,
     clearcoatRoughnessMap: texels(32),
   });
-  const coat = new T.MeshPhysicalNodeMaterial({ roughness: 1 });
+  const coat = new T.MeshPhysicalNodeMaterial({ roughness: 1, specularIntensity: 0 });
   coat.clearcoatNode = uniform(1);
   coat.clearcoatRoughnessNode = uniform(r);
   await draw("dielectric", plane, false);
@@ -208,6 +209,7 @@ async function main() {
 
   const adaptive = createHybridPass(renderer, {
     ...settings,
+    diffuseSamples: 1,
     denoiser: "temporal",
     raySampling: "adaptive",
     samplingCounters: true,
@@ -408,8 +410,9 @@ async function main() {
     receiver?.compiled.includes("receivedShadowPositionNode") && combined.stats.deformedVertices > 0,
     "cutout attachments"
   );
-  slide.value = -0.42;
   layer.value = 0;
+  await draw("cutout-bare", layered, true, combined);
+  slide.value = -0.42;
   await draw("cutout-moved", layered, true, combined);
   const moved = await combined.readSamplingCounters();
   check(

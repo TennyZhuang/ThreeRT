@@ -1,8 +1,8 @@
 import { record as count, type SamplingCounters } from "./hybrid-counters.ts";
 
-// The fixed mode is the original deterministic disk sampler. Sobol keeps
-// the same budgets. Adaptive treats those budgets as per-effect ceilings.
-export type RaySampling = "fixed" | "sobol" | "adaptive";
+// Both modes share one sequence. Adaptive treats the configured sample
+// counts as per-effect ceilings.
+export type RaySampling = "sobol" | "adaptive";
 
 // A 2×2 group of ray cells covers all four rows and columns of its 4×4
 // footprint on every frame. Each individual cell still visits all four
@@ -35,13 +35,11 @@ export function samplingWGSL(mode: RaySampling, probe: boolean, mixed = false) {
     probe ? count(name, value) : "";
   return {
     adaptive,
-    declarations: (mode === "fixed" ? fixedSequence : progressiveSequence) + (adaptive ? adaptiveWGSL : ""),
-    // The emitter draw must not reuse the GGX pair. Keep the fixed
-    // per-cell scramble and give the progressive modes their own stream.
+    declarations: progressiveSequence + (adaptive ? adaptiveWGSL : ""),
+    // The emitter draw must not reuse the GGX pair.
     emitter: /* wgsl */ `
 fn emitterPoint(cell: vec2u) -> vec2f {
-  ${mode === "fixed" ? "return sobol_pair(u32(params.radii.w), hash_hp(cell.x + 65537u*cell.y));"
-    : "return progressivePoint(0u, 1u, cell, 31u);"}
+  return progressivePoint(0u, 1u, cell, 31u);
 }
 `,
     budgets: `
@@ -69,17 +67,6 @@ fn emitterPoint(cell: vec2u) -> vec2f {
   };
 }
 
-const fixedSequence = /* wgsl */ `
-fn disk(i: u32, count: u32, phase: f32, cell: vec2u, stream: u32) -> vec2f {
-  let radius = sqrt((f32(i) + 0.5) / f32(count));
-  let angle = phase + f32(i) * 2.39996323;
-  return radius * vec2f(cos(angle), sin(angle));
-}
-fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
-  return vec2f((f32(i)+0.5)/f32(count), phase/6.2831853 + f32(i)*0.381966);
-}
-`;
-
 // Two-dimensional temporal jitter of a stratified disk. Adding spatial
 // rotations spreads the sample phases within the reconstruction footprint.
 // The sequence advances even when the per-cell sample count changes.
@@ -91,12 +78,12 @@ fn progressivePoint(i: u32, count: u32, cell: vec2u, stream: u32) -> vec2f {
   let sample = fract(shift + offsets);
   return vec2f((f32(i) + sample.x) / f32(count), sample.y + f32(i)*0.381966);
 }
-fn disk(i: u32, count: u32, phase: f32, cell: vec2u, stream: u32) -> vec2f {
+fn disk(i: u32, count: u32, cell: vec2u, stream: u32) -> vec2f {
   let pair = progressivePoint(i, count, cell, stream);
   let angle = pair.y * (-2.0 * PI);
   return sqrt(pair.x) * vec2f(cos(angle), sin(angle));
 }
-fn specularPoint(i: u32, count: u32, phase: f32, cell: vec2u) -> vec2f {
+fn specularPoint(i: u32, count: u32, cell: vec2u) -> vec2f {
   return progressivePoint(i,count,cell,5u);
 }
 `;

@@ -112,9 +112,15 @@ export function untracedEnvironment(scene: T.Scene | null, traced: boolean) {
   return !!scene?.environmentNode?.isNode || (!!scene?.environment && !traced);
 }
 
+// Only standard materials take light from an environment.
+export function ownsEnvironment(material: T.Material, untracedEnvironment: boolean) {
+  const m = material as Surface;
+  return !!m.isMeshStandardMaterial && !!(m.envMap || m.envNode || untracedEnvironment);
+}
+
 export function cameraReflection(material: T.Material, untracedEnvironment: boolean) {
   const m = material as Surface;
-  return !!m.isMeshStandardMaterial && !m.transparent && !m.envMap && !m.envNode && !untracedEnvironment;
+  return !!m.isMeshStandardMaterial && !m.transparent && !ownsEnvironment(m, untracedEnvironment);
 }
 
 // The prepass is another render. Replaying a viewport copy, an application
@@ -281,6 +287,14 @@ export function replaceRadiance(builder: T.NodeBuilder, incoming: T.Node<"vec3">
   if (coat) replace(coat);
 }
 
+// Every active lobe is as wide as the hemisphere.
+export function fullyRough(material: T.Material) {
+  const m = material as Surface;
+  const base = roughness.equal(1);
+  return m.clearcoat > 0 || m.clearcoatNode
+    ? base.and(clearcoat.lessThanEqual(0).or(clearcoatRoughness.equal(1))) : base;
+}
+
 // One incoming radiance estimate is shared by the two layers. Preserve a
 // pure lobe exactly. For a mixture use the relative peak response to guide
 // its direction and spread. Never use rounded half-floats to prove a zero.
@@ -289,7 +303,6 @@ export function reflectionSurface(material: T.Material) {
   const peak = base.abs().r.max(base.abs().g).max(base.abs().b);
   let n = normalWorld;
   let width: T.Node<"float"> = roughness;
-  let zero = roughness.equal(1);
   let strength = peak;
   if (coat) {
     strength = peak.add(coat);
@@ -297,9 +310,8 @@ export function reflectionSurface(material: T.Material) {
     const coatNormal = clearcoatNormalView.transformNormalByInverseViewMatrix(cameraViewMatrix);
     n = mix(n, coatNormal, fraction);
     width = mix(roughness, clearcoatRoughness, fraction);
-    zero = zero.and(clearcoat.lessThanEqual(0).or(clearcoatRoughness.equal(1)));
   }
-  return vec4(packNormal(n), width, zero.select(float(-1), strength.saturate()));
+  return vec4(packNormal(n), width, fullyRough(material).select(float(-1), strength.saturate()));
 }
 
 const maps = ["map", "roughnessMap", "metalnessMap", "normalMap", "bumpMap"] as const;

@@ -486,7 +486,7 @@ test("sampling budgets and sample counters are independently opt-in", async () =
   const invalid = { raySampling: "random" as never };
   assert.throws(() => rayTracingOptions(invalid), /raySampling/);
   assert.throws(() => createHybridPass(renderer, invalid), /raySampling/);
-  for (const raySampling of ["fixed", "sobol", "adaptive"] as const) {
+  for (const raySampling of ["sobol", "adaptive"] as const) {
     const options = rayTracingOptions({ raySampling, reflectionSamples: 2, samplingCounters: true });
     assert.equal(options.raySampling, raySampling);
     assert.equal(options.reflectionSamples, 2);
@@ -500,7 +500,7 @@ test("sampling budgets and sample counters are independently opt-in", async () =
     assert.match(counted.budgets, /atomicAdd/);
     assert.match(counted.shadow, /atomicAdd/);
     assert.equal(plain.budgets.includes("velocity"), raySampling === "adaptive");
-    assert.equal(plain.declarations.includes("sobol_pair"), raySampling !== "fixed");
+    assert.equal(plain.declarations.includes("sobol_pair"), true);
   }
 });
 

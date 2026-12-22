@@ -12,7 +12,7 @@ export const rayBytes = 32;
 export const frameBytes = 112;
 export const shadeWidth = 64;
 
-export function hitQueueWGSL(candidates: boolean, diffuseBounces = 0) {
+export function hitQueueWGSL(candidates: boolean, diffuseBounces = 1) {
   return /* wgsl */ `
 struct RayEntry {
   bary: vec2f, t: f32, address: u32,
@@ -56,9 +56,9 @@ fn classifyHit(origin: vec3f, d: vec3f, address: u32, mirror: bool) {
   var q: ray_query;
   ${traceQuery("q", "4u", "params.up.w", "d", candidates)}
   let hit = rayQueryGetCommittedIntersection(&q);
-  if (hit.kind == 0u) {${diffuseBounces ? `
-    // Complete paths include the environment even without a surface to queue.
-    if (params.env.x != 0.0) { rayValues[address] = vec4f(environment(d),0); }` : ""}
+  if (hit.kind == 0u) {
+    // A path includes the distant light even without a surface to queue.
+    rayValues[address] = vec4f(distantRadiance(d),0);
     return;
   }
   let slot = hit.instance_custom_data;
@@ -115,7 +115,7 @@ fn shadeHits(@builtin(global_invocation_id) id: vec3u) {
   let cell = rayTile.xy + vec2u(index % rayTile.z, index / rayTile.z);
   let sampleIndex = r.address % cellStride() - 1u;
   diffuseSeed = pathSeed(cell, sampleIndex, mirror);` : ""}
-  rayValues[r.address] = incoming(origin,ray.xyz,select(${diffuseBounces || 1}u,u32(params.bounce.z),mirror),mirror);
+  rayValues[r.address] = incoming(origin,ray.xyz,select(${diffuseBounces}u,u32(params.bounce.z),mirror),mirror);
 }
 `;
 }

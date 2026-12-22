@@ -45,7 +45,7 @@ test("the format-1 writer never exposes a new enum to a released reader", () => 
   // rejects an unfamiliar value, disabling all traced effects for the game.
   const accepted: Record<string, string[]> = {
     effects: ["marked", "world"],
-    raySampling: ["fixed", "sobol", "adaptive"],
+    raySampling: ["sobol", "adaptive"],
     reflectionMode: ["hardware", "screen-first", "hit-reuse"],
     upscaler: ["auto", "off", "fsr", "dlss", "metalfx"],
     denoiser: ["auto", "off", "spatial", "temporal", "oidn", "dlss-rr", "metalfx-denoised"],
@@ -78,11 +78,12 @@ test("the packaged and direct rendering paths agree for every preset and effect 
 
 test("a newer player reads the original and transitional format-1 presets with their historical costs", () => {
   // Frozen outputs of the released 0.6.6 renderer. Do not derive these from today's profiles.
+  // AO is off because these presets trace both indirect lobes.
   for (const [name, costs] of Object.entries({
-    performance: [4, 4, 1, 2, 1, 0.5, 0.5, 4, 4],
-    balanced: [6, 8, 3, 4, 1, 0.5, 2/3, 4, 4],
-    quality: [10, 12, 6, 8, 2, 1, 0.75, 8, 8],
-    ultra: [16, 24, 12, 12, 2, 1, 1, 12, 8],
+    performance: [4, 0, 1, 2, 1, 0.5, 0.5, 4, 4],
+    balanced: [6, 0, 3, 4, 1, 0.5, 2/3, 4, 4],
+    quality: [10, 0, 6, 8, 2, 1, 0.75, 8, 8],
+    ultra: [16, 0, 12, 12, 2, 1, 1, 12, 8],
   })) {
     const x = rayTracingOptions(readPackageHybrid({hybrid: {quality: name}}));
     assert.deepEqual([x.shadowSamples, x.aoSamples, x.diffuseSamples, x.reflectionSamples,

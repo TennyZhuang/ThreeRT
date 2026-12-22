@@ -63,7 +63,7 @@ fn receiver(p: vec2i) -> vec4f {
 
 export function visibilityWGSL(library: string, options: VisibilityOptions = {}) {
   const {
-    bounce = "", coverage = "", grid = planRayGrid({}), temporal, sampling = "fixed",
+    bounce = "", coverage = "", grid = planRayGrid({}), temporal, sampling = "sobol",
     counters, colored = false, tinted = colored, origins, deformed, split, extraShadows = false, scattering = false,
   } = options;
   const guide = !!options.guide && !!bounce;
@@ -76,7 +76,7 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
     : undefined;
   // Keep the ordinary counters in main. With the cache, only the indirect
   // entry knows how many secondary samples were actually scheduled.
-  const interleave = grid.hasHalf && temporal && !!bounce && sampling !== "fixed";
+  const interleave = grid.hasHalf && temporal && !!bounce;
   const metalness = temporal ? "movementAt(textureLoad(normals,pixel,0)).info.w" : "0.0";
   // Sparse repair only replaces unsupported half-rate signals. Keep the
   // full-rate samples and their filtered values intact.
@@ -120,7 +120,6 @@ fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u)
     let normal = normalize(material.xyz);
     let bias = receiverBias(world, normal, size);
     ${direct ? "var origin = pos + normal * bias;" : ""}
-    let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
     ${direct && origins ? `let shadowOrigin = textureLoad(shadowDelta,pixel,0);
     let delta = select(shadowOrigin.xyz,vec3f(0),shadowOrigin.w != 0.0);
     if (traceShadow && shadowOrigin.w != 0.0 && any(shadowOrigin.xyz != vec3f(0))) {
@@ -145,18 +144,18 @@ ${direct ? `    if (traceShadow) {
       let shadowCell = id.xy / u32(shadowStride / stride);
       for (var i = 0u; i < u32(params.sampling.x); i++) {
         let lamp = shadowLamp(i);
-        let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, lamp, phase, shadowCell,
+        let lit = shadow(${origins ? "pos + delta, origin + delta" : "pos, origin"}, normal, lamp, shadowCell,
           ${sampler.adaptive ? extraShadows ? "select(flags, 0xffffffffu, i >= 3u)" : "flags" : "0u"}, i);
         let rgb = mix(vec3f(1), lit, lamp.energy.w);
         let energy = max(max(rgb.r,rgb.g),rgb.b);
         ${extraShadows ? "if (i < 3u) { result[i] = energy; }" : "result[i] = energy;"}
         ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,energy));" : ""}
       }
-      result.a = ambient(origin, normal, phase, shadowCell, counts.x);
+      result.a = ambient(origin, normal, shadowCell, counts.x);
     }` : ""}
     ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
     let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
-    ${call}pos, bias, normal, lobe.xyz, phase, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
+    ${call}pos, bias, normal, lobe.xyz, lobe.w, ${metalness}, ${deferred ? "" : "id.xy, "}counts.y, counts.z${support});${thin && sampler.adaptive ? "skipSpecular = (flags & SKIP_REFLECTION) != 0u;" : !enqueue && sampler.adaptive ? `
     if ((flags & SKIP_REFLECTION) != 0u) { radiance[1].w = -1.0; }` : ""}${cache?.finish ?? ""}` : ""}
   }
   ${thin ? thinTrace(recovery) : ""}
@@ -262,7 +261,7 @@ fn shadowRegion(lamp: ShadowLamp, distance: f32, dir: vec3f) -> bool {
   return true;
 }
 
-fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, lamp: ShadowLamp, phase: f32,
+fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, lamp: ShadowLamp,
     cell: vec2u, flags: u32, lightIndex: u32) -> vec3f {
   let toLight = lamp.light.xyz - pos * lamp.light.w;
   let lengthToLight = max(length(toLight), 1e-5);
@@ -281,19 +280,19 @@ fn shadow(pos: vec3f, origin: vec3f, normal: vec3f, lamp: ShadowLamp, phase: f32
   for (var i = 0u; i < count; i++) {
     var d = dir;
     if (radius != 0.0) {
-      d = normalize(frame * vec3f(disk(i, count, phase, cell, lightIndex) * radius, lengthToLight));
+      d = normalize(frame * vec3f(disk(i, count, cell, lightIndex) * radius, lengthToLight));
     }
     lit += lightVisibility(origin,d,limit,casterMask);
   }
   return lit / f32(count);
 }
 
-fn ambient(origin: vec3f, normal: vec3f, phase: f32, cell: vec2u, count: u32) -> f32 {
+fn ambient(origin: vec3f, normal: vec3f, cell: vec2u, count: u32) -> f32 {
   if (count == 0u) { return 1.0; }
   let frame = basis(normal);
   var hits = 0.0;
   for (var i = 0u; i < count; i++) {
-    let xy = disk(i, count, phase, cell, 3u);
+    let xy = disk(i, count, cell, 3u);
     let d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     var query: ray_query;
     ${traceQuery("query", "2u", "params.sampling.w", "d", !!coverage)}

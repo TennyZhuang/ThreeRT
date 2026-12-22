@@ -4,7 +4,7 @@
 
 Build a source entry from the repository root with `node cli/threert.ts build --renderer hybrid --entry webgpu/sample/circuit-app.ts --quality medium --out out/hybrid-app`. On Windows, open `out/hybrid-app/threert-hybrid.exe` with its JS and DLL files in place. Use F6 to toggle tracing, F7 to switch ray resolution, F8 to cycle reflection paths and F9 to cycle sampling. The default reflection path is `hardware`. Select `--reflection-mode screen-first` or `--reflection-mode hit-reuse` at build time or when launching the application. Both experimental paths require a ray-query device.
 
-Use `--ray-sampling adaptive --reflection-samples 4` when building or launching to let the GPU choose how many samples to spend per receiver. The default is `fixed`. `sobol` uses progressive sampling without changing the sample counts. Adaptive sampling needs the built-in temporal filter. Check `stats.raySampling` for the effective path. Launch flags override bundled settings.
+Use `--ray-sampling adaptive --reflection-samples 4` when building or launching to let the GPU choose how many samples to spend per receiver. The default is `sobol`, which always uses the configured counts. Adaptive sampling needs the built-in temporal filter. Check `stats.raySampling` for the effective path. Launch flags override bundled settings.
 
 Add `--radiance-cache` to allow reuse of stable diffuse lighting across frames. This is independent of the sampling sequence and needs diffuse rays and the built-in temporal filter. See the [cache and counters](../webgpu/HYBRID.md#world-space-diffuse-cache).
 
