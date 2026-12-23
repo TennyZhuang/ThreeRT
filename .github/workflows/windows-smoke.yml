@@ -58,7 +58,17 @@ jobs:
           Write-Host "live files.json $(Sha $plan)"
           Add-Content $plan ' '
           $e | Add-Member -Force Installed (Sha $plan); $e | Add-Member -Force InstalledUrl $url; $e | Add-Member -Force Bytes 1
-          ConvertTo-Json @($e) -Depth 20 | Set-Content "$data\projects.json"
+          # Does Windows itself (WIC) open the WebP poster, and a JPEG?
+          Add-Type -AssemblyName PresentationCore
+          Invoke-WebRequest https://threert.dev/play/museum.jpg -OutFile C:\smoke\jpeg
+          foreach ($f in 'C:\smoke\poster', 'C:\smoke\jpeg') {
+            try { $d = [System.Windows.Media.Imaging.BitmapDecoder]::Create([Uri]$f, 'None', 'OnLoad'); Write-Host "WIC opens $f $($d.Frames[0].PixelWidth)" } catch { Write-Host "WIC cannot open ${f}: $($_.Exception.InnerException.Message)" }
+          }
+          Write-Host "jpeg $(Sha C:\smoke\jpeg)"
+          # No such repository, so the poster stays the one written here.
+          $j = $e | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+          $j.Repo = 'threert/no-such-project'; $j.Name = 'JPEG'; $j.Poster = 'https://threert.dev/play/museum.jpg'; $j.Featured = $false; $j.Installed = $null; $j.InstalledUrl = $null
+          ConvertTo-Json @($e, $j) -Depth 20 | Set-Content "$data\projects.json"
           $old = 'a' * 64; $new = 'b' * 64
           'x' | Set-Content "$data\Blobs\$old"; (Get-Item "$data\Blobs\$old").LastWriteTime = (Get-Date).AddDays(-8)
           'x' | Set-Content "$data\Blobs\$new"
