@@ -16,7 +16,7 @@ type Wire = {
 const wire = {
   quality: "expand",
   effects: { marked: 1, world: 1 },
-  raySampling: { fixed: 1, sobol: 1, adaptive: 1 },
+  raySampling: { sobol: 1, adaptive: 1 },
   reflectionMode: { hardware: 1, "screen-first": 1, "hit-reuse": 1 },
   denoiser: { auto: 1, off: 1, spatial: 1, temporal: 1, oidn: 1, "dlss-rr": 1, "metalfx-denoised": 1 },
   upscaler: { auto: 1, off: 1, fsr: 1, dlss: 1, metalfx: 1, temporal: 2 },

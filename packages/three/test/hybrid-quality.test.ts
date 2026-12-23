@@ -12,9 +12,9 @@ test("the API, packaged games and native quality flags share one profile", () =>
   assert.deepEqual(resolveLighting({ ...host, live: 0 }, {}), rayTracingOptions());
   for (const [quality, counts, renderScale, rayScale] of [
     ["low", [4, 4, 0, 0, 1], 0.5, 0.5],
-    ["medium", [6, 8, 3, 4, 1], 2/3, 0.5],
-    ["high", [10, 12, 6, 8, 1], 0.87, 0.5],
-    ["ultra", [16, 24, 12, 12, 2], 1, 1],
+    ["medium", [6, 0, 3, 4, 1], 2/3, 0.5],
+    ["high", [10, 0, 6, 8, 1], 0.87, 0.5],
+    ["ultra", [16, 0, 12, 12, 2], 1, 1],
   ] as const) {
     const settings = rayTracingOptions({ quality });
     assert.equal("quality" in settings, false);
@@ -49,13 +49,13 @@ test("explicit fields survive a profile change and only matching host flags repl
     quality: "ultra", targetFps: 60, upscaler: "fsr", renderScale: 0.6,
     shadowRayScale: 1, reflectionSamples: 0, coverageRepair: true, globalIllumination: false,
   };
-  const runtime = { quality: "high", renderScale: 0.5, coverageRepair: false, raySampling: "fixed" } as const;
+  const runtime = { quality: "high", renderScale: 0.5, coverageRepair: false, raySampling: "sobol" } as const;
   const settings = resolveLighting({ ...host, ...runtime }, build);
   assert.deepEqual(settings, rayTracingOptions({ ...build, ...runtime }));
   assert.equal(settings.diffuseSamples, 0);
   assert.equal(settings.reflectionSamples, 0);
   assert.equal(settings.upscaler, "fsr");
-  assert.equal(settings.raySampling, "fixed");
+  assert.equal(settings.raySampling, "sobol");
   assert.equal(settings.coverageRepair, false);
   assert.equal(planRayGrid(settings).shadow, 1);
   assert.deepEqual(rayTracingOptions({ renderScale: undefined, rayScale: undefined, denoiser: undefined }),

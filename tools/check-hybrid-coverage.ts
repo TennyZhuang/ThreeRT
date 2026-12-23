@@ -20,7 +20,7 @@ function run(exe:string,args:string[],cwd:string) {
 }
 run(process.execPath,["tools/build.ts","--renderer","hybrid","--js-only","--entry",
   "webgpu/tests/entries/sparse-rays.ts","--quality","medium","--upscaler","off","--coverage-repair",
-  "--ray-sampling","fixed","--diffuse-bounces","1","--denoiser","spatial","--out",app],root);
+  "--ray-sampling","sobol","--diffuse-bounces","1","--denoiser","spatial","--out",app],root);
 const src=readFileSync(join(app,"sample.js"),"utf8");
 for(const mode of ["control","sparse","full","adaptive","cache"]) {
   const frames=join(app,mode);

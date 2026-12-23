@@ -11,7 +11,7 @@
 //!                  [--mode raster|maps|shadows|ao|visibility|reflection|indirect|hybrid]
 //!                  [--quality low|medium|high|ultra] [--render-scale <1/3..1>] [--target-fps N] [--max-render-pixels N]
 //!                  [--shadow-ray-scale 0.5|1] [--diffuse-ray-scale 0.5|1] [--reflection-ray-scale 0.5|1]
-//!                  [--ray-sampling fixed|sobol|adaptive] [--radiance-cache] [--reflection-samples 0..64] [--sampling-counters]
+//!                  [--ray-sampling sobol|adaptive] [--radiance-cache] [--reflection-samples 0..64] [--sampling-counters]
 //!                  [--reflection-mode hardware|screen-first|hit-reuse] [--reflection-counters]
 //!                  [--upscaler auto|off|temporal|fsr|dlss|metalfx] [--denoiser off|spatial|temporal|dlss-rr|metalfx-denoised|oidn]
 //!                  [--live] [--ray-scale 0.5|1] [--diffuse-bounces 1..4] [--shadow-lights 1..11] [--bounces 1..4] [--transparent-layers 1..16] [--transmission-crossings 1..16] [--polished] [--bench | --window-bench] [--frames 180] [--gpu-profile | --cpu-profile]

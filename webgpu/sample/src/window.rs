@@ -21,7 +21,7 @@ mod session;
 
 const SCENES: [&str; 5] = ["circuit", "gallery", "kaleido", "studio", "orrery"];
 
-const RAY_SAMPLING: [&str; 3] = ["fixed", "adaptive", "sobol"];
+const RAY_SAMPLING: [&str; 2] = ["sobol", "adaptive"];
 const REFLECTION_MODES: [&str; 3] = ["hardware", "screen-first", "hit-reuse"];
 
 // Script-relative, content-addressed assets. JavaScript receives opaque

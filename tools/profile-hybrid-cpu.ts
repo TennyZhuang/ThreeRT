@@ -44,7 +44,7 @@ assert.ok(Number.isSafeInteger(measured) && measured > 0);
 assert.ok(Number.isSafeInteger(warmup) && warmup >= 0);
 const frames = warmup + measured + 1;
 const scenes = skin ? ["skin"] : app ? ["entry"] : grid ? [] : ["circuit", "gallery", "kaleido", "orrery"];
-const modes = skin ? ["pose"] : sampling ? [...(compareRaster ? ["raster"] : []),"fixed","adaptive"] : reflections ? ["hardware", "screen-first", "hit-reuse"] : app ? ["raster", "application"] : !grid ? ["raster", "live", "half-rays"] :
+const modes = skin ? ["pose"] : sampling ? [...(compareRaster ? ["raster"] : []),"sobol","adaptive"] : reflections ? ["hardware", "screen-first", "hit-reuse"] : app ? ["raster", "application"] : !grid ? ["raster", "live", "half-rays"] :
   compareRaster ? ["raster", "half-rays"] : ["half-rays"];
 const layout = (batches === 1 ? "" : "-b" + batches) + (spread ? "-spread" : "") + (deform ? "-deform" : "");
 const gridUpdates = new Map<string, { moving: number; touched: number }>();
@@ -241,7 +241,7 @@ const results = scenes.flatMap(scene => modes.map(mode => {
 }));
 // Only the scripted scenes and grids guarantee matched simulation inputs.
 if (!app && (reflections || sampling)) {
-  const control = sampling ? "fixed" : "hardware";
+  const control = sampling ? "sobol" : "hardware";
   for (const run of runs.filter(r=>r.profile && r.mode !== "raster" && r.mode !== control)) {
     const ref = runs.find(r=>r.profile && r.mode === control && r.scene === run.scene && r.trial === run.trial)!;
     assert.deepEqual(run.points.map(p=>p.rayBytes),ref.points.map(p=>p.rayBytes),"Changed scene record traffic");

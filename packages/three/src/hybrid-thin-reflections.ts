@@ -11,7 +11,7 @@ export const thinDeclarations = /* wgsl */ `
 @group(0) @binding(${thinBinding.output}) var thinOutput: texture_storage_2d<rgba16float,write>;
 @group(0) @binding(${thinBinding.input}) var thinInput: texture_2d<f32>;
 struct EyeRay {
-  position: vec3f, bias: f32, normal: vec3f, gloss: vec3f, phase: f32,
+  position: vec3f, bias: f32, normal: vec3f, gloss: vec3f,
   rough: f32, metal: f32, diffuse: u32, specular: u32
 }
 
@@ -67,11 +67,10 @@ export const thinTrace = (recover = false) => /* wgsl */ `
       let p = unproject(pixel,size,paneZ);
       let eye = select(unproject(pixel,size,0.0).xyz,params.eye.xyz,params.eye.w>0.5);
       reflected.a = min(length(eye-p.xyz),65504.0);
-      let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(pixel), vec2f(0.06711056, 0.00583715))));
-      query = EyeRay(p.xyz,receiverBias(p,n,size),n,n,phase,guide.w,guide.z,0u,u32(params.bounce.y));
+      query = EyeRay(p.xyz,receiverBias(p,n,size),n,n,guide.w,guide.z,0u,u32(params.bounce.y));
     }
     // A pane stores depth in alpha. Only opaque taps share the PDF weight.
-    let light = indirect(layer==1u,query.position,query.bias,query.normal,query.gloss,query.phase,query.rough,query.metal,
+    let light = indirect(layer==1u,query.position,query.bias,query.normal,query.gloss,query.rough,query.metal,
                          id.xy,query.diffuse,query.specular,layer==0u${recover ? " && !repair" : ""});
     if (layer==0u) { radiance=light; }
     else { reflected=vec4f(light[1].rgb,reflected.a); }

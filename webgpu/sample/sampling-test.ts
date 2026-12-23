@@ -319,7 +319,7 @@ async function main() {
   check(hard.shadowRays === hard.shadowLimit && hard.shadowRays <= hard.receivers && !hard.reflectionSamples,
     "hard shadow or visibility-only pass");
   simple.pass.dispose();
-  for (const settings of [{ raySampling:"fixed" }, { raySampling:"sobol" },
+  for (const settings of [{ raySampling:"sobol" },
          { denoiser:"spatial" }, { denoiser:"off", reflectionMode:"hit-reuse" }] as const) {
     const a = setup(settings);
     for (let i=0;i<3;i++) check(full(await a.draw()), "unexpected budget change without adaptive feedback");

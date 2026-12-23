@@ -13,7 +13,7 @@ test('mobile hybrid launches default to low and keep Sobol when indirect effects
 });
 
 test('hybrid launch defaults leave desktop profiles and explicit sampling choices intact', () => {
-  const hybrid = {quality:'medium', raySampling:'fixed', effects:'marked', reflectionSamples:0} as const;
+  const hybrid = {quality:'medium', raySampling:'adaptive', effects:'marked', reflectionSamples:0} as const;
   assert.deepEqual(hybridLaunchOptions({game:{hybrid}}), hybrid);
   for (const desktop of ['windows','macos']) {
     assert.deepEqual(hybridLaunchOptions({desktop}), {effects:'world'});

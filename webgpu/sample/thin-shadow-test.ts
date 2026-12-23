@@ -62,7 +62,7 @@ async function main() {
     }
     for (const scale of [1,0.5] as const) {
       const pass = createHybridPass(renderer,{shadows:true,maxShadowLights:4,lightRadius:0,shadowSamples:1,
-        rayScale:scale,raySampling:"fixed",denoiser:"off",aoSamples:0});
+        rayScale:scale,denoiser:"off",aoSamples:0});
       await next();
       pass.render(scene,camera);
       if (!pass.stats.active || pass.stats.lights !== lights) throw Error(JSON.stringify(pass.stats));

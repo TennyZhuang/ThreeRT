@@ -148,12 +148,12 @@ async function main() {
   await split.warm();
   split.pass.dispose();
 
-  // Reflection work is independent of cache trust. Zero response applies
-  // to plain fully rough materials. A map can still make the same surface glossy.
+  // Diffuse rays stand in for the reflection of a plain fully rough material.
+  // Without them it needs its own. A map can still make the same surface glossy.
   plane.material.roughness = 1;
   const specularOnly = setup({ radianceCache: false, diffuseSamples: 0, reflectionSamples: 4 });
   const plain = await specularOnly.draw();
-  check(plain.reflectionBypasses === plain.receivers && !plain.reflectionSamples, "bypass depends on diffuse cache");
+  check(!plain.reflectionBypasses && plain.reflectionSamples >= plain.receivers, "matte surface lost its only rays");
   specularOnly.pass.dispose();
   const budget = setup({ reflectionSamples: 4, splitVisibility: true });
   const matte = await budget.draw();
@@ -174,14 +174,12 @@ async function main() {
   budget.pass.dispose();
   roughnessMap.dispose();
   plane.material.roughness = 0.74;
-  for (const raySampling of ["fixed", "sobol"] as const) {
-    const full = setup({ raySampling, rayScale: 1, reflectionSamples: 2 });
-    await full.cold();
-    await full.warm();
-    const c = await full.draw();
-    check(c.reflectionSamples === c.reflectionLimit, "diffuse cache changed fixed reflection budgets");
-    full.pass.dispose();
-  }
+  const full = setup({ raySampling: "sobol", rayScale: 1, reflectionSamples: 2 });
+  await full.cold();
+  await full.warm();
+  const c = await full.draw();
+  check(c.reflectionSamples === c.reflectionLimit, "diffuse cache changed the reflection budget");
+  full.pass.dispose();
   for (const reflectionMode of ["hit-reuse", "screen-first"] as const) {
     const b = setup({ reflectionMode, reflectionSamples: 2, splitVisibility: true });
     await b.cold();

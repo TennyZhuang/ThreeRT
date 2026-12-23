@@ -637,7 +637,8 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
     // so the background cannot inherit a receiver's lighting or color.
     velocity = skyVelocity(px,size);
   }
-  ${adaptive && bounce ? `if (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""}) { flags |= SKIP_REFLECTION; }` : ""}
+  ${adaptive && bounce ? `// Diffuse rays stand in for the widest lobe, so only skip it with them.
+  if (params.bounce.x > 0.0 && (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""})) { flags |= SKIP_REFLECTION; }` : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
   // Zero marks a hard shading change for native reconstruction. Like age
   // one it has no lighting history. Keep the new guide's actual age above.
@@ -980,7 +981,6 @@ export class TemporalFilter {
     this.worldFromClip.fromArray(params, 0);
     // Rotate samples and visit all four half-resolution sub-pixels.
     params[31] = this.accumulateLighting ? frame % 65536 : 0;
-    params[144] = this.accumulateLighting ? (frame * 0.61803398875) % 1 : 0;
     params[145] = this.historyFrames > 0 ? 1 : 0;
     // Negative means guides are available without our lighting accumulation.
     params[146] = !this.usesLightingHistory ? -this.limit : this.limit;

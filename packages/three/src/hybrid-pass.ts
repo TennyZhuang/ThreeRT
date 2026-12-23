@@ -12,10 +12,10 @@ import {
   type Builder,
 } from "./three-compat.ts";
 import { MeshletTables, MeshletVelocity, MeshletView, meshletPipeline } from "./hybrid-meshlet.ts";
-import { Fn, float, mrt, uniform, context, ivec2, output, roughness, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
+import { Fn, float, mrt, uniform, context, ivec2, output, screenCoordinate, textureLoad, int, vec3, vec4 } from "three/tsl";
 import type { ReflectionDebugView } from "./hybrid-reflection-debug.ts";
 import { reflectionBinding } from "./hybrid-guide.ts";
-import { cameraReflection, reflectionResponse, replaceRadiance, untracedEnvironment } from "./hybrid-receiver.ts";
+import { fullyRough, ownsEnvironment, reflectionResponse, replaceRadiance, untracedEnvironment } from "./hybrid-receiver.ts";
 import { visibilityWGSL, extraShadowCapacity, extraShadowStride } from "./hybrid-visibility.ts";
 import { HitQueue } from "./hybrid-hit-queue.ts";
 import { traceLayout } from "./hybrid-trace-layout.ts";
@@ -53,7 +53,7 @@ import { counterBinding, RayProbe } from "./hybrid-counters.ts";
 import type { DirectLight as Light } from "./hybrid-lights.ts";
 import { BounceMaterials } from "./hybrid-bounce.ts";
 import type { SurfaceDispatch } from "./hybrid-programs.ts";
-import { clamp, effectiveSampling, emptyStats, planSampling, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
+import { clamp, effectiveSampling, emptyStats, occlusionSamples, planSampling, type RasterReason, type HybridOptions, type HybridStats } from "./hybrid-options.ts";
 import { SceneDraws, type Preview, type TraceEstimate } from "./hybrid-gather.ts";
 
 export type Draw = NonNullable<ReturnType<THREE.WebGPURenderer["getRenderObjectFunction"]>>;
@@ -100,7 +100,6 @@ class ShadowContext {
 const shadowSlot = () => uniform(-1, "int").setGroup(THREE.TSL.renderGroup);
 
 export class VisibilityPass {
-  private readonly diffuseBounces?: number;
   // Isolate the diffuse contribution after reconstruction without changing
   // the ray distribution, exposure, individual light state or specular paths.
   readonly diffuseVisibility = uniform(1);
@@ -272,8 +271,7 @@ export class VisibilityPass {
         countRays
       );
       this.bounceSamples[0] = Math.floor(clamp(options.diffuseSamples ?? 0, 0, 64));
-      this.diffuseBounces = plan.bounces;
-      if (plan.trackEmission && this.temporal) {
+      if (this.temporal) {
         this.bounce.emissions = new EmissionHistory();
         if (plan.probes) this.temporal.probes = new IrradianceProbes(device);
       }
@@ -301,7 +299,7 @@ export class VisibilityPass {
     if (this.temporal) this.temporal.lighting.writer = this.hits.lightWriter;
     this.sampling[1] = Math.floor(clamp(options.shadowSamples ?? 8, 1, 128));
     this.sampling[3] = clamp(options.aoRadius ?? 1, 0, 1e6);
-    this.sampling[2] = this.sampling[3] ? Math.floor(clamp(options.aoSamples ?? 8, 0, 128)) : 0;
+    this.sampling[2] = this.sampling[3] ? Math.floor(clamp(occlusionSamples(options), 0, 128)) : 0;
     this.settings[0] = clamp(options.normalBias ?? 0.002, 0, 1e3);
     this.settings[1] = clamp(options.aoStrength ?? 1, 0, 1);
     this.settings[2] = clamp(options.shadowDistance ?? 1000, 0.001, 1e8);
@@ -407,7 +405,7 @@ export class VisibilityPass {
   }
 
   private get traceGloss() {
-    return !!this.diffuseBounces && !!this.bounceSamples[1];
+    return !!this.bounceSamples[0] && !!this.bounceSamples[1];
   }
 
   private variant(
@@ -437,7 +435,7 @@ export class VisibilityPass {
     const scattering = stats.fogScattering = !!this.bounce && bounce.media.scattering &&
       this.device.limits.maxStorageTexturesPerShaderStage >= 4 + Number(colored || stats.lights>3);
     const reflectionDenoising = this.reflectionDenoising && !!bounceCode && history;
-    const filterIrradiance = !!this.diffuseBounces && history;
+    const filterIrradiance = !!this.bounceSamples[0] && history;
     const coverageRepair = !!this.repair && !!bounceCode &&
       this.traceBuffers(bounce, groups) + Number(radianceCache) < this.device.limits.maxStorageBuffersPerShaderStage &&
       fieldBinding + 2 * bounce.textures.volumes <= repairBinding;
@@ -537,7 +535,7 @@ export class VisibilityPass {
     if (buffers > limits.maxStorageBuffersPerShaderStage || hits.maxBytes > limits.maxStorageBufferBindingSize)
       return false;
     stats.materialBinningReason = this.materialBinning && !this.queue ? "inline" : null;
-    hits.assemble(groups, this.diffuseBounces, this.bounceSamples[2], recommended => {
+    hits.assemble(groups, Math.max(1, this.samplingPlan.bounces), this.bounceSamples[2], recommended => {
       if (!this.queue || !(this.materialBinning ?? recommended)) return false;
       // A tile owns one origin and one set of ray slots per cell. Neither
       // the compact repair dispatch nor a second glass origin fits that
@@ -1171,16 +1169,11 @@ export class VisibilityPass {
     const routed = pool.length > 0 && this.lights.length > 0 && this.routesShadows(original, enabled);
     const candidates = routed ? pool : this.lights;
     const poses = this.viewVelocity?.finish();
-    const distant = !!this.bounceSamples[1] && !!this.hits.sceneLights?.some(
-      light => light instanceof THREE.AmbientLight || light instanceof THREE.HemisphereLight
-    );
     let key = `${original.version},${tracedEnvironment},${media.cameraCount},${this.scattering},${this.thinReflections},${this.colored},${routed}`;
-    key += "," + [poses?.id, !!this.projected, this.guides.mixed, distant, !!this.specularGradients, this.directSpecular].join(",");
+    key += "," + [poses?.id, !!this.projected, this.guides.mixed, !!this.specularGradients, this.directSpecular].join(",");
     for (let i = 0; i < candidates.length; i++) key += "," + candidates[i].id;
     if (!this.lighting || original !== this.previousContext || this.lightKey !== key) {
       const [mask, diffuse, specular] = this.outputs.map(t => textureLoad(t, ivec2(screenCoordinate)));
-      const traceSky = !!this.diffuseBounces && tracedEnvironment;
-      const traceSpecular = traceSky && !!this.bounceSamples[1];
       const lights = this.shadows ? candidates.slice() : [];
       const slots = routed ? lights.map(shadowSlot) : undefined;
       this.shadowSlots = slots;
@@ -1219,34 +1212,25 @@ export class VisibilityPass {
         this.receives(object!, material!) ? 1 : 0).greaterThan(0) : null;
       const accepts = (b: Builder) => acceptsLighting(b.material) &&
         (!!receiver || this.receives(b.object, b.material));
-      // r188 evaluates ambient and hemisphere light through the specular
-      // BRDF. Remove their blocked directions through that same BRDF.
-      // Clearcoat has its own radiance input and keeps the two-lobe path.
-      const additiveGloss = (b: Builder) => {
-        const m = b.material as Surface;
-        return distant && !m.lightsNode && !(m.clearcoat > 0 || m.clearcoatNode) &&
-          cameraReflection(m, untracedEnvironment(b.scene, tracedEnvironment));
-      };
       const ao = hooks.ao ?? float(1);
       const aoSource = Fn((builder) => accepts(builder as unknown as Builder)
         ? ao.mul(receiver ? receiver.select(mask.a, float(1)) : mask.a) : ao)();
       const incident = (source: THREE.Node<"vec4"> | undefined, rays: THREE.Node<"vec3">, glossy: boolean) =>
         Fn((builder) => {
           const b = builder as unknown as Builder;
-          const m = b.material as THREE.MeshStandardNodeMaterial & THREE.MeshStandardMaterial;
           const base = source ?? vec4(0);
-          if (!accepts(b)) return base;
-          const replace = traceSky && m.isMeshStandardMaterial;
-          if (replace && (m.envMap || m.envNode || b.scene.environmentNode)) return base;
-          // The traced sky includes misses. Otherwise add a signed delta
-          // and leave application coverage intact. Alpha holds hit distance.
-          if (glossy && !replace) {
-            if (!additiveGloss(b)) return base;
-            const lit = vec4(base.rgb.add(roughness.lessThan(1).select(rays, vec3(0))), base.a);
-            return receiver ? receiver.select(lit, base) : lit;
+          // Each lobe has one source of indirect light. Rays include all of
+          // it. Three keeps any receiver with an environment they can't see.
+          if (!accepts(b) || ownsEnvironment(b.material, untracedEnvironment(b.scene, tracedEnvironment))) return base;
+          if (glossy) {
+            // Adaptive views skip the widest lobe. The diffuse rays have
+            // already measured the whole hemisphere it sees.
+            const skipped = this.samplingPlan.classifyReflections && this.bounceSamples[0];
+            const widest = skipped ? fullyRough(b.material).select(diffuse.rgb.mul(specularVisibility, 1 / Math.PI), rays) : rays;
+            replaceRadiance(builder, widest, receiver?.select(float(1), float(0)));
+            return base;
           }
-          if (glossy) replaceRadiance(builder, rays.max(0), receiver?.select(float(1), float(0)));
-          const value = glossy ? base : vec4(base.rgb.add(rays), replace ? float(1) : base.a);
+          const value = vec4(base.rgb.add(rays), 1);
           return receiver ? receiver.select(value, base) : value;
         })();
       const aa = this.specularGradients ? this.specularAA : undefined;
@@ -1296,7 +1280,7 @@ export class VisibilityPass {
           ...(this.bounceSamples[0] && {
             indirectDiffuse: incident(hooks.indirectDiffuse, diffuse.rgb.mul(this.diffuseVisibility), false),
           }),
-          ...((traceSpecular || distant) && {
+          ...(this.bounceSamples[1] && {
             indirectSpecular: incident(hooks.indirectSpecular, specular.rgb.mul(specularVisibility), true),
           }),
           getOutput(input: THREE.Node<"vec4">, builder: Builder) {
@@ -1318,10 +1302,7 @@ export class VisibilityPass {
               const hit = resolveThinRadiance(pane, grid.reflection === 2, builder.camera instanceof THREE.OrthographicCamera, specularVisibility);
               return finish(vec4(input.rgb.add(hit.rgb.mul(hit.a, reflectionResponse(mat))).max(0), input.a));
             }
-            if (!specular || traceSpecular || additiveGloss(builder) || !accepts(builder) ||
-                !cameraReflection(mat, untracedEnvironment(builder.scene, tracedEnvironment))) return finish(input);
-            const delta = specular.rgb.mul(specularVisibility, reflectionResponse(mat));
-            return finish(vec4(input.rgb.add(receiver ? receiver.select(delta, vec3(0)) : delta).max(0), input.a));
+            return finish(input);
           },
         });
       };
@@ -1410,8 +1391,8 @@ export class VisibilityPass {
       }
     }
     stats.bounce = !!this.bounce;
-    stats.diffuseBounces = this.bounceSamples[0] ? this.diffuseBounces ?? 1 : 0;
-    stats.tracedSky = !!this.diffuseBounces && this.params[96] !== 0;
+    stats.diffuseBounces = this.samplingPlan.bounces;
+    stats.tracedSky = !!this.bounce && this.params[96] !== 0;
     if (this.particles.active) {
       const version = this.hits.version;
       this.particles.dispatch(this.hits.prepareParticles(this.device));
