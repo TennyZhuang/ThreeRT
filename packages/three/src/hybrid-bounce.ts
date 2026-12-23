@@ -1315,18 +1315,16 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
   var ambient = mix(params.ground.rgb, params.sky.rgb, 0.5 + 0.5 * dot(n, params.up.xyz));
   var count = u32(params.settings.w);
   ${listed ? `let localIndex = flags >> 10u;
-  // Rays only find the scene's own ambient light where they miss.
-  let fill = select(open,1.0,localIndex != 0u);
   let list = select(u32(params.sky.w),localIndex,localIndex != 0u);
   if (list != 0u) {
     let header = materialLights[list].source;
     ambient = header.rgb;
     count = u32(header.w);
-  }` : "let fill = open;"}
+  }` : ""}
   let indirectDiffuse = diffuse*(1.0-saturate(sheen*sheenV)) + fx.sheen*sheenV/PI;
   let diffuseWeight = 1.0-fx.backdrop.a;
   let irradianceWeight = baseWeight * indirectDiffuse * (saturate(fx.ao)*diffuseWeight);
-  var light = irradianceWeight * (fx.irradiance + fill * ambient) + baseWeight * fx.backdrop.rgb * fx.backdrop.a;
+  var light = irradianceWeight * (fx.irradiance + open * ambient) + baseWeight * fx.backdrop.rgb * fx.backdrop.a;
   for (var i = 0u; i < count; i++) {
     var source: vec4f;
     var energy: vec4f;
@@ -1353,7 +1351,7 @@ fn lighting(p: vec3f, m: MatOut, ng: vec3f, view: vec3f, f0: vec3f, coat: vec2f,
         radius = 0.0;
       }` : ""}
       if (source.w < 0.0) {
-        light += fill * irradianceWeight * mix(falloff.rgb, energy.rgb, 0.5 + 0.5 * dot(n,source.xyz));
+        light += open * irradianceWeight * mix(falloff.rgb, energy.rgb, 0.5 + 0.5 * dot(n,source.xyz));
         continue;
       }
     } else` : ""} {
@@ -1464,9 +1462,8 @@ fn environment(d: vec3f) -> vec3f {
 
 // Ambient and hemisphere lights as radiance. Integrated over the cosine
 // lobe they give Three's irradiance, and since r188 they also light gloss.
-fn ambientRadiance(d: vec3f) -> vec3f {
-  ${listed ? `let list = u32(params.sky.w);
-  if (list != 0u) {
+fn ambientRadiance(d: vec3f, list: u32) -> vec3f {
+  ${listed ? `if (list != 0u) {
     let header = materialLights[list].source;
     var light = header.rgb;
     for (var i = 0u; i < u32(header.w); i++) {
@@ -1481,9 +1478,10 @@ fn ambientRadiance(d: vec3f) -> vec3f {
 }
 
 // Everything a ray can find beyond the geometry. A traced lobe replaces all
-// of Three's indirect light, so this is the only place that adds it.
-fn distantRadiance(d: vec3f) -> vec3f {
-  let ambient = ambientRadiance(d);
+// of Three's indirect light, so this is the only place that adds it. The list
+// names the lights of the surface the ray left.
+fn distantRadiance(d: vec3f, list: u32) -> vec3f {
+  let ambient = ambientRadiance(d,list);
   if (params.env.x == 0.0) { return ambient; }
   return environment(d) + ambient;
 }
@@ -1517,6 +1515,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
   var step = 0u;
   var firstHit = 0.0;
   var localFallback = vec4f(0);
+  var lights = u32(params.sky.w);
   // Layer crossings and refractions do not consume the specular bounce budget.
   ${layers ? "var sheets = 0u; var lastSheet = -1.0; let layerBudget = u32(params.spotDirections[0].w);" : ""}
   let crossingBudget = u32(params.spotDirections[1].w);
@@ -1553,7 +1552,7 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     result += throughput * air.rgb;
     throughput *= air.w;` : ""}
     if (hit.kind == 0u) {
-      result += throughput * select(distantRadiance(d), localFallback.xyz, localFallback.w > 0.0);
+      result += throughput * select(distantRadiance(d,lights), localFallback.xyz, localFallback.w > 0.0);
       break;
     }
     if (ix == 0u) { firstHit = min(hit.t, 65504.0); }
@@ -1683,6 +1682,8 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
       continue;
     }
     step++;
+    ${listed ? `let ownLights = u32(row.inputs.w) >> 10u;
+    lights = select(u32(params.sky.w),ownLights,ownLights != 0u);` : ""}
     ${diffuseBounces > 1 ? `if (onward) {
       let pair = sobol_pair(u32(params.radii.w), hash_hp(diffuseSeed ^ step));
       if (standard) {
@@ -1780,7 +1781,7 @@ ${sampleDirections(diffuseBounces, false)}
       if (hit.w > 0.0) { hits += pdfRatio; }
       // Three keeps the primary sky on transparent draws. Return only
       // the change to it, including attenuation on an unobstructed ray.
-      if (pane) { light -= limitRadiance(distantRadiance(d), ceiling); }
+      if (pane) { light -= limitRadiance(distantRadiance(d,u32(params.sky.w)), ceiling); }
       specular += vec4f(light * weight, hit.w * pdfRatio);
     }
   }
