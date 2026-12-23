@@ -423,7 +423,10 @@ final class Projects {
         if (cached && !missing.isEmpty()) throw new IOException("The installed package is incomplete");
         if (!missing.isEmpty()) download(files, missing, total, title, cancelled, l);
         if (cancelled.get()) throw new InterruptedException();
-        return opened(game, plan, raw, files);
+        JSONObject out = opened(game, plan, raw, files);
+        // The publisher answered just now: this package is the published one.
+        put(out.getJSONObject("package"), "fresh", !cached);
+        return out;
     }
 
     /** The entry the page opens: index.html beside files.json, the module plan, every file pinned. */
@@ -446,7 +449,7 @@ final class Projects {
         JSONObject about = json("digest", sha256(raw));
         for (String key : new String[]{"format", "version", "build", "rendererRequirements", "builtWith", "hybrid", "hybridV2"})
             if (plan.opt(key) != null) put(about, key, plan.opt(key));
-        put(out, "package", json("files", files.toString(), "pins", pins, "about", about, "fresh", !cached));
+        put(out, "package", json("files", files.toString(), "pins", pins, "about", about));
         if (plan.optInt("resolution") > 0) put(out, "resolution", plan.optInt("resolution"));
         if (plan.optJSONObject("hybrid") != null) put(out, "hybrid", plan.optJSONObject("hybrid"));
         if (plan.optJSONObject("hybridV2") != null) put(out, "hybridV2", plan.optJSONObject("hybridV2"));
