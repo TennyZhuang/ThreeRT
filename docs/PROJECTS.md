@@ -28,7 +28,7 @@ The same file configures [`threert` app builds](../cli/README.md). The fields th
 | `renderer` | `"webgpu"` (default): three.js `WebGPURenderer` on the native renderer. `"hybrid"`: the same renderer with ThreeRT's hardware ray-traced shadows, reflections and indirect light where the GPU has ray queries, and raster elsewhere. |
 | `hybrid` | For `renderer: "hybrid"`, select `quality` (`low`, `medium`, `high` or `ultra`) and override individual [lighting and resolution settings](../webgpu/HYBRID.md#quality-and-reconstruction). Each explicit field takes priority over the preset. |
 | `resolution` | The tallest drawable the project wants. Choose 540, 720 (default), 900 or 1080. Players can cap it lower. |
-| `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. |
+| `poster` | A 16:9 or wider picture for the library, relative to the repository or an `https` address. Players see a new one without an app update ([when](CONTENT-UPDATES.md)). |
 | `web` | The browser version, if any (`https`). The app links to it. |
 | `package` | Where the package is published (`https`): a folder URL ending in `/`, or the address of its `files.json`. |
 | `input` | Declare the schemes the project implements and the hardware each needs. See [android/INPUT.md](../android/INPUT.md). |
@@ -118,7 +118,8 @@ set `package` to its address and push `threert.json`. The app reads `threert.jso
   offline. Older plans inherit the repository declaration. The CLI includes a compatibility poller for
   self-managed standard controllers on older mobile players that forward raw events without a profile.
 - To update, publish the new folder and its `files.json`. When a player presses Play, the app compares `files.json`
-  with its installed copy and downloads only the files that changed.
+  with its installed copy and downloads only the files that changed. The library also says beforehand that an update is
+  there, or why this app cannot open it: see [content updates](CONTENT-UPDATES.md).
 - The page fetches only from the package's origin. It cannot load other sites, so keep every file in the package.
 
 ## What the page runs in

@@ -18,6 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { @MainActor in Hooks.start() }
     }
+    // An app stays open for days: what the library shows is asked for again when someone comes back to it.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { @MainActor in if !AppState.shared.playing { Library.shared.wake() } }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { Page.shared.close(); Reports.shared.flush() }
 }

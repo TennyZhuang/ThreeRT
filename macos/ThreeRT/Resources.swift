@@ -68,6 +68,11 @@ enum Blobs {
         let items = (try? FileManager.default.contentsOfDirectory(at: Paths.blobs, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return items.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
+    /// Every kept file and when it arrived.
+    static func list() -> [(sha: String, added: Date)] {
+        let items = (try? FileManager.default.contentsOfDirectory(at: Paths.blobs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return items.map { ($0.lastPathComponent, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()) }
+    }
     static func clear() {
         try? FileManager.default.removeItem(at: Paths.blobs)
         try? FileManager.default.createDirectory(at: Paths.blobs, withIntermediateDirectories: true)
