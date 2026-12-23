@@ -21,7 +21,7 @@ const wire = {
   denoiser: { auto: 1, off: 1, spatial: 1, temporal: 1, oidn: 1, "dlss-rr": 1, "metalfx-denoised": 1 },
   upscaler: { auto: 1, off: 1, fsr: 1, dlss: 1, metalfx: 1, temporal: 2 },
   renderScale: 1, rayScale: 1, coverageRepair: 1, shadows: 1, reflections: 1,
-  ambientOcclusion: 1, globalIllumination: 1, irradianceProbes: 1, radianceCache: 1, prewarm: 1,
+  ambientOcclusion: 1, globalIllumination: 1, prewarm: 1,
   shadowSamples: 1, aoSamples: 1, diffuseSamples: 1, reflectionSamples: 1,
   diffuseBounces: 1, reflectionBounces: 1, maxShadowLights: 1, maxTransparentLayers: 1,
   maxTransmissionCrossings: 1,
@@ -55,14 +55,6 @@ export function packageHybrid(settings: Values): { hybrid: Values; hybridV2?: Va
   return Object.keys(hybridV2).length ? { hybrid, hybridV2 } : { hybrid };
 }
 
-// Pre-0.6.7 packages carry the old names. Preserve the published sample
-// counts, scale and bounce defaults. An explicit field still wins.
-const legacy = {
-  performance: { quality: "low", diffuseSamples: 1, reflectionSamples: 2 },
-  balanced: { quality: "medium" },
-  quality: { quality: "high", renderScale: 0.75, rayScale: 1, reflectionBounces: 2 },
-} as const satisfies Record<string, Values>;
-
 export interface PackageLighting { hybrid?: unknown; hybridV2?: unknown }
 
 /** Read only supported fields. An invalid optional preference leaves the
@@ -76,12 +68,7 @@ export function readPackageHybrid(game?: PackageLighting, warn?: (problem: strin
       warn?.(layer + " must be an object");
       continue;
     }
-    const values = raw as Record<string, unknown>;
-    const preset = Object.hasOwn(values, "quality") ? values.quality : undefined;
-    const old = layer === "hybrid" && typeof preset === "string" && Object.hasOwn(legacy, preset);
-    if (old) Object.assign(result, legacy[preset as keyof typeof legacy]);
-    for (const [key, value] of Object.entries(values)) {
-      if (old && key === "quality") continue;
+    for (const [key, value] of Object.entries(raw)) {
       const problem = hybridSettingError(key, value, layer + "." + key);
       if (problem || (layer === "hybridV2" && !extension(key, value))) {
         warn?.(problem ?? ("unsupported override " + layer + "." + key));

@@ -47,9 +47,6 @@ export interface HybridOptions {
   /** Sobol traces the configured sample counts. Adaptive uses temporal
    * feedback within each count, and is the default with targetFps. */
   raySampling?: RaySampling;
-  /** Reuse world-space diffuse irradiance with the built-in temporal filter.
-   * Stable receivers can use fewer diffuse samples. */
-  radianceCache?: boolean;
   /** Diagnostic atomics, read explicitly using readSamplingCounters(). */
   samplingCounters?: boolean;
   /** World-space occlusion radius. Zero disables AO. */
@@ -86,9 +83,6 @@ export interface HybridOptions {
   /** Segment limit for diffuse paths. Defaults to one. Later segments
    * can sample diffuse or GGX at a standard surface. */
   diffuseBounces?: 1 | 2 | 3 | 4;
-  /** Reuse recent diffuse irradiance at compatible world-space surfaces.
-   * Defaults to on for temporal, multi-bounce diffuse paths. */
-  irradianceProbes?: boolean;
   /** Reflection samples per receiver. Traced light replaces the
    * environment in the specular lobe. */
   reflectionSamples?: number;
@@ -147,7 +141,7 @@ export interface HybridStats {
   /** Separate direct and indirect phases, excluding subpasses within each. */
   visibilityPasses: 0 | 1 | 2;
   materialBinning: boolean;
-  materialBinningReason: "inline" | "reflection-mode" | "counters" | "radiance-cache" | "media" | "coverage-repair" | "thin-reflections" | "dispersion" | "limits" | "budget" | null;
+  materialBinningReason: "inline" | "reflection-mode" | "counters" | "media" | "coverage-repair" | "thin-reflections" | "dispersion" | "limits" | "budget" | null;
   materialBinTiles: number;
   materialBinBytes: number;
   active: boolean;
@@ -160,9 +154,10 @@ export interface HybridStats {
   /** Scene environment visibility is part of the diffuse path estimate. */
   tracedSky: boolean;
   raySampling: RaySampling | null;
-  /** True when the draw uses the world-space cache, including training on cold frames. */
+  /** Traced surfaces share their light through a world-space cache. */
   radianceCache: boolean;
-  radianceCacheReason: "no-diffuse" | "temporal-required" | "native-library" | "storage-limit" | null;
+  radianceCacheBytes: number;
+  radianceCacheReason: "temporal-required" | "storage-limit" | null;
   reflectionMode: ReflectionMode | null;
   /** Per-pixel camera material inputs in the existing normal prepass. */
   reflectionGuide: boolean;
@@ -268,8 +263,6 @@ export interface HybridStats {
   /** Spatially bounded lighting changes in the latest reprojection. */
   localLightRegions: number;
   localMotionRegions: number;
-  /** Total reserved surface-probe and arbitration storage for this view. */
-  irradianceProbeBytes: number;
   /** GPU bytes reserved for sparse ray coverage. Zero when disabled or unavailable. */
   coverageRepairBytes: number;
   /** GPU storage for emissive geometry and reflection sampling feedback. */
@@ -305,6 +298,7 @@ export const emptyStats = (): HybridStats => ({
   tracedSky: false,
   raySampling: null,
   radianceCache: false,
+  radianceCacheBytes: 0,
   radianceCacheReason: null,
   reflectionMode: null,
   reflectionGuide: false,
@@ -336,7 +330,6 @@ export const emptyStats = (): HybridStats => ({
   historyFrames: 0,
   localLightRegions: 0,
   localMotionRegions: 0,
-  irradianceProbeBytes: 0,
   coverageRepairBytes: 0,
   reflectionEmitterBytes: 0,
   movingInstances: 0,
@@ -467,27 +460,24 @@ export function planSampling(options: HybridOptions) {
   const reuse = !!reuseMode;
   const diffuse = (options.diffuseSamples ?? 0) >= 1;
   const bounces = diffuse ? options.diffuseBounces ?? 1 : 0;
-  const cache = !!options.radianceCache && diffuse;
-  const denoiser = options.denoiser ?? (requested === "adaptive" || cache ? "temporal" : "spatial");
+  const denoiser = options.denoiser ?? (requested === "adaptive" ? "temporal" : "spatial");
   const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
   const accumulate = denoiser === "temporal" || denoiser === "auto" || joint;
   const upscale = viewUpscaler(options);
   const grid = planRayGrid(options);
   const adaptive = requested === "adaptive" && accumulate;
-  const feedback = adaptive || (cache && accumulate);
   return {
     grid,
     filter: accumulate ? "temporal" : denoiser === "off" ? "off" : "spatial",
     resolve: grid.hasHalf || denoiser !== "off",
     reconstruct: reuse || upscale !== "off" || denoiser === "oidn" || joint,
     motion: reuse || accumulate || upscale !== "off",
-    validateColor: reuse || feedback,
+    validateColor: reuse || adaptive,
     bounces,
-    probes: diffuse && accumulate && !joint && !cache && (options.irradianceProbes ?? bounces >= 2),
     classifyReflections: adaptive && reflections,
     // Velocity and previous HDR use two sampled slots together. Adaptive
-    // feedback and the diffuse cache share just the velocity slot.
-    historyTextures: reuse ? 2 : Number(feedback),
+    // feedback needs just the velocity slot.
+    historyTextures: reuse ? 2 : Number(adaptive),
     reuseMode,
     accumulate,
     requested,

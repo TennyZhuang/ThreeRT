@@ -36,7 +36,6 @@ Options
   --assets <dir>     package a folder of offline assets from this project
   --out <dir>        destination for the build
   --ray-sampling <name>     sobol, adaptive
-  --radiance-cache          reuse diffuse irradiance with temporal filtering
   --diffuse-bounces <n>     Diffuse path length (1 to 4) including traced sky
   --coverage-repair         Trace unsupported half-rate receivers at full resolution
   --reflection-samples <n>  Maximum samples per ray cell (0 to 64)

@@ -2,7 +2,7 @@ import type * as THREE from "three/webgpu";
 import { Fn, cameraNear, float, ivec2, positionView, screenCoordinate, textureLoad, vec2, vec3, vec4 } from "three/tsl";
 
 // A second depth buffer keeps alpha-blended geometry out of the opaque
-// motion history, the irradiance cache and the screen-space shadow mask.
+// motion history and the screen-space shadow mask.
 export const thinBinding = { depth: 87, normal: 88, output: 89, input: 90 };
 
 export const thinDeclarations = /* wgsl */ `

@@ -5,7 +5,7 @@ import type { RayScene } from "./three-compat.ts";
 export type PipelineSource = "render" | "compileAsync" | "cache";
 const hitEntries = ["traceHits", "hitOffsets", "groupHits", "shadeHits"] as const;
 type HitEntry = typeof hitEntries[number];
-type ViewEntry = "filterReflections" | "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance" | "thinHorizontal" | "thinVertical";
+type ViewEntry = "filterReflections" | "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveRadiance" | "thinHorizontal" | "thinVertical";
 type Entry = HitEntry | ViewEntry;
 type ViewSource = {
   code: string;
@@ -41,7 +41,7 @@ const labels: Record<Entry, string> = {
   groupHits: "group hits",
   shadeHits: "shade hits",
   indirectLight: "indirect light",
-  resolveIrradiance: "irradiance resolve",
+  resolveRadiance: "radiance resolve",
   thinHorizontal: "thin reflection horizontal",
   thinVertical: "thin reflection vertical",
 };
@@ -78,7 +78,7 @@ export class VisibilityPipelines {
       compute: { module, entryPoint },
     });
     const descriptors = this.entries.map(name => entry(name, name === "main" ? traceLayout : undefined));
-    if (radianceCache) descriptors.push(entry("resolveIrradiance"));
+    if (radianceCache) descriptors.push(entry("resolveRadiance"));
     if (view.reflectionDenoising) descriptors.push(entry("filterReflections"));
     if (view.thin) descriptors.push(entry("thinHorizontal"), entry("thinVertical"));
     if (hitLayout) for (const name of hitEntries) descriptors.push(entry(name, hitLayout));

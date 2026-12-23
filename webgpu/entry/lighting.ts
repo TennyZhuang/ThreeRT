@@ -5,14 +5,13 @@ import { rayTracingOptions, type HybridOptions, type RayTracingOptions } from "@
 const controls = [
   "quality", "rayScale", "shadowRayScale", "diffuseRayScale", "reflectionRayScale",
   "maxShadowLights", "diffuseBounces", "reflectionSamples", "reflectionBounces",
-  "maxTransparentLayers", "maxTransmissionCrossings", "coverageRepair", "irradianceProbes",
+  "maxTransparentLayers", "maxTransmissionCrossings", "coverageRepair",
   "upscaler", "denoiser", "raySampling", "reflectionMode", "renderScale", "targetFps", "maxRenderPixels",
 ] as const;
 type NativeFlags = Pick<RayTracingOptions, typeof controls[number]> & {
   mode: string;
   live: number;
   interactive: number;
-  radianceCache?: number;
   samplingCounters?: number;
   reflectionCounters?: number;
 };
@@ -29,7 +28,6 @@ export function resolveLighting(sys: NativeFlags, build: RayTracingOptions, scen
     const value = sys[key];
     if (value !== undefined) Object.assign(request, { [key]: value });
   }
-  if (sys.radianceCache !== undefined) request.radianceCache = !!sys.radianceCache;
   if (sys.samplingCounters) request.samplingCounters = true;
   if (sys.reflectionCounters) request.reflectionCounters = true;
 
@@ -41,7 +39,7 @@ export function resolveLighting(sys: NativeFlags, build: RayTracingOptions, scen
       request.quality = "ultra";
       request.reflectionBounces ??= scene.reflectionBounces ?? 1;
       request.upscaler ??= request.targetFps || request.maxRenderPixels ? "temporal" : "off";
-      if (!request.radianceCache && !request.targetFps && request.raySampling !== "adaptive")
+      if (!request.targetFps && request.raySampling !== "adaptive")
         request.denoiser ??= "spatial";
     }
   }

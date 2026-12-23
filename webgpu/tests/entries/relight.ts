@@ -3,7 +3,7 @@ import {makeLightRoom,setupRoomView} from "./relight-room.ts";
 
 declare const __native:{sys:{shot(path:string):void}};
 const options=(globalThis as typeof globalThis & {roomTest?: {
-  directory:string;stride:number;reverse?:boolean;turn?:boolean;probes?:boolean;
+  directory:string;stride:number;reverse?:boolean;turn?:boolean;
 }}).roomTest;
 const renderer=new T.WebGPURenderer({antialias:false});
 document.body.appendChild(renderer.domElement);
@@ -22,7 +22,7 @@ const stride=options?.stride??90;
 const started=performance.now();
 // Let the visible wall converge, turn completely away and come back.
 // Repeat with the key switched off while the wall is out of view. The
-// camera invalidates screen history naturally in both runs.
+// camera cut discards screen history. The radiance cache keeps the room.
 function returnToWall(t:number) {
   const span=stride+4;
   const away=t%span>=stride;
@@ -31,11 +31,11 @@ function returnToWall(t:number) {
   controls.setIndirectSpecularVisible?.(false);
   renderer.render(room.scene,room.camera);
   const stats=controls.getHybridStats?.();
-  if(!stats?.active || Boolean(stats.irradianceProbeBytes)!==options!.probes)
-    throw Error("Incorrect probe variant "+JSON.stringify(stats));
+  if(!stats?.active || !stats.radianceCache)
+    throw Error("No radiance cache "+JSON.stringify(stats));
   const id=[stride-2,span,span+3,span+stride-2,2*span,2*span+stride-2].indexOf(t);
   if(id>=0){
-    console.log("return",id,stats.historyFrames,stats.irradianceProbeBytes);
+    console.log("return",id,stats.historyFrames);
     __native.sys.shot(options!.directory+"/0"+id+".png");
   }
 }
@@ -56,7 +56,7 @@ await renderer.setAnimationLoop(()=>{
     if (!s?.active || !s.tracedSky || s.lights!==11 || s.diffuseBounces!==2 || s.reflectionMode!=="hardware")
       throw Error("Incomplete lighting "+JSON.stringify(s));
     if(phase===0 || phase===Math.floor(stride*0.38) || phase===stride-2){
-      console.log("room",step,phase,JSON.stringify({age:s.historyFrames,regions:s.localLightRegions,probeBytes:s.irradianceProbeBytes,moving:s.movingInstances,x:room.project().x}));
+      console.log("room",step,phase,JSON.stringify({age:s.historyFrames,regions:s.localLightRegions,cacheBytes:s.radianceCacheBytes,moving:s.movingInstances,x:room.project().x}));
       const id=(step<10?"0":"")+step;
       __native.sys.shot(options.directory+"/"+id+(phase===stride-2?"":phase===0?"-start":"-move")+".png");
     }
