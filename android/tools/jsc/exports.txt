@@ -39,6 +39,7 @@ JSStringCreateWithUTF8CString
 JSStringGetCharactersPtr
 JSStringGetLength
 JSStringRelease
+JSSynchronousGarbageCollectForDebugging
 JSValueCreateJSONString
 JSValueGetType
 JSValueGetTypedArrayType
@@ -58,3 +59,4 @@ JSValueToNumber
 JSValueToObject
 JSValueToStringCopy
 JSValueUnprotect
+ThreeRTCycleRunLoop

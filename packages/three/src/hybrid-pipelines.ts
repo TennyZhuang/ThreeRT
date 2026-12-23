@@ -5,7 +5,7 @@ import type { RayScene } from "./three-compat.ts";
 export type PipelineSource = "render" | "compileAsync" | "cache";
 const hitEntries = ["traceHits", "hitOffsets", "groupHits", "shadeHits"] as const;
 type HitEntry = typeof hitEntries[number];
-type ViewEntry = "filterReflections" | "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance" | "thinHorizontal" | "thinVertical";
+type ViewEntry = "filterReflections" | "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveIrradiance" | "occlude" | "testCutouts" | "thinHorizontal" | "thinVertical";
 type Entry = HitEntry | ViewEntry;
 type ViewSource = {
   code: string;
@@ -13,6 +13,9 @@ type ViewSource = {
   hitLayout?: GPUPipelineLayout;
   radianceCache?: boolean;
   thin?: boolean;
+  occlusion?: boolean;
+  /** A second module, with the entry testCutouts. */
+  cutouts?: string;
   reflectionDenoising?: boolean;
 };
 type Source = () => string | ViewSource;
@@ -42,6 +45,8 @@ const labels: Record<Entry, string> = {
   shadeHits: "shade hits",
   indirectLight: "indirect light",
   resolveIrradiance: "irradiance resolve",
+  occlude: "ambient occlusion",
+  testCutouts: "cutouts",
   thinHorizontal: "thin reflection horizontal",
   thinVertical: "thin reflection vertical",
 };
@@ -68,7 +73,8 @@ export class VisibilityPipelines {
     if (temporal?.accumulateLighting) this.entries.push("accumulate");
   }
 
-  private descriptors(view: ViewSource, module = this.device.createShaderModule(shader(view))) {
+  private descriptors(view: ViewSource, module = this.device.createShaderModule(shader(view)),
+    cutouts = view.cutouts ? this.device.createShaderModule(shader({ code: view.cutouts })) : undefined) {
     const { traceLayout, hitLayout, radianceCache } = view;
     // Queue the expensive indirect entry last. Resolve and the temporal
     // passes keep their own inferred layouts in either variant.
@@ -79,6 +85,8 @@ export class VisibilityPipelines {
     });
     const descriptors = this.entries.map(name => entry(name, name === "main" ? traceLayout : undefined));
     if (radianceCache) descriptors.push(entry("resolveIrradiance"));
+    if (cutouts) descriptors.push({ label: "ThreeRT cutouts", layout: "auto", compute: { module: cutouts, entryPoint: "testCutouts" } });
+    if (view.occlusion) descriptors.push(entry("occlude"));
     if (view.reflectionDenoising) descriptors.push(entry("filterReflections"));
     if (view.thin) descriptors.push(entry("thinHorizontal"), entry("thinVertical"));
     if (hitLayout) for (const name of hitEntries) descriptors.push(entry(name, hitLayout));
@@ -99,12 +107,13 @@ export class VisibilityPipelines {
     // every input table while the worker validates this module.
     const view = snapshot(code);
     const build = async () => {
-      let module: GPUShaderModule | undefined;
+      let module: GPUShaderModule | undefined, cutouts: GPUShaderModule | undefined;
       if (this.prepareShader) {
-        module = await this.prepareShader(shader(view));
+        [module, cutouts] = await Promise.all([this.prepareShader(shader(view)),
+          view.cutouts ? this.prepareShader(shader({ code: view.cutouts })) : undefined]);
         if (this.next !== job) return;
       }
-      const descriptors = this.descriptors(view, module);
+      const descriptors = this.descriptors(view, module, cutouts);
       const pipelines = await Promise.all(descriptors.map(async descriptor => this.device.createComputePipelineAsync
         ? this.device.createComputePipelineAsync(descriptor) : this.device.createComputePipeline(descriptor)));
       // An intervening draw, disposal or newer compile request wins.

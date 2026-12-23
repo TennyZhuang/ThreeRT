@@ -188,6 +188,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         JSONObject origin=boot;
         String title=game.optString("title");
         input(json("type","status","busy",true,"message","Opening "+title+"…"));
+        projects.offline=development()&&Development.offline(getIntent());
         projects.open(game,cancelled,new Projects.Listener(){
             @Override public void progress(String message){
                 runOnUiThread(()->{if(!cancelled.get()&&!stopped&&boot==origin)input(json("type","status","busy",true,"message",message));});
@@ -373,7 +374,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         int ceiling=forceSize?height:Math.min(height,resolution(game.optInt("resolution",height)));
         if(hybrid&&!forceSize){
             int rt=HybridProfile.forcedHeight(development()?getIntent():null);
-            ceiling=rt>=270&&rt<=1080?rt:Math.min(ceiling,HybridProfile.height(deviceProfile));
+            // The project's own limit is for tracing at the size of its window. The device's profile decides here.
+            ceiling=rt>=270&&rt<=1080?rt:Math.min(height,HybridProfile.height(deviceProfile,rayOn));
         }
         int initial=ceiling;
         int minNormal=324;
@@ -403,15 +405,19 @@ public final class MainActivity extends Activity implements Menu.Host {
             "optimize",optimize,"fixed",fixed,"preset",preset,"profile",development()&&bench&&"passes".equals(debug),
             "diagnostic",development()&&"true".equals(getIntent().getStringExtra("log"))||menu.diagnosticsOn(),
             "warmup",option("warmup",3000,0,30000),"duration",option("duration",12000,1000,120000),
-            "frameLatency",direct&&development()?option("frameLatency",defaultLatency,1,3):defaultLatency,
+            "frameLatency",direct&&development()?option("frameLatency",defaultLatency,1,4):defaultLatency,
             "presentWorker",useWorker,
             "prefetch",usePrefetch,
             "presentation",debug,
             "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"),
             "companion",true,"input",json("capabilities",Capabilities.json(caps),"mode",inputMode,"scheme",admission.scheme));
-        if(hybrid){put(boot,"rayTracing",rayOn);put(boot,"rayLocked",rayLocked);}
+        if(hybrid){
+            put(boot,"rayTracing",rayOn);put(boot,"rayLocked",rayLocked);
+            HybridProfile.launch(boot,deviceProfile,rayOn);
+        }
         if(appMode&&devServer!=null)put(boot,"devServer",devServer);
         if(about!=null){put(boot,"client",reports.client());put(boot,"package",about);}
+        if(development())Development.configure(this,boot);
         menu.session(boot);
         if(code!=null)menu.source("project.js",code);
         trace("Launch "+selected+" "+backend+" "+ceiling+"p"+(bench?" test":""));
@@ -622,6 +628,11 @@ public final class MainActivity extends Activity implements Menu.Host {
         }
         if(runtime==null || !runtime.ready()){finish();return;}
         input(json("type","button","code","back","down",true));
+    }
+    @Override public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        // Running low or critical. Above those the app is no longer in front.
+        if(level>=TRIM_MEMORY_RUNNING_LOW&&level<TRIM_MEMORY_UI_HIDDEN&&runtime!=null&&runtime.ready())NativeHost.shortage();
     }
     @Override protected void onPause(){
         menu.pause();

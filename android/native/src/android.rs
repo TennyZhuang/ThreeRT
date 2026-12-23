@@ -1,4 +1,4 @@
-use super::{Guest, Viewport, advance, call, dispatch, drain_completions, take_messages};
+use super::{Guest, Viewport, advance, call, dispatch, dispatch_value, drain_completions, take_messages};
 use crate::cache::DriverCache;
 use crate::surface::VulkanWindow;
 use crate::trace;
@@ -45,12 +45,16 @@ impl log::Log for AndroidLog {
     fn flush(&self) {}
 }
 
+fn log_to_android() {
+    if log::set_logger(&AndroidLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
 fn init(env: &Env, class: &JClass) {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        if log::set_logger(&AndroidLog).is_ok() {
-            log::set_max_level(log::LevelFilter::Info);
-        }
+        log_to_android();
         log::info!("JSC locked group teardown enabled, worker interrupts enabled");
         std::panic::set_hook(Box::new(|panic| log::error!("native panic: {panic}")));
         webgpu::gpu::set_error_log(|kind, message| log::error!("WebGPU {kind:?}: {message}"));
@@ -156,6 +160,8 @@ struct Page {
     guest: Guest,
     cache: DriverCache,
     timer: bool,
+    cores: Option<crate::cores::Cores>,
+    began: Option<Instant>,
     frame_number: u64,
     zero: i64,
     last: f64,
@@ -174,7 +180,7 @@ impl Drop for Page {
         }
         trace::stage("reset");
         rt::reset_page();
-        let _ = webgpu::take_stats();
+        let _ = webgpu::take_known_stats();
         trace::stage("drop");
     }
 }
@@ -207,8 +213,8 @@ impl Page {
             None => if tuned_display { 3 } else { 2 },
             Some(n) => n
                 .as_u64()
-                .filter(|v| (1..=3).contains(v))
-                .ok_or("frameLatency must be 1, 2 or 3")? as u32,
+                .filter(|v| (1..=4).contains(v))
+                .ok_or("frameLatency must be 1, 2, 3 or 4")? as u32,
         };
         let diagnostic = config["diagnostic"].as_bool().unwrap_or(false);
         let start = Instant::now();
@@ -223,11 +229,15 @@ impl Page {
         if diagnostic {
             surface.diagnostic("open", start.elapsed());
         }
+        if config["visibilityRoom"] == true { crate::streams::reserve(&webgpu::adapter(), &webgpu::device(), &webgpu::queue()); }
         trace::stage("cache");
-        let cache = DriverCache::install(config["tune"] != "stock", config["cacheDir"].as_str());
+        // Stock is for comparisons. A hybrid project is always stock, and has hundreds of pipelines.
+        let cached = config["tune"] != "stock" || config["renderWorker"] == true;
+        let cache = DriverCache::install(cached, config["cacheDir"].as_str());
         let profile_passes = config["gpuPasses"].as_bool().unwrap_or(false);
         let gpu_timing = profile_passes || config["gpuTiming"].as_bool().unwrap_or(false);
         trace::stage("runtime");
+        let cores = (config["cores"] != false).then(crate::cores::Cores::new).flatten();
         let guest = Guest::new(view, surface.format(), config, runtime, &ui, &pak)?;
         let timed = crate::surface::display_timing();
         let _ = crate::post(serde_json::json!({"type":"presentation","timed":timed}).to_string());
@@ -241,6 +251,8 @@ impl Page {
             guest,
             cache,
             timer,
+            cores,
+            began: None,
             frame_number: 0,
             zero,
             last: 0.0,
@@ -381,9 +393,14 @@ impl Page {
         } else {
             (0, -1)
         };
-        let stats = webgpu::take_stats();
+        let stats = webgpu::take_known_stats();
         trace::stage("cache.tick");
         self.cache.tick(stats.pipelines);
+        if let (Some(cores), Some(began)) = (&self.cores, self.began) {
+            cores.frame(start.elapsed().saturating_sub(js_acquire + ui_acquire), start - began);
+        }
+        crate::clock::frame();
+        self.began = Some(start);
         Ok([
             presented as i64,
             start.elapsed().as_nanos() as i64,
@@ -461,6 +478,7 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_start<'j>(
     invoke(env, class, |env, class| {
         init(env, class);
         drop(PAGE.take());
+        crate::memory::reset();
         take_messages();
         let page = Page::open(
             window(env, &surface)?,
@@ -519,6 +537,7 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_event<'j>(
             } else {
                 Some(bytes(env, &data)?)
             };
+            crate::memory::arrived(payload.as_ref().map_or(0, Vec::len));
             dispatch(
                 page.guest.ctx()?,
                 &json.try_to_string(env).map_err(|e| e.to_string())?,
@@ -531,7 +550,7 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_event<'j>(
 }
 
 /// A fetch reply whose body is a file on disk (a GitHub project's verified package file, Projects.java):
-/// read here, so a 166 MiB scene block never passes through the Java heap.
+/// mapped here, so a 166 MiB scene block never passes through the Java heap (memory.rs).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_threert_play_NativeHost_eventFile<'j>(
     env: EnvUnowned<'j>,
@@ -543,12 +562,9 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_eventFile<'j>(
         operate(|page| {
             trace::stage("event");
             let path = path.try_to_string(env).map_err(|e| e.to_string())?;
-            let payload = std::fs::read(&path).map_err(|e| format!("Package file unreadable: {e}"))?;
-            dispatch(
-                page.guest.ctx()?,
-                &json.try_to_string(env).map_err(|e| e.to_string())?,
-                Some(payload),
-            )?;
+            let c = page.guest.ctx()?;
+            let body = crate::memory::file(c, &path).map_err(|e| format!("Package file unreadable: {e}"))?;
+            dispatch_value(c, &json.try_to_string(env).map_err(|e| e.to_string())?, body)?;
             let _ = drain_completions(page.guest.ctx()?)?;
             Ok(())
         })
@@ -585,6 +601,7 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_frame<'j>(
     invoke(env, class, |env, _| {
         operate(|page| {
             let values = page.frame(vsync, desired_ns)?;
+            crate::memory::frame(page.guest.ctx()?);
             if !stats.is_null() {
                 let len = stats.len(env).map_err(|e| e.to_string())?.min(values.len());
                 stats
@@ -621,6 +638,25 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_drain<'j>(
             Ok(())
         })
     })
+}
+
+/// The socket that hears of every frame, or a negative number (GpuClock.java). Any thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_clock(_: EnvUnowned, _: JClass, socket: i32) {
+    crate::clock::tell(socket);
+}
+
+/// Runs in the process of GpuClock.java until the page is gone.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_holdClock(_: EnvUnowned, _: JClass, socket: i32) {
+    log_to_android();
+    crate::clock::hold(socket);
+}
+
+/// Android is short of memory. Any thread; the page tidies up after its next frame.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_threert_play_NativeHost_shortage(_: EnvUnowned, _: JClass) {
+    crate::memory::SHORT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[unsafe(no_mangle)]
@@ -675,6 +711,7 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_brotliFile<'j>(
 pub extern "system" fn Java_dev_threert_play_NativeHost_stop(mut env: EnvUnowned, _: JClass) {
     env.with_env(|_| -> jni::errors::Result<()> {
         drop(PAGE.take());
+        crate::memory::reset();
         take_messages();
         Ok(())
     })

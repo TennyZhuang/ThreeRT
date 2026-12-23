@@ -1,3 +1,4 @@
+import { bounceHistoryWGSL } from "./hybrid-occlusion.ts";
 import { reflectionSpatial, reflectionStateBinding, reflectionTemporal } from "./hybrid-reflection-filter.ts";
 import { readReflectionDebug, type ReflectionDebugGrid, type ReflectionDebugView } from "./hybrid-reflection-debug.ts";
 import { resizeHistory } from "./hybrid-regrid.ts";
@@ -562,10 +563,12 @@ type TemporalOptions = {
   guide: boolean;
   filterIrradiance: boolean;
   independent: boolean;
+  interleavedAO?: boolean;
+  interleavedGI?: boolean;
 };
 
 export const temporalWGSL = ({
-  bounce, adaptive, deformed, cache, guide, filterIrradiance, independent,
+  bounce, adaptive, deformed, cache, guide, filterIrradiance, independent, interleavedAO, interleavedGI,
 }: TemporalOptions) => /* wgsl */ `
 ${historyCoordinates}
 ${skyMotionWGSL}
@@ -649,7 +652,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
 @group(0) @binding(33) var previousMask: texture_2d<f32>;
 ${bounce ? `
 @group(0) @binding(34) var previousDiffuse: texture_2d<f32>;
-@group(0) @binding(35) var previousSpecular: texture_2d<f32>;` : ""}
+@group(0) @binding(35) var previousSpecular: texture_2d<f32>;` : interleavedGI ? "@group(0) @binding(34) var previousDiffuse: texture_2d<f32>;" : ""}
 
 ${adaptive ? classifyHistory(bounce) : ""}
 ${bounce ? reflectionHistory(guide,independent) : ""}
@@ -747,14 +750,16 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   // Bound the absolute tolerance by the observed signal in each channel.
   let magnitudeBound = max(abs(lo),abs(hi));
   let pad = (hi - lo) * mix(0.25,0.5,spread) + min(vec4f(bias),magnitudeBound) + magnitudeBound * (0.12 * spread);
-  let old = clamp(filtered,lo-pad,hi+pad);
+  ${interleavedAO ? `// A frame has occlusion samples in a quarter of the cells. Their spread is noise, not the bounds of the signal.
+  let slack = select(vec4f(0),vec4f(0,0,0,0.35),masks);
+  let old = clamp(filtered,lo-pad-slack,hi+pad+slack);` : "let old = clamp(filtered,lo-pad,hi+pad);"}
   // These four channels are three unrelated lights and AO. Culling an
   // unlit source must not change a neighbouring source's history weight.
   // The one-dimensional counterpart of the RGB projection below is a
   // signed shift, with an independent footprint and scale per channel.
   if (masks) {
     // A reassigned channel has no history. AO and unchanged lights survive.
-    let maskWeight = min(vec4f(weight),vec4f(params.historyValid.xyz,1.0));
+    let maskWeight = ${interleavedAO ? "vec4f(min(vec3f(weight),params.historyValid.xyz),steady)" : "min(vec4f(weight),vec4f(params.historyValid.xyz,1.0))"};
     if (!reactive) { return mix(value,old,maskWeight); }
     let shift = max(vec4f(0),sign(value-filtered)*change*0.25);
     let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,signalStride==2)*(hi-lo);
@@ -798,6 +803,7 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   return vec4f(result.rgb,select(result.w,confidence,signal == REFLECTION_SIGNAL));
 }
 
+${interleavedAO || interleavedGI ? "var<private> steady: f32;" : ""}
 @compute @workgroup_size(8,8)
 fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let size = textureDimensions(velocity);
@@ -807,8 +813,11 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let q = historyPixel(p,size,v.xy);
   let speed = length(v.xy);
   let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
+  ${interleavedAO || interleavedGI ? `// Sixteen frames sample every pixel. This light is soft, so a moving view can keep them.
+  steady = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.9,saturate(speed / 20.0))), params.history.z > 0.0);` : ""}
   textureStore(visibility,p,bounded(raw,previousMask,p,q,textureLoad(previousMask,q,0),
     weight,0.025,0.0,0.0,false,MASK_SIGNAL,shadowStride));
+  ${interleavedGI ? bounceHistoryWGSL : ""}
   ${bounce ? `
   // Keep the original tight bounds on fast motion and smooth mirrors.
   let stable = 1.0 - smoothstep(0.2,5.0,speed);
@@ -1009,7 +1018,7 @@ export class TemporalFilter {
     this.guides[1] ??= create("rgba32uint", storage);
     const feedback: GPUBindGroupEntry[] = [];
     if (adaptive) {
-      for (const i of outputs.length > 1 ? [0,1] : [0]) {
+      for (const i of outputs.length > 2 ? [0,1] : [0]) {
         this.history[i] ??= create(outputs[i].format, GPUTextureUsage.COPY_DST);
         feedback.push({ binding: 33 + i, resource: this.history[i].createView() });
       }
@@ -1023,7 +1032,7 @@ export class TemporalFilter {
       ] });
     }
     if (!this.usesLightingHistory) return outputs;
-    const mirror = outputs.length > 1;
+    const mirror = outputs.length > 2;
     const entries: GPUBindGroupEntry[] = mirror ? [...shared] : [shared.find(e => e.binding === 4)!];
     entries.push({ binding: 32, resource: this.velocity.createView() });
     for (const [i, out] of outputs.entries()) {

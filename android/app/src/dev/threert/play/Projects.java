@@ -32,6 +32,8 @@ final class Projects {
     private static final String AGENT = "ThreeRT (Android; arm64)";
     private final SharedPreferences store;
     final File root, blobs;
+    /** A development launch that opens only what is on the device (Development.offline). */
+    volatile boolean offline;
     private final ExecutorService work = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ThreeRT projects"); t.setDaemon(true); return t;
     });
@@ -227,6 +229,7 @@ final class Projects {
         String key = INSTALLED_URL + repo;
         var sources = new PackageUpdate.Sources(game.optString("package"), store.getString(key, null));
         JSONObject ready = PackageUpdate.open(filesCopy(repo), cancelled, () -> {
+            if (offline) throw new IOException("Offline");
             URI files = sources.files(false);
             byte[] data = get(files, 8 << 20, 8000);
             if (data == null) throw new IOException("No package at " + files);

@@ -25,7 +25,9 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
     private final Metrics metrics;
     private final boolean pipeline;
     private final FrameBudget budget;
+    private final SteadyPace steady;
     private final GameHints hints;
+    private GpuClock.Client clock;
     private final int presentation;
     private boolean timestamps;
     // Surface callbacks on the UI thread carry the actual negotiated size.
@@ -61,13 +63,14 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
         budget=boot.optBoolean("adaptive")?new FrameBudget(
             boot.optInt("resolution"),lastHeight,boot.optInt("targetFps"),
             boot.optInt("minNormalHeight",324),highTier):null;
+        steady=boot.optInt("frameRate")>0?new SteadyPace(boot.optInt("frameRate")):null;
         presentation=switch(boot.optString("presentation")){
             case "timed"->4;
             case "late"->5;
             case "manual","vote"->0;
             default->-1;
         };
-        hints=(budget==null&&!pipeline)?null:new GameHints(a,budget!=null&&!"manual".equals(boot.optString("presentation")));
+        hints=(budget==null&&steady==null&&!pipeline)?null:new GameHints(a,budget!=null&&!"manual".equals(boot.optString("presentation")));
         if(library)getHolder().setSizeFromLayout();
         else {
             int height=budget==null?boot.optInt("resolution",720):lastHeight;
@@ -141,7 +144,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     if(!live)budget.reset();
                     hints.target(budget.target());
                 }else{
-                    hints.target(60);
+                    hints.target(steady!=null?boot.optInt("frameRate"):60);
                 }
             }
             if (!started){
@@ -151,11 +154,13 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                 put(config,"cacheDir",activity.getCodeCacheDir().getAbsolutePath());
                 if(!library && !boot.optBoolean("benchmark"))
                     put(config,"databaseDir",activity.getNoBackupFilesDir().getAbsolutePath());
-                put(config,"gpuTiming",boot.optBoolean("benchmark")||budget!=null);
-                put(config,"gpuPasses",boot.optBoolean("profile"));
+                put(config,"gpuTiming",boot.optBoolean("benchmark")||budget!=null||boot.optBoolean("gpuTiming"));
+                put(config,"renderWorker",boot.optBoolean("renderWorker"));
+                put(config,"gpuPasses",boot.optBoolean("profile")||boot.optBoolean("gpuPasses"));
                 check(NativeHost.start(surface,w,h,scale,config.toString(),asset(activity,"runtime.js"),
                     library?asset(activity,"ui.js"):null,null,null));
                 started=true;
+                if(boot.optBoolean("gpuClock"))clock=new GpuClock.Client(activity).start();
                 if(!library) {
                     if(boot.optBoolean("optimize"))check(NativeHost.eval(asset(activity,"portable.js"),"portable.js"));
                     JSONObject game=boot.optJSONObject("game");
@@ -165,6 +170,8 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     // A GitHub project's package gets three.js from the app (docs/PROJECTS.md): with ThreeRT's
                     // ray-traced lighting for "hybrid" (three-hybrid.ts), as on the Mac and iPhone.
                     boolean pkg=game.has("package");
+                    if (Development.ENABLED && boot.optBoolean("phases")) check(NativeHost.eval(asset(activity,"phases.js"),"phases.js"));
+                    if (Development.ENABLED && boot.has("script")) check(NativeHost.eval(boot.optString("script").getBytes(java.nio.charset.StandardCharsets.UTF_8),"script.js"));
                     if (pkg && renderer.equals("hybrid")) check(NativeHost.eval(asset(activity,"three-hybrid.js"),"three-hybrid.js"));
                     else if (id.equals("showcase") || project || pkg || renderer.equals("webgl") || game.has("rendererRequirements")) {
                         check(NativeHost.eval(asset(activity,"three.js"),"three.js"));
@@ -247,6 +254,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
         owner.post(()->{
             if(queued) Choreographer.getInstance().removeFrameCallback(this);
             if(hints!=null)hints.close();
+            if(clock!=null)clock.stop();
             if(started) { NativeHost.stop(); started=false; }
             NativeHost.sink.remove();
         });
@@ -289,7 +297,7 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                 if(!library && !boot.optBoolean("benchmark") && msg.optString("value").length()<1_048_576)
                     activity.store.edit().putString(boot.optString("url"),msg.optString("value")).apply();
                 break;
-            case "passes": metrics.passes(msg);break;
+            case "passes": metrics.passes(msg);if(boot.optBoolean("gpuPasses"))Development.log(activity,raw);break;
             case "optimizer": metrics.optimizerAttached=boot.optBoolean("optimize");break;
             case "activity": metrics.activity(msg);break;
             case "presentation":
@@ -384,11 +392,12 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
             if(pipeline)request();
             // A delayed Choreographer callback may refer to the same physical
             // refresh as the previous one. Never simulate or count it twice.
-            if(timeNanos<=lastTick || budget!=null&&!budget.due(timeNanos)){request();return;}
+            if(timeNanos<=lastTick || budget!=null&&!budget.due(timeNanos) || steady!=null&&!steady.due(timeNanos,hints.modeHz())){request();return;}
             lastTick=timeNanos;
-            long deadline=budget==null||budget.target()!=30||!timestamps?0:
+            long deadline=!timestamps?0:steady!=null?steady.shown(hints.modeHz()):budget==null||budget.target()!=30?0:
                 FrameBudget.presentationTime(budget.displaySlot(timeNanos),hints.modeHz(),presentation<0?budget.lead():presentation);
-            check(NativeHost.frame(timeNanos,deadline,stats));
+            check(NativeHost.frame(steady!=null?steady.slot():timeNanos,deadline,stats));
+            if(boot.optBoolean("frameLog"))Development.log(activity,"{\"type\":\"frame\",\"t\":"+timeNanos+",\"stats\":"+java.util.Arrays.toString(stats)+"}");
             if(budget!=null&&stats[0]==0)budget.idle(timeNanos);
             if(!library && boot.optBoolean("companion"))
                 activity.frameSample(timeNanos,stats,lastHeight,hints==null?-1:hints.thermalStatus());

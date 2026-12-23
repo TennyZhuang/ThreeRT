@@ -245,6 +245,12 @@ export function enableHybridRayTracing(renderer: THREE.WebGPURenderer, options: 
       enabled = value;
       if (pass) pass.enabled = value;
     },
+    /** How many milliseconds the page's own passes take from the GPU in each frame, such as the effects of a game. With
+     * targetFps the traced view adapts its resolution to the rest. */
+    reserveGpuTime(milliseconds: number) {
+      if (!(milliseconds >= 0 && milliseconds < Infinity)) throw new RangeError("Expected a nonnegative number of milliseconds");
+      settings.reservedGpuMs = milliseconds;
+    },
     // Preserve the requested composite through lazy initialization.
     setDirectSpecularVisible(visible: boolean) {
       if (disposed) throw new Error("Ray tracing has been disposed");

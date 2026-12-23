@@ -206,6 +206,8 @@ fn run(
             break;
         } // self.close()
         let wait = Duration::from_millis(delay.clamp(1., 60_000.) as u64);
+        #[cfg(target_os = "android")]
+        crate::memory::chores();
         match rx.recv_timeout(wait) {
             Ok(message) => {
                 if stopped.load(Ordering::Acquire) {

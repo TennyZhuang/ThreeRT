@@ -8,6 +8,9 @@
   <application android:label="ThreeRT" android:theme="@style/Theme" android:icon="@drawable/icon" android:roundIcon="@drawable/icon"
       android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true"
       android:hardwareAccelerated="true">
+    <!-- Holds the GPU's clock under ray traced projects (GpuClock.java). -->
+    <uses-native-library android:name="libOpenCL.so" android:required="false"/>
+    <service android:name=".GpuClock" android:exported="false" android:process=":clock"/>
     <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape"
        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|uiMode|density">
       <intent-filter>

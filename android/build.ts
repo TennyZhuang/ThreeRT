@@ -89,7 +89,7 @@ await Promise.all([
     }}) : js('player','catalog/player.ts'),
     // A GitHub project with "renderer": "hybrid" (docs/PROJECTS.md): three.js with ThreeRT's ray-traced lighting.
     js('three-hybrid','runtime/three-hybrid.ts',{plugins:[nativeThree()],target:'es2020'}),
-    ...(profile==='device'?[js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts'),
+    ...(profile==='device'?[js('phases','bench/phases.ts'),js('reference','bench/reference.ts'),js('three-reference','runtime/three.ts'),
       js('portable','bench/portable.ts',{define:{__THREERT_NOISE_LIBRARY__:noiseLibrary,__ANDROID_HOST__:'false',__DEVELOPMENT__:'true'}})]:[]),
     js('showcase','runtime/showcase.ts'),
   ]),
@@ -98,7 +98,7 @@ const rustNotices=join(root,'native/licenses');
 if(existsSync(rustNotices))cpSync(rustNotices,join(assets,'licenses/native'),{recursive:true});
 const notices=join(root,'tools/jsc/notices');
 if(existsSync(notices))cpSync(notices,join(assets,'licenses/jsc'),{recursive:true});
-copyFileSync(join(root,'tools/jsc/locked_arrays.c'),join(assets,'licenses/jsc/locked_arrays.c'));
+for(const source of ['locked_arrays.c','run_loop.c'])copyFileSync(join(root,'tools/jsc',source),join(assets,'licenses/jsc',source));
 if(app){
   // The game's folder is served at https://app.threert.local/ (Bundled.java).
   cpSync(appDir!,join(assets,'app'),{recursive:true});

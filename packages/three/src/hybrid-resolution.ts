@@ -47,7 +47,8 @@ export class ViewBudget {
       this.changed();
       const cap = this.options.maxRenderPixels;
       this.top = this.scale = cap ? Math.min(this.ceiling, Math.sqrt(cap / (w * h))) : this.ceiling;
-      this.bottom = Math.min(this.top, 0.5);
+      const floor = this.options.minRenderPixels;
+      this.bottom = Math.min(this.top, floor ? Math.sqrt(floor / (w * h)) : 0.5);
       this.level = 0;
     }
   }
@@ -60,7 +61,7 @@ export class ViewBudget {
     const fps = this.options.targetFps;
     if (!fps || generation !== this.generation || !(ms > 0 && ms < 1000)) return;
     // Leave room for the final composite and application postprocessing.
-    const budget = 920 / fps;
+    const budget = Math.max(230 / fps, 920 / fps - (this.options.reservedGpuMs ?? 0));
     this.average = this.average ? this.average * 0.6 + ms * 0.4 : ms;
     const load = this.average / budget;
     this.over = load > 1.05 ? this.over + 1 : 0;

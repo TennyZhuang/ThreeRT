@@ -11,11 +11,13 @@ import { shadowQuery, traceQuery } from "./hybrid-alpha.ts";
 import { irradianceTrace, radianceWGSL } from "./hybrid-radiance.ts";
 import { scatterWGSL } from "./hybrid-fog-scattering.ts";
 import { thinDeclarations, thinTrace } from "./hybrid-thin-reflections.ts";
-import { gradientFields } from "./hybrid-environment.ts";
+import { gradientFields, gradientWGSL } from "./hybrid-environment.ts";
 import { regionFields } from "./hybrid-relight.ts";
 import { coverageWGSL, coverageStart } from "./hybrid-coverage.ts";
 import { counterWGSL, type RayProbe } from "./hybrid-counters.ts";
 import { planRayGrid, type RayGrid } from "./hybrid-options.ts";
+import { cutoutStartWGSL, findCutoutsWGSL, requestCutoutsWGSL } from "./hybrid-cutouts.ts";
+import { occlusionWGSL } from "./hybrid-occlusion.ts";
 import { groupedPhasesWGSL, interleavedPhaseWGSL, samplingWGSL, type RaySampling } from "./hybrid-sampling.ts";
 import { decodeMotion, temporalWGSL } from "./hybrid-temporal.ts";
 import type { ReflectionMode } from "./hybrid-reflections.ts";
@@ -48,6 +50,11 @@ export interface VisibilityOptions {
   scattering?: boolean;
   thinReflections?: boolean;
   coverageRepair?: boolean;
+  interleavedAO?: boolean;
+  /** The interleaved ray also brings light back. */
+  interleavedGI?: boolean;
+  /** The two halves of a view whose cut-outs are tested in a pass of their own. */
+  cutouts?: "find" | "test";
 }
 
 // The temporal path decodes a unit vector from the motion attachment.
@@ -63,9 +70,10 @@ fn receiver(p: vec2i) -> vec4f {
 
 export function visibilityWGSL(library: string, options: VisibilityOptions = {}) {
   const {
-    bounce = "", coverage = "", grid = planRayGrid({}), temporal, sampling = "fixed",
+    bounce = "", cutouts, grid = planRayGrid({}), temporal, sampling = "fixed",
     counters, colored = false, tinted = colored, origins, deformed, split, extraShadows = false, scattering = false,
   } = options;
+  const coverage = cutouts === "find" ? "" : options.coverage ?? "";
   const guide = !!options.guide && !!bounce;
   const recovery = !!(options.coverageRepair && grid.hasHalf && bounce);
   const filterIrradiance = !!(bounce && temporal && options.filterIrradiance);
@@ -81,8 +89,8 @@ export function visibilityWGSL(library: string, options: VisibilityOptions = {})
   // Sparse repair only replaces unsupported half-rate signals. Keep the
   // full-rate samples and their filtered values intact.
   const enabled = (step: number) => step === 2 ? "selected" : recovery ? "!repair" : "true";
-  const trace = (entry: "main" | "indirectLight" | "traceHits") => {
-    const direct = entry === "main";
+  const trace = (entry: "main" | "indirectLight" | "traceHits" | "testCutouts") => {
+    const direct = entry === "main" || entry === "testCutouts";
     const enqueue = entry === "traceHits";
     const tiled = options.materialBinning && !direct;
     const indirect = !!bounce && (!split || !direct);
@@ -97,7 +105,7 @@ fn ${entry}(@builtin(global_invocation_id) ${tiled ? "local" : "thread"}: vec3u)
   let size = textureDimensions(depth);
   ${tiled ? `if (any(local.xy >= rayTile.zw)) { return; }
   let thread = local + vec3u(rayTile.xy,0u);` : ""}
-  ${recovery ? coverageStart(target, grid.mixed) : `if (any(thread.xy >= textureDimensions(${target}))) { return; }
+  ${entry === "testCutouts" ? cutoutStartWGSL : recovery ? coverageStart(target, grid.mixed) : `if (any(thread.xy >= textureDimensions(${target}))) { return; }
   let id = ${grid.mixed && !tiled ? "groupRayPhases(thread, size)" : "thread"};
   let pixel = sourcePixel(vec2i(id.xy), size);`}
   ${grid.mixed ? `let selected = ${recovery ? "repair || " : ""}all(pixel == gridPixel(pixel / 2, size, 2));
@@ -152,7 +160,7 @@ ${direct ? `    if (traceShadow) {
         ${extraShadows ? "if (i < 3u) { result[i] = energy; }" : "result[i] = energy;"}
         ${colored ? "textureStore(chroma, id.xy, i, vec4f(rgb,energy));" : ""}
       }
-      result.a = ambient(origin, normal, phase, shadowCell, counts.x);
+      ${options.interleavedAO ? "" : "result.a = ambient(origin, normal, phase, shadowCell, counts.x);"}
     }` : ""}
     ${indirect ? `${cache ? cache.budget + sampler.indirect : ""}
     let lobe = ${guide ? "reflectionLobe(pixel, material)" : "vec4f(normal,material.w)"};
@@ -166,6 +174,7 @@ ${direct ? `    if (traceShadow) {
   }` : ""}
   ${direct && scattering ? `if (traceShadow${recovery ? " && !repair" : ""}) { textureStore(scattered,pixel / shadowStride,cameraScattering(pixel,size,z)); }` : ""}
   ${direct ? "if (traceShadow) { textureStore(visibility, id.xy, result); }" : ""}
+  ${cutouts === "find" ? requestCutoutsWGSL : ""}
   ${indirect && !enqueue ? `
   ${recovery ? `if (repair) {
     // Store resolved irradiance and roughness rather than raw tap support.
@@ -228,7 +237,8 @@ ${origins ? "@group(0) @binding(51) var shadowDelta: texture_2d<f32>;" : ""}
 
 ${coverage}
 // Mask bits 1/64/128 select shadow cameras, 2 AO and 4 secondary shading.
-${shadowQuery(!!coverage,tinted)}
+${cutouts === "find" ? findCutoutsWGSL : shadowQuery(!!coverage,tinted)}
+${cutouts === "test" ? coverageWGSL : ""}
 ${colored ? `
 @group(0) @binding(48) var chroma: texture_storage_2d_array<rgba8unorm,write>;
 @group(0) @binding(49) var chromaIn: texture_2d_array<f32>;` : ""}
@@ -296,7 +306,9 @@ fn ambient(origin: vec3f, normal: vec3f, phase: f32, cell: vec2u, count: u32) ->
     let xy = disk(i, count, phase, cell, 3u);
     let d = frame * vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     var query: ray_query;
-    ${traceQuery("query", "2u", "params.sampling.w", "d", !!coverage)}
+    ${cutouts ? `// Cut-outs are left out: their share of the occlusion is not worth their test.
+    rayQueryInitialize(&query, scene, RayDesc(0x80u, 2u, 0.0, params.sampling.w, origin, d));
+    rayQueryProceed(&query);` : traceQuery("query", "2u", "params.sampling.w", "d", !!coverage)}
     let hit = rayQueryGetCommittedIntersection(&query);
     if (hit.kind != 0u) {
       hits += 1.0 - smoothstep(0.0, params.sampling.w, hit.t);
@@ -334,7 +346,7 @@ ${temporal || guide || options.thinReflections ? decodeNormal : ""}
 ${guide ? reflectionGuide : ""}
 ${temporal ? decodeMotion + temporalWGSL({
   bounce: !!bounce, adaptive: sampler.adaptive, deformed, cache: !!cache, guide, filterIrradiance,
-  independent: filterReflections,
+  independent: filterReflections, interleavedAO: !!options.interleavedAO, interleavedGI: !!options.interleavedGI,
 }) : rawReceiver}
 
 // The same mapping is used when generating and when filtering the rays.
@@ -355,9 +367,11 @@ fn sourcePixel(cell: vec2i, size: vec2u) -> vec2i {
   return gridPixel(cell,size,stride);
 }
 
-${trace("main")}${options.materialBinning ? "\n\n" + trace("traceHits") : ""}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
+${trace(cutouts === "test" ? "testCutouts" : "main")}${options.materialBinning ? "\n\n" + trace("traceHits") : ""}${split && bounce ? "\n\n" + trace("indirectLight") : ""}
 
+${options.interleavedGI ? gradientWGSL : ""}
+${options.interleavedAO ? occlusionWGSL(!!options.interleavedGI) : ""}
 ${resolveWGSL(grid, { bounce: !!bounce, adaptive: sampler.adaptive, colored, extraShadows, filterIrradiance, filterReflections,
-  filterFull: options.filterFull ?? true, guide, recovery })}
+  filterFull: options.filterFull ?? true, guide, recovery, interleavedAO: !!options.interleavedAO, interleavedGI: !!options.interleavedGI })}
 `;
 }

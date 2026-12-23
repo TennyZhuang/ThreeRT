@@ -106,6 +106,15 @@ export interface RayScene extends ReconstructionAPI {
   profileHybrid?(pass: object): void;
   prepareShader?(descriptor: { code: string; label: string }): Promise<GPUShaderModule>;
   vertexInputLimit?(shader: string): number;
+  /** The triangles of several meshes, split into chunks that lie apart in space. */
+  readonly chunks?: {
+    add(positions: Float32Array, index: Uint16Array | Uint32Array | null): boolean;
+    sort(limit: number): number;
+    size(chunk: number): number;
+    /** Nine coordinates and an origin, mesh << 20 | triangle, for every triangle of a chunk. */
+    take(chunk: number, positions: Float32Array, origins: Uint32Array): boolean;
+    end(): void;
+  };
   retain?(slot: number): void;
   /** Mark a run of unchanged copies and return the highest slot visited. */
   retainRange?(slots: Int32Array, start: number, end: number): number;

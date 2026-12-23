@@ -223,13 +223,17 @@ fn nextOpaqueDistance(origin: vec3f, d: vec3f) -> f32 {
 // Thin sheets have no volumetric path length. Multiply the colored
 // transmittance of every accepted candidate. The product is independent of
 // BVH traversal order. Any opaque blocker still terminates the ray early.
-export function shadowQuery(candidates: boolean, tinted: boolean) {
-  return /* wgsl */ `
+export const shadowMaskWGSL = /* wgsl */ `
 // Three 8-bit instance masks fit exactly in a float. Candidate shading
 // still uses the logical shadow flag 1, independent of the TLAS bit.
 fn shadowMask(i: u32) -> u32 {
   return (u32(params.spotDirections[2].w) >> (i*8u)) & 255u;
 }
+`;
+
+export function shadowQuery(candidates: boolean, tinted: boolean) {
+  return /* wgsl */ `
+${shadowMaskWGSL}
 fn lightVisibility(origin: vec3f, direction: vec3f, distance: f32, casterMask: u32) -> vec3f {
   var query: ray_query;
   ${tinted ? `

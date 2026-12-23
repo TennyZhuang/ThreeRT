@@ -237,6 +237,7 @@ pub(crate) fn sink_wgpu(e: wgpu::Error) {
 
 thread_local! {
     static LOCAL_SUPPRESS: Cell<u32> = const { Cell::new(0) };
+    static LOCAL_UNSCOPED: Cell<bool> = const { Cell::new(false) };
     static LOCAL_CAPTURE: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -261,7 +262,7 @@ pub fn report(kind: ErrKind, msg: String) {
     if s.suppress > 0 {
         return;
     }
-    if let Some(scope) = s.scopes.iter_mut().rev().find(|(f, _)| *f == kind) {
+    if let Some(scope) = s.scopes.iter_mut().rev().find(|(f, _)| *f == kind && !LOCAL_UNSCOPED.get()) {
         if scope.1.is_none() {
             scope.1 = Some((kind, msg));
         }
@@ -284,6 +285,12 @@ pub fn report(kind: ErrKind, msg: String) {
 
 pub fn validation(msg: impl Into<String>) {
     report(ErrKind::Validation, msg.into());
+}
+
+/// Errors on this thread belong to none of the page's scopes. The replay worker gets no work while one is open, so
+/// whatever it reports was submitted before.
+pub(crate) fn unscoped() {
+    LOCAL_UNSCOPED.set(true);
 }
 
 pub(crate) fn has_scope() -> bool {
