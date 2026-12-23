@@ -1,0 +1,72 @@
+name: windows smoke
+
+# Temporary: starts the branch's Windows build on a hosted runner and checks docs/CONTENT-UPDATES.md there.
+on:
+  push:
+    branches: [ci/windows-smoke-069]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force C:\smoke\out | Out-Null
+          gh run download 51254104633 -R ${{ github.repository }} -D C:\smoke\dl
+          Expand-Archive (Get-ChildItem C:\smoke\dl -Recurse -Filter *.zip)[0].FullName C:\smoke\zip
+          $exe = 'C:\smoke\zip\ThreeRT\ThreeRT.exe'
+          $data = "$env:LOCALAPPDATA\ThreeRT"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Run($name, $seconds) {
+            $env:THREERT_STATE = "C:\smoke\out\$name.json"
+            $p = Start-Process $exe -PassThru
+            $last = ''
+            for ($i = 0; $i -lt $seconds -and -not $p.HasExited; $i++) {
+              Start-Sleep 1
+              try { $s = (Get-Content -Raw $env:THREERT_STATE -ErrorAction Stop | ConvertFrom-Json).listing | ConvertTo-Json -Depth 5 -Compress } catch { continue }
+              if ($s -ne $last) { Write-Host "$name $i s $s"; $last = $s }
+            }
+            if ($p.HasExited) { Write-Host "$name EXITED $($p.ExitCode)" }
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save("C:\smoke\out\$name.png")
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Start-Sleep 2 }
+            Get-Content "$data\Logs\client.log" -Tail 15 -ErrorAction SilentlyContinue
+            Get-ChildItem "$data\listing", "$data\Blobs", "$data\packages" -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Write-Host
+          }
+          function Sha($path) { (Get-FileHash $path -Algorithm SHA256).Hash.ToLower() }
+          Run 'fresh' 40
+          foreach ($r in 'EdinburghRT') {
+            $m = Invoke-RestMethod "https://raw.githubusercontent.com/threert/$r/HEAD/threert.json"
+            Invoke-WebRequest "https://raw.githubusercontent.com/threert/$r/HEAD/$($m.poster)" -OutFile C:\smoke\poster
+            Write-Host "$r live poster $($m.poster) $(Sha C:\smoke\poster)"
+          }
+          # As if an older package were installed: the same list with other bytes, one unused old file, one unused new one.
+          $projects = Get-Content -Raw "$data\projects.json" | ConvertFrom-Json
+          $e = @($projects)[0]
+          $url = $e.Package.TrimEnd('/') + '/files.json'
+          $plan = "$data\packages\threert__EdinburghRT.files.json"
+          New-Item -ItemType Directory -Force "$data\packages", "$data\Blobs" | Out-Null
+          Invoke-WebRequest $url -OutFile $plan
+          Write-Host "live files.json $(Sha $plan)"
+          Add-Content $plan ' '
+          $e | Add-Member -Force Installed (Sha $plan); $e | Add-Member -Force InstalledUrl $url; $e | Add-Member -Force Bytes 1
+          ConvertTo-Json @($e) -Depth 20 | Set-Content "$data\projects.json"
+          $old = 'a' * 64; $new = 'b' * 64
+          'x' | Set-Content "$data\Blobs\$old"; (Get-Item "$data\Blobs\$old").LastWriteTime = (Get-Date).AddDays(-8)
+          'x' | Set-Content "$data\Blobs\$new"
+          Run 'behind' 40
+          Write-Host "old unused file kept: $(Test-Path "$data\Blobs\$old"); new unused file kept: $(Test-Path "$data\Blobs\$new")"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-smoke-0.6.9
+          path: C:\smoke\out
+          retention-days: 5
