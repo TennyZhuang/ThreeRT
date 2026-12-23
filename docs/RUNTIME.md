@@ -2475,6 +2475,62 @@ source under ThreeRT for Android 0.4.0, which sets `THREERT_PIPELINE_CACHE` and 
 - Not checked here: the pipeline cache against a driver (Metal has none: its file handling is tested, its wgpu
   calls only compile), and anything on an Adreno.
 
+## Android (Adreno): a traced three.js page at a steady 30 fps
+
+A `"hybrid"` project on a handheld is a three.js page whose shadows, occlusion and one bounce of light are traced
+(`packages/three/src/hybrid*.ts`; the options that make it fast are in [webgpu/HYBRID.md](../webgpu/HYBRID.md),
+"Large scenes on mobile GPUs"). This is what the client around it has to do on an Adreno 740 (AYN Thor, Android 13,
+driver 0676.53), found with EdinburghRT (5.1 million triangles) and an action game with 44 effects. All of it is
+native code under `android/native/src` or Java beside `RuntimeSurface`.
+
+- **Command buffers off the 4 GB boundaries** (`boundary.rs`, every page on an Adreno). After a nested buffer, the
+  command processor goes on at the wrong address when the calling buffer lies across a multiple of 4 GB: the upper
+  half of the address is not carried over. `dmesg` has "CP opcode error" with an `ib1` like `41_00000120` where
+  `42_00000120` was meant. The picture stops for half a second or the device is lost. A Vulkan program of 200 lines
+  reproduces it every time. The kernel gives out the address after the highest one in use, so a long session passes
+  one boundary after the other (the game three in ten minutes). Before commands are recorded, the client asks for an
+  address (11 µs), and within 64 MB of a boundary a sparse buffer without memory takes the rest of the way.
+- **Room for the visibility streams** (`streams.rs`, boot field `visibilityRoom`). The GPU draws a large pass in tiles
+  and first writes down which draws and triangles reach each tile. When a frame overflows those buffers, the driver
+  doubles them at the next `vkQueueSubmit` and frees the old ones, now and then while the GPU still writes to them.
+  `dmesg` then has "premature free" and "GPU hang detected", and the device is lost: one launch in thirty with the
+  city's 4.5 million triangles in view. The driver never makes the buffers smaller, so ten passes, each alone on the
+  GPU, grow them past what a game needs before its first frame. That takes 0.35 s.
+- **The GPU's clock** (`clock.rs`, `GpuClock.java`, `gpuClock`). The governor lowers the clock until a frame is late,
+  so a page at 30 fps always runs at the edge of its period. Qualcomm's OpenCL has a performance hint that keeps the
+  highest clock while a context works: 64 bytes every 20 ms are enough. The page tells about every frame it draws,
+  and 150 ms after the last one the clock is the governor's again. The context lives in a process of its own
+  (`:clock`), since that OpenCL driver ends its process when the GPU loses a context.
+- **Pacing** (`SteadyPace.java`, `frameRate`, `frameLatency`, `displayRate`). The screen goes to 60 Hz while the page
+  is open, and a frame comes every second refresh, on a grid of its own, each with the time it is to be shown. At
+  120 Hz SurfaceFlinger begins to compose 2 ms before a refresh and needs 1.5 to 2 ms, so chance decided whether a
+  picture made that refresh or the next: 30 % of EdinburghRT's frames and 45 % of the action game's stayed for three or
+  five refreshes instead of four, at 30 fps on average and with every frame ready in time. At 60 Hz 96 to 98 % stay
+  for exactly two. The time asked for is a quarter of a refresh before the one meant, which leaves room for a screen
+  that runs a percent off its nominal rate. The page gets the times of the grid, so its motion is even when a frame
+  starts late. Only `dumpsys SurfaceFlinger --latency` shows any of this. The page's own frame times look perfect.
+- **Two threads** (`webgpu/src/replay.rs`, `renderWorker`). A worker encodes, submits and presents a frame while the
+  scripts are at the next one. Small texture writes (skeletons) stay in order with the buffer writes instead of
+  flushing the queue for each.
+- **The fast core** (`cores.rs`). While a page needs most of a frame, its thread stays on the one core that is faster
+  than the others, and the app's other threads keep off it. The scheduler had it elsewhere two thirds of the time.
+  Heat or a calm page ends this. The page times a short loop to know its clock: `scaling_cur_freq` said 1843 MHz for a
+  core at 2750. Qualcomm's governor looks at longer windows on a 60 Hz screen and chooses a lower clock there, which
+  is no reason to leave the core while the page keeps up.
+- **Memory** (`memory.rs`, `keeper.rs`). A load leaves archives, images and geometry behind, so the script heap is
+  collected once after it, and images nobody has used are dropped. In play the engine collects beside the page. It
+  must not be left believing that a full collection frees nothing, or it never makes another
+  ([JSC.md](../android/JSC.md)). wgpu's blocks are 32 to 64 MiB instead of 256.
+  Two changes in [wgpu-core](../renderer/third_party/wgpu-core/PATCH.md) matter as well: free command encoders no
+  longer keep the memory of the load (240 MB), and acceleration structures are compacted although this driver
+  copies a zero for their size.
+- **Characters** (`android/runtime/characters.ts`). A skinned mesh of more than 6000 triangles gets one simplified
+  index with an error of about a millimetre, for rays and raster alike: its acceleration structure is refitted every
+  frame, and four generated people of a few hundred thousand triangles took a third of it.
+
+What to look at when a page is slow or the device is lost: [android/bench/USAGE.md](../android/bench/USAGE.md), "Look
+into one page".
+
 ## Known issues
 
 As last recorded on 2026-12-15.

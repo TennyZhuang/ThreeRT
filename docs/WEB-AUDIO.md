@@ -1,6 +1,6 @@
 # Web Audio in the native runtime
 
-> Status: macOS plays; other platforms keep time and decode WAV but have no output device yet.
+> Status: macOS (Core Audio) and Android (AAudio) play; other platforms keep time and decode WAV but have no output device yet.
 > Native: `runtime/crates/net/src/audio/` (`threert-net`, mounted as `__native.net`). JavaScript:
 > `runtime/js/net.ts` (mounted by `installRuntime()` when the host installs `__native.net`). Contract:
 > `interface NativeNet` in `runtime/js/net.ts`. Tests: `tools/runtime/test/webaudio.test.ts` and
@@ -80,8 +80,8 @@ AIFF, CAF, Opus, µ-law and ADPCM WAV. Failures reject with `EncodingError`, a d
 The main thread builds nodes and buffers and queues commands; the render callback applies them at the start of a
 buffer with `try_lock` and never waits on the page. It does not block and, in steady state, does not allocate or
 free: buses and delay lines are allocated with their node on the main thread, and finished nodes, replaced
-automation lists and buffers go to a trash list that the device's helper thread empties. The output device (AUHAL)
-starts on the first `start()` on that helper thread, so the main thread never waits for Core Audio, and is torn
+automation lists and buffers go to a trash list that the device's helper thread empties. The output device (AUHAL,
+or AAudio on Android) starts on the first `start()` on that helper thread, so the main thread never waits for it, and is torn
 down a second after the last source ended, with the helper thread: an idle page has no audio thread. While the
 device is off, `currentTime` follows the monotonic clock.
 
@@ -92,7 +92,7 @@ device is off, `currentTime` follows the monotonic clock.
 mergers, media element and media stream nodes, custom `PeriodicWave` shapes (they play as a sine), the
 `channelCount` / `channelCountMode` / `channelInterpretation` settings (reported, not applied), more than two output
 channels, sub-sample start times, and the `AudioContext` options (it runs at the device's rate). Ogg Vorbis and
-WebM are not decoded. Output on Linux, Windows and Android.
+WebM are not decoded. Output on iOS, Linux and Windows.
 
 ## For a host
 

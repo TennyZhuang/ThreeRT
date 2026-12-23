@@ -277,11 +277,16 @@ export function reflectionResponse(material: T.Material) {
 // Both need the traced incident light, before Three evaluates either BRDF.
 // At thin silhouettes keep each lobe's own environment fallback.
 export function replaceRadiance(builder: T.NodeBuilder, incoming: T.Node<"vec3">, coverage?: T.Node<"float">) {
+  mapRadiance(builder, target => coverage ? mix(target, incoming, coverage) : incoming);
+}
+
+/** Change the light a gloss and a clear coat reflect. */
+export function mapRadiance(builder: T.NodeBuilder, change: (incoming: T.Node<"vec3">) => T.Node<"vec3">) {
   const ctx = builder.context as {
     radiance: T.Node<"vec3">;
     lightingModel?: { clearcoatRadiance?: T.Node<"vec3"> | null };
   };
-  const replace = (target: T.Node<"vec3">) => target.assign(coverage ? mix(target, incoming, coverage) : incoming);
+  const replace = (target: T.Node<"vec3">) => target.assign(change(target));
   replace(ctx.radiance);
   const coat = ctx.lightingModel?.clearcoatRadiance;
   if (coat) replace(coat);

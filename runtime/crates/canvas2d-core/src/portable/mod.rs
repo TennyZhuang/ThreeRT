@@ -26,10 +26,12 @@ pub struct Surface {
 // Uploaded static images usually live as long as their Three.js texture, but
 // their CPU copies are rarely needed afterwards. Keep the exact encoded bytes
 // that produced them. If a drawing, snapshot or second upload needs them
-// again, restore once and keep the decoded pixels for subsequent reads.
+// again, restore once and keep the decoded pixels for subsequent reads,
+// until `trim` finds that there have been none for a while.
 struct Encoded {
     bytes: Vec<u8>,
     restored: OnceCell<Vec<u8>>,
+    idle: Cell<bool>,
 }
 
 thread_local! {
@@ -66,6 +68,9 @@ fn alloc_pixels(w: u32, h: u32) -> (u32, u32, Vec<u8>) {
 
 impl Surface {
     pub fn pixels(&self) -> &[u8] {
+        if let Some(source) = &self.source {
+            source.idle.set(false);
+        }
         if self.data.is_empty() {
             if let Some(source) = &self.source {
                 return source.restored.get_or_init(|| {
@@ -121,7 +126,7 @@ pub(crate) fn insert_decoded(img: codec::Decoded, bytes: Vec<u8>) -> u32 {
     let id = insert_image(img.width, img.height, img.data);
     if size >= 1024 * 1024 && bytes.capacity() < size / 2 {
         SURFACES.with_borrow_mut(|s| {
-            s.get_mut(&id).unwrap().source = Some(Encoded { bytes, restored: OnceCell::new() });
+            s.get_mut(&id).unwrap().source = Some(Encoded { bytes, restored: OnceCell::new(), idle: Cell::new(false) });
         });
     }
     id
@@ -137,6 +142,41 @@ pub(crate) fn uploaded(id: u32) {
             }
         }
     });
+}
+
+/// Drop the pixels of images that nobody has looked at since the last call. A model's file often has more
+/// textures than a page ever shows, and three.js decodes them all.
+pub fn trim() {
+    SURFACES.with_borrow_mut(|s| {
+        for surface in s.values_mut().filter(|s| s.canvas.is_none()) {
+            let Some(source) = &mut surface.source else { continue };
+            if source.idle.replace(true) {
+                source.restored = OnceCell::new();
+                surface.data = Vec::new();
+            }
+        }
+    });
+}
+
+/// Images and canvases, and what they hold in bytes: decoded, encoded and drawn.
+pub fn usage() -> [u64; 5] {
+    SURFACES.with_borrow(|s| {
+        let mut sum = [0; 5];
+        for surface in s.values() {
+            if surface.canvas.is_some() {
+                sum[3] += 1;
+                sum[4] += surface.data.capacity() as u64;
+                continue;
+            }
+            sum[0] += 1;
+            sum[1] += surface.data.capacity() as u64;
+            if let Some(source) = &surface.source {
+                sum[1] += source.restored.get().map_or(0, Vec::capacity) as u64;
+                sum[2] += source.bytes.capacity() as u64;
+            }
+        }
+        sum
+    })
 }
 
 pub fn release(id: u32) {

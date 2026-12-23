@@ -124,6 +124,21 @@ pub fn insert_decoded(img: Decoded, bytes: Vec<u8>) -> u32 {
     portable::insert_decoded(img, bytes)
 }
 
+/// Memory is short, or a page has settled: drop decoded pixels that have been idle since the last call and can be
+/// decoded again.
+pub fn trim() {
+    #[cfg(not(target_os = "macos"))]
+    portable::trim();
+}
+
+/// Images, their decoded and encoded bytes, canvases and their bytes. Zeros where the system keeps them.
+pub fn usage() -> [u64; 5] {
+    #[cfg(not(target_os = "macos"))]
+    return portable::usage();
+    #[cfg(target_os = "macos")]
+    [0; 5]
+}
+
 /// The uploader must synchronously copy the borrowed pixels on success.
 /// Only successful uploads can demote a recoverable image to its source.
 pub fn with_bitmap_upload<R, E>(id: u32, f: impl FnOnce(&Bitmap) -> Result<R, E>) -> Option<Result<R, E>> {

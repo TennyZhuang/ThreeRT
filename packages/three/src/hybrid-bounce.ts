@@ -2,6 +2,7 @@
 // types, tangent normals and BSDF math come from the native GPU library.
 import * as THREE from "three/webgpu";
 import { gradientWGSL } from "./hybrid-environment.ts";
+import { SkyMap } from "./hybrid-occlusion.ts";
 import { compileNodeMaterial, type TSLMaterial } from "./tsl.ts";
 import { directLighting, hitModel, modelFunctions, modelLighting, modelMap, modelMapNames, modelProperties, type HitModel } from "./hybrid-models.ts";
 import type { NodeMaterialFrame } from "./types.ts";
@@ -143,6 +144,8 @@ export class BounceMaterials {
   solidCandidates = false;
   layers = false;
   tintedShadows = false;
+  /** The rays read the environment even though they shade nothing (hybrid-occlusion.ts). */
+  sky = false;
   decals = false;
   coverage = "";
   private readonly next = new Float32Array(instanceFloats);
@@ -235,7 +238,9 @@ export class BounceMaterials {
     this.frame.camera = camera;
     this.frame.time = time;
     const env = scene.environmentNode?.isNode ? null : scene.environment;
-    params[96] = !this.visibilityOnly && env && ((env as THREE.CubeTexture).isCubeTexture ||
+    if (this.visibilityOnly && this.sky) {
+      params[96] = SkyMap.accepts(env, [THREE.EquirectangularReflectionMapping, THREE.EquirectangularRefractionMapping]) ? 1 : 0;
+    } else params[96] = !this.visibilityOnly && env && ((env as THREE.CubeTexture).isCubeTexture ||
       env.mapping === THREE.EquirectangularReflectionMapping ||
       env.mapping === THREE.EquirectangularRefractionMapping) ? this.textures.add(env) : 0;
     params[97] = scene.environmentIntensity;
