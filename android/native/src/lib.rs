@@ -113,7 +113,11 @@ impl Guest {
             && match config["game"]["slug"].as_str() {
                 // A local project or a packaged game (threert build): one realm
                 // for its WebGPU canvas and its retained UI.
-                Some("open" | "app") => true,
+                Some("open") => true,
+                // A ray traced one is a package and plays as in the library. The
+                // UI is drawn on the page's thread, which then waits for the
+                // render worker in every frame: 6 ms of 33.
+                Some("app") => config["game"]["package"].is_null(),
                 Some("showcase") => config["benchmark"] != true,
                 _ => false,
             };
