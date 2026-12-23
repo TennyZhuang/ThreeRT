@@ -36,6 +36,18 @@ test('a project whose needs are met is compatible',()=>{
   assert.match(r.text,/Compatible: Game 1\.2 on ThreeRT for Mac 0\.6\.8/);
 });
 
+test('says whether this copy of the package is the published one',()=>{
+  const digest='a'.repeat(64),other='b'.repeat(64),checked='2026-12-22T00:00:00Z';
+  const of=(published?:Facts['project']['published'])=>buildReport(facts({project:{...facts().project,digest,published}}));
+  assert.equal(row(of(),'Published package'),undefined);
+  assert.equal(row(of({digest,checked}),'Published package')?.value,'This one');
+  const behind=of({digest:other,version:'2.0',problem:'This package needs a newer ThreeRT (format 2)',checked});
+  assert.equal(row(behind,'Published package')?.value,'2.0 (bbbbbbbbbbbb), newer than this copy');
+  assert.match(row(behind,'Published package')!.detail!,/newer ThreeRT \(format 2\)\. Checked 2026/);
+  // An old copy that plays is still a match.
+  assert.equal(behind.verdict.level,'ok');
+});
+
 test('each unmet need says why, and what would change it',()=>{
   const hybrid=(change:Partial<Facts>)=>buildReport(facts({
     project:{...facts().project,renderer:'hybrid',rendererRequirements:{requiredFeatures:['hw-rt']}},...change}));

@@ -143,9 +143,13 @@ public final class MainActivity extends Activity implements Menu.Host {
             launch(game,"web".equals(target)||"true".equals(getIntent().getStringExtra("benchmark")),null);
         } else library();
         if(!appMode){
-            projects.refresh(baseCatalog,()->runOnUiThread(this::catalogChanged));
+            wake();
             link(getIntent());
         }
+    }
+    /** Asks the projects' publishers what changed, when the library shows and it did not just ask (Projects.wake). */
+    private void wake(){
+        if(library&&!appMode&&!stopped)projects.wake(baseCatalog,()->runOnUiThread(this::catalogChanged));
     }
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);
@@ -289,6 +293,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         JSONArray games=shown.optJSONArray("games");
         for(int i=0;games!=null&&i<games.length();i++)if(games.optJSONObject(i).optString("slug").equals(selected))index=i;
         menu.library(json("index",index,"slug",selected,"quality",quality,"busy",false,"message",""));
+        wake();
     }
     private void nativeSurface(byte[] local) {
         runtime=new RuntimeSurface(this,owner,boot,local);
@@ -636,6 +641,8 @@ public final class MainActivity extends Activity implements Menu.Host {
         menu.resume();
         if(terminal())return;
         reports.shown(true);
+        // The app stays in memory for days: the library asks again when someone comes back to it.
+        wake();
         if(runtime!=null&&!userPaused)runtime.pause(false);
         if(web!=null)web.onResume();
     }
@@ -664,7 +671,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         // The library restarts from boot when its surface comes back: keep boot current.
         if(library&&boot!=null){
             String type=event.optString("type");
-            if(type.equals("catalog")){put(boot,"catalog",event.opt("catalog"));put(boot,"selected",event.optString("selected"));}
+            if(type.equals("catalog")){put(boot,"catalog",event.opt("catalog"));put(boot,"selected",event.optString("selected"));put(boot,"covers",event.opt("covers"));}
             else if(type.equals("layout")){put(boot,"dual",event.optBoolean("dual"));refreshInput();}
         }
         if(runtime!=null)runtime.deliver(event,null);

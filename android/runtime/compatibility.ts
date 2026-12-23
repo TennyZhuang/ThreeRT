@@ -22,6 +22,8 @@ export interface Client {name:string; version:string; build?:string; os?:string;
 export interface Project {
   id?:string; title?:string; source?:string; version?:string; build?:number|string; format?:number; renderer?:string;
   files?:string; digest?:string; rendererRequirements?:RendererPreference; builtWith?:{sdk?:string; three?:string};
+  /** The package its publisher had when the client last asked (docs/CONTENT-UPDATES.md). */
+  published?:{digest:string; version?:string; problem?:string; checked?:string};
 }
 export interface Gpu {
   name:string; vendor?:string; backend?:string; features:string[]; limits:Record<string,number>;
@@ -263,6 +265,9 @@ function sessionRows(f:Facts):Row[] {
   add('Project version',p.version&&p.version+(p.build?` (${p.build})`:''));
   add('Built with',p.builtWith&&[p.builtWith.sdk&&'ThreeRT SDK '+p.builtWith.sdk,p.builtWith.three&&'three.js '+revision(p.builtWith.three)].filter(Boolean).join(', '));
   add('Package',p.digest&&p.digest.slice(0,12),p.files);
+  const now=p.published;
+  if(now&&p.digest)add('Published package',now.digest===p.digest?'This one':`${now.version??'Another'} (${now.digest.slice(0,12)}), newer than this copy`,
+    [now.problem,now.checked&&'Checked '+now.checked].filter(Boolean).join('. ')||undefined);
   add('Client',`${c.name} ${c.version}`+(c.build?` (${c.build})`:''));
   add('Device',[c.device,c.arch,c.memoryMb&&(c.memoryMb/1024).toFixed(c.memoryMb<10240?1:0)+' GB'].filter(Boolean).join(' · '));
   add('System',c.os);

@@ -63,6 +63,7 @@ struct ThreeRTApp: App {
 struct RootView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var library: Library
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ZStack {
@@ -88,6 +89,8 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.2), value: app.screen)
         .sheet(isPresented: $app.adding) { AddProjectSheet().presentationDetents([.medium]).presentationBackground(Ink.bg) }
         .sheet(isPresented: $app.settingsShown) { SettingsView().presentationBackground(Ink.bg) }
+        // iOS keeps an app alive for days: what the library shows is asked for again when someone comes back to it.
+        .onChange(of: phase) { _, phase in if phase == .active, !app.playing { library.wake() } }
         .onChange(of: app.playing) { _, playing in Orientation.playing(playing) }
     }
 }
