@@ -399,7 +399,7 @@ export class SceneDraws {
       const mask = hits.shadowLayers.light(light);
       if (i < 3) params[95] |= mask << (i * 8);
     }
-    if (this.input.bounce) hits.finishLights(lights.length > 3 ? lights.slice(0, 3) : lights, params);
+    if (this.input.bounce) hits.finishLights(lights.length > 3 ? lights.slice(0, 3) : lights, params, camera);
     if (proxies) for (const proxy of proxies) if (hits.shadowLayers.caster(proxy)) addMesh(proxy, true);
     // A light can follow its caster in traversal order. Only count
     // projected shadows that survive the same layer test as submission.

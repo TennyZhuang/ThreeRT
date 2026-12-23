@@ -1115,6 +1115,7 @@ export class VisibilityPass {
     repair?.clear(encoder);
     feedback?.encode(encoder, stats.historyFrames <= 1);
     if (this.probe) encoder.clearBuffer(this.probe.buffer);
+    this.bounce?.updateLights(device, encoder);
     if (resolveRadiance) this.radiance!.begin(encoder);
     if (traceMotion) this.temporal!.reprojectFirst(encoder, size.x, size.y);
     dispatch(pipeline, this.group, stats.rayWidth, stats.rayHeight);
