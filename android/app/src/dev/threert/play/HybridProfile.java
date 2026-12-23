@@ -13,7 +13,7 @@ import static dev.threert.play.Support.*;
  * Measured on the AYN Thor (Adreno 740) with EdinburghRT v2 (5.1 M triangles, 290 meshes, 25 of them people), walking,
  * 1080p from 960x540: 24 to 32 ms of GPU time and about 28 ms of CPU time for a frame, day and night, with sun and lamp
  * shadows, occlusion, one bounce of light and the crowd. The camera's rays take 6 ms, the acceleration structures 2.2,
- * shadows 1.3, occlusion with the bounce 1.3, their filters 2.2, the two raster passes 7 to 8, the resolve to 1080p 2.2.
+ * shadows 1.3, occlusion with the bounce 1.3, their filters 2.8, the two raster passes 7 to 8, the resolve to 1080p 2.2.
  * Material programs in a shadow ray's shader cost more than all of this: see cutoutPass and tintedShadows.
  *
  * A development build takes overrides for measuring: --es rtHeight 720, --es hybrid '{"reflections":true}' (merged
@@ -55,6 +55,8 @@ final class HybridProfile {
             put(tracing, "interleavedAO", true);
             put(tracing, "interleavedGI", true);
             put(tracing, "aoRadius", 1.5);
+            // The bounce sees each pixel of a block once in 16 frames. With the usual 12, armour in the shade was cloudy.
+            put(tracing, "historyLength", 32);
         }
         put(boot, "tracing", tracing);
     }

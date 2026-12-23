@@ -996,7 +996,7 @@ export class TemporalFilter {
     this.spatial = spatial;
   }
 
-  bind(device: GPUDevice, shared: GPUBindGroupEntry[], outputs: GPUTexture[], adaptive = false) {
+  bind(device: GPUDevice, shared: GPUBindGroupEntry[], outputs: GPUTexture[], adaptive = false, light?: GPUBindGroupEntry) {
     const { width, height } = outputs[0]!;
     const create = (format: GPUTextureFormat, usage: GPUTextureUsageFlags) => device.createTexture({
       size: [width, height], format, usage: GPUTextureUsage.TEXTURE_BINDING | usage,
@@ -1024,6 +1024,7 @@ export class TemporalFilter {
     const mirror = outputs.length > 2;
     const entries: GPUBindGroupEntry[] = mirror ? [...shared] : [shared.find(e => e.binding === 4)!];
     entries.push({ binding: 32, resource: this.velocity.createView() });
+    if (light) entries.push(light);
     for (const [i, out] of outputs.entries()) {
       this.filtered[i] ??= create(out.format, storage);
       this.history[i] ??= create(out.format, GPUTextureUsage.COPY_DST);

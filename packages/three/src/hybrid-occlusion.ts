@@ -16,6 +16,7 @@ import type * as THREE from "three/webgpu";
 export const occlusionBinding = 92;
 export const previousColorBinding = 36;
 export const skyMapBinding = 37;
+export const wideBinding = 94;
 const SKY_WIDTH = 64, SKY_HEIGHT = 32;
 
 // Pixel of a 4×4 block: the 2×2 block turns every frame, the pixel inside it
@@ -133,6 +134,45 @@ fn occlude(@builtin(global_invocation_id) id: vec3u) {
   textureStore(occlusionOut, id.xy, result);
   ${light ? "textureStore(bounceOut, id.xy, vec4f(incoming, cosine));" : ""}
 }
+${light ? `
+// The light around a sample, from about a hundred rays that landed on the same surface: along the rows of the grid,
+// then along its columns. Nine rays are enough for a pixel that has seen sixteen frames. One that has just come into
+// the picture takes this, or a single bright ray would be a square on a dark wall. rgb = light, a = share of sky.
+@group(0) @binding(${wideBinding}) var wideIn: texture_2d<f32>;
+fn widen(cell: vec2i, axis: vec2i, first: bool) -> vec4f {
+  let here = textureLoad(occlusionIn, cell, 0);
+  if (here.w < 0.0) { return vec4f(0); }
+  let size = textureDimensions(depth);
+  let last = vec2i(textureDimensions(occlusionIn)) - 1;
+  let n = normalize(receiver(occlusionPixel(cell, size)).xyz);
+  let slope = f32(size.y) / max(0.001, (params.clipFromWorld * vec4f(here.xyz, 1)).w);
+  var sum = vec4f(0);
+  var total = 0.0;
+  for (var i = -5; i <= 5; i++) {
+    let c = cell + axis * i;
+    if (any(c < vec2i(0)) || any(c > last)) { continue; }
+    let tap = textureLoad(occlusionIn, c, 0);
+    if (tap.w < 0.0) { continue; }
+    let plane = dot((tap.xyz - here.xyz) * slope, n) / 3.0;
+    let same = saturate(dot(n, normalize(receiver(occlusionPixel(c, size)).xyz)));
+    let w = exp2(-0.08 * f32(i * i) - plane * plane) * pow(same, 8.0);
+    var light = textureLoad(diffuseIn, c, 0);
+    if (first) { light.a = unpackRay(tap.w).w; }
+    sum += light * w;
+    total += w;
+  }
+  return sum / max(total, 1e-6);
+}
+@compute @workgroup_size(8, 8)
+fn widenRows(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= textureDimensions(occlusionIn))) { return; }
+  textureStore(bounceOut, id.xy, widen(vec2i(id.xy), vec2i(1, 0), true));
+}
+@compute @workgroup_size(8, 8)
+fn widenColumns(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= textureDimensions(occlusionIn))) { return; }
+  textureStore(bounceOut, id.xy, widen(vec2i(id.xy), vec2i(0, 1), false));
+}` : ""}
 `;
 
 // In the resolve, at pixel p with its position and normal: the nearest nine
@@ -141,6 +181,10 @@ export const occlusionTaps = (light: boolean) => /* wgsl */ `{
     var occluded = vec2f(0);
     ${light ? `var glow = vec3f(0);
     var total = 0.0;
+    // One for a pixel without a history, zero for one that has seen twelve frames.
+    let young = 1.0 - smoothstep(2.0, 12.0, textureLoad(velocity, p, 0).z);
+    var wide = vec4f(0);
+    var wideTotal = 0.0;
     let mirror = reflect(normalize(surface.xyz * params.eye.w - params.eye.xyz), n);` : ""}
     let last = vec2i(textureDimensions(occlusionIn)) - 1;
     for (var y = -1; y <= 1; y++) {
@@ -158,22 +202,32 @@ export const occlusionTaps = (light: boolean) => /* wgsl */ `{
         let facing = w * clamp(dot(ray.xyz, n) / light.a, 0.02, 2.0);
         glow += light.rgb * facing;
         total += facing;
+        if (young > 0.0) {
+          wide += textureLoad(wideIn, cell, 0) * w;
+          wideTotal += w;
+        }
         // The sky a gloss sees is around the mirror's direction. A narrower lobe would leave one ray to speak for all.
         occluded += vec2f(ray.w, 1.0) * facing * (max(dot(ray.xyz, mirror), 0.0) + 0.1);` : "occluded += vec2f(tap.w, 1.0) * w;"}
       }
     }
     masks.a = select(1.0, occluded.x / occluded.y, occluded.y > 1e-9);
     ${light ? `// A spire or a branch in front of the sky can have no sample at all.
-    let incident = select(0.6 * skyAt(n), glow / total, total > 1e-9);
+    var incident = select(0.6 * skyAt(n), glow / total, total > 1e-9);
+    if (wideTotal > 1e-9) {
+      incident = mix(incident, wide.rgb / wideTotal, young);
+      masks.a = mix(masks.a, wide.a / wideTotal, young);
+    }
     textureStore(diffuseOut, p, vec4f(PI * incident, 1));` : ""}
   }`;
 
 // In the accumulation at pixel p with its history at q. Nine rays say little
-// about the range of the light: leave the history room, more upwards.
+// about the range of the light: ask the wide estimate too, and leave the
+// history room, more upwards.
 export const bounceHistoryWGSL = /* wgsl */ `{
     let now = textureLoad(diffuseIn, p, 0).rgb;
-    var lo = now;
-    var hi = now;
+    let around = PI * textureLoad(wideIn, p / 4, 0).rgb;
+    var lo = min(now, around);
+    var hi = max(now, around);
     let edge = vec2i(size) - 1;
     for (var i = 0; i < 4; i++) {
       let c = textureLoad(diffuseIn, clamp(p + array<vec2i, 4>(vec2i(0, 5), vec2i(0, -5), vec2i(5, 0), vec2i(-5, 0))[i], vec2i(0), edge), 0).rgb;
@@ -181,7 +235,9 @@ export const bounceHistoryWGSL = /* wgsl */ `{
       hi = max(hi, c);
     }
     let old = clamp(textureLoad(previousDiffuse, q, 0).rgb, 0.5 * lo, 2.0 * hi + 0.01);
-    textureStore(diffuseOut, p, vec4f(mix(now, old, weight), 1));
+    // Longer than a shadow's history: sixteen frames are only one visit to every pixel of a block.
+    let steady = select(0.0, min(1.0 - 1.0 / max(1.0, v.z), 0.97), params.history.z > 0.0);
+    textureStore(diffuseOut, p, vec4f(mix(now, old, steady), 1));
   }`;
 
 // Averages of the environment map, large enough for a cosine lobe and small

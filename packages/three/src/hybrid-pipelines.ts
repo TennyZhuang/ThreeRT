@@ -5,7 +5,7 @@ import type { RayScene } from "./three-compat.ts";
 export type PipelineSource = "render" | "compileAsync" | "cache";
 const hitEntries = ["traceHits", "hitOffsets", "groupHits", "shadeHits"] as const;
 type HitEntry = typeof hitEntries[number];
-type ViewEntry = "filterReflections" | "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveRadiance" | "occlude" | "testCutouts" | "thinHorizontal" | "thinVertical";
+type ViewEntry = "filterReflections" | "main" | "resolve" | "reproject" | "accumulate" | "indirectLight" | "resolveRadiance" | "occlude" | "widenRows" | "widenColumns" | "testCutouts" | "thinHorizontal" | "thinVertical";
 type Entry = HitEntry | ViewEntry;
 type ViewSource = {
   code: string;
@@ -14,6 +14,8 @@ type ViewSource = {
   radianceCache?: boolean;
   thin?: boolean;
   occlusion?: boolean;
+  /** The occlusion rays also bring light. */
+  sparseLight?: boolean;
   /** A second module, with the entry testCutouts. */
   cutouts?: string;
   reflectionDenoising?: boolean;
@@ -46,6 +48,8 @@ const labels: Record<Entry, string> = {
   indirectLight: "indirect light",
   resolveRadiance: "radiance resolve",
   occlude: "ambient occlusion",
+  widenRows: "light rows",
+  widenColumns: "light columns",
   testCutouts: "cutouts",
   thinHorizontal: "thin reflection horizontal",
   thinVertical: "thin reflection vertical",
@@ -87,6 +91,7 @@ export class VisibilityPipelines {
     if (radianceCache) descriptors.push(entry("resolveRadiance"));
     if (cutouts) descriptors.push({ label: "ThreeRT cutouts", layout: "auto", compute: { module: cutouts, entryPoint: "testCutouts" } });
     if (view.occlusion) descriptors.push(entry("occlude"));
+    if (view.sparseLight) descriptors.push(entry("widenRows"), entry("widenColumns"));
     if (view.reflectionDenoising) descriptors.push(entry("filterReflections"));
     if (view.thin) descriptors.push(entry("thinHorizontal"), entry("thinVertical"));
     if (hitLayout) for (const name of hitEntries) descriptors.push(entry(name, hitLayout));
