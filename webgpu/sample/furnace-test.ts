@@ -90,6 +90,7 @@ async function main() {
     adaptive: { ...both, raySampling: "adaptive" },
     "adaptive reflection": { diffuseSamples: 0, reflectionSamples: 8, raySampling: "adaptive" },
     bounces: { ...both, diffuseBounces: 3, reflectionBounces: 2 },
+    "sorted bounces": { ...both, diffuseBounces: 3, reflectionBounces: 2, materialBinning: true },
   };
 
   // A lone sphere sees only the sky. A white metal reflects all of it at
@@ -128,16 +129,17 @@ async function main() {
   for (const [i, source] of Object.keys(sources).entries()) check("wall " + source, blocked[i]!, blocked[0]!, 0.02);
   if (!(blocked[0]! < 0.8 * level && blocked[0]! > 0.45 * level)) failures.push("wall occlusion " + blocked[0]);
 
-  // The ambient light of a single material is out of reach of any ray that
-  // leaves it. A mirror shows such a panel behind the camera.
-  for (const lobe of ["both", "bounces"]) {
+  // The lights of a single material replace those of the scene. A mirror
+  // shows such a panel behind the camera.
+  for (const lobe of ["both", "bounces", "sorted bounces"]) for (const lit of [false, true]) {
     const studio = new T.Scene();
+    if (lit) sources.ambient!(studio);
     const card = new T.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 1, side: T.DoubleSide });
     card.lightsNode = lights([new T.AmbientLight(0xffffff, level * Math.PI)]);
     const panel = new T.Mesh(new T.PlaneGeometry(400, 400), card);
     panel.position.z = 10;
     studio.add(panel, new T.Mesh(new T.SphereGeometry(0.8, 64, 32), materials.mirror!()));
-    check("own ambient " + lobe, await draw(studio, lobes[lobe]!), level, 0.03);
+    check(["own ambient", lit ? "in a lit scene" : "alone", lobe].join(" "), await draw(studio, lobes[lobe]!), level, 0.03);
   }
 
   // Rays can't evaluate an environment graph. Three alone lights its receivers.
