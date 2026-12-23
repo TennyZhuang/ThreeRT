@@ -47,10 +47,10 @@ final class HybridProfile {
         if (!boot.has("gpuClock")) put(boot, "gpuClock", true); // GpuClock
         JSONObject tracing = json("characters", true, "visibleTriangles", true, "rayChunks", true, "nearLights", true,
             "tintedShadows", false, "cutoutPass", true, "distantRefits", 14,
-            // The view's GPU time may reach 26 ms; bloom and the page's last passes come on top. A page with more of
-            // its own says so (reserveGpuTime). The size of the view follows, in steps from five eighths of the
-            // drawable to 720x405.
-            "renderScale", .625, "targetFps", 36, "minRenderPixels", 720 * 405, "raySampling", "sobol");
+            // The view's GPU time may reach 24 ms; bloom and the page's last passes come on top. A page with more of
+            // its own says so (reserveGpuTime). With 26 ms the queue was full: 97 % of EdinburghRT's frames were shown
+            // in time, now 99 %. The size of the view follows, in steps from five eighths of the drawable to 720x405.
+            "renderScale", .625, "targetFps", 39, "minRenderPixels", 720 * 405, "raySampling", "sobol");
         if (high(device)) {
             put(tracing, "interleavedAO", true);
             put(tracing, "interleavedGI", true);

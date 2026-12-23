@@ -134,7 +134,7 @@ async function main() {
   const width = uniform(.125);
   pane.material.roughness=1;
   pane.material.roughnessNode=width;
-  pane.material.outputNode=vec4(0,0,0,1);
+  pane.material.outputNode=output;
   pane.material.needsUpdate=true;
   await two.compileAsync(r);
   await draw(dual,"mrt-wet");

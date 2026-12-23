@@ -11,6 +11,9 @@ final class SteadyPace {
 
     SteadyPace(int fps) { period = 1e9 / fps; }
 
+    /** What to tell Android about the time for the page's part of a frame, in nanoseconds (GameHints). */
+    static long work(int fps) { return Math.round(.36e9 / fps); }
+
     /** Whether the refresh at this time starts a frame. Then slot() is the frame's place on the grid. */
     boolean due(long stamp, float hz) {
         double refresh = 1e9 / (hz >= 24 && hz <= 360 ? hz : 60);

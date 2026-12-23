@@ -1,7 +1,8 @@
 //! When a page's memory is worth tidying. A collection stops the page for 50 ms or more, so it waits for the end
 //! of a load, where a page leaves most behind: archives it has unpacked, images it has uploaded, geometry it has
 //! moved into other buffers. Ordinary play is left to the script engine, which collects next to the running page,
-//! and is reminded when memory grows all the same.
+//! and is reminded when memory grows all the same. That is no small thing either: it slows the page down for 160 ms
+//! and stops it for 40.
 use std::time::{Duration, Instant};
 
 /// A reply smaller than this is a page's traffic, not a load.
@@ -14,8 +15,10 @@ const WORTH: u64 = 128 << 20;
 const IDLE: Duration = Duration::from_secs(6);
 /// How often memory is looked at during play.
 const WATCH: Duration = Duration::from_secs(5);
-/// Growth in play that is more than the engine lets lie between two collections of its own.
+/// Growth in play that is more than the engine lets lie between two collections of its own: this much, and a quarter
+/// of what the page held. A page of 2.5 GB comes and goes by 400 MB, and looking through it costs two frames.
 const GROWN: u64 = 256 << 20;
+const SHARE: u64 = 4;
 /// Reminders before the growth is taken for what the page needs. The first may bring no more than a look at the
 /// newest objects, after which the engine knows that it has to look at all of them.
 const REMINDERS: u8 = 2;
@@ -77,7 +80,7 @@ impl Keeper {
     }
 
     fn watch(&mut self, held: u64) -> Task {
-        if held < self.held + GROWN {
+        if held < self.held + GROWN.max(self.held / SHARE) {
             self.reminded = 0;
             self.held = self.held.min(held);
         } else if self.reminded < REMINDERS {
@@ -122,9 +125,9 @@ mod tests {
         assert_eq!(k.due(at(12_500), false, || WORTH), Task::Collect);
         k.settled(100 << 20);
         // Images are marked with the collection and dropped once, some seconds later.
-        assert_eq!(k.due(at(18_400), false, || 0), Task::Nothing);
-        assert_eq!(k.due(at(18_500), false, || 0), Task::Trim);
-        assert_eq!(k.due(at(60_000), false, || 0), Task::Nothing);
+        assert_eq!(k.due(at(18_400), false, || 100 << 20), Task::Nothing);
+        assert_eq!(k.due(at(18_500), false, || 100 << 20), Task::Trim);
+        assert_eq!(k.due(at(60_000), false, || 100 << 20), Task::Nothing);
         k.arrived(LOAD, at(61_000));
         assert_eq!(k.due(at(63_000), false, || (100 << 20) + WORTH - 1), Task::Nothing);
         assert_eq!(k.due(at(64_000), false, || panic!("asked once per load")), Task::Nothing);
@@ -151,8 +154,9 @@ mod tests {
         assert_eq!(k.due(at(29), false, || 2 << 30), Task::Remind);
         assert_eq!(k.due(at(34), false, || 2 << 30), Task::Remind);
         assert_eq!(k.due(at(39), false, || 2 << 30), Task::Nothing);
-        assert_eq!(k.due(at(44), false, || (2 << 30) + GROWN - 1), Task::Nothing);
-        assert_eq!(k.due(at(49), false, || (2 << 30) + GROWN), Task::Remind);
+        // The more a page holds, the more it may grow.
+        assert_eq!(k.due(at(44), false, || (2 << 30) + (512 << 20) - 1), Task::Nothing);
+        assert_eq!(k.due(at(49), false, || (2 << 30) + (512 << 20)), Task::Remind);
         // A load is judged at its end.
         k.arrived(LOAD, at(54));
         assert_eq!(k.due(at(55), false, || panic!("still loading")), Task::Nothing);

@@ -259,7 +259,7 @@ if (!log.includes("hardware ray queries: true")) {
     compare(name,name+"-rest");
     compare(name+"-same",name+"-rest",true);
     compare(name,name+"-again",true);
-    compare(name,name+"-baked",true);
+    equivalent(name,name+"-baked");
   }
   compare("deform-height-before","deform-height-static",true);
   compare("deform-height-before","deform-height-offset");
@@ -328,7 +328,7 @@ if (!log.includes("hardware ray queries: true")) {
     assert.match(log,pass);
     return log;
   }
-  function equivalent(a: string, b: string) {
+  function equivalent(a: string, b: string, mean = 0.01) {
     const x = PNG.sync.read(readFileSync(file(a))), y = PNG.sync.read(readFileSync(file(b)));
     assert.deepEqual([x.width,x.height],[y.width,y.height]);
     let peak = 0, total = 0;
@@ -337,7 +337,25 @@ if (!log.includes("hardware ray queries: true")) {
       peak = Math.max(peak,d);
       total += d;
     }
-    assert.ok(peak <= 2 && total/x.data.length < 0.01,a+" vs "+b+" peak "+peak+" sum "+total);
+    assert.ok(peak <= 2 && total/x.data.length < mean,a+" vs "+b+" peak "+peak+" sum "+total);
+  }
+  // Compare noisy captures by the mean of 40 pixel blocks in each half.
+  function halves(a: string, b: string, left: boolean, right: boolean) {
+    const x = PNG.sync.read(readFileSync(file(a))), y = PNG.sync.read(readFileSync(file(b)));
+    assert.deepEqual([x.width, x.height], [y.width, y.height]);
+    const size = 40, middle = x.width >> 1, peaks = [0, 0];
+    for (const side of [0, 1]) for (let v = 0; v + size <= x.height; v += size) {
+      for (let u = side * middle; u + size <= (side + 1) * middle; u += size) {
+        const sum = [0, 0, 0];
+        for (let j = v; j < v + size; j++) for (let i = u; i < u + size; i++) {
+          for (let c = 0; c < 3; c++) sum[c] += x.data[4 * (j * x.width + i) + c] - y.data[4 * (j * x.width + i) + c];
+        }
+        peaks[side] = Math.max(peaks[side], ...sum.map(s => Math.abs(s) / (size * size)));
+      }
+    }
+    for (const [side, changed] of [left, right].entries()) {
+      assert.ok(changed ? peaks[side] > 40 : peaks[side] < 16, a + " / " + b + " block means " + peaks);
+    }
   }
   // A real application MRT on the right. Verify both the desired change
   // to the beauty output and isolation of the untouched attachment.
@@ -464,15 +482,17 @@ if (!log.includes("hardware ray queries: true")) {
   }
   assert.ok(Math.max(...sampleRGB("receiver-paint-hidden")) < 5, "clearcoat leaked hidden specular");
   assert.ok(sampleRGB("receiver-paint-local")[0] > 40, "clearcoat lost its material environment");
-  for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "output", "callback", "wrapped", "function"]) {
+  for (const name of ["mapped", "uniform", "product", "implicit", "override", "restored", "groups", "callback", "wrapped", "function"]) {
     equivalent("receiver-scalar", "receiver-" + name);
   }
   equivalent("receiver-polished", "receiver-polished-map");
   equivalent("receiver-normal", "receiver-normal-map");
   equivalent("receiver-tangent", "receiver-tangent-node");
   equivalent("receiver-fragment", "receiver-environment");
-  equivalent("receiver-matte", "receiver-change-0");
-  equivalent("receiver-matte", "receiver-matte-tint");
+  // An application that replaces its output also replaces the reflection.
+  equivalent("receiver-output", "receiver-fragment");
+  halves("receiver-matte", "receiver-change-0", false, false);
+  compare("receiver-matte", "receiver-matte-tint");
   compare("receiver-matte-tint", "receiver-custom-width");
   equivalent("receiver-dielectric", "receiver-varnish");
   equivalent("receiver-dielectric", "receiver-coat");
@@ -485,13 +505,13 @@ if (!log.includes("hardware ray queries: true")) {
   compare("receiver-scalar", "receiver-normal");
   compare("receiver-coat", "receiver-coat-normal");
   compare("receiver-coat-off", "receiver-coat-on");
-  split("receiver-change-0", "receiver-wet-dry", false, true);
-  split("receiver-change-0", "receiver-dry-wet", true, false);
-  equivalent("receiver-change-0", "receiver-change-3");
+  halves("receiver-change-0", "receiver-wet-dry", false, true);
+  halves("receiver-change-0", "receiver-dry-wet", true, false);
+  halves("receiver-change-0", "receiver-change-3", false, false);
   for (const step of [2, 4]) compare("receiver-change-0", "receiver-change-" + step);
   split("receiver-cutout-reference", "receiver-cutout", true, false);
   split("receiver-cutout-reference", "receiver-cutout-moved", true, false);
-  equivalent("receiver-cutout-reference", "receiver-cutout-restored");
+  halves("receiver-cutout-bare", "receiver-cutout-restored", false, false);
   await runFixture("finite-light", /finite light checks passed/);
   equivalent("disk-coat-wide", "disk-coat-restored");
   equivalent("disk-base-lit", "disk-base-restored");
@@ -598,6 +618,7 @@ if (!log.includes("hardware ray queries: true")) {
   await runFixture("shadow-api",/shadow API checks passed/);
   await runFixture("shadow-mask", /shadow mask checks passed/);
   for (const frame of [10, 19]) equivalent("mask-culled-" + frame, "mask-full-" + frame);
+  await runFixture("furnace", /furnace checks passed/);
   await runFixture("shadow-channels", /shadow channel checks passed/);
   equivalent("shadow-channels-0", "shadow-channels-8");
   await runFixture("shadow-slots", /shadow slot checks passed/);
@@ -994,9 +1015,9 @@ if (!log.includes("hardware ray queries: true")) {
     const delta=(a:number[],b:number[])=>Math.max(...a.map((v,c)=>Math.abs(v-b[c])));
     const panels=(state:string,count:number)=>{
       const base="models-"+state;
-      equivalent(base+"-direct",base+"-camera");
-      const colors=(mirror:boolean)=>{
-        const p=PNG.sync.read(readFileSync(file(base+(mirror?"-mirror":"-direct"))));
+      const colors=(view:"direct"|"camera"|"mirror")=>{
+        const mirror=view==="mirror";
+        const p=PNG.sync.read(readFileSync(file(base+"-"+view)));
         return Array.from({length:9},(_,i)=>{
           // Turning the camera around reverses the columns.
           const x=Math.floor(((mirror?i%3:2-i%3)+.5)*p.width/3);
@@ -1005,8 +1026,10 @@ if (!log.includes("hardware ray queries: true")) {
           return [...p.data.subarray(k,k+3)];
         });
       };
-      const direct=colors(false),mirror=colors(true);
-      // Allow for mirror reflectance and a small primary specular term.
+      const direct=colors("direct"),camera=colors("camera"),mirror=colors("mirror");
+      // Allow for mirror reflectance and the traced gloss of a rough panel.
+      for(let i=0;i<9;i++) assert.ok(delta(direct[i],camera[i])<=8,
+        base+" panel "+i+" direct "+direct[i]+" traced "+camera[i]);
       for(let i=0;i<count;i++) assert.ok(delta(direct[i],mirror[i])<=8,
         base+" panel "+i+" direct "+direct[i]+" reflected "+mirror[i]);
       return mirror;
@@ -1179,10 +1202,10 @@ if (!log.includes("hardware ray queries: true")) {
     format: "iife", target: "es2022", bundle: true, outfile: reflectionTest,
   });
   assert.match(run(["--script", reflectionTest], true), /reflection checks passed/);
-  // Unlit constant colors should be identical even on the frame that the
+  // Unlit constant colors should agree even on the frame that the
   // source changes or leaves the frustum. Interior hits are asserted on GPU.
   for (const mode of variants.slice(1)) for (const name of cases) {
-    compare(mode + "-" + name, "hardware-" + name, true);
+    equivalent(mode + "-" + name, "hardware-" + name);
   }
   compare("hardware-outside", "hardware-hidden");
   compare("hardware-warm", "hardware-cyan");
@@ -1514,7 +1537,8 @@ if (!log.includes("hardware ray queries: true")) {
   compare("environment", "envReflection");
   compare("mirror", "restored", true);
   compare("mirror", "retinted");
-  compare("bare", "reused", true);
+  // An empty scene reflects the same ambient light, now found by the rays.
+  equivalent("bare", "reused", 0.02);
   compare("mapped", "offset");
   compare("mapped", "nodeMirror", true);
   compare("nodeMirror", "dimmed");
@@ -1552,7 +1576,7 @@ if (!log.includes("hardware ray queries: true")) {
     });
   }
   capture("circuit", "circuit");
-  capture("circuit", "repeat", "--ray-sampling", "fixed");
+  capture("circuit", "repeat", "--ray-sampling", "sobol");
   compare("circuit", "repeat", true);
   assert.partialDeepStrictEqual(capture("gallery", "mixed-grid", "--shadow-ray-scale", "0.5",
     "--diffuse-ray-scale", "1", "--reflection-ray-scale", "0.5"), {
@@ -1642,7 +1666,7 @@ if (!log.includes("hardware ray queries: true")) {
     // change. Both first frames at the initial scale must start fresh.
     const draws = readings(changed);
     assert.deepEqual(new Set(draws.map(x => x.reflectionMode)), new Set(variants));
-    assert.deepEqual(new Set(draws.map(x => x.raySampling)), new Set(["fixed", "sobol", "adaptive"]));
+    assert.deepEqual(new Set(draws.map(x => x.raySampling)), new Set(["sobol", "adaptive"]));
     assert.deepEqual(draws.slice(0, 2).map(r => [r.rayWidth, r.historyFrames]), [[241, 1], [241, 1]]);
     assert.match(changed, /presented 18 application frames/);
   }

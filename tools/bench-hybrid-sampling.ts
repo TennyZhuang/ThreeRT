@@ -98,7 +98,7 @@ const results = counters.map(({scene, mode, samples}) => {
   assert.equal(gpu.length,orders.length);
   assert.equal(frame.length,orders.length);
   const delta = (runs: typeof timings) => runs.map(r => {
-    const control = timings.find(t=>t.scene===scene && t.probe===r.probe && t.trial===r.trial && t.mode==="fixed-4")!;
+    const control = timings.find(t=>t.scene===scene && t.probe===r.probe && t.trial===r.trial && t.mode==="sobol-4")!;
     return distribution(r.samples).p50 - distribution(control.samples).p50;
   });
   return { scene, mode, counts, gpu:distribution(gpu.flatMap(t=>t.samples)), frame:distribution(frame.flatMap(t=>t.samples)),

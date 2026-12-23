@@ -87,10 +87,10 @@ has an allowlist and cannot change the ray tracing switch.
 
 | Historic preset | Shadow / AO / diffuse / reflection samples | Reflection bounces | Ray scale | Render scale |
 | --- | --- | --- | --- | --- |
-| performance | 4 / 4 / 1 / 2 | 1 | 0.5 | 0.5 |
-| balanced | 6 / 8 / 3 / 4 | 1 | 0.5 | 2/3 |
-| quality | 10 / 12 / 6 / 8 | 2 | 1 | 0.75 |
-| ultra | 16 / 24 / 12 / 12 | 2 | 1 | 1 |
+| performance | 4 / 0 / 1 / 2 | 1 | 0.5 | 0.5 |
+| balanced | 6 / 0 / 3 / 4 | 1 | 0.5 | 2/3 |
+| quality | 10 / 0 / 6 / 8 | 2 | 1 | 0.75 |
+| ultra | 16 / 0 / 12 / 12 | 2 | 1 | 1 |
 
 The [compatibility tests](../tools/three/test/hybrid-package.test.ts) freeze
 these values separately from the current SDK, including the layer limits.

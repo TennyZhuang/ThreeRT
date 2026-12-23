@@ -113,9 +113,8 @@ fn occlude(@builtin(global_invocation_id) id: vec3u) {
   if (z < 1.0 && material.w >= 0.0) {
     let world = unproject(pixel, size, z);
     let normal = normalize(material.xyz);
-    let phase = 6.2831853 * fract(params.history.x + 52.982 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))));
     let origin = world.xyz + normal * receiverBias(world, normal, size);
-    ${light ? `let xy = disk(0u, 1u, phase, id.xy, 3u);
+    ${light ? `let xy = disk(0u, 1u, id.xy, 3u);
     // At one, the ray would lie in the surface.
     cosine = sqrt(max(0.01, 1.0 - dot(xy, xy)));
     let d = normalize(basis(normal) * vec3f(xy, cosine));
@@ -129,7 +128,7 @@ fn occlude(@builtin(global_invocation_id) id: vec3u) {
     let level = max(incoming.r, max(incoming.g, incoming.b));
     incoming *= min(1.0, 12.0 / max(level, 1e-6));
     result = vec4f(world.xyz, packRay(d, hit.kind == 0u));`
-    : "result = vec4f(world.xyz, ambient(origin, normal, phase, id.xy, u32(params.sampling.z)));"}
+    : "result = vec4f(world.xyz, ambient(origin, normal, id.xy, u32(params.sampling.z)));"}
   }
   textureStore(occlusionOut, id.xy, result);
   ${light ? "textureStore(bounceOut, id.xy, vec4f(incoming, cosine));" : ""}

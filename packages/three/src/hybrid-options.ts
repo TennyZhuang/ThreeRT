@@ -67,16 +67,18 @@ export interface HybridOptions {
   /** Integrate local source size into isotropic base and clearcoat highlights. */
   finiteLightSpecular?: boolean;
   shadowSamples?: number;
-  /** Fixed preserves existing output. Sobol uses both sequence dimensions.
-   * Adaptive uses temporal feedback within each configured sample ceiling. */
+  /** Sobol traces the configured sample counts. Adaptive uses temporal
+   * feedback within each count, and is the default with targetFps. */
   raySampling?: RaySampling;
   /** Reuse world-space diffuse irradiance with the built-in temporal filter.
-   * Stable receivers can use fewer diffuse samples, even with a fixed sequence. */
+   * Stable receivers can use fewer diffuse samples. */
   radianceCache?: boolean;
   /** Diagnostic atomics, read explicitly using readSamplingCounters(). */
   samplingCounters?: boolean;
   /** World-space occlusion radius. Zero disables AO. */
   aoRadius?: number;
+  /** Defaults to zero when both indirect lobes are traced, because their
+   * rays already find nearby occluders. */
   aoSamples?: number;
   aoStrength?: number;
   /** Trace the occlusion of a quarter of the ray grid in each frame, and leave the rest to the filters. A quarter of
@@ -113,17 +115,18 @@ export interface HybridOptions {
   reflectionRayScale?: 1 | 0.5;
   /** Re-trace missing half-resolution receivers using a GPU work list. */
   coverageRepair?: boolean;
-  /** Diffuse samples per receiver. Defaults to zero in the low-level pass. */
+  /** Diffuse samples per receiver. Defaults to zero in the low-level pass.
+   * Traced light replaces all of the receiver's indirect diffuse light,
+   * including the environment, ambient and hemisphere lights. */
   diffuseSamples?: number;
-  /** Start diffuse paths with cosine sampling and trace sky visibility.
-   * Later segments can sample diffuse or GGX at a standard surface.
-   * With reflection samples, sky misses also supply the specular
-   * lobe and the quality preset omits redundant AO unless explicitly enabled.
-   * Omit for the default additive single-hit estimate over PMREM. */
+  /** Segment limit for diffuse paths. Defaults to one. Later segments
+   * can sample diffuse or GGX at a standard surface. */
   diffuseBounces?: 1 | 2 | 3 | 4;
   /** Reuse recent diffuse irradiance at compatible world-space surfaces.
    * Defaults to on for temporal, multi-bounce diffuse paths. */
   irradianceProbes?: boolean;
+  /** Reflection samples per receiver. Traced light replaces the
+   * environment in the specular lobe. */
   reflectionSamples?: number;
   /** Use per-pixel material inputs for reflection rays when available.
    * Set false to use geometric normals and scalar roughness without the extra attachment. */
@@ -468,11 +471,16 @@ export function checkHybridOptions(options: RayTracingOptions) {
   }
 }
 
+export function occlusionSamples(options: HybridOptions) {
+  const traced = (options.diffuseSamples ?? 0) >= 1 && (options.reflectionSamples ?? 0) >= 1;
+  return options.aoSamples ?? (traced ? 0 : 8);
+}
+
 // All effects share a dispatch. An inactive signal inherits the finest active
 // grid so that overriding a disabled effect cannot increase the cost.
 export function planRayGrid(options: HybridOptions) {
   const stride = (scale = options.rayScale) => scale === 0.5 ? 2 : 1;
-  const visible = options.shadows !== false || ((options.aoSamples ?? 8) >= 1 && (options.aoRadius ?? 1) > 0);
+  const visible = options.shadows !== false || (occlusionSamples(options) >= 1 && (options.aoRadius ?? 1) > 0);
   const shadow = visible ? stride(options.shadowRayScale) : undefined;
   const diffuse = (options.diffuseSamples ?? 0) >= 1 ? stride(options.diffuseRayScale) : undefined;
   const reflection = (options.reflectionSamples ?? 0) >= 1 ? stride(options.reflectionRayScale) : undefined;
@@ -496,13 +504,17 @@ export function viewUpscaler(options: HybridOptions) {
 
 // A joint provider can fall back per view. Keep the fallback resources
 // available even when the provider handles the current frame.
+function defaultSampling(options: HybridOptions): RaySampling {
+  return options.targetFps ? "adaptive" : "sobol";
+}
+
 export function planSampling(options: HybridOptions) {
-  const requested = options.raySampling ?? (options.targetFps ? "adaptive" : "fixed");
+  const requested = options.raySampling ?? defaultSampling(options);
   const reflections = (options.reflectionSamples ?? 0) >= 1;
   const reuseMode = reflections && options.reflectionMode !== "hardware" ? options.reflectionMode : undefined;
   const reuse = !!reuseMode;
   const diffuse = (options.diffuseSamples ?? 0) >= 1;
-  const bounces = diffuse ? options.diffuseBounces : undefined;
+  const bounces = diffuse ? options.diffuseBounces ?? 1 : 0;
   const cache = !!options.radianceCache && diffuse;
   const denoiser = options.denoiser ?? (requested === "adaptive" || cache ? "temporal" : "spatial");
   const joint = denoiser === "dlss-rr" || denoiser === "metalfx-denoised";
@@ -522,8 +534,7 @@ export function planSampling(options: HybridOptions) {
     // Every frame needs the other three quarters from history.
     interleavedAO: !!options.interleavedAO && accumulate && !joint,
     interleavedGI: !!options.interleavedGI && !diffuse && !reflections && accumulate && !joint,
-    trackEmission: !!bounces || cache,
-    probes: !!bounces && accumulate && !joint && !cache && (options.irradianceProbes ?? bounces >= 2),
+    probes: diffuse && accumulate && !joint && !cache && (options.irradianceProbes ?? bounces >= 2),
     classifyReflections: adaptive && reflections,
     // Velocity and previous HDR use two sampled slots together. Adaptive
     // feedback and the diffuse cache share just the velocity slot.
@@ -549,7 +560,7 @@ export function rayTracingOptions(options: RayTracingOptions = {}): HybridOption
     shadows: true,
     upscaler: "auto",
     denoiser: "temporal",
-    raySampling: options.targetFps ? "adaptive" : "fixed",
+    raySampling: defaultSampling(options),
     reflectionMode: "hardware",
     ...preset,
     ...overrides,

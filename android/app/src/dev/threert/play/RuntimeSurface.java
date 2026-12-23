@@ -147,7 +147,10 @@ final class RuntimeSurface extends SurfaceView implements SurfaceHolder.Callback
                     if(!live)budget.reset();
                     hints.target(budget.target());
                 }else{
-                    hints.target(steady!=null?boot.optInt("frameRate"):60);
+                    // Told that the page may take most of its period, Android lowers the clocks until it does, and
+                    // the next busy frame is late. A traced page asks for the highest ones.
+                    if(steady==null)hints.target(60);
+                    else hints.target(boot.optInt("frameRate"),SteadyPace.work(boot.optInt("frameRate")));
                 }
             }
             if (!started){

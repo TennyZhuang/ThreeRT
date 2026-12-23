@@ -5,7 +5,7 @@ import { qualityNames } from "./hybrid-quality.ts";
 export const hybridChoices = {
   quality: qualityNames,
   effects: ["marked", "world"],
-  raySampling: ["fixed", "sobol", "adaptive"],
+  raySampling: ["sobol", "adaptive"],
   reflectionMode: ["hardware", "screen-first", "hit-reuse"],
   upscaler: ["auto", "off", "temporal", "fsr", "dlss", "metalfx"],
   denoiser: ["auto", "off", "spatial", "temporal", "oidn", "dlss-rr", "metalfx-denoised"],

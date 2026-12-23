@@ -23,7 +23,8 @@ async function main(){
   const height=new T.DataTexture(new Uint8Array([255,0,0,255]),1,1);
   height.needsUpdate=true;
   const make=(color:number)=>{
-    const m=new T.MeshStandardNodeMaterial({color:0,emissive:color,displacementMap:height,
+    // No gloss, so Three alone can draw the reference.
+    const m=new T.MeshLambertNodeMaterial({color:0,emissive:color,displacementMap:height,
       displacementScale:.25,displacementBias:-.0625,side:T.DoubleSide});
     // Read BOTH poses. A folded local=geometry shortcut would silently get
     // the starting shape right and the moving shape wrong.

@@ -254,12 +254,12 @@ test("changing reflection depth recompiles the indirect hit shader only across t
   hits.assemble(false,2,1);
   const single = hits.code;
   assert.match(single,/fn indirectSample/);
-  assert.match(single,/step < segments && !specularRay/);
-  assert.doesNotMatch(single,/!specularRay \|\| step </);
+  assert.match(single,/step \+ 1u < segments && !specularRay/);
+  assert.doesNotMatch(single,/!specularRay \|\| step \+ 1u </);
   hits.assemble(false,2,2);
   const multi = hits.code;
   assert.match(multi,/fn indirectSample/);
-  assert.match(multi,/!specularRay \|\| step < 2u/);
+  assert.match(multi,/!specularRay \|\| step \+ 1u < 2u/);
   hits.assemble(false,2,4);
   assert.equal(hits.code,multi);
   hits.assemble(false,2,1);

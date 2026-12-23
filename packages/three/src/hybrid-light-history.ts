@@ -7,8 +7,7 @@ import type { LightRegions } from "./hybrid-relight.ts";
 import { isDirectLight, LightWriter } from "./hybrid-lights.ts";
 
 // The rotation is a padded 3x3 starting at word 100. Fill its three spare
-// words after gather, even without a temporal pass. The additive path must
-// use the same white multiplier as the PMREM contribution it subtracts.
+// words after gather, even without a temporal pass.
 export function writeEnvironmentTint(params: Float32Array, scene: T.Scene, tracedSky: boolean) {
   writeGradient(params,scene,tracedSky);
   const c = tracedSky ? scene.userData.threeRTEnvironmentTint as T.Color | undefined : undefined;

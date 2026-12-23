@@ -11,8 +11,8 @@ export const dir = join(root, "out/hybrid");
 export const work = resolve(process.env.THREERT_FILM_DIR || join(dir,"film"), "sampling");
 const exe = join(dir, "threert-hybrid" + (process.platform === "win32" ? ".exe" : ""));
 export const scenes = ["circuit","gallery","kaleido","orrery"];
-export const modes = ["fixed-1","fixed-2","fixed-4","sobol-4","adaptive-4"];
-export const references = ["fixed-64", "sobol-48"];
+export const modes = ["sobol-1","sobol-2","sobol-4","adaptive-4"];
+export const references = ["sobol-64", "sobol-48"];
 export const settings = { size: "1920x1080", fps: 60, bounces: 1, warmup: 30, measured: 90 };
 export const frames = settings.warmup + settings.measured + 1;
 export const builds = () => [exe,join(dir,"runtime.js"),join(dir,"sample.js")].map(file =>
@@ -24,7 +24,7 @@ export const shot = (scene: string, mode: string, frame: number) =>
 type Run = "counts" | "gpu" | "frame" | "capture";
 export function run(scene: string, mode: string, probe: Run) {
   const [sampling, count] = mode.split("-");
-  const spatial = mode === "fixed-64";
+  const spatial = mode === "sobol-64";
   const options = {
     counts: ["--sampling-counters","--reflection-counters"], gpu: ["--gpu-profile"],
     frame: ["--bench"], capture: ["--sequence",frameDir(scene,mode)],
