@@ -5,6 +5,9 @@
 /// Share of the time between frames the page works, in thousandths.
 const BUSY: u32 = 450;
 const IDLE: u32 = 200;
+/// A governor gives a thread the clock with which it works about three quarters of the time. One that has to work
+/// more than this is not given what it needs.
+const SHORT: u32 = 850;
 /// Ticks to stay away from a fast core that heat has made a slow one.
 const COOL: u32 = 60;
 
@@ -37,8 +40,8 @@ impl Policy {
             return self.held;
         }
         self.calm = if share < IDLE { self.calm + 1 } else { 0 };
-        // A core with little to do may well be slow. One that is slow under load has been held back.
-        self.slow = if share >= BUSY && speed < next { self.slow + 1 } else { 0 };
+        // A core that keeps up may well be slow. One that is slow and does not keep up has been held back.
+        self.slow = if share >= SHORT && speed < next { self.slow + 1 } else { 0 };
         if self.slow >= 6 {
             self.rest = COOL;
         }
@@ -83,8 +86,21 @@ mod device {
         dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
     }
 
+    /// What the core under this thread runs at, in MHz: a loop of one cycle a step, 20 microseconds of it. The number
+    /// the system reports is only what its governor asked for. On the AYN Thor that was 1843 MHz for a core at 2750.
+    fn clock() -> u32 {
+        const STEPS: u32 = 1 << 16;
+        let start = std::time::Instant::now();
+        unsafe {
+            std::arch::asm!("2: subs {n:w}, {n:w}, #1", "b.ne 2b", n = inout(reg) STEPS => _, options(nomem, nostack));
+        }
+        (STEPS as u64 * 1000 / (start.elapsed().as_nanos() as u64).max(1)) as u32
+    }
+
     #[derive(Default)]
     struct Shared {
+        /// MHz at the end of a frame, where a core under load is as fast as it gets.
+        clock: AtomicU32,
         /// Thousandths of the time between frames, smoothed.
         share: AtomicU32,
         frames: AtomicU32,
@@ -117,11 +133,11 @@ mod device {
                         let frames = state.frames.load(Relaxed);
                         let share = if frames == seen { 0 } else { state.share.load(Relaxed) };
                         seen = frames;
-                        let now = number(format!("/sys/devices/system/cpu/cpu{core}/cpufreq/scaling_cur_freq")).unwrap_or(top);
-                        let speed = (1024 * now as u64 / top as u64) as u32;
+                        let now = state.clock.load(Relaxed);
+                        let speed = (1024 * 1000 * now as u64 / top as u64) as u32;
                         let hold = !*closed && policy.hold(share, speed, next);
                         if hold != held {
-                            log::info!("Page {} the fast core, {} % of a frame, at {} MHz", if hold { "keeps to" } else { "leaves" }, share / 10, now / 1000);
+                            log::info!("Page {} the fast core, {} % of a frame, at {} MHz", if hold { "keeps to" } else { "leaves" }, share / 10, now);
                         }
                         // New threads start where the one that made them was, and the page makes some.
                         if hold {
@@ -143,7 +159,9 @@ mod device {
             let share = (1000 * work.as_micros() / interval.as_micros().max(1)).min(1000) as u32;
             let s = &self.shared.share;
             s.store((s.load(Relaxed) * 31 + share).div_ceil(32), Relaxed);
-            self.shared.frames.fetch_add(1, Relaxed);
+            if self.shared.frames.fetch_add(1, Relaxed) % 8 == 0 {
+                self.shared.clock.store(clock(), Relaxed);
+            }
         }
     }
 
@@ -181,10 +199,13 @@ mod tests {
         assert!((0..100).all(|_| p.hold(300, 500, 855)));
         assert!((0..3).all(|_| p.hold(100, 500, 855)));
         assert!(!p.hold(100, 500, 855));
-        // Heat holds the core back.
-        assert!((0..6).all(|_| p.hold(700, 600, 855)));
-        assert!(!p.hold(700, 600, 855));
-        assert!((0..58).all(|_| !p.hold(700, 1024, 855)));
+        // Slow by choice of the governor.
         assert!((0..2).any(|_| p.hold(700, 1024, 855)));
+        assert!((0..100).all(|_| p.hold(700, 600, 855)));
+        // Heat holds the core back.
+        assert!((0..5).all(|_| p.hold(900, 600, 855)));
+        assert!(!p.hold(900, 600, 855));
+        assert!((0..58).all(|_| !p.hold(900, 1024, 855)));
+        assert!((0..2).any(|_| p.hold(900, 1024, 855)));
     }
 }

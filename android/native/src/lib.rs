@@ -345,6 +345,8 @@ fn install(c: Ctx, boot: &serde_json::Value, runtime: &str) -> Result<(), String
     webgpu::set_threaded(boot["renderWorker"].as_bool().unwrap_or(false));
     raster::install(c, native);
     log::info!("WebGPU tuning {tuned}, calibrated JSC numbers {fast}");
+    #[cfg(target_os = "android")]
+    jsc_android::prepare(c)?;
     c.eval(runtime, "threert-runtime.js")
         .map_err(|e| format!("Runtime: {e}"))?;
     worker::install(c, native)?;

@@ -88,6 +88,14 @@ test("the page's own passes take their share of the budget, and the view stops s
   // However much is reserved, a quarter of the frame stays.
   options.reservedGpuMs = 1000;
   assert.deepEqual(settled(16), [900, 507]);
+  // It can change while the view is running.
+  options.reservedGpuMs = 0;
+  const b = new ViewBudget(options, options.renderScale);
+  b.resize(1440, 810);
+  const run = () => { for (let i = 0; i < 60; i++) b.sample(50 * b.scale ** 2, b.generation, false); return b.size(); };
+  assert.deepEqual(run(), [900, 507]);
+  b.reserved = 9;
+  assert.deepEqual(run(), [810, 456]);
   for (const value of [-1, NaN, Infinity]) assert.throws(() => rayTracingOptions({ reservedGpuMs: value }), /reservedGpuMs/);
   for (const value of [-1, 0, 1.5]) assert.throws(() => rayTracingOptions({ minRenderPixels: value }), /minRenderPixels/);
 });

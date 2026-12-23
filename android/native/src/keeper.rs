@@ -1,6 +1,7 @@
 //! When a page's memory is worth tidying. A collection stops the page for 50 ms or more, so it waits for the end
 //! of a load, where a page leaves most behind: archives it has unpacked, images it has uploaded, geometry it has
-//! moved into other buffers. Ordinary play is left to the script engine.
+//! moved into other buffers. Ordinary play is left to the script engine, which collects next to the running page,
+//! and is reminded when memory grows all the same.
 use std::time::{Duration, Instant};
 
 /// A reply smaller than this is a page's traffic, not a load.
@@ -11,6 +12,13 @@ const QUIET: Duration = Duration::from_millis(1500);
 const WORTH: u64 = 128 << 20;
 /// Images are looked at again after this, for those which nobody has used in the meantime.
 const IDLE: Duration = Duration::from_secs(6);
+/// How often memory is looked at during play.
+const WATCH: Duration = Duration::from_secs(5);
+/// Growth in play that is more than the engine lets lie between two collections of its own.
+const GROWN: u64 = 256 << 20;
+/// Reminders before the growth is taken for what the page needs. The first may bring no more than a look at the
+/// newest objects, after which the engine knows that it has to look at all of them.
+const REMINDERS: u8 = 2;
 /// Android repeats that memory is short as long as it is.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -21,6 +29,8 @@ pub(crate) enum Task {
     Trim,
     /// Trim, and collect the script heap.
     Collect,
+    /// Have the engine collect in its own time, without stopping the page.
+    Remind,
 }
 
 #[derive(Default)]
@@ -28,6 +38,8 @@ pub(crate) struct Keeper {
     arrived: Option<Instant>,
     trim: Option<Instant>,
     collected: Option<Instant>,
+    watched: Option<Instant>,
+    reminded: u8,
     held: u64,
 }
 
@@ -39,8 +51,9 @@ impl Keeper {
         }
     }
 
-    /// Once per frame. `held` measures the memory of the process and is only asked after a load.
-    pub fn due(&mut self, now: Instant, short: bool, held: impl FnOnce() -> u64) -> Task {
+    /// Once per frame. `held` measures the memory of the process and is only asked after a load and every
+    /// few seconds.
+    pub fn due(&mut self, now: Instant, short: bool, held: impl Fn() -> u64) -> Task {
         let rested = self.collected.is_none_or(|t| now - t >= PATIENCE);
         if short && rested {
             return self.collect(now);
@@ -55,6 +68,25 @@ impl Keeper {
             self.trim = None;
             return Task::Trim;
         }
+        // The end of a load comes first: until then there is nothing to compare with.
+        if self.arrived.is_none() && self.collected.is_some() && self.watched.is_none_or(|t| now - t >= WATCH) {
+            self.watched = Some(now);
+            return self.watch(held());
+        }
+        Task::Nothing
+    }
+
+    fn watch(&mut self, held: u64) -> Task {
+        if held < self.held + GROWN {
+            self.reminded = 0;
+            self.held = self.held.min(held);
+        } else if self.reminded < REMINDERS {
+            self.reminded += 1;
+            return Task::Remind;
+        } else {
+            self.reminded = 0;
+            self.held = held;
+        }
         Task::Nothing
     }
 
@@ -62,6 +94,8 @@ impl Keeper {
         self.arrived = None;
         self.collected = Some(now);
         self.trim = Some(now + IDLE);
+        self.watched = Some(now);
+        self.reminded = 0;
         Task::Collect
     }
 
@@ -94,6 +128,34 @@ mod tests {
         k.arrived(LOAD, at(61_000));
         assert_eq!(k.due(at(63_000), false, || (100 << 20) + WORTH - 1), Task::Nothing);
         assert_eq!(k.due(at(64_000), false, || panic!("asked once per load")), Task::Nothing);
+    }
+
+    #[test]
+    fn reminds_the_engine_when_memory_grows_in_play() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut k = Keeper::default();
+        assert_eq!(k.due(at(0), false, || panic!("nothing has been loaded")), Task::Nothing);
+        k.arrived(LOAD, at(0));
+        assert_eq!(k.due(at(2), false, || 1 << 30), Task::Collect);
+        k.settled(1 << 30);
+        assert_eq!(k.due(at(6), false, || panic!("too early")), Task::Nothing);
+        assert_eq!(k.due(at(8), false, || 0), Task::Trim);
+        // Less is what later growth is measured from.
+        assert_eq!(k.due(at(9), false, || 900 << 20), Task::Nothing);
+        assert_eq!(k.due(at(14), false, || (900 << 20) + GROWN - 1), Task::Nothing);
+        assert_eq!(k.due(at(19), false, || (900 << 20) + GROWN), Task::Remind);
+        assert_eq!(k.due(at(23), false, || panic!("too early")), Task::Nothing);
+        assert_eq!(k.due(at(24), false, || 950 << 20), Task::Nothing);
+        // What stays after two reminders belongs to the page.
+        assert_eq!(k.due(at(29), false, || 2 << 30), Task::Remind);
+        assert_eq!(k.due(at(34), false, || 2 << 30), Task::Remind);
+        assert_eq!(k.due(at(39), false, || 2 << 30), Task::Nothing);
+        assert_eq!(k.due(at(44), false, || (2 << 30) + GROWN - 1), Task::Nothing);
+        assert_eq!(k.due(at(49), false, || (2 << 30) + GROWN), Task::Remind);
+        // A load is judged at its end.
+        k.arrived(LOAD, at(54));
+        assert_eq!(k.due(at(55), false, || panic!("still loading")), Task::Nothing);
     }
 
     #[test]

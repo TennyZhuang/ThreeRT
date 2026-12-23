@@ -273,7 +273,13 @@ final class Projects {
         if (cached && !missing.isEmpty()) throw new IOException("The installed package is incomplete");
         if (!missing.isEmpty()) download(files, missing, total, title, cancelled, l);
         if (cancelled.get()) throw new InterruptedException();
-        // The entry the page opens: index.html beside files.json, the module plan, every file pinned.
+        return opened(game, plan, raw, files);
+    }
+
+    /** The entry the page opens: index.html beside files.json, the module plan, every file pinned. */
+    static JSONObject opened(JSONObject game, JSONObject plan, byte[] raw, URI files) {
+        String entry = plan.optString("entry");
+        JSONObject modules = plan.optJSONObject("modules"), list = plan.optJSONObject("files");
         JSONObject pins = new JSONObject();
         for (Iterator<String> it = list.keys(); it.hasNext(); ) {
             String path = it.next();
@@ -283,7 +289,7 @@ final class Projects {
         JSONObject out = parse(game.toString());
         applyInput(out, plan);
         put(out, "entry", entry);
-        put(out, "renderer", renderer);
+        put(out, "renderer", plan.optString("renderer", game.optString("renderer", "webgpu")));
         put(out, "revision", json("modules", modules));
         put(out, "playUrl", index.toString());
         // `about`: the package in its own words, for the compatibility report (Reports).

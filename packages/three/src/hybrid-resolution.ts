@@ -23,11 +23,14 @@ export class ViewBudget {
   level = 0;
   scale = 1;
   generation = 0;
+  /** Milliseconds of a frame for the page's own passes. */
+  reserved: number;
   private readonly options: HybridOptions;
   private readonly ceiling: number;
   constructor(options: HybridOptions, ceiling: number) {
     this.options = options;
     this.ceiling = ceiling;
+    this.reserved = options.reservedGpuMs ?? 0;
   }
 
   reset() {
@@ -61,7 +64,7 @@ export class ViewBudget {
     const fps = this.options.targetFps;
     if (!fps || generation !== this.generation || !(ms > 0 && ms < 1000)) return;
     // Leave room for the final composite and application postprocessing.
-    const budget = Math.max(230 / fps, 920 / fps - (this.options.reservedGpuMs ?? 0));
+    const budget = Math.max(230 / fps, 920 / fps - this.reserved);
     this.average = this.average ? this.average * 0.6 + ms * 0.4 : ms;
     const load = this.average / budget;
     this.over = load > 1.05 ? this.over + 1 : 0;

@@ -9,7 +9,7 @@ revision=e2d48d2249d89a78f65fcc976e7ad4ab2e8eb7d5
 artifact=bun-webkit-linux-arm64-android.tar.gz
 url="https://github.com/oven-sh/WebKit/releases/download/autobuild-$revision/$artifact"
 archive_sha=0bf286d1afefaa402a550842d040101f24af6fa4cee8702576af48d5abed5054
-binary_sha=7e5e202f957013805bc5c3228d586b533e5242ceadcb05ddebe2ad3d1cfecd45
+binary_sha=ffca75449142a38a4876eb45cdc064983435c5b6afe832f4e7193f5b51672321
 cache=${THREERT_ANDROID_HOME:-"$HOME/.cache/threert-android"}
 ndk=${ANDROID_NDK_HOME:-"$cache/ndk"}
 out=${THREERT_JSC_LIB_DIR:-"$cache/modern/oven-groups"}
@@ -60,7 +60,7 @@ else
 fi
 trap 'rm -rf "$tmp"' EXIT
 exports="$here/jsc/exports.txt"
-[[ $(wc -l < "$exports") -eq 62 ]] || fail "Unexpected PocketJS C API count"
+[[ $(wc -l < "$exports") -eq 63 ]] || fail "Unexpected PocketJS C API count"
 sort -cu "$exports"
 verify() {
   local so=$1

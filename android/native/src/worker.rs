@@ -190,6 +190,8 @@ fn run(
             Ok(c.undefined())
         }),
     );
+    #[cfg(target_os = "android")]
+    crate::jsc_android::prepare(c)?;
     c.eval(SCRIPT, "worker-bootstrap.js")?;
     c.eval(&src, "worker.js")?;
     drop(src);

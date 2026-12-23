@@ -51,7 +51,7 @@ export class Reconstruction {
   private attachments?: AttachmentResolve;
   private upscale?: TemporalUpscale;
   private readonly device: GPUDevice;
-  private readonly budget: ViewBudget;
+  readonly budget: ViewBudget;
   private readonly timer?: ViewTimer;
   private readonly dynamic: boolean;
   private readonly output = new THREE.StorageTexture();

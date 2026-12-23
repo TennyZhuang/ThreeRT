@@ -36,6 +36,10 @@ final class HybridProfile {
         put(boot, "renderWorker", true);
         if (!traced) return;
         put(boot, "frameRate", 30);
+        // At 120 Hz the AYN Thor starts to compose a screen 2 ms before a refresh and needs 1.5 to 2 ms: a picture made
+        // that refresh or the next one by chance, and up to half of the frames stayed for three or five refreshes instead
+        // of four (docs/RUNTIME.md).
+        if (!boot.has("displayRate")) put(boot, "displayRate", 60);
         // Two periods and a bit from a frame's start to the screen (SteadyPace), and one on the screen. With four pictures
         // instead of five, one frame in six waited for the screen to give one back.
         put(boot, "frameLatency", 4);

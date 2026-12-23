@@ -549,7 +549,8 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_event<'j>(
     })
 }
 
-/// A fetch reply whose body is a file on disk (a GitHub project's verified package file, Projects.java):
+/// A fetch reply whose body is a file on disk (a GitHub project's verified package file, Projects.java) or a part of
+/// one (a packaged game's, in its APK; a negative length goes to the end):
 /// mapped here, so a 166 MiB scene block never passes through the Java heap (memory.rs).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_threert_play_NativeHost_eventFile<'j>(
@@ -557,13 +558,15 @@ pub extern "system" fn Java_dev_threert_play_NativeHost_eventFile<'j>(
     class: JClass<'j>,
     json: JString<'j>,
     path: JString<'j>,
+    offset: i64,
+    length: i64,
 ) -> JString<'j> {
     invoke(env, class, |env, _| {
         operate(|page| {
             trace::stage("event");
             let path = path.try_to_string(env).map_err(|e| e.to_string())?;
             let c = page.guest.ctx()?;
-            let body = crate::memory::file(c, &path).map_err(|e| format!("Package file unreadable: {e}"))?;
+            let body = crate::memory::file(c, &path, offset.max(0) as u64, u64::try_from(length).ok()).map_err(|e| format!("Package file unreadable: {e}"))?;
             dispatch_value(c, &json.try_to_string(env).map_err(|e| e.to_string())?, body)?;
             let _ = drain_completions(page.guest.ctx()?)?;
             Ok(())

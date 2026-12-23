@@ -14,8 +14,8 @@ out=$(cd "$2" && pwd)
 tmp=$(mktemp -d "$out/.link.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 exports="$here/exports.txt"
-[[ $(wc -l < "$exports") -eq 62 ]] && sort -cu "$exports" || {
-  echo "Expected exactly 62 distinct, sorted API symbols" >&2
+[[ $(wc -l < "$exports") -eq 63 ]] && sort -cu "$exports" || {
+  echo "Expected exactly 63 distinct, sorted API symbols" >&2
   exit 1
 }
 {
@@ -32,7 +32,7 @@ sed 's/^/-Wl,-u,/' "$exports" > "$tmp/force-link.rsp"
   aarch64-linux-android29-clang -std=c17 -O2 -fPIC -ffunction-sections -fdata-sections \
     -Wall -Wextra -Werror -I bun-webkit/include -I . -c "$here/locked_arrays.c" -o locked_arrays.o
   aarch64-linux-android29-clang -std=c17 -O2 -fPIC -Wall -Wextra -Werror -c "$here/run_loop.c" -o run_loop.o
-  awk '/^(JSObject(Get|Make)(ArrayBuffer|TypedArray)|JSValueGetTypedArrayType|JSSynchronousGarbageCollect)/ {
+  awk '/^(JSObject(Get|Make)(ArrayBuffer|TypedArray)|JSValueGetTypedArrayType|JSSynchronousGarbageCollect|JSReportExtraMemoryCost)/ {
          print $1, "unlocked_" $1
        }' "$exports" > arrays.map
   cut -d " " -f 1 arrays.map > expected

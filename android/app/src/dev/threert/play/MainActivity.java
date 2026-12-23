@@ -85,11 +85,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         deviceProfile=DeviceProfile.detect(this);
         height=deviceProfile.resolutionCeiling();
-        if(deviceProfile.isHigh()&&deviceProfile.preferredModeId!=0){
-            WindowManager.LayoutParams lp=getWindow().getAttributes();
-            lp.preferredDisplayModeId=deviceProfile.preferredModeId;
-            getWindow().setAttributes(lp);
-        }
+        displayRate(0);
         immersive();
         // The web HUD, native surface and reference renderer share one measured
         // viewport. Letterbox the game once, without stretching any of its layers.
@@ -259,6 +255,14 @@ public final class MainActivity extends Activity implements Menu.Host {
         String dev=development()?getIntent().getStringExtra("dev"):null;
         devServer=dev;
         clean();
+        // A hybrid game brings its package, and starts like a project's (PackageFiles).
+        if(game.optBoolean("packaged")){
+            try{
+                byte[] raw=bytes(getAssets().open("app/files.json"),16<<20);
+                launch(Projects.opened(game,parse(new String(raw,java.nio.charset.StandardCharsets.UTF_8)),raw,java.net.URI.create(PackageFiles.BUNDLED)),false,null);
+            }catch(Exception e){problem("This app has no game: "+e.getMessage());}
+            return;
+        }
         new Thread(()->{
             try{
                 byte[] code=BundledFiles.script(getAssets(),dev);
@@ -277,6 +281,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         pad.standard=false;
         library=true;
         target="native";
+        displayRate(0);
         direct=false;
         height=deviceProfile!=null?deviceProfile.resolutionCeiling():DEFAULT_HEIGHT;
         // The library lists the titles of the sources the user shows. With a second
@@ -290,6 +295,15 @@ public final class MainActivity extends Activity implements Menu.Host {
         JSONArray games=shown.optJSONArray("games");
         for(int i=0;games!=null&&i<games.length();i++)if(games.optJSONObject(i).optString("slug").equals(selected))index=i;
         menu.library(json("index",index,"slug",selected,"quality",quality,"busy",false,"message",""));
+    }
+    /** Asks for a screen at this rate. Zero is the fastest one, on a device that keeps up with it. */
+    private void displayRate(int hz) {
+        int fast=deviceProfile.isHigh()?deviceProfile.preferredModeId:0, mode=hz>0?DeviceProfile.modeAt(getDisplay(),hz):fast;
+        if(mode==0)mode=fast;
+        WindowManager.LayoutParams lp=getWindow().getAttributes();
+        if(lp.preferredDisplayModeId==mode)return;
+        lp.preferredDisplayModeId=mode;
+        getWindow().setAttributes(lp);
     }
     private void nativeSurface(byte[] local) {
         runtime=new RuntimeSurface(this,owner,boot,local);
@@ -410,7 +424,7 @@ public final class MainActivity extends Activity implements Menu.Host {
             "prefetch",usePrefetch,
             "presentation",debug,
             "tune",tune,"seed",option("seed",71523,1,2147483647),"storage",bench?"{}":store.getString(url,"{}"),
-            "companion",true,"input",json("capabilities",Capabilities.json(caps),"mode",inputMode,"scheme",admission.scheme));
+            "companion",true,"rumble",Rumble.available(this),"input",json("capabilities",Capabilities.json(caps),"mode",inputMode,"scheme",admission.scheme));
         if(hybrid){
             put(boot,"rayTracing",rayOn);put(boot,"rayLocked",rayLocked);
             HybridProfile.launch(boot,deviceProfile,rayOn);
@@ -418,6 +432,7 @@ public final class MainActivity extends Activity implements Menu.Host {
         if(appMode&&devServer!=null)put(boot,"devServer",devServer);
         if(about!=null){put(boot,"client",reports.client());put(boot,"package",about);}
         if(development())Development.configure(this,boot);
+        displayRate(boot.optInt("displayRate"));
         menu.session(boot);
         if(code!=null)menu.source("project.js",code);
         trace("Launch "+selected+" "+backend+" "+ceiling+"p"+(bench?" test":""));

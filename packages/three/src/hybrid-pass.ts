@@ -116,6 +116,10 @@ export class VisibilityPass {
   private directSpecular = true;
   private readonly nearLights: boolean;
 
+  reserveGpuTime(milliseconds: number) {
+    if (this.reconstruction) this.reconstruction.budget.reserved = milliseconds;
+  }
+
   setDirectSpecularVisible(visible: boolean) {
     if (this.directSpecular === visible) return;
     this.directSpecular = visible;

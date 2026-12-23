@@ -134,6 +134,7 @@ over the game ([android/README.md](../android/README.md)).
   dead zone. Use the button's `pressed` flag for holds and detect rising edges for toggles. On blur or
   disconnection, drop held inputs. `ThreeRT.device.inputScheme` reports the admitted scheme, so a
   game can show the right controls before the first button press. The pad also works in Touch mode.
+  `pad.vibrationActuator` shakes a handheld that has a motor ([android/INPUT.md](../android/INPUT.md)).
 - **Touch (iPhone, iPad, Android).** Pointer events with `pointerType: "touch"` and one `pointerId` per finger, and
   `matchMedia("(pointer: coarse)")` matches. The page draws its own touch controls, as EdinburghRT does (left thumb
   walks, right thumb looks).

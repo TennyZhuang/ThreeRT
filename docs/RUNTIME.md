@@ -2494,18 +2494,26 @@ native code under `android/native/src` or Java beside `RuntimeSurface`.
   highest clock while a context works: 64 bytes every 20 ms are enough. The page tells about every frame it draws,
   and 150 ms after the last one the clock is the governor's again. The context lives in a process of its own
   (`:clock`), since that OpenCL driver ends its process when the GPU loses a context.
-- **Pacing** (`SteadyPace.java`, `frameRate`, `frameLatency`). A frame every four refreshes of the 120 Hz screen, on a
-  grid of its own, each with the time it is to be shown. Asking for a refresh exactly is wrong here: SurfaceFlinger
-  shows a picture that is ready early one refresh too soon. The time asked for is a quarter of a refresh before it.
-  The page gets the times of the grid, so its motion is even when a frame starts late.
+- **Pacing** (`SteadyPace.java`, `frameRate`, `frameLatency`, `displayRate`). The screen goes to 60 Hz while the page
+  is open, and a frame comes every second refresh, on a grid of its own, each with the time it is to be shown. At
+  120 Hz SurfaceFlinger begins to compose 2 ms before a refresh and needs 1.5 to 2 ms, so chance decided whether a
+  picture made that refresh or the next: 30 % of EdinburghRT's frames and 45 % of the action game's stayed for three or
+  five refreshes instead of four, at 30 fps on average and with every frame ready in time. At 60 Hz 96 to 98 % stay
+  for exactly two. The time asked for is a quarter of a refresh before the one meant, which leaves room for a screen
+  that runs a percent off its nominal rate. The page gets the times of the grid, so its motion is even when a frame
+  starts late. Only `dumpsys SurfaceFlinger --latency` shows any of this. The page's own frame times look perfect.
 - **Two threads** (`webgpu/src/replay.rs`, `renderWorker`). A worker encodes, submits and presents a frame while the
   scripts are at the next one. Small texture writes (skeletons) stay in order with the buffer writes instead of
   flushing the queue for each.
 - **The fast core** (`cores.rs`). While a page needs most of a frame, its thread stays on the one core that is faster
   than the others, and the app's other threads keep off it. The scheduler had it elsewhere two thirds of the time.
-  Heat or a calm page ends this.
+  Heat or a calm page ends this. The page times a short loop to know its clock: `scaling_cur_freq` said 1843 MHz for a
+  core at 2750. Qualcomm's governor looks at longer windows on a 60 Hz screen and chooses a lower clock there, which
+  is no reason to leave the core while the page keeps up.
 - **Memory** (`memory.rs`, `keeper.rs`). A load leaves archives, images and geometry behind, so the script heap is
-  collected once after it, and images nobody has used are dropped. wgpu's blocks are 32 to 64 MiB instead of 256.
+  collected once after it, and images nobody has used are dropped. In play the engine collects beside the page. It
+  must not be left believing that a full collection frees nothing, or it never makes another
+  ([JSC.md](../android/JSC.md)). wgpu's blocks are 32 to 64 MiB instead of 256.
   Two changes in [wgpu-core](../renderer/third_party/wgpu-core/PATCH.md) matter as well: free command encoders no
   longer keep the memory of the load (240 MB), and acceleration structures are compacted although this driver
   copies a zero for their size.
