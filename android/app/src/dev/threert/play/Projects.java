@@ -36,6 +36,8 @@ final class Projects {
     private static final String AGENT = "ThreeRT (Android; arm64)";
     private final SharedPreferences store;
     final File root, blobs;
+    /** A development launch that opens only what is on the device (Development.offline). */
+    volatile boolean offline;
     private final ExecutorService work = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ThreeRT projects"); t.setDaemon(true); return t;
     });
@@ -363,6 +365,7 @@ final class Projects {
         Set<String> before = new HashSet<>();
         try { before = Listing.digests(java.nio.file.Files.readAllBytes(filesCopy(repo).toPath())); } catch (IOException first) { /* Not installed. */ }
         JSONObject ready = PackageUpdate.open(filesCopy(repo), cancelled, () -> {
+            if (offline) throw new IOException("Offline");
             URI files = sources.files(false);
             byte[] data = get(files, 8 << 20, 8000);
             if (data == null) throw new IOException("No package at " + files);
@@ -420,7 +423,13 @@ final class Projects {
         if (cached && !missing.isEmpty()) throw new IOException("The installed package is incomplete");
         if (!missing.isEmpty()) download(files, missing, total, title, cancelled, l);
         if (cancelled.get()) throw new InterruptedException();
-        // The entry the page opens: index.html beside files.json, the module plan, every file pinned.
+        return opened(game, plan, raw, files);
+    }
+
+    /** The entry the page opens: index.html beside files.json, the module plan, every file pinned. */
+    static JSONObject opened(JSONObject game, JSONObject plan, byte[] raw, URI files) {
+        String entry = plan.optString("entry");
+        JSONObject modules = plan.optJSONObject("modules"), list = plan.optJSONObject("files");
         JSONObject pins = new JSONObject();
         for (Iterator<String> it = list.keys(); it.hasNext(); ) {
             String path = it.next();
@@ -430,7 +439,7 @@ final class Projects {
         JSONObject out = parse(game.toString());
         applyInput(out, plan);
         put(out, "entry", entry);
-        put(out, "renderer", renderer);
+        put(out, "renderer", plan.optString("renderer", game.optString("renderer", "webgpu")));
         put(out, "revision", json("modules", modules));
         put(out, "playUrl", index.toString());
         // `about`: the package in its own words, for the compatibility report (Reports).

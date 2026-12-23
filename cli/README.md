@@ -188,7 +188,11 @@ The game runs in a JavaScriptCore realm, not a browser. It has:
   a development build with `adb shell am start -S -n <id>/dev.threert.play.MainActivity --es capabilities input.touch`;
   in the simulator pass `-threertInput touch`.
 
-It has no DOM: `document.createElement("canvas")` makes an offscreen 2D canvas (useful for `CanvasTexture`), and
+A ray traced game (`renderer: "hybrid"`) is the exception on Android: it runs as its package does in the ThreeRT app, so it
+has what [docs/PROJECTS.md](../docs/PROJECTS.md) lists for a project: the browser-shaped DOM, sound, `navigator.getGamepads()`
+and no HUD hooks.
+
+Other games have no DOM: `document.createElement("canvas")` makes an offscreen 2D canvas (useful for `CanvasTexture`), and
 nothing else exists: no `<img>` (so no `TextureLoader`), CSS or HTML overlay. It cannot reach the network: `fetch`
 reads only files inside the app. There is no sound yet. The script may be up to 16 MiB; put larger data in the asset folder.
 
@@ -206,6 +210,9 @@ three.js game.
   version and icon are rewritten at link time. At launch the activity opens the game directly. The game's files are
   served at `https://app.threert.local/` from the APK, or from the dev server in a development build. Back opens the
   game menu (on a second screen when there is one) and its Quit button closes the app.
+  A game with `renderer: "hybrid"` is staged as `threert package` writes it, with `app.json` and the images beside
+  `files.json`. Its files are stored in the APK uncompressed, and large ones are mapped from there instead of read into
+  memory. `threert build ios` has no ray traced games yet.
 - **iOS** ([ios/README.md](../ios/README.md)): the native page in `android/native` is built as a static library for
   iOS and linked into a small UIKit shell. wgpu renders into a `CAMetalLayer`. The shell handles touches, game
   controllers, a hardware keyboard, the game's files and `localStorage`.

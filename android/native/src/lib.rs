@@ -19,14 +19,27 @@ mod ios;
 mod win;
 #[cfg(any(target_os = "android", test))]
 mod cache;
+#[cfg(any(target_os = "android", test))]
+mod boundary;
+#[cfg(target_os = "android")]
+mod clock;
+#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+mod cores;
 mod decode_pool;
 mod page_data;
 #[cfg(target_os = "android")]
 mod jsc_android;
 mod mesh;
 mod lod;
+#[cfg(any(target_os = "android", test))]
+mod keeper;
+#[cfg(target_os = "android")]
+mod memory;
 #[cfg(all(target_os = "android", target_arch = "aarch64", feature = "stall-stack"))]
 mod stall_stack;
+#[cfg(target_os = "android")]
+mod streams;
 #[cfg(target_os = "android")]
 mod surface;
 #[cfg(target_os = "android")]
@@ -102,7 +115,11 @@ impl Guest {
             && match config["game"]["slug"].as_str() {
                 // A local project or a packaged game (threert build): one realm
                 // for its WebGPU canvas and its retained UI.
-                Some("open" | "app") => true,
+                Some("open") => true,
+                // A ray traced one is a package and plays as in the library. The
+                // UI is drawn on the page's thread, which then waits for the
+                // render worker in every frame: 6 ms of 33.
+                Some("app") => config["game"]["package"].is_null(),
                 Some("showcase") => config["benchmark"] != true,
                 _ => false,
             };
@@ -297,6 +314,14 @@ fn install(c: Ctx, boot: &serde_json::Value, runtime: &str) -> Result<(), String
         }),
     );
     def("resource", c.function(|c, _, _| Ok(c.null())));
+    #[cfg(target_os = "android")]
+    def(
+        "collectGarbage",
+        c.function(|c, _, _| {
+            memory::collect(c);
+            Ok(c.undefined())
+        }),
+    );
     for name in ["navigate", "shell", "exit", "shot", "closeWindow"] {
         def(name, c.function(|c, _, _| Ok(c.undefined())));
     }
@@ -322,8 +347,12 @@ fn install(c: Ctx, boot: &serde_json::Value, runtime: &str) -> Result<(), String
             }) as u16;
         webgpu::set_anisotropy_cap(aniso);
     }
+    // A frame with thousands of commands overlaps their encoding with its scripts.
+    webgpu::set_threaded(boot["renderWorker"].as_bool().unwrap_or(false));
     raster::install(c, native);
     log::info!("WebGPU tuning {tuned}, calibrated JSC numbers {fast}");
+    #[cfg(target_os = "android")]
+    jsc_android::prepare(c)?;
     c.eval(runtime, "threert-runtime.js")
         .map_err(|e| format!("Runtime: {e}"))?;
     worker::install(c, native)?;
@@ -353,6 +382,14 @@ fn binary(c: Ctx, data: Vec<u8>) -> Value {
 }
 
 fn dispatch(c: Ctx, json: &str, data: Option<Vec<u8>>) -> Result<(), String> {
+    let body = match data {
+        None => c.null(),
+        Some(b) => binary(c, b),
+    };
+    dispatch_value(c, json, body)
+}
+
+fn dispatch_value(c: Ctx, json: &str, body: Value) -> Result<(), String> {
     let f = c.global().get(c, "__androidEvent");
     if !f.is_function(c) {
         return Err("Guest did not install __androidEvent".into());
@@ -361,10 +398,6 @@ fn dispatch(c: Ctx, json: &str, data: Option<Vec<u8>>) -> Result<(), String> {
     if event.is_undefined(c) {
         return Err("Malformed JSON in Android input".into());
     }
-    let body = match data {
-        None => c.null(),
-        Some(b) => binary(c, b),
-    };
     c.call(f, None, &[event, body]).map(|_| ())
 }
 

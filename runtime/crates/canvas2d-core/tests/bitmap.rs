@@ -12,6 +12,27 @@ fn upload_keeps_exact_pixels_and_snapshot() {
     check_upload(encode_png(512, 512, &pixels));
 }
 
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn idle_pixels_are_dropped_and_come_back() {
+    let pixels = [112, 80, 209, 137].repeat(512 * 512);
+    let jpeg = codec::encode(512, 512, &pixels, false, codec::Format::Jpeg(0.8)).unwrap();
+    let decoded = decode_image(&jpeg).unwrap();
+    let raw = decoded.data.clone();
+    let id = insert_decoded(decoded, jpeg);
+    let plain = insert_image(codec::Decoded { width: 1, height: 1, data: vec![9; 4] });
+    let resident = || registry::SURFACES.with_borrow(|s| s[&id].data.len());
+    threert_canvas2d_core::trim();
+    assert_eq!(resident(), raw.len(), "a new image gets a round to be used");
+    assert_eq!(with_bitmap(id, |b| b.data == raw), Some(true));
+    threert_canvas2d_core::trim();
+    assert_eq!(resident(), raw.len(), "looked at since the last round");
+    threert_canvas2d_core::trim();
+    assert_eq!(resident(), 0);
+    assert_eq!(with_bitmap(id, |b| b.data == raw), Some(true), "decoded again");
+    assert_eq!(with_bitmap(plain, |b| b.data.to_vec()), Some(vec![9; 4]), "nothing to decode it from");
+}
+
 fn check_upload(bytes: Vec<u8>) {
     let compressed = bytes.capacity() < 512 * 512 * 2;
     let decoded = decode_image(&bytes).unwrap();

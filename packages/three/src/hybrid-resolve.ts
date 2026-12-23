@@ -1,8 +1,9 @@
 // Optional HDR resolve for a WebGPU RenderPipeline with colour, depth and
 // unjittered three/tsl velocity. The ray lighting history remains separate.
 import * as T from "three/webgpu";
-import { Fn, OnBeforeFrameUpdate, OnAfterRenderPipeline, context, float, int, ivec2, luminance, mix,
+import { Fn, OnBeforeFrameUpdate, OnBeforeRenderPipeline, OnAfterRenderPipeline, context, float, int, ivec2, luminance, mix,
   passTexture, texture, uniform, uv, vec2, vec3, vec4, velocity } from "three/tsl";
+import { SuperResolution } from "./hybrid-superres.ts";
 
 export interface ResolveOptions {
   /** Baseline weight of the current image at rest, in (0,1]. */
@@ -88,6 +89,7 @@ export class MotionResolve extends T.Node<"vec4"> {
         const motion=source.textures.find(t=>t.name===this.vectors.value.name)!;
         this.offset.value.set(dx,dy);
         if(reset)this.initialized=false;
+        if(source.width<this.screen.x&&source.height<this.screen.y&&this.upscale(renderer,color,source.depthTexture!,motion))return;
         this.filter(renderer,color,source.depthTexture!,motion);
       }};
     // Use plain samplers here. The source pass is scheduled once in setup,
@@ -106,13 +108,20 @@ export class MotionResolve extends T.Node<"vec4"> {
     this.initialized=false;
   }
 
+  /** The size of what the pipeline draws into: a target of the application, or the window. */
+  private measure(renderer:T.NodeBuilder["renderer"]){
+    const target=renderer.getRenderTarget();
+    if(target)this.screen.set(target.width,target.height);
+    else renderer.getDrawingBufferSize(this.screen);
+  }
+
   private begin(renderer:T.NodeBuilder["renderer"]){
     const camera=this.camera;
     if(camera.coordinateSystem!==renderer.coordinateSystem){
       camera.coordinateSystem=renderer.coordinateSystem;
       camera.updateProjectionMatrix();
     }
-    renderer.getDrawingBufferSize(this.screen);
+    this.measure(renderer);
     this.current.setSize(this.screen.x,this.screen.y);
     const w=Math.max(1,this.image.value.width),h=Math.max(1,this.image.value.height);
     const [dx,dy]=offsets[this.index];
@@ -146,10 +155,12 @@ export class MotionResolve extends T.Node<"vec4"> {
       if(pipeline.viewOffsetOwner&&pipeline.viewOffsetOwner!==this)throw new Error("Projection already owned by a temporal pass");
       if(!pipeline.viewOffsetOwner){
         pipeline.viewOffsetOwner=this;
-        // Pipeline callbacks have already run on the frame that builds the
-        // graph. Register before the source nodes, including that first frame.
+        // The graph may read the view's depth before it reaches this node. A
+        // callback of the pipeline runs ahead of the view in any order, but not
+        // on the frame that builds the graph, where the node itself has to.
         const renderer=builder.renderer;
-        OnBeforeFrameUpdate(()=>this.begin(renderer)).build(builder);
+        OnBeforeRenderPipeline(()=>this.begin(renderer)).build(builder);
+        OnBeforeFrameUpdate(()=>{ if(!this.registered)this.begin(renderer); }).build(builder);
         OnAfterRenderPipeline(()=>this.end());
       }
     }
@@ -253,11 +264,25 @@ export class MotionResolve extends T.Node<"vec4"> {
     return undefined;
   }
 
+  /** Samples of a smaller view accumulate on the display's own grid. */
+  private superResolution?:SuperResolution;
+  private upscale(renderer:T.WebGPURenderer,image:T.Texture,depth:T.Texture,vectors:T.Texture){
+    const backend=renderer.backend as unknown as {device?:GPUDevice;get(t:T.Texture):{texture:GPUTexture}};
+    if(!backend.device)return false;
+    renderer.initRenderTarget(this.current);
+    const [color,z,velocity,output]=[image,depth,vectors,this.current.texture].map(t=>backend.get(t).texture);
+    this.superResolution??=new SuperResolution(backend.device);
+    this.superResolution.render({color:color!,depth:z!,velocity:velocity!,output:output!,camera:this.camera,projection:this.projection,
+      dx:this.offset.value.x,dy:this.offset.value.y,reset:!this.initialized});
+    this.initialized=true;
+    return true;
+  }
+
   private filter(renderer:T.NodeBuilder["renderer"],image:T.Texture,depth:T.Texture,vectors:T.Texture){
     this.inputs[0].value=image;
     this.inputs[1].value=depth;
     this.inputs[2].value=vectors;
-    renderer.getDrawingBufferSize(this.screen);
+    if(!this.registered)this.measure(renderer);
     if(this.screen.x!==this.last.width||this.screen.y!==this.last.height) {
       this.current.setSize(this.screen.x,this.screen.y);
       this.last.setSize(this.screen.x,this.screen.y);
@@ -290,6 +315,7 @@ export class MotionResolve extends T.Node<"vec4"> {
 
   override dispose(){
     this.end();
+    this.superResolution?.dispose();
     this.material.dispose();
     this.current.dispose();
     this.last.dispose();

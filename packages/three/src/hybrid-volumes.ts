@@ -91,17 +91,22 @@ fn localAttenuation(f: vec4f, dist: f32, cosine: f32) -> f32 {
 export const volumeWGSL = (cases:string,listed:boolean) => /* wgsl */ `
 fn incidentMedium(p: vec3f, local: u32) -> vec3f {
   var count = u32(params.settings.w);
+  var cell = 0u;
   ${listed ? `let list = select(u32(params.sky.w),local,local != 0u);
-  if (list != 0u) { count = u32(materialLights[list].source.w); }` : ""}
+  if (list != 0u) {
+    count = u32(listedVector(list,0u).w);
+    cell = lightCell(list,p);
+  }` : ""}
   var radiance = vec3f(0);
-  for (var i=0u; i<count; i++) {
+  var walk = walkLights(count,cell);
+  for (var i = nextLight(&walk); i != NO_LIGHT; i = nextLight(&walk)) {
     var source: vec4f;
     var energy: vec4f;
     var falloff: vec4f;
     var spot: vec3f;
     var casterMask: u32;
     ${listed ? `if (list != 0u) {
-      let light = materialLights[list+1u+i];
+      let light = listedLight(list+1u+i);
       source = listedSource(light);
       energy = light.energy;
       falloff = light.falloff;

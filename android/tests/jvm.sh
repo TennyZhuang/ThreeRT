@@ -28,3 +28,5 @@ trap 'rm -rf "$classes"' EXIT
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.ReportVerdictTest
 "$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/ResourceCache.java ../app/src/dev/threert/play/ResourceClient.java ../app/src/dev/threert/play/Listing.java ListingTest.java
 "$java_home/bin/java" -ea -cp "$classes" dev.threert.play.ListingTest
+"$java_home/bin/javac" -d "$classes" ../app/src/dev/threert/play/SteadyPace.java SteadyPaceTest.java
+"$java_home/bin/java" -ea -cp "$classes" dev.threert.play.SteadyPaceTest
