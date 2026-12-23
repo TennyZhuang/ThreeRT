@@ -1,9 +1,8 @@
 //! Room for an Adreno's visibility streams. The GPU draws a large pass in tiles, and first writes down for every tile
 //! which draws and which triangles reach it. When a frame overflows those buffers, the driver (0676.53 on the Adreno
 //! 740) gives the next submission buffers of twice the size and frees the old ones. Now and then that is while the
-//! GPU still writes to them: the kernel reports "premature free", or the memory is a command buffer by then, and the
-//! device is lost. It happened to one launch in thirty of a street with 4.5 million triangles, when its first frames
-//! came, and once in a fight.
+//! GPU still writes to them: the kernel reports "premature free" and the device is lost. It happened to one launch in
+//! thirty of a street with 4.5 million triangles, when its first frames came.
 //!
 //! The driver never makes them smaller. So a few passes with more draws and triangles than a game has go first, each
 //! alone on the GPU, and no later frame needs larger ones.

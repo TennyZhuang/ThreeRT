@@ -183,6 +183,17 @@ pub fn set_error_log(log: fn(ErrKind, &str)) {
     let _ = ERROR_LOG.set(log);
 }
 
+static BEFORE_COMMANDS: OnceLock<fn()> = OnceLock::new();
+/// Called before a page's commands are recorded, on the thread that records them.
+pub fn set_before_commands(look: fn()) {
+    let _ = BEFORE_COMMANDS.set(look);
+}
+pub(crate) fn before_commands() {
+    if let Some(look) = BEFORE_COMMANDS.get() {
+        look();
+    }
+}
+
 impl ErrKind {
     pub fn from_filter(s: &str) -> Option<ErrKind> {
         match s {

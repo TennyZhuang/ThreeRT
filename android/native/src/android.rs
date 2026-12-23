@@ -229,6 +229,7 @@ impl Page {
         if diagnostic {
             surface.diagnostic("open", start.elapsed());
         }
+        crate::boundary::install(&webgpu::adapter());
         if config["visibilityRoom"] == true { crate::streams::reserve(&webgpu::adapter(), &webgpu::device(), &webgpu::queue()); }
         trace::stage("cache");
         // Stock is for comparisons. A hybrid project is always stock, and has hundreds of pipelines.

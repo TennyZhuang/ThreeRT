@@ -571,6 +571,7 @@ fn flush_inline(st: &mut State, g: &Gpu, end_frame: bool) -> Option<wgpu::Submis
     // intact for non-frame flushes triggered during a guest API call.
     let trace = if end_frame { rt::call_trace() } else { None };
     if let Some(f) = trace { f("finish"); }
+    gpu::before_commands();
     if !st.writes.ops.is_empty() {
         let mut enc = st.frame.take().unwrap_or_else(|| g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") }));
         encode_writes(st, g, &mut enc);

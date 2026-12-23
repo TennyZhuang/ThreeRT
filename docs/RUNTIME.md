@@ -2480,15 +2480,22 @@ source under ThreeRT for Android 0.4.0, which sets `THREERT_PIPELINE_CACHE` and 
 A `"hybrid"` project on a handheld is a three.js page whose shadows, occlusion and one bounce of light are traced
 (`packages/three/src/hybrid*.ts`; the options that make it fast are in [webgpu/HYBRID.md](../webgpu/HYBRID.md),
 "Large scenes on mobile GPUs"). This is what the client around it has to do on an Adreno 740 (AYN Thor, Android 13,
-driver 0676.53), found with EdinburghRT (5.1 million triangles) and an action game with 46 effects. All of it is
+driver 0676.53), found with EdinburghRT (5.1 million triangles) and an action game with 44 effects. All of it is
 native code under `android/native/src` or Java beside `RuntimeSurface`.
 
-- **Room for the visibility streams** (`streams.rs`, boot field `visibilityRoom`). The GPU draws a large pass in
-  tiles and first writes down which draws and triangles reach each tile. When a frame overflows those buffers, the
-  driver doubles them at the next `vkQueueSubmit` and frees the old ones, now and then while the GPU still writes to
-  them. `dmesg` then has "premature free" or "CP opcode error" and "GPU hang detected", and the device is lost: one
-  launch in thirty with the city's 4.5 million triangles in view. The driver never makes the buffers smaller, so ten
-  passes, each alone on the GPU, grow them past what a game needs before its first frame. That takes 0.35 s.
+- **Command buffers off the 4 GB boundaries** (`boundary.rs`, every page on an Adreno). After a nested buffer, the
+  command processor goes on at the wrong address when the calling buffer lies across a multiple of 4 GB: the upper
+  half of the address is not carried over. `dmesg` has "CP opcode error" with an `ib1` like `41_00000120` where
+  `42_00000120` was meant. The picture stops for half a second or the device is lost. A Vulkan program of 200 lines
+  reproduces it every time. The kernel gives out the address after the highest one in use, so a long session passes
+  one boundary after the other (the game three in ten minutes). Before commands are recorded, the client asks for an
+  address (11 µs), and within 64 MB of a boundary a sparse buffer without memory takes the rest of the way.
+- **Room for the visibility streams** (`streams.rs`, boot field `visibilityRoom`). The GPU draws a large pass in tiles
+  and first writes down which draws and triangles reach each tile. When a frame overflows those buffers, the driver
+  doubles them at the next `vkQueueSubmit` and frees the old ones, now and then while the GPU still writes to them.
+  `dmesg` then has "premature free" and "GPU hang detected", and the device is lost: one launch in thirty with the
+  city's 4.5 million triangles in view. The driver never makes the buffers smaller, so ten passes, each alone on the
+  GPU, grow them past what a game needs before its first frame. That takes 0.35 s.
 - **The GPU's clock** (`clock.rs`, `GpuClock.java`, `gpuClock`). The governor lowers the clock until a frame is late,
   so a page at 30 fps always runs at the edge of its period. Qualcomm's OpenCL has a performance hint that keeps the
   highest clock while a context works: 64 bytes every 20 ms are enough. The page tells about every frame it draws,

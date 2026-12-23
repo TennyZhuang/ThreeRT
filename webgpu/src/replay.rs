@@ -339,6 +339,7 @@ struct BatchEncoder {
 
 impl BatchEncoder {
     fn open(st: &mut State, device: &wgpu::Device) -> Self {
+        gpu::before_commands();
         let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let bundles = mem::take(&mut st.slab.bundles);
@@ -1194,6 +1195,7 @@ impl cmd::Hooks for CanvasHooks<'_> {
 
 /// Single-submit path: one encoder and validation scope per WebGPU submit.
 fn encode(st: &mut State, device: &wgpu::Device, streams: &[Vec<u32>], pending: &mut Vec<u32>) {
+    gpu::before_commands();
     let mut writes = st.frame.take();
     if !st.writes.ops.is_empty() {
         let enc = writes.get_or_insert_with(|| {

@@ -19,6 +19,8 @@ mod ios;
 mod win;
 #[cfg(any(target_os = "android", test))]
 mod cache;
+#[cfg(any(target_os = "android", test))]
+mod boundary;
 #[cfg(target_os = "android")]
 mod clock;
 #[cfg(target_os = "android")]
