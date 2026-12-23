@@ -1540,7 +1540,8 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
   let crossingBudget = u32(params.spotDirections[1].w);
   var crossings = 0u;
   ${sceneFog || localMedia ? "var travelled = 0.0;" : ""}
-  for (var ix = 0u; ix < segments + crossingBudget${layers ? " + layerBudget" : ""}; ix++) {
+  // Filling the radiance cache takes up to three segments.
+  for (var ix = 0u; ix < ${sharesRadiance ? "max(segments,3u)" : "segments"} + crossingBudget${layers ? " + layerBudget" : ""}; ix++) {
     ${layers ? "let passed = max(0.0, lastSheet);" : ""}
     ${queued ? "var hit = firstIntersection; if (ix > 0u) {" : ""}
     var q: ray_query;
