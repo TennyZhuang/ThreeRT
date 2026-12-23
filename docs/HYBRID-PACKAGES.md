@@ -22,25 +22,6 @@ the globals provided by the supported players. Feature-test newer methods in
 game code, and supply a working path when they are absent. A settings adapter
 cannot supply a missing JavaScript API.
 
-## Why there are two directions
-
-The 0.6.6 renderer calls its profiles `performance`, `balanced`, `quality`
-and `ultra`. The SDK later changed the first three names and some budgets.
-EdinburghRT build 4 published `quality: "high"` directly. An older renderer
-threw during construction and its host continued drawing raster. A new reader
-that accepted only today's names also broke build 3, which used `performance`.
-Updating the app alone would leave the installed base broken. Rewriting a
-single project would leave archived projects and future publishers exposed.
-
-| Reader | Historical package | Transitional package | Portable format-1 package |
-| --- | --- | --- | --- |
-| Released 0.6.0 / 0.6.6 | Uses the original names | Cannot interpret `high` | Reads the base, ignores the extension |
-| Updated player | Restores historical budgets | Accepts current names and the earlier flat fields | Reads the base and supported refinements |
-
-Republish a transitional package from source. When the file table is unchanged,
-the update replaces only the plan. An offline client cannot learn about this
-repair until it reconnects or receives a compatible player.
-
 ## Writer contract
 
 Authors use the SDK's strict [settings](../packages/three/src/hybrid-settings.ts)
@@ -67,7 +48,7 @@ the following two fields.
 {
   "hybrid": {
     "renderScale": 0.87, "rayScale": 0.5, "shadowSamples": 10, "aoSamples": 0,
-    "diffuseSamples": 6, "reflectionSamples": 4, "diffuseBounces": 1,
+    "diffuseSamples": 4, "reflectionSamples": 4, "diffuseBounces": 1,
     "reflectionBounces": 1, "maxTransparentLayers": 8, "maxTransmissionCrossings": 8,
     "upscaler": "auto"
   },
@@ -78,22 +59,13 @@ the following two fields.
 ## Reader contract
 
 Every host passes both objects into the shared page runtime. The original
-`hybrid` object can still contain a preset or a transitional flat option.
-[readPackageHybrid](../android/catalog/hybrid-package.ts) applies the legacy
-translation first, then valid explicit fields, then supported refinements.
+`hybrid` object can name a current preset.
+[readPackageHybrid](../android/catalog/hybrid-package.ts) applies the valid
+fields of the base first, then supported refinements.
 Malformed or unknown optional values produce a diagnostic where the page sees
 them. A rejected override leaves the last valid value intact. The extension
 has an allowlist and cannot change the ray tracing switch.
 
-| Historic preset | Shadow / AO / diffuse / reflection samples | Reflection bounces | Ray scale | Render scale |
-| --- | --- | --- | --- | --- |
-| performance | 4 / 0 / 1 / 2 | 1 | 0.5 | 0.5 |
-| balanced | 6 / 0 / 3 / 4 | 1 | 0.5 | 2/3 |
-| quality | 10 / 0 / 6 / 8 | 2 | 1 | 0.75 |
-| ultra | 16 / 0 / 12 / 12 | 2 | 1 | 1 |
-
-The [compatibility tests](../tools/three/test/hybrid-package.test.ts) freeze
-these values separately from the current SDK, including the layer limits.
 Explicit effect switches and bounce rules can still change the final sample
 counts. Android applies its handheld budget before the page boots, removing
 desktop scale overrides and refinements. The user's switch remains independent
@@ -125,7 +97,7 @@ for the [compatibility report](DIAGNOSTICS.md). A reader must not refuse a packa
 
 | Change | Publication rule |
 | --- | --- |
-| Rename or rebalance a preset | Expand it during packaging. Keep existing reader translations and frozen cost fixtures. |
+| Rename or rebalance a preset | Expand it during packaging. Published packages keep their numbers. |
 | Add an optional field or an enum value | Classify it explicitly in the typed wire table. Route new preferences to the extension with a defined baseline. Test an unaware reader. |
 | Increase an existing numeric limit | Preserve the old legal range in the base. Add a separately negotiated refinement before emitting higher values. |
 | Require a new script API, renderer or incompatible layout | Keep a compatible artifact at the existing package URL. Introduce a separate versioned publication and a required format for the breaking artifact. Ship readers first, then promote the new publication. |
@@ -144,7 +116,7 @@ support decision.
   `dotnet run --project windows/tests -- android/catalog/test/admission.tsv`
   exercises the Windows reader on any .NET 8 machine.
 * The root test suite builds a minified player and checks the renderer with
-  historical, portable and unknown preferences. Client builds run the same
+  portable and unknown preferences. Client builds run the same
   check against their own bundle. To include older clients, supply their trusted
   page scripts as additional arguments. This executes the supplied JS.
   No GPU is involved in this construction check.

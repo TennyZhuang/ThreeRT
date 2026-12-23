@@ -90,7 +90,7 @@ export interface NativeWorld {
 
 export interface RayScene extends ReconstructionAPI {
   readonly library: string;
-  readonly radianceLibrary?: string;
+  readonly radianceLibrary: string;
   readonly version: number;
   readonly prepassBundles?: boolean;
   readonly world?: NativeWorld;

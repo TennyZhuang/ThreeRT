@@ -151,7 +151,7 @@ async function main() {
   pass.dispose();
 
   // Adaptive validation can share a world transform without sharing a
-  // history ID. Check the cache-enabled path on the same cutout field.
+  // history ID. Check it on the same cutout field.
   const adaptive = createHybridPass(r, {
     shadows: false,
     aoSamples: 0,
@@ -159,7 +159,6 @@ async function main() {
     reflectionSamples: 2,
     samplingCounters: true,
     raySampling: "adaptive",
-    radianceCache: true,
     denoiser: "temporal",
   });
   for (let i = 0; i < 2; i++) {

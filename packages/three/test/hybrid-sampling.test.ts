@@ -32,7 +32,7 @@ test("a joint provider can release ownership without rebuilding the pass", () =>
 });
 
 test("velocity is shared and HDR history is reserved only for active reflections", () => {
-  const base = { raySampling: "adaptive", radianceCache: true, diffuseSamples: 2 } as const;
+  const base = { raySampling: "adaptive", denoiser: "temporal", diffuseSamples: 2 } as const;
   assert.equal(planSampling(base).historyTextures, 1);
   const disabled = planSampling({ ...base, reflectionMode: "screen-first", reflectionSamples: 0 });
   assert.equal(disabled.historyTextures, 1);
@@ -44,15 +44,5 @@ test("velocity is shared and HDR history is reserved only for active reflections
     assert.equal(active.reconstruct, true);
     const guides = planSampling({ reflectionMode, reflectionSamples: 1, denoiser: "off" });
     assert.ok(guides.motion && guides.validateColor && !guides.accumulate);
-  }
-});
-
-test("surface probes need diffuse paths and exclusive ownership of the lighting history", () => {
-  const settings = { denoiser: "temporal", diffuseBounces: 2, diffuseSamples: 1 } as const;
-  assert.ok(planSampling(settings).probes);
-  assert.equal(planSampling({ ...settings, diffuseSamples: 0, irradianceProbes: true }).probes, false);
-  for (const variant of [{ radianceCache: true }, { denoiser: "dlss-rr" }, { irradianceProbes: false }] as const) {
-    const plan = planSampling({ ...settings, ...variant });
-    assert.equal(plan.probes, false);
   }
 });

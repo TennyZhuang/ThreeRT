@@ -51,9 +51,13 @@ async function main() {
     await next();
   }
 
+  // The radiance cache brings in light from beyond the budget. A view without
+  // a history has none.
+  const denoiserFor = (full: boolean) => full ? "temporal" as const : "spatial" as const;
   for (const [diffuseBounces,reflectionBounces] of [[2,1],[1,2],[2,2]] as const) {
     const pass = createHybridPass(renderer,{diffuseSamples:1,diffuseBounces,reflectionSamples:8,
-      reflectionBounces,aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5});
+      reflectionBounces,aoSamples:0,raySampling:"sobol",rayScale:0.5,
+      denoiser:denoiserFor(diffuseBounces === 2 && reflectionBounces === 2)});
     await capture(pass, scene, "budget-" + diffuseBounces + reflectionBounces);
     if (diffuseBounces === 2 && reflectionBounces === 2) {
       card.material.metalness = 1;
@@ -89,7 +93,7 @@ async function main() {
   }
   for (const diffuseBounces of [1,2] as const) {
     const pass = createHybridPass(renderer,{diffuseSamples:2,diffuseBounces,reflectionSamples:2,
-      reflectionBounces:1,aoSamples:0,raySampling:"sobol",denoiser:"temporal",rayScale:0.5});
+      reflectionBounces:1,aoSamples:0,raySampling:"sobol",denoiser:denoiserFor(diffuseBounces === 2),rayScale:0.5});
     await capture(pass, room, "white-" + diffuseBounces);
     if (diffuseBounces === 2) {
       metal.material.roughness = 0.84;

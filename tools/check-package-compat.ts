@@ -46,9 +46,8 @@ export function checkPackageCompatibility(source: string, file: string, released
     if (!released) launch(plan);
   }
   if (!released) {
-    for (const quality of ["performance", "balanced", "quality", "ultra", "high"]) launch({ hybrid: { quality } });
+    for (const quality of qualityNames) launch({ hybrid: { quality } });
     launch({ hybrid: { quality: "future", effects: "world" }, hybridV2: { upscaler: "future" } });
-    launch({ hybrid: { quality: "performance" } }, false);
     launch({ hybrid: { quality: "high" } }, false);
     launch(packageHybrid({ quality: "high" }), false);
   }

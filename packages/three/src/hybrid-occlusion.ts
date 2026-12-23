@@ -181,7 +181,7 @@ export const bounceHistoryWGSL = /* wgsl */ `{
       hi = max(hi, c);
     }
     let old = clamp(textureLoad(previousDiffuse, q, 0).rgb, 0.5 * lo, 2.0 * hi + 0.01);
-    textureStore(diffuseOut, p, vec4f(mix(now, old, steady), 1));
+    textureStore(diffuseOut, p, vec4f(mix(now, old, weight), 1));
   }`;
 
 // Averages of the environment map, large enough for a cosine lobe and small

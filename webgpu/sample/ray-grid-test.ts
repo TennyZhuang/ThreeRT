@@ -33,7 +33,7 @@ async function main() {
       shadowRayScale:scale(1), diffuseRayScale:scale(2), reflectionRayScale:scale(4),
       shadowSamples:1, aoSamples:2, diffuseSamples:2, reflectionSamples:2,
       raySampling:"adaptive", denoiser:"temporal", samplingCounters:true,
-      splitVisibility:!!(mask & 2), coverageRepair:!!(mask & 1), radianceCache:mask === 2,
+      splitVisibility:!!(mask & 2), coverageRepair:!!(mask & 1),
     });
     const area = (bit: number) => Math.ceil(innerWidth*scale(bit))*Math.ceil(innerHeight*scale(bit));
     for (let i=0; i<4; i++) {
@@ -49,8 +49,8 @@ async function main() {
         c.shadowLimit === area(1) && c.aoLimit === 2*area(1) &&
         c.diffuseLimit === 2*area(2) && c.reflectionLimit === 2*area(4),
         "wrong grid " + mask + " frame " + i + " " + JSON.stringify(c));
-      if (mask === 2) check(s.radianceCache && c.cacheHits + c.cacheMisses === area(2) &&
-        c.cacheReuses <= c.cacheHits, "cache lookup outside the diffuse grid");
+      check(s.radianceCache && c.cacheHits + c.cacheMisses + c.cacheUpdates <= 4 * (area(2) + area(4)),
+        "more cache accesses than rays " + mask);
       if (!i) check(c.shadowRays === c.shadowLimit && c.aoRays === c.aoLimit &&
         c.diffuseRays === c.diffuseLimit && c.reflectionSamples === c.reflectionLimit,
         "incorrect cold budget " + mask);

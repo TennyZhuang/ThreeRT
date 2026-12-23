@@ -48,14 +48,13 @@ function build(entry:string){
   return out;
 }
 const stride=28;
-function capture(app:string,name:string,fixture:"room"|"fog"|"glass"|"turn"|"furnace"|"range"="room",reverse=false,probes=true){
+function capture(app:string,name:string,fixture:"room"|"fog"|"glass"|"turn"|"furnace"|"range"="room",reverse=false){
   const directory=join(run,name).replaceAll("\\","/");
   mkdirSync(directory,{recursive:true});
   const count={room:12,fog:6,glass:9,turn:6,furnace:3,range:4}[fixture];
   const turn=fixture==="turn";
   const frames=turn?3*stride+8:count*stride;
-  const prefix=(turn?"__native.sys.irradianceProbes="+probes+";":"")+
-    "globalThis."+(turn?"room":fixture)+"Test="+JSON.stringify({directory,stride,reverse,turn,probes})+";\n";
+  const prefix="globalThis."+(turn?"room":fixture)+"Test="+JSON.stringify({directory,stride,reverse,turn})+";\n";
   const entry=name+".js";
   writeFileSync(join(app,entry),prefix+readFileSync(join(app,"sample.js"),"utf8"));
   const log=launch(exe,[
@@ -67,7 +66,7 @@ function capture(app:string,name:string,fixture:"room"|"fog"|"glass"|"turn"|"fur
   if(fixture==="room"){
     const checkpoints=log.split("\n").filter(line=>line.includes("[log] room ")).map(line=>JSON.parse(line.slice(line.indexOf("{"))));
     assert.equal(checkpoints.length,36);
-    assert.ok(checkpoints.every(row=>row.probeBytes>0));
+    assert.ok(checkpoints.every(row=>row.cacheBytes>0));
     assert.ok(checkpoints[3].age>1 && checkpoints[3].regions===1,"A local switch discarded distant history");
     assert.ok(checkpoints[7].moving>0,"The occluder did not move");
   }
@@ -98,22 +97,18 @@ function difference({data}:PNG,{data:reference}:PNG){
 }
 const differences=forward.map((image,i)=>difference(image,reversed[i]));
 assert.ok(differences.every(delta=>delta<0.5),"Changing light order changed the result");
-const reuse=capture(gallery,"reuse","turn");
-const fresh=capture(gallery,"fresh","turn",false,false);
-const firstError=(shots:PNG[])=>difference(shots[1],shots[3]);
-const wall=(shots:PNG[])=>shots.map(returnRed);
-const probes={on:firstError(reuse),off:firstError(fresh),wall:wall(reuse),control:wall(fresh)};
-assert.ok(difference(reuse[1],fresh[1])>0.01,"A revisited surface never reused its cached irradiance");
-assert.ok(probes.on<probes.off,"Reuse did not bring the first return closer to the settled image");
-assert.ok(probes.wall[4]<probes.wall[3]-60 && Math.abs(probes.wall[4]-probes.control[4])<3,
-  "A lamp switched off behind the camera left stale irradiance on the wall");
-// Same native pixels in each column. First frame with reuse disabled,
-// first frame with reuse enabled, then the settled view. The second
-// row repeats the experiment with the light turned off out of sight.
-const {width,height}=fresh[1];
-const turnSheet=new PNG({width:width*3,height:height*2});
-for(const [i,shot] of [fresh[1],reuse[1],reuse[3],fresh[4],reuse[4],reuse[5]].entries())
-  PNG.bitblt(shot,turnSheet,0,0,width,height,(i%3)*width,Math.floor(i/3)*height);
+const turn=capture(gallery,"turn","turn");
+const wall=turn.map(returnRed);
+const back=[difference(turn[1],turn[3]),difference(turn[4],turn[5])];
+assert.ok(Math.abs(wall[1]-wall[3])<8,"The wall came back without its indirect light "+wall);
+assert.ok(wall[4]<wall[3]-60 && Math.abs(wall[4]-wall[5])<3,
+  "A lamp switched off behind the camera left its light on the wall "+wall);
+// The first frame back beside the settled view. The second row repeats the
+// turn with the light switched off out of sight.
+const {width,height}=turn[1];
+const turnSheet=new PNG({width:width*2,height:height*2});
+for(const [i,shot] of [turn[1],turn[3],turn[4],turn[5]].entries())
+  PNG.bitblt(shot,turnSheet,0,0,width,height,(i%2)*width,Math.floor(i/2)*height);
 writeFileSync(join(run,"turn.png"),PNG.sync.write(turnSheet));
 const fog=capture(build("relight-fog"),"fog","fog");
 const beam=fog.map(image=>red(image,0.59,0.475,0.78,0.525));
@@ -193,6 +188,6 @@ const rangeError=[0,2].map(step=>{
   assert.ok(worst<6,"Moving the near plane changed surface visibility by "+worst);
   return worst;
 });
-const report={profile,bounce,differences,beam,near,glass,stripe,probes,uniform,corner,rangeError,path:compare?await comparePath():undefined};
+const report={profile,bounce,differences,beam,near,glass,stripe,wall,back,uniform,corner,rangeError,path:compare?await comparePath():undefined};
 writeFileSync(join(run,"results.json"),JSON.stringify(report,null,2));
 console.log(run,JSON.stringify(report));

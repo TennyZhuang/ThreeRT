@@ -70,13 +70,6 @@ test("desktop can build the Vulkan FSR runtime and select the SDK upscaler", () 
   assert.deepEqual(desktopArgs(parseArgs(["build", "desktop", ...sdk])), sdk);
 });
 
-test("a desktop build can opt into a world-space irradiance cache", () => {
-  const opts = ["build", "game.ts", "--renderer", "hybrid"];
-  assert.ok(!desktopArgs(parseArgs(opts)).includes("--radiance-cache"));
-  assert.ok(desktopArgs(parseArgs([...opts, "--radiance-cache"])).includes("--radiance-cache"));
-  assert.throws(() => desktopArgs(parseArgs([...opts, "--radiance-cache=false"])), /takes no value/);
-});
-
 test("half-rate coverage repair stays optional and accepts no value", () => {
   const opts=["build","desktop","--renderer","hybrid"];
   assert.deepEqual(desktopArgs(parseArgs(opts)),["--renderer","hybrid"]);
@@ -244,11 +237,11 @@ test("projects for the desktop clients describe a hybrid renderer, a web page an
   const root = project({ "web/main.ts": "", "web/page.html": "", "web/scene/a.bin": "", "poster.webp": "" });
   const problems = (extra: Record<string, unknown>) => validateManifest({ name: "G", id: "com.example.g", version: "1", build: 1, entry: "web/main.ts", input, ...extra }, root);
   assert.deepEqual(problems({ description: "A street.", root: "web", html: "web/page.html", assets: "web/scene", renderer: "hybrid",
-    hybrid: { quality: "medium", renderScale: 0.75, maxShadowLights: 11, diffuseBounces: 2, coverageRepair: true, irradianceProbes: false }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
+    hybrid: { quality: "medium", renderScale: 0.75, maxShadowLights: 11, diffuseBounces: 2, coverageRepair: true, prewarm: false }, poster: "poster.webp", web: "https://example.com/play/", package: "https://example.com/threert/" }), []);
   assert.match(problems({ renderer: "webgl2" }).join(), /renderer/);
   assert.match(problems({ hybrid: { quality: "medium" } }).join(), /hybrid/);
   assert.match(problems({ renderer: "hybrid", hybrid: { sparkle: 1 } }).join(), /hybrid\.sparkle/);
-  for (const key of ["coverageRepair", "irradianceProbes"]) {
+  for (const key of ["coverageRepair", "prewarm"]) {
     for (const value of [1, "true", null]) {
       assert.ok(problems({ renderer: "hybrid", hybrid: { [key]: value } }).includes(`hybrid.${key} must be a boolean`));
     }
@@ -279,7 +272,7 @@ test("package bundles one module, keeps assets under the site root and lists eve
   assert.equal(plan.renderer, "hybrid");
   assert.deepEqual(plan.hybrid, {
     renderScale: 2 / 3, rayScale: 0.5, shadowSamples: 6, aoSamples: 0,
-    diffuseSamples: 3, reflectionSamples: 4, reflectionBounces: 1,
+    diffuseSamples: 2, reflectionSamples: 2, reflectionBounces: 1,
     maxTransparentLayers: 4, maxTransmissionCrossings: 4,
   });
   assert.equal(plan.hybridV2, undefined);

@@ -71,7 +71,6 @@ pub struct Demo {
     reflection_samples: Option<u8>,
     transparent_layers: Option<u8>,
     transmission_crossings: Option<u8>,
-    radiance_cache: bool,
     sampling_counters: bool,
     reflection_mode: Option<String>,
     reflection_counters: bool,
@@ -259,7 +258,6 @@ impl Demo {
             reflection_samples,
             transparent_layers,
             transmission_crossings,
-            radiance_cache: args.iter().any(|s| s == "--radiance-cache"),
             sampling_counters: args.iter().any(|s| s == "--sampling-counters"),
             reflection_mode,
             reflection_counters: args.iter().any(|s| s == "--reflection-counters"),
@@ -339,9 +337,6 @@ impl Demo {
             if let Some(value) = value {
                 sys.set(c, name, c.str(value));
             }
-        }
-        if self.radiance_cache {
-            sys.set(c, "radianceCache", c.num(1.));
         }
         if self.sampling_counters {
             sys.set(c, "samplingCounters", c.num(1.));

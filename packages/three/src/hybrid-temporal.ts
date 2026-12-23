@@ -11,7 +11,6 @@ import { classifyHistory, historyCoordinates, reflectionHistory } from "./hybrid
 import { skyMotionControl } from "./hybrid-environment.ts";
 import { SkyHistory, skyMotionWGSL } from "./hybrid-sky-motion.ts";
 import { historyControl, LightRegions, MotionRegions, regionFloats, regionStart, regionWGSL } from "./hybrid-relight.ts";
-import type { IrradianceProbes } from "./hybrid-probe-cache.ts";
 import { LightHistory } from "./hybrid-light-history.ts";
 import { packNormal, receiverRoughness, zeroReflection } from "./hybrid-receiver.ts";
 import { Rows } from "./hybrid-surface.ts";
@@ -559,7 +558,6 @@ type TemporalOptions = {
   bounce: boolean;
   adaptive: boolean;
   deformed?: boolean;
-  cache: boolean;
   guide: boolean;
   filterIrradiance: boolean;
   independent: boolean;
@@ -568,7 +566,7 @@ type TemporalOptions = {
 };
 
 export const temporalWGSL = ({
-  bounce, adaptive, deformed, cache, guide, filterIrradiance, independent, interleavedAO, interleavedGI,
+  bounce, adaptive, deformed, guide, filterIrradiance, independent, interleavedAO, interleavedGI,
 }: TemporalOptions) => /* wgsl */ `
 ${historyCoordinates}
 ${skyMotionWGSL}
@@ -640,7 +638,7 @@ fn reproject(@builtin(global_invocation_id) gid: vec3u) {
     // so the background cannot inherit a receiver's lighting or color.
     velocity = skyVelocity(px,size);
   }
-  ${adaptive && bounce ? `// Diffuse rays stand in for the widest lobe, so only skip it with them.
+  ${adaptive && bounce ? `// Diffuse rays light the widest lobe too. Without them it needs its own.
   if (params.bounce.x > 0.0 && (row.skipReflection${guide ? " || (surface.z >= 0.0 && surface.w < 0.0)" : ""})) { flags |= SKIP_REFLECTION; }` : ""}
   textureStore(newGuide, px, vec4u(bitcast<u32>(z), pack2x16snorm(attr.xy), id, age${guide ? " | tag" : ""}));
   // Zero marks a hard shading change for native reconstruction. Like age
@@ -760,7 +758,7 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
   // signed shift, with an independent footprint and scale per channel.
   if (masks) {
     // A reassigned channel has no history. AO and unchanged lights survive.
-    let maskWeight = ${interleavedAO ? "vec4f(min(vec3f(weight),params.historyValid.xyz),steady)" : "min(vec4f(weight),vec4f(params.historyValid.xyz,1.0))"};
+    let maskWeight = min(vec4f(weight),vec4f(params.historyValid.xyz,1.0));
     if (!reactive) { return mix(value,old,maskWeight); }
     let shift = max(vec4f(0),sign(value-filtered)*change*0.25);
     let magnitude = vec4f(0.05)+max(abs(value),abs(filtered))+select(0.20,0.48,signalStride==2)*(hi-lo);
@@ -796,15 +794,10 @@ fn bounded(image: texture_2d<f32>, previous: texture_2d<f32>, p: vec2i, q: vec2i
     let threshold = mix(0.18,0.35,coverage);
     confidence -= reactiveWeight*smoothstep(threshold,threshold+0.24,${independent ? "signalShift" : "shift"}/magnitude);
   }
-  // A stable, unlit receiver can have two histories. If even the dimmest
-  // neighbour has brightened substantially, let the new light in without
-  // another frame of attenuation. An isolated bright ray cannot trigger it.
-  if (${cache} && incident && any(lo.rgb > 1.5 * filtered.rgb + 2.0 * bias)) { confidence = 0.0; }
   let result = mix(${filterIrradiance ? "vec4f(irradiance/support,value.a)" : "value"},old,radianceWeight*confidence);
   return vec4f(result.rgb,select(result.w,confidence,signal == REFLECTION_SIGNAL));
 }
 
-${interleavedAO || interleavedGI ? "var<private> steady: f32;" : ""}
 @compute @workgroup_size(8,8)
 fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let size = textureDimensions(velocity);
@@ -813,9 +806,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let v = textureLoad(velocity,p,0);
   let q = historyPixel(p,size,v.xy);
   let speed = length(v.xy);
-  let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.6,saturate(speed / 20.0))), params.history.z > 0.0);
-  ${interleavedAO || interleavedGI ? `// Sixteen frames sample every pixel. This light is soft, so a moving view can keep them.
-  steady = select(0.0, min(1.0 - 1.0/max(1.0,v.z), mix(0.94,0.9,saturate(speed / 20.0))), params.history.z > 0.0);` : ""}
+  let weight = select(0.0, min(1.0 - 1.0/max(1.0,v.z), 0.94), params.history.z > 0.0);
   textureStore(visibility,p,bounded(raw,previousMask,p,q,textureLoad(previousMask,q,0),
     weight,0.025,0.0,0.0,false,MASK_SIGNAL,shadowStride));
   ${interleavedGI ? bounceHistoryWGSL : ""}
@@ -823,7 +814,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   // Keep the original tight bounds on fast motion and smooth mirrors.
   let stable = 1.0 - smoothstep(0.2,5.0,speed);
   let diffuse = bounded(diffuseIn,previousDiffuse,p,q,textureLoad(previousDiffuse,q,0),
-    weight,0.015,stable,0.0,${filterIrradiance || cache},DIFFUSE_SIGNAL,diffuseStride);
+    weight,0.015,stable,0.0,${filterIrradiance},DIFFUSE_SIGNAL,diffuseStride);
   let rough = textureLoad(diffuseIn,p,0).a;
   let broad = smoothstep(0.06,0.34,rough) * stable;
   let sharp = 1.0-smoothstep(MIRROR_WIDTH,0.17,rough);
@@ -881,12 +872,11 @@ export class TemporalFilter {
   private target?: THREE.RenderTarget | null;
   readonly lighting = new LightHistory();
   readonly regions = new LightRegions();
-  probes?: IrradianceProbes;
-  private stamp = 0;
   private projectionScale = 1;
   private parity = 0;
   private frame = 0;
   private historyFrames = 0;
+  private relit = false;
   private readonly shadowIds = [-1, -1, -1];
   private readonly shadowAges = [0, 0, 0];
   private readonly sky = new SkyHistory();
@@ -922,15 +912,22 @@ export class TemporalFilter {
   }
 
   reset() {
-    this.frame = 0;
-    this.invalidateLighting();
+    this.frame = this.historyFrames = 0;
   }
 
   // A light edit invalidates old radiance. Preserve the sample sequence so
   // an animated light cannot pin a half-resolution pass to one subpixel.
   invalidateLighting() {
-    this.probes?.invalidate();
     this.historyFrames = 0;
+    this.relit = true;
+  }
+
+  // World-space lighting outlives a camera cut, but not a change that
+  // reaches the whole scene. True once after each of those.
+  takeRelit() {
+    const relit = this.relit;
+    this.relit = false;
+    return relit;
   }
 
   hasView(scene: THREE.Scene, camera: THREE.Camera) {
@@ -939,29 +936,21 @@ export class TemporalFilter {
 
   prepare(params: Float32Array, scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null, lights: THREE.Light[], sceneLights?: readonly THREE.Light[], emission = false, sky?: THREE.Texture) {
     // Local light regions feed the motion guides even when a provider
-    // owns the denoised image. Only our own filter consumes probe data.
+    // owns the denoised image.
     const scoped = params.length >= regionStart + regionFloats;
     const regions = scoped ? this.regions : undefined;
     const overflow = regions?.update(params,sceneLights ?? lights,this.lighting.writer,emission);
     const cut = this.lighting.update(params, scene, lights, sceneLights, regions) || overflow || (!scoped && emission);
     if (scoped) this.motion.bounds.append(params,params[regionStart]);
-    if (this.probes && this.usesLightingHistory && scoped) {
-      if (++this.stamp >= 0x1000000) { this.stamp=1; this.probes.invalidate(); }
-      params[regionStart+2]=this.stamp;
-      if (this.motion.bounds.incomplete || (emission && params[regionStart] === params[regionStart+3])) this.probes.invalidate();
-    }
     camera.getWorldPosition(this.position);
     camera.getWorldQuaternion(this.current);
     const scale = camera.projectionMatrix.elements[5]!;
     // A camera cut discards screen-space history. A recent, unchanged
     // world surface can still be valid when the camera turns back.
+    if (cut || this.scene !== scene) this.invalidateLighting();
     if (this.motion.renewed || this.scene !== scene || this.camera !== camera || this.target !== target) this.reset();
-    else {
-      if (cut) this.invalidateLighting();
-      if (
-        Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
-        Math.abs(1 - scale / this.projectionScale) > 0.18) { this.frame = this.historyFrames = 0; }
-    }
+    else if (Math.abs(this.rotation.dot(this.current)) < 0.94 || this.eye.distanceToSquared(this.position) > 16 ||
+        Math.abs(1 - scale / this.projectionScale) > 0.18) this.reset();
     for (let i = 0; i < this.shadowIds.length; i++) {
       const id = lights[i]?.id ?? -1;
       const kept = this.historyFrames > 0 && id >= 0 && this.shadowIds[i] === id;
@@ -1067,13 +1056,6 @@ export class TemporalFilter {
     return this.filtered;
   }
 
-  bindReflectionResolve(entries: GPUBindGroupEntry[]) {
-    entries.push(
-      { binding: 32, resource: this.velocity!.createView() },
-      { binding: 35, resource: this.history[2]!.createView() }
-    );
-  }
-
   // Adaptive sampling and reflections can consume motion before shading. All
   // other paths keep the original single compute pass after ray tracing.
   reprojectFirst(encoder: GPUCommandEncoder, width: number, height: number) {
@@ -1082,12 +1064,6 @@ export class TemporalFilter {
     compute.setBindGroup(0, this.groups[this.parity]!);
     compute.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
     compute.end();
-  }
-
-  bindProbes(uniform: GPUBuffer, outputs: GPUTexture[]) {
-    if (this.usesLightingHistory && this.history[1])
-      this.probes?.bind(uniform,this.guides,this.history[1],outputs[1]);
-    else this.probes?.invalidate();
   }
 
   encode(encoder: GPUCommandEncoder, outputs: GPUTexture[], reprojected = false) {
@@ -1117,7 +1093,6 @@ export class TemporalFilter {
       filter.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
       filter.end();
     }
-    this.probes?.encode(encoder,this.parity);
   }
 
   resize(device?: GPUDevice, width = 0, height = 0) {
@@ -1136,7 +1111,6 @@ export class TemporalFilter {
       this.previousJitter.x *= width / old.width;
       this.previousJitter.y *= height / old.height;
     } else this.reset();
-    this.probes?.resize();
     this.velocity?.destroy();
     this.velocity = undefined;
     for (const list of [this.filtered, this.history, this.guides, this.moments]) {
@@ -1157,7 +1131,6 @@ export class TemporalFilter {
   dispose() {
     this.resize();
     this.motion.dispose();
-    this.probes?.dispose();
     this.camera = this.scene = this.target = undefined;
   }
 }
