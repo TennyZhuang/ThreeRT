@@ -772,6 +772,7 @@ if (!log.includes("hardware ray queries: true")) {
     assert.deepEqual(rgb("one",160),[0,0,0]);
     assert.deepEqual(rgb("empty",480),[0,0,0]);
   }
+  await runFixture("light-grid", /light grid checks passed/);
   await runFixture("hit-lighting",/hit lighting checks passed/);
   {
     const pick=(name:string)=>{
