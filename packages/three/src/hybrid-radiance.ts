@@ -117,7 +117,8 @@ fn radianceSlot(p: vec3f, n: vec3f, level: i32, claim: bool) -> u32 {
   }
   // Another ray can take a free cell first, for the same surface or for a
   // different one. The exchange can also fail for no reason.
-  for (var i = 0u; claim && i < 4u;) {
+  var i = 0u;
+  for (var tries = 0u; claim && i < 4u && tries < 16u; tries++) {
     let slot = (key.x + i) & ${cells - 1}u;
     let owner = atomicCompareExchangeWeak(&radianceCells[slot].tag, 0u, key.y);
     if (owner.exchanged) { radianceCells[slot].position = (vec3f(voxel) + 0.5) * exp2(f32(level)); }

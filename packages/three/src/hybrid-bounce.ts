@@ -1586,11 +1586,13 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, band
     let ng = h.input.ng;
     ${sharesRadiance ? `var fills = false;
     // Opaque lit surfaces share their light between rays. A narrow lobe or
-    // a nearby hit needs more detail than a cell holds.
-    if (row.geometry.w <= 0.5 && (u32(row.inputs.w) & 2u) == 0u${layers ? " && row.optics.z < 2.0" : ""}) {
+    // a nearby hit needs more detail than a cell holds. It fills none either,
+    // so that training rays show what all others do.
+    if (row.geometry.w <= 0.5 && (u32(row.inputs.w) & 2u) == 0u${layers ? " && row.optics.z < 2.0" : ""} &&
+        hit.t * pathSpread > cellWidth(p)) {
       let first = pathTrains && step == 0u && claims == 0u;
       if (first) { known = hitLight(findCell(p, ng, d, false)); }
-      else if (hit.t * pathSpread > cellWidth(p)) {
+      else {
         let light = hitLight(findCell(p, ng, d, false));
         countLookup(light.w > 0.0);
         if (light.w > 0.0) {
