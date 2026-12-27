@@ -215,7 +215,7 @@ if (!log.includes("hardware ray queries: true")) {
   assert.ok(report.draws[0].compiled.includes("positionNode"));
   assert.ok(report.draws[1].compiled.includes("roughnessNode"));
   assert.equal(report.draws[1].issues[0].slot, "emissiveNode");
-  assert.equal(report.draws[3].issues[0].reason, "positionNode");
+  assert.equal(report.draws[3].issues[0].reason, "vertexNode");
   const timeline = JSON.parse(reportLog.match(/^\[log\] threeRT-timeline (\{[^\n]+\})/m)![1]);
   assert.equal(timeline.frames.length,3);
   const flash = timeline.findings.find((f: {draw: {object: string}}) => f.draw.object === "Transient");
@@ -1203,6 +1203,8 @@ if (!log.includes("hardware ray queries: true")) {
   await runFixture("gpu-vertices", /gpu vertices checks passed/);
   // Two of the sheets have rounded normals, so that a few rays go another way.
   for (let step = 0; step < 4; step++) equivalent(`gpu-vertices-cpu-${step}`, `gpu-vertices-gpu-${step}`, 0.03, 255);
+  await runFixture("vertex-node", /vertex node checks passed/);
+  for (let step = 0; step < 4; step++) equivalent(`vertex-node-cpu-${step}`, `vertex-node-gpu-${step}`, 0.05, 255);
   await runFixture("program-names",/program name checks passed/);
   equivalent("names-written","names-direct");
   await runFixture("local-values",/local value checks passed/);
