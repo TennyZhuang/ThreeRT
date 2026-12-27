@@ -777,6 +777,7 @@ if (!log.includes("hardware ray queries: true")) {
     equivalent(`effects-shared-${step}`, `effects-apart-${step}`);
   }
   await runFixture("object-color", /object color checks passed/);
+  await runFixture("reflected-brightness", /reflected brightness checks passed/);
   await runFixture("single-sprites", /single sprite checks passed/);
   for (const step of ["first", "moved", "fewer", "more", "turned", "quiet"]) {
     equivalent(`sprites-joined-${step}`, `sprites-alone-${step}`);
@@ -912,7 +913,8 @@ if (!log.includes("hardware ray queries: true")) {
     // In the reverse scene a white wall receives colour from the metal.
     assert.ok(mean("white-2") > mean("white-1") + 40);
     assert.ok(Math.abs(mean("white-probes") / mean("white-2") - 1) < 0.15);
-    assert.ok(mean("white-2") > mean("white-rough") + 10);
+    // The rough metal sends back as much light, but spreads it.
+    assert.ok(mean("white-2") > mean("white-rough") + 4);
     assert.ok(mean("white-rough") > mean("white-rough", 1) + 20);
     assert.ok(Math.abs(mean("white-open") - mean("white-open", 1)) < 1);
   }
