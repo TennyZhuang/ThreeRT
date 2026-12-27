@@ -274,8 +274,6 @@ export interface HybridStats {
   /** Chunks standing in for static meshes in the ray scene. */
   rayChunks: number;
   tlasBuilt: boolean;
-  /** True for an in-place TLAS update, false for a full build or no work. */
-  tlasRefit: boolean;
   triangles: number;
   materialGroups: number;
   maskedGroups: number;
@@ -445,7 +443,6 @@ export const emptyStats = (): HybridStats => ({
   visibleTriangles: false,
   rayChunks: 0,
   tlasBuilt: false,
-  tlasRefit: false,
   triangles: 0,
   materialGroups: 0,
   maskedGroups: 0,
