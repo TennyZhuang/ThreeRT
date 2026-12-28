@@ -5,11 +5,13 @@ import { view, type Plan, type SurfaceRecord } from "../src/prepare/file.ts";
 import { fit, type Room } from "../src/prepare/fit.ts";
 import { describe, prepare, type Prepared } from "../src/prepare/prepare.ts";
 import { reduce } from "../src/prepare/reduce.ts";
+import { STANDS } from "../src/prepare/sight.ts";
 import { collect } from "../src/prepare/scene.ts";
 import { decide, GROUP, linksOf, NONE, RUN } from "../src/prepare/runs.ts";
 import { between, StillLight } from "../src/prepare/still-light.ts";
 import { gaps } from "../src/prepare/gap.ts";
 import { tracer, tree } from "../src/prepare/trace.ts";
+import { shown } from "../src/prepare/shown.ts";
 import { shares, under } from "../src/prepare/under.ts";
 
 type Shape = { position: Float32Array; index: ArrayLike<number>; runs: Uint32Array; groups: Float32Array };
@@ -45,7 +47,7 @@ const standing = (corners: Float32Array) => tree(Float32Array.from({ length: cor
 const alone = (corners: Float32Array, side: (triangle: number) => number, crowd = false) => {
   const n = corners.length / 11;
   return reduce({
-    surfaces: [{ soup: shared(corners), corner: 0, importance: 1, crowd }], ids: shared(new Uint32Array(n)), seen: shared(Uint8Array.from({ length: n / 3 }, (_, t) => side(t))),
+    surfaces: [{ soup: shared(corners), corner: 0, importance: 1, crowd, thin: false }], ids: shared(new Uint32Array(n)), seen: shared(Uint8Array.from({ length: n / 3 }, (_, t) => side(t))),
     open: shared(new Float32Array(1).fill(2)), light: shared(new Uint8Array(1).fill(200)), channels: 1, weights: [0.04], tree: standing(corners), world: new T.Matrix4().elements, eye: 1.6,
   })(0);
 };
@@ -92,6 +94,23 @@ test("a wall of stones loses their sides once a joint is less than two pixels, a
   assert(far.triangles < 2 * many, `${far.triangles} triangles for ${many} stones`);
 });
 
+test("a level that lies behind what it stands for has the look of that", () => {
+  // Red stones in the light, two of them, and black mortar five centimetres behind them that has none.
+  const face = (x: number, y: number, z: number, w: number, h: number, red: number) => { const s = soup(new T.PlaneGeometry(w, h).translate(x, y, z)); for (let o = 0; o < s.length; o += 11) s.set([red, 0, 0], o + 6); return s; };
+  const wall = joined([face(-0.5, 0, 0.05, 0.96, 1, 1), face(0.5, 0, 0.05, 0.96, 1, 0.25), face(0, 0, 0, 4, 1, 0)]), n = wall.length / 11, light = new Uint8Array(n).fill(200, 0, 12);
+  const front = shown(standing(wall), new T.Matrix4().elements, Uint32Array.from({ length: n }, (_, i) => i), new Uint8Array(n / 3).fill(1), light, 1);
+  const look = (x: number, z: number, error: number, red: number, bright: number) => { const to = { color: [red, 0, 0] as [number, number, number], light: Uint8Array.of(bright) }; front(Float32Array.of(x, 0, z), Float32Array.of(0, 0, 1), 0, error, to, wall, 0); return [to.color[0], to.light[0]]; };
+  assert.deepEqual(look(-0.5, 0, 0.1, 0, 0), [1, 200]);
+  // A finer level knows them apart: there the mortar is not seen, and nobody asks.
+  assert.deepEqual(look(-0.5, 0, 0.02, 0, 0), [0, 0]);
+  // Beside the stones it is what one sees.
+  assert.deepEqual(look(1.5, 0, 0.1, 0, 0), [0, 0]);
+  // A stone's own corner keeps its colour beside the next one, and gets the light of around it: most of that of the stones.
+  const [red, bright] = look(-0.03, 0.05, 0.1, 1, 90);
+  assert.equal(red, 1);
+  assert(bright > 170 && bright < 200, String(bright));
+});
+
 test("what lies open between things is no side of a joint", () => {
   // An alley whose floor ends inside the walls around it, a board of 1 cm in the open, and a box half a centimetre from a wall.
   const quad = (a: number[], b: number[], c: number[], d: number[]) => [a, b, c, a, c, d].flat(), floor = quad([-1.2, 0, 4], [1.2, 0, 4], [1.2, 0, 0], [-1.2, 0, 0]);
@@ -103,6 +122,18 @@ test("what lies open between things is no side of a joint", () => {
   assert(Math.abs(at(side, 0.02) - 0.005) < 1e-4, String(at(side, 0.02)));
   assert.equal(at(right, 0.02), Infinity);
   assert(Math.abs(at(left, 2.5) - 2) < 0.02, String(at(left, 2.5)));
+});
+
+test("a curtain behind a window is no side of a joint", () => {
+  // A wall from which 0.4 m by 1 m are missing, and a curtain 4 cm behind it that is larger than the window.
+  const quad = (a: number[], b: number[], c: number[], d: number[]) => [a, b, c, a, c, d].flat(), upright = (x0: number, y0: number, x1: number, y1: number, z: number) => quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]);
+  const inner = (x0: number, y0: number, x1: number, y1: number) => quad([x1, y0, 0], [x0, y0, 0], [x0, y1, 0], [x1, y1, 0]), curtain = upright(-0.4, 0.8, 0.4, 2.2, -0.04), behind = upright(-0.9, 0.8, -0.5, 2.2, -0.04);
+  const wall = [[-2, 0, -0.2, 3], [0.2, 0, 2, 3], [-0.2, 0, 0.2, 1], [-0.2, 2, 0.2, 3]].flatMap(([a, b, c, d]) => [...upright(a, b, c, d, 0.1), ...inner(a, b, c, d)]);
+  const all = Float32Array.from([...wall, ...curtain, ...behind]), away = gaps(tree(all, new Uint32Array(all.length / 9)), new T.Matrix4().elements, 1.6);
+  for (const t of [0, 9]) {
+    assert.equal(away(curtain.slice(t, t + 9), 0.05), Infinity);
+    assert(Math.abs(away(behind.slice(t, t + 9), 0.05) - 0.04) < 1e-3);
+  }
 });
 
 test("of a crowd there are fewer and larger parts from afar, as much of them as before", async () => {
@@ -237,6 +268,18 @@ test("a scene is prepared from its objects and what is said of them", async (t) 
     assert(small.plan.loss > whole.plan.loss);
     assert.equal(small.plan.surfaces.length, plan.surfaces.length);
     for (const s of small.plan.surfaces) assert.equal(s.under!.count, s.runs.count / RUN);
+  });
+  await t.test("each square keeps places that a camera can be at, and so does a share", () => {
+    const { table, eyes, ground, square, from, size: [wide] } = plan.sight, rows = view<Uint32Array>(data, table), at = view<Float32Array>(data, eyes!), each = at.length / 3 / ground.count, [low, high] = plan.within.eyes, floor = view<Float32Array>(data, ground);
+    assert.equal(each, STANDS);
+    rows.forEach((row, i) => {
+      for (let k = 3 * each * (row - 1); row && k < 3 * each * row; k += 3) {
+        assert(Math.floor((at[k] - from[0]) / square) === i % wide && Math.floor((at[k + 2] - from[1]) / square) === Math.floor(i / wide));
+        assert(at[k + 1] >= floor[row - 1] + low - 1e-3 && at[k + 1] < floor[row - 1] + high + square);
+      }
+    });
+    const share = fit(plan, data, room(1e9));
+    assert.equal(share.plan.sight.eyes!.count, at.length);
   });
   await t.test("the table knows a wall", () => {
     const { table, codes, size: [wide], from, square } = plan.sight, rows = view<Uint32Array>(data, table), bytes = view<Uint8Array>(data, codes), row = rows[Math.floor((0 - from[0]) / square) + Math.floor((6 - from[1]) / square) * wide];

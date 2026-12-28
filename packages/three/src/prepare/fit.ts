@@ -3,7 +3,7 @@
 // The finest levels go first, where no camera gets close enough to miss them. Then those go that a picture loses the
 // least by for the vertices they take, until it fits. What is left is a prepared scene of the same form.
 import { Bytes, view, type Channel, type Plan, type SurfaceRecord } from "./file.ts";
-import { GROUP, linksOf, NONE, RUN, spread } from "./runs.ts";
+import { GROUP, linksOf, NONE, RUN, upward } from "./runs.ts";
 import { SMALLEST } from "./sight.ts";
 
 export type Room = {
@@ -59,6 +59,8 @@ function losses(plan: Plan, data: ArrayBufferLike, radians: number) {
 }
 
 export function fit(plan: Plan, data: ArrayBufferLike, room: Room): Fitted {
+  // It may come from a file that nobody checked.
+  if (!(room.radians > 0 && room.vertex > 0 && room.index > 0 && room.light?.length)) throw new Error("fit: a room says its geometry, vertex, index, radians and light");
   const lost = losses(plan, data, room.radians), mark = plan.surfaces.map((s) => new Uint8Array(s.vertices)), surfaces = plan.surfaces.map((s, i) => {
     const runs = view<Uint32Array>(data, s.runs), index = view<Uint32Array>(data, s.index), links = linksOf(runs, s.groups.count / GROUP), loss = lost(s), into: number[][] = Array.from(loss, () => []), made: number[][] = Array.from(loss, () => []), seen = mark[i];
     for (let r = 0; r < runs.length; r += RUN) { if (runs[r + 2] !== NONE) made[runs[r + 2]].push(r); if (runs[r + 3] !== NONE) into[runs[r + 3]].push(r); }
@@ -74,27 +76,34 @@ export function fit(plan: Plan, data: ArrayBufferLike, room: Room): Fitted {
     });
     // A group goes after all that it stands on.
     for (let k = 0; k < links.length; k += 2) worth[links[k + 1]] = Math.max(worth[links[k + 1]], worth[links[k]]);
-    return { runs, index, links, loss, worth, good: new Uint8Array(loss.length) };
+    const [from, to] = [2, 3].map((k) => Array.from({ length: runs.length / RUN }, (_, r) => runs[RUN * r + k]));
+    return { runs, index, loss, worth, order: upward(loss.length, from, to), good: new Uint8Array(loss.length) };
   });
-  const weigh = (least: number) => surfaces.reduce((sum, one, i) => {
+  // The groups in the order in which they go. With many levels all that stand on one another can be worth the same: there
+  // they go one by one too, from below, so that no more of them go than have to.
+  const queue = surfaces.flatMap(({ worth, order, good }) => Array.from(order, (g, rank) => ({ good, g, worth: worth[g], rank }))).sort((a, b) => a.worth - b.worth || a.rank - b.rank);
+  /** Whether it fits without the first so many. */
+  const fits = (gone: number) => {
+    queue.forEach(({ good, g }, k) => { good[g] = Number(k < gone); });
     let vertices = 0, indices = 0;
-    const seen = mark[i].fill(0), { good } = one;
-    one.worth.forEach((w, g) => { good[g] = Number(w <= least); });
-    spread(one.links, good);
-    for (let r = 0; r < one.runs.length / RUN; r++) if (!good[one.runs[RUN * r + 3]]) {
-      const first = one.runs[RUN * r], end = first + one.runs[RUN * r + 1];
-      indices += end - first;
-      for (let k = first; k < end; k++) { const v = one.index[k]; if (!seen[v]) { seen[v] = 1; vertices++; } }
-    }
-    return { vertices: sum.vertices + vertices * room.vertex, indices: sum.indices + indices * room.index };
-  }, { vertices: 0, indices: 0 });
-  const { geometry } = room, fits = (least: number) => { const { vertices, indices } = weigh(least); return typeof geometry === "number" ? vertices + indices <= geometry : vertices <= geometry.vertices && indices <= geometry.indices; };
-  if (!fits(0)) {
-    const steps = Float64Array.from(surfaces.flatMap(({ worth }) => [...worth])).sort();
-    let low = 0, high = steps.length - 1;
-    if (!steps.length || !fits(steps[high])) throw new Error(`fit: ${JSON.stringify(geometry)} bytes are not enough for the coarsest level`);
-    while (low < high) { const middle = (low + high) >> 1; if (fits(steps[middle])) high = middle; else low = middle + 1; }
-    fits(steps[high]);
+    surfaces.forEach(({ runs, index, good }, i) => {
+      const seen = mark[i].fill(0);
+      for (let r = 0; r < runs.length; r += RUN) if (!good[runs[r + 3]]) {
+        indices += runs[r + 1];
+        for (let k = runs[r]; k < runs[r] + runs[r + 1]; k++) if (!seen[index[k]]) { seen[index[k]] = 1; vertices++; }
+      }
+    });
+    vertices *= room.vertex; indices *= room.index;
+    return typeof geometry === "number" ? vertices + indices <= geometry : vertices <= geometry.vertices && indices <= geometry.indices;
+  };
+  const { geometry } = room;
+  // What nobody would miss goes in any case.
+  let low = queue.findIndex(({ worth }) => worth > 0), high = queue.length;
+  if (low < 0) low = high;
+  if (!fits(low)) {
+    if (!fits(high)) throw new Error(`fit: ${JSON.stringify(geometry)} bytes are not enough for the coarsest level`);
+    while (low < high) { const middle = (low + high) >> 1; if (fits(middle)) high = middle; else low = middle + 1; }
+    fits(high);
   }
   // Of groups that are gone one above the other, the last is what is drawn.
   let loss = 0;
@@ -149,7 +158,7 @@ export function fit(plan: Plan, data: ArrayBufferLike, room: Room): Fitted {
   const { air } = plan;
   const fitted = {
     ...plan, radians: room.radians, loss, channels: picked.map((c) => plan.channels[c]), surfaces: records, runs: total,
-    sight: { ...plan.sight, table: bytes.add(rows.slice()), codes: bytes.add(codes2), ground: bytes.add(view<Float32Array>(data, plan.sight.ground).slice()) }, air: air && { ...air, data: bytes.add(view<Uint8Array>(data, air.data).slice()) }, bytes: 0,
+    sight: { ...plan.sight, table: bytes.add(rows.slice()), codes: bytes.add(codes2), ground: bytes.add(view<Float32Array>(data, plan.sight.ground).slice()), ...(plan.sight.eyes && { eyes: bytes.add(view<Float32Array>(data, plan.sight.eyes).slice()) }) }, air: air && { ...air, data: bytes.add(view<Uint8Array>(data, air.data).slice()) }, bytes: 0,
   };
   fitted.bytes = bytes.size;
   return { plan: fitted, bytes };
