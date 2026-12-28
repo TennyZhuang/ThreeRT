@@ -39,6 +39,7 @@ function mapsWGSL(count: number | "table", packed: boolean, channels: boolean, b
   if (!count && !packed) return `
 fn mapLevel(slot: f32, uv: vec2f, transform: bool, level: f32) -> vec4f { return vec4f(1.0); }
 fn mapGrad(slot: f32, uv: vec2f, transform: bool, pixel: mat2x2f, offset: vec2f) -> vec4f { return vec4f(1.0); }
+fn mapRise(slot: f32, uv: vec2f) -> vec2f { return vec2f(0); }
 fn mapSize(slot: f32, level: u32) -> vec2u { return ${size}; }
 fn modelTexture(model: vec4f, uv: vec2f, meshUV: bool) -> vec4f { return vec4f(1); }
 fn loadAt(slot: f32, pos: vec2i, level: u32) -> vec4f { return ${texel}; }
@@ -133,7 +134,14 @@ fn mapGrad(slot: f32, uv: vec2f, transform: bool, pixel: mat2x2f, offset: vec2f)
   axes = axes * exp2(params.textureBias);
   ${read((image, filter) => `textureSampleGrad(${image}, ${filter}, xy, axes[0], axes[1])`, packed ? "packedMap(slot, xy)" : "vec4f(1)")}
 }
-${channels ? `fn mapPixel(slot: f32) -> mat2x2f { return channelPixel((u32(transforms[u32(slot)-1u].x.w) >> 4u)&3u, uvPixel); }` : ""}
+// How much higher a bump map is at the next two pixels. Three.js reads it at "uv", whatever channel the texture names.
+fn mapRise(slot: f32, uv: vec2f) -> vec2f {
+  let t = transforms[u32(slot)-1u];
+  let m = mat2x2f(t.x.x, t.y.x, t.x.y, t.y.y);
+  let xy = m * uv + vec2f(t.x.z, t.y.z);
+  let next = m * uvPixel;
+  return vec2f(mapGrad(slot,xy,false,next,next[0]).r, mapGrad(slot,xy,false,next,next[1]).r) - mapGrad(slot,xy,false,next,vec2f(0)).r;
+}
 `;
 }
 
@@ -152,8 +160,9 @@ ${cubeWGSL(cubes)}
 ${fieldsWGSL(own, code)}
 ${uv ? `// How much of uv0 a unit of length of the object has, along u and along v (surface.ts).
 fn uvDensity(word: u32) -> vec2f {
-  let code = (vec2u(word) >> vec2u(16u,23u)) & vec2u(127u);
-  return select(exp2(0.25*vec2f(code)-16.0), vec2f(0), code == vec2u(0u));
+  let code = vec2f((vec2u(word) >> vec2u(16u,23u)) & vec2u(127u));
+  let ratio = exp2((code.y-64.0)/12.0);
+  return select(exp2(0.25*code.x-16.0)*min(vec2f(1),vec2f(1.0/ratio,ratio)), vec2f(0), code.x == 0.0);
 }` : ""}
 // The two sides of a pixel of the view for each unit of the way from the eye, first to this point and from there along d.
 // They turn with the ray, like the picture in a mirror.
@@ -190,10 +199,9 @@ fn ${name}(i: MatIn, row: MaterialRow, m: Material) -> HitMaterial {
     ${cases}
     default: {}
   }
-  // Generated normalMap nodes and classic tangent maps agree at the
-  // geometric horizon, including degenerate or reversed tangent frames.
-  if (!(dot(o.normal,i.ng) > 0.0)) { o.normal = i.n; }
-  if (!(dot(fx.coatNormal,i.ng) > 0.0)) { fx.coatNormal = i.n; }
+  // (A program can also bring no direction at all.)
+  if (!(dot(o.normal,o.normal) > 0.0)) { o.normal = i.n; }
+  if (!(dot(fx.coatNormal,fx.coatNormal) > 0.0)) { fx.coatNormal = i.n; }
   return HitMaterial(o, saturate(coat), localEnv, fx);` : "return layer;"}
 }`;
 
