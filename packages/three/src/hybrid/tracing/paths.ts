@@ -1,6 +1,9 @@
 // What a ray finds: the tables of the materials at its hits, their shading, and the paths that go on from there. The
 // types, tangent normals and BSDF math come from the native GPU library.
 import { mirrorMask, traceQuery, softParticleGap } from "../materials/alpha.ts";
+import { surfaceIntersection } from "./hit-queue-wgsl.ts";
+import { LAYERS } from "../scene/particles.ts";
+import { layerCapacity } from "../view/view.ts";
 import { attributesWGSL, channelsWGSL, columnPixelWGSL } from "../scene/attributes.ts";
 import { decalsWGSL } from "../scene/decals.ts";
 import { gradientWGSL } from "../lights/environment.ts";
@@ -227,6 +230,7 @@ export interface PathLayout {
   solidCandidates: boolean;
   decals: boolean;
   layers: boolean;
+  particles: boolean;
   soft: boolean;
   /** An object of a batch can be less opaque than its material. */
   fades: boolean;
@@ -240,16 +244,33 @@ export interface PathLayout {
   reflected: boolean;
 }
 
+// Without room for all of them the farthest ones wait for the next query. On the diagonal of a quad a ray meets both of
+// its triangles, equally far or almost.
+const holdSheet = /* wgsl */ `if (resolved.row.optics.z >= 2.0 && inWorldSpace(resolved.row)) {
+          let triangle = c.primitive_index | select(0u,0x80000000u,c.front_face);
+          let room = layerBudget - sheets;
+          var at = holds;
+          while (at > 0u && held[at-1u].t > c.t) { at--; }
+          let sheet = HeldSheet(c.t,c.instance_custom_data,c.geometry_index,triangle,c.barycentrics);
+          if ((at > 0u && sameQuad(held[at-1u],sheet)) || (at < holds && sameQuad(held[at],sheet))) { continue; }
+          more = more || holds == room;
+          if (at == room) { continue; }
+          holds = min(holds+1u,room);
+          for (var k = holds-1u; k > at; k--) { held[k] = held[k-1u]; }
+          held[at] = sheet;
+          continue;
+        }`;
+
 /** Follows a ray through the scene and brings back its light, for every effect that traces for light. */
 export function pathsWGSL(layout: PathLayout, use: PathUse, queued = false) {
   const {
     surfaces, decalSurfaces, volumes, lights: lightCases, directs: directCases, outputs: outputCases, candidates, solidCandidates,
-    decals, layers, soft, fades, physicalFlags, sceneFog, localMedia, finiteLightSpecular, sharesRadiance, bounces, reflected,
+    decals, layers, particles, soft, fades, physicalFlags, sceneFog, localMedia, finiteLightSpecular, sharesRadiance, bounces, reflected,
   } = layout;
   const receivers = use === "receivers";
   // Neither the shortcuts of the reflections nor their counters are for any other ray.
   const reflection = receivers ? layout.reflection : reflectionWGSL("hardware", false);
-  const continued = sharesRadiance || bounces > 1;
+  const continued = sharesRadiance || bounces > 1, stacks = layers && particles;
   return /* wgsl */ `
 ${finiteLightSpecular ? diskWGSL : ""}
 ${soft ? softParticleGap(solidCandidates) : ""}
@@ -487,6 +508,13 @@ fn sharedAtHit(resolved: ResolvedHit, bary: vec2f, t: f32, origin: vec3f, d: vec
   let air = mediumSegment(origin + d * rayStart, p, 0.0, (u32(props.bump.w) & 1u) == 0u);
   return vec4f(air.rgb + air.w * light.rgb, light.w);` : "return light;"}
 }` : ""}
+${stacks ? `${queued ? "" : surfaceIntersection}
+const WORLD = mat4x3f(1,0,0, 0,1,0, 0,0,1, 0,0,0);
+// A billboard on the way of a ray. The highest bit of the triangle is its side.
+struct HeldSheet { t: f32, slot: u32, geometry: u32, triangle: u32, bary: vec2f }
+fn sameQuad(a: HeldSheet, b: HeldSheet) -> bool {
+  return a.triangle/2u == b.triangle/2u && a.geometry == b.geometry && a.slot == b.slot;
+}` : ""}
 fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, sharp: bool, band: f32) -> vec4f {${reflection.before}
   var result = vec3f(0);
   var throughput = vec3f(1);
@@ -504,12 +532,27 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, shar
   var lights = ${sharesRadiance ? "pathLights" : "0u"};
   // Layer crossings and refractions do not consume the specular bounce budget.
   ${layers ? "var sheets = 0u; var lastSheet = -1.0; let layerBudget = params.transparentLayers;" : ""}
+  ${stacks ? `// Billboards in one plane that the ray meets from behind: where they end, and what the path had in front of them.
+  var stackEnd = -1.0;
+  var stackLight = vec3f(0);
+  var stackThroughput = vec3f(0);
+  // One query finds all of them up to the next surface, nearest first. The path meets them in turn, and then the surface.
+  var held: array<HeldSheet,${layerCapacity}>;
+  var holds = 0u;
+  var more = false;
+  ${queued ? `var taken = select(1u,0u,resumes);
+  var solid = firstIntersection;` : `var taken = 1u;
+  var solid: SurfaceIntersection;`}` : ""}
   let crossingBudget = params.transmissionCrossings;
   var crossings = 0u;
   ${sceneFog || localMedia ? "var travelled = 0.0;" : ""}
-  for (var ix = 0u; ix < segments + crossingBudget${layers ? " + layerBudget" : ""}; ix++) {
+  for (var ix = 0u; ix < segments + crossingBudget${layers ? " + layerBudget" : ""}${stacks ? " + 1u" : ""}; ix++) {
     ${layers ? "let passed = max(begin, lastSheet);" : ""}
-    ${queued ? "var hit = firstIntersection; if (ix > 0u || !resumes) {" : ""}
+    ${stacks ? `// One that turns out to be clear does not use up a layer, so that there can be room for more.
+    if (taken > holds || (taken == holds && more && sheets < layerBudget)) {
+    holds = 0u;
+    taken = 0u;
+    more = false;` : queued ? "var hit = firstIntersection; if (ix > 0u || !resumes) {" : ""}
     var q: ray_query;
     ${reflection.event("pathQueries")}
     ${layers ? `let pathMask = select(select(4u,16u,crossings>=crossingBudget),
@@ -523,11 +566,21 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, shar
     let lower = select(begin,min(passed + advance,reach),lastSheet>=0.0);
     lastSheet = -1.0;` : ""}
     ${traceQuery("q", layers ? "pathMask | mirrored" : "pathMask", "reach", "d", candidates, false, layers, "pathMask", layers ? "lower" : "begin", "pixelFrom(start,d) * pixelGrowth(walked + c.t)",
-      receivers ? "DRAWN_SIDES" : use === "probes" ? "pathSides" : "")}
-    ${queued ? `let next = rayQueryGetCommittedIntersection(&q);
-    hit = SurfaceIntersection(next.kind,next.t,next.instance_custom_data,next.geometry_index,next.primitive_index,
+      receivers ? "DRAWN_SIDES" : use === "probes" ? "pathSides" : "", stacks ? holdSheet : "")}
+    ${stacks || queued ? `let next = rayQueryGetCommittedIntersection(&q);
+    ${stacks ? "solid" : "hit"} = SurfaceIntersection(next.kind,next.t,next.instance_custom_data,next.geometry_index,next.primitive_index,
       next.barycentrics,next.front_face,next.object_to_world,next.world_to_object);
     }` : "let hit = rayQueryGetCommittedIntersection(&q);"}
+    ${stacks ? `var hit = solid;
+    if (taken < holds && (solid.kind == 0u || held[taken].t < solid.t)) {
+      let s = held[taken];
+      hit = SurfaceIntersection(1u,s.t,s.slot,s.geometry,s.triangle & 0x7fffffffu,s.bary,s.triangle >= 0x80000000u,WORLD,WORLD);
+    } else {
+      taken = holds;
+      lastSheet = -1.0;
+    }
+    taken++;
+    if (hit.t > stackEnd && all(abs(throughput) < vec3f(0.001))) { break; }` : ""}
     ${localMedia ? `// Evaluate the bounded field once, including on a sky ray.
     // Keep the march outside both branches, before loading the surface.
     ${sceneFog ? `var inFog = false;
@@ -595,6 +648,8 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, shar
       coverage = saturate(vertexAlpha * m.opacity * h.input.custom.a * props.coverage.x * mapAt(props.coverage.z,h.uv,true).r);
       ${layers ? `if (sheet) {
         lastSheet = hit.t;
+        ${stacks ? `// Found while there was a layer left. The next query leaves such surfaces out.
+        if (sheets >= layerBudget) { continue; }` : ""}
         if (coverage <= 0.0 && row.optics.z < 17.0) { continue; }
       }` : ""}
     }
@@ -664,23 +719,38 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, shar
       let additive = row.optics.z >= 5.0 && row.optics.z < 8.0;
       var radiance = baseWeight * m.emissive + lit.rgb;
       var alpha = coverage * lit.a;
+      var added = vec3f(0);
+      var weight = vec3f(1);
       ${outputCases ? `let adjusted = finalColor(h.input,h.row,props,vec4f(radiance,alpha));
       radiance = adjusted.rgb;
       alpha = saturate(adjusted.a);` : ""}
       if (customLayer(row.optics.z)) {
         let blend = customBlend(row.optics.z,radiance,alpha);
-        result += throughput * blend.added;
-        throughput *= blend.weight;
+        added = blend.added;
+        weight = blend.weight;
       }
-      else if (row.optics.z >= 14.0) { throughput *= max(vec3f(0),1.0-alpha*radiance); }
-      else if (row.optics.z >= 11.0) { throughput *= mix(vec3f(1),radiance,alpha); }
+      else if (row.optics.z >= 14.0) { weight = max(vec3f(0),1.0-alpha*radiance); }
+      else if (row.optics.z >= 11.0) { weight = mix(vec3f(1),radiance,alpha); }
       else {
-        result += throughput * alpha * radiance;
-        if (!additive) { throughput *= 1.0-alpha; }
+        added = alpha * radiance;
+        if (!additive) { weight = vec3f(1.0-alpha); }
       }
+      ${stacks ? `let behind = billboardBehind(row,resolved.triangle,d);
+      if (behind) {
+        // The camera draws the last one of them over the others. So it goes in front of what the ray met before.
+        if (hit.t > stackEnd) {
+          stackLight = result;
+          stackThroughput = throughput;
+          stackEnd = hit.t + ${LAYERS}.0*max(max(2e-5,params.normalBias*0.1),2e-6*hit.t) / max(abs(dot(d,ng)),0.05);
+        }
+        result = stackLight + stackThroughput*added + weight*(result-stackLight);
+      } else {
+        result += throughput * added;
+      }` : "result += throughput * added;"}
+      throughput *= weight;
       sheets++;
       ${reflection.event("transparentLayers")}
-      if (all(abs(throughput) < vec3f(0.001))) { ${reflection.event("attenuatedStops")} break; }
+      if (all(abs(throughput) < vec3f(0.001))${stacks ? " && !behind" : ""}) { ${reflection.event("attenuatedStops")} break; }
       continue;
     }` : ""}
     ${outputCases ? `var radiance = baseWeight*m.emissive;
@@ -763,12 +833,14 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, shar
     }` : ""}
     // One continuation ray shared by the two lobes. At the final segment
     // a local probe supplies only the unresolved specular term.
-    let baseSpec = baseWeight * reflectedColor(f0,mix(m.specular,1.0,m.metallic),nov,fx.film) * saturate(fx.ao) * (1.0-saturate(m.roughness));
-    let coatSpec = vec3f(coatF * (1.0-coat.y));
+    let baseSpec = baseWeight * reflectedColor(f0,mix(m.specular,1.0,m.metallic),nov,fx.film) * saturate(fx.ao);
+    let coatSpec = vec3f(coatF);
     let baseRay = step < segments && m.roughness <= 0.22;
     let coatRay = step < segments && coat.x > 0.0 && coat.y <= 0.22;
     if (localFallback.w > 0.0) {
-      result += throughput * localFallback.xyz * (select(baseSpec,vec3f(0),baseRay) + select(coatSpec,vec3f(0),coatRay));
+      // Nothing blurs this probe for a rough lobe, which takes less of it instead.
+      result += throughput * localFallback.xyz * (select(baseSpec*(1.0-saturate(m.roughness)),vec3f(0),baseRay) +
+        select(coatSpec*(1.0-coat.y),vec3f(0),coatRay));
     }
     ${sharesRadiance ? `if (stores) {
       pathShaded = Shaded(max(result, vec3f(0)), response, true);
