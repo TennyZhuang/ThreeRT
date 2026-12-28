@@ -16,6 +16,8 @@ console/
 │   ├── room.ts             A device's share for so many bytes and so many triangles a picture
 │   ├── share.py, pack.py   What a packer starts from, and one for renderers that draw ranges of an index buffer
 │   └── app/                One declaration, one set of TSL materials and one script that walk through any prepared scene
+├── ports/                  Hand ports: one game on one console, outside the game ([`docs/PORTS.md`](../docs/PORTS.md)).
+│   └── edinburgh/          EdinburghRT on PS3 and PS Vita, with what they still do by hand
 ├── showcase/               Shared 6-scene Vanilla Three.js r188 Showcase (one codebase for PS3, Vita & 3DS)
 │   ├── assets/             Damaged Helmet glTF mesh + PBR maps, 3 HDRIs, 2K Blue/Black Marble Earth, Moon
 │   ├── demos.ts            6 demos: Chrome & Gold Showroom, Damaged Helmet, Liquid Metal + Mirror, Living Earth + Cosmos, Instanced Wave, PBR Material Grid (3×6)
@@ -43,7 +45,7 @@ console/
 │   └── tools/              `build.ts` (`.pkb` + ARMv7 SELF + VPK) & `deploy.ts` (USB hot-deploy & capture);
 │                           for `still/`: `still.py` (its files) & `still.ts` (build, compile Cg, send, test, capture)
 ├── vc4/                    VideoCore IV backend (4× Cortex-A53 + 12 QPUs, 1280×720): TSL materials compiled to
-│                           QPU code; runtime in the `threert-vc4` repository. See [`vc4/README.md`](vc4/README.md)
+│                           QPU code; runtime in [`threert-vc4`](https://github.com/threert/threert-vc4). See [`vc4/README.md`](vc4/README.md)
 └── 3ds/                    Nintendo 3DS backend (Old/New 3DS ARM11 + DMP PICA200, 400×240 + 320×240 touch)
     ├── engine/             `pica3d.{h,c}` (hardware Fragment Lighting LUTs, 6-stage TEV, stencil mirror,
     │                       Morton RGB565/RGBA4 textures, stereoscopic 3D), `pica3d_compute.c`, `pica3d_js.{h,c}`
