@@ -344,6 +344,7 @@ fn collect_in_steps() {
 fn main() {
     #[cfg(not(target_vendor = "apple"))]
     collect_in_steps();
+    jsc::limit_heap();
     let o = opts();
     let script = std::fs::read_to_string(&o.script).unwrap_or_else(|e| panic!("read {}: {e}", o.script));
     let gpu_options = webgpu::GpuOptions {
