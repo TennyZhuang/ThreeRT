@@ -991,7 +991,7 @@ export class GPUStreaming {
   /** Triangles with 16-bit corners and four bytes a vertex. `counts`: vertices, indices, bytes of an index, and where the
    *  bytes, the indices and the corners begin. `bounds`: the least corner and the size. `tables`: what the first three bytes
    *  mean as a colour, and what the fourth means as the first texture coordinate. The buffer has positions, indices filled
-   *  up to a multiple of four bytes, and the hit records: 16 bytes a triangle for its normals and 32 for its corners. The
+   *  up to a multiple of four bytes, and the hit records: 16 bytes a triangle for its normals and 48 for its corners. The
    *  data are positions and indices once more if `keep` is set. */
   shape(file: number, offset: number, bytes: number, counts: Uint32Array, bounds: Float64Array, tables: Float32Array, keep: boolean, done: Streamed): number {
     const ticket = N.streamShape(file, offset, bytes, counts, bounds, tables, keep);

@@ -73,8 +73,8 @@ export class ShapeStream {
 
   private request(file: number, _read: ReadRange, s: Shape, keep: boolean, done: (staging: GPUBuffer | undefined, data: ArrayBuffer | string) => void) {
     const index = s.vertices * 4, corners = index + s.indices * (wide(s) ? 4 : 2);
-    // Its positions and indices, and 48 bytes of records for each triangle.
-    const size = s.vertices * 12 + s.indices * 20;
+    // Its positions and indices, and 64 bytes of records for each triangle.
+    const size = s.vertices * 12 + s.indices * 4 + s.indices / 3 * 64;
     const ask = () => {
       this.flying += size;
       this.host!.to.shape(file, s.offset, s.bytes, Uint32Array.of(s.vertices, s.indices, wide(s) ? 4 : 2, 0, index, corners), Float64Array.of(...s.min, ...s.size), this.tables, keep, (staging, data) => {

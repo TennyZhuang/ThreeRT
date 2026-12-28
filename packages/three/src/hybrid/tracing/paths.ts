@@ -158,7 +158,14 @@ ${channels ? channelsWGSL : "fn setChannels(row: MaterialRow, tri: u32, b: vec2f
 ${mapsWGSL(textures, packed, channels, own.some(({ type }) => type === loadedMap), [..."0123"].filter(c => code.includes(`gatherAt${c}(`)))}
 ${cubeWGSL(cubes)}
 ${fieldsWGSL(own, code)}
-${uv ? `// How much of uv0 a unit of length of the object has, along u and along v (surface.ts).
+${uv ? `// UV0 on a triangle, and the word with its tangent and density (surface.ts).
+struct SurfaceUV { at: vec2f, word: u32 }
+fn surfaceUV(record: u32, weights: vec3f) -> SurfaceUV {
+  let first = bitcast<vec4f>(corners[record]);
+  let last = corners[record+1u];
+  return SurfaceUV(first.xy*weights.x + first.zw*weights.y + bitcast<vec2f>(last.xy)*weights.z, last.z);
+}
+// How much of uv0 a unit of length of the object has, along u and along v (surface.ts).
 fn uvDensity(word: u32) -> vec2f {
   let code = vec2f((vec2u(word) >> vec2u(16u,23u)) & vec2u(127u));
   let ratio = exp2((code.y-64.0)/12.0);
@@ -545,12 +552,12 @@ fn spectralPath(start: vec3f, dir: vec3f, segments: u32, specularRay: bool, shar
     rayInverse = hit.world_to_object;
     rayPixel = pixelFrom(start,d) * pixelGrowth(walked + hit.t);
     ${soft ? "var" : "let"} h = readSurface(resolved, hit.barycentrics, p, d, step+1u);
-    ${soft ? "if (row.inputs.x < 0.0 && (u32(row.inputs.y) & 4u) != 0u) { h.input.power = nextOpaqueDistance(p,d); }" : ""}
+    ${soft ? "if (isMarked(row.inputs.x) && (u32(row.inputs.y) & 4u) != 0u) { h.input.power = nextOpaqueDistance(p,d); }" : ""}
     let ng = h.input.ng;
     let props = properties[u32(select(row.optics.y, -1.0-row.optics.y, row.optics.y < 0.0))];
     ${sharesRadiance ? `// A mesh that only shows its back is turned round for the rays, unless its rows are a group's (gather.ts).
     let hides = u32(props.bump.w) >> 1u;
-    let kept = hides == 2u && (DRAWN_SIDES == 0u || materials[hit.instance_custom_data].geometry.x < 0.0);
+    let kept = hides == 2u && (DRAWN_SIDES == 0u || isMarked(materials[hit.instance_custom_data].geometry.x));
     if (stops && row.optics.z <= 0.0 && hides != 0u && hit.front_face == kept) {
       pathBehind = true;
       break;

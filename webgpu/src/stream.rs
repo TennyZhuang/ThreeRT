@@ -358,10 +358,10 @@ pub fn shape(bytes: &[u8], s: &Shape) -> Option<Traced> {
     let p = Floats { data: &position, stride: 3, offset: 0 };
     let st = Floats { data: &uv, stride: 2, offset: 0 };
     let triangles = count / 3;
-    let (mut normals, mut corners) = (vec![0u32; triangles * 4], vec![0u32; triangles * 8]);
+    let (mut normals, mut corners) = (vec![0u32; triangles * 4], vec![0u32; triangles * 12]);
     pack::normals(p, None, ids, count, &mut normals, 0)?;
-    pack::colors(Floats { data: &color, stride: 3, offset: 0 }, 3, ids, count, &mut corners, 0, 8)?;
-    pack::uv(p, st, Some(st), ids, count, &mut corners, 4, 8)?;
+    pack::colors(Floats { data: &color, stride: 3, offset: 0 }, 3, ids, count, &mut corners, 0, 12)?;
+    pack::uv(p, st, Some(st), ids, count, &mut corners, 4, 12)?;
     let mut index = list.to_vec();
     index.resize(index.len().next_multiple_of(4), 0);
     Some(Traced { position, index, normals, corners })
@@ -455,7 +455,7 @@ mod tests {
         // The face looks along z, and so do the corners.
         assert_eq!(t.normals, [1022 << 20 | 511 << 10 | 511; 4]);
         assert_eq!(t.corners[..4], [0xff, 0xff00, 0xff0000, 1f32.to_bits()]);
-        assert_eq!([t.corners[4], t.corners[5] & 0xffff], [0, 0x57f0]);
+        assert_eq!(t.corners[4..10], [0f32, 0., 127., 0., 255., 0.].map(f32::to_bits));
         assert!(shape(&bytes[..bytes.len() - 2], &s).is_none());
         assert!(shape(&bytes, &Shape { position_at: 0, index_at: 0, ..s }).is_none());
     }
