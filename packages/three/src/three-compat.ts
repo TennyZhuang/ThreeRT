@@ -56,8 +56,23 @@ export interface NativeWorld {
   commitFrame?(): void;
   /** Physical instance-buffer offsets can move independently of ray slots. */
   bindSlots?(id: number, slots: Int32Array, count: number): boolean;
+  /** Whether the committed slots are still those of the batch alone. */
+  holds?(id: number, slots: Int32Array): boolean;
   /** Visit the committed slots as one group. Undefined requests individual submission. */
-  retainBatch?(id: number, slots: Int32Array, count: number, moved: boolean): number | undefined;
+  retainBatch?(id: number, slots: Int32Array, moved: boolean): number | undefined;
+  /** One copy of a group visited in this frame is gone. */
+  leave?(slot: number): void;
+  /** The GPU can place the copies of a batch (`SYNC_PLACE`). */
+  readonly places?: boolean;
+  /** How many copies have moved of a batch that the GPU places. Adds where they are and were to `regions`, which begins
+   * with the number of balls in it, four numbers each, or gets `~` of that if there was no room for all. `balls` has the
+   * one around the shape, or one for each copy. */
+  moved?(id: number, balls: Float32Array, regions: Float64Array): number;
+  /** Where the copies stood when the batch was last synchronized, as matrices. Leaves out those that were not there. */
+  poses?(id: number, out: Float32Array): boolean;
+  /** Has the GPU write how far the copies came since the last frame. `rows` has pairs of a batch and its first row, and
+   * `movers` for each slot one more than the row while the copy moves, or zero. */
+  writeMotion?(movement: GPUBuffer, movers: GPUBuffer | undefined, rows: Uint32Array, length: number): void;
   /** Discard incomplete membership without changing the already built ray scene. */
   discardBindings?(): void;
   upsertMesh(

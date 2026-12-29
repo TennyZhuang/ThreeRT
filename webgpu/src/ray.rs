@@ -23,6 +23,7 @@ pub(crate) fn texture_tables(have: wgpu::Features, limits: &wgpu::Limits) -> boo
 
 pub(crate) mod chunks;
 pub(crate) mod pack;
+pub(crate) mod placing;
 mod refresh;
 
 // This text is linked only by the native ray-query feature. Its source is
@@ -101,6 +102,7 @@ pub struct Scene {
     slots: Vec<Option<Geometry>>,
     geometries: HashMap<Geometry, GeometryEntry>,
     packing: Packing,
+    placing: Option<placing::Placing>,
     tlas: Option<RayScene>,
     pub(crate) view: Option<threert_reconstruction::hybrid::View>,
     /// The one before it, at another size. A quality controller often goes back to that, and a scaler is slow to make.
@@ -152,6 +154,12 @@ impl Scene {
             slot != u32::MAX && !matches!(self.slots.get(slot as usize), Some(Some(_)))
         }) {
             return false;
+        }
+        // Their poses have gone out with the build. From here on the GPU has them, and moves them.
+        if let Some(top) = self.tlas.as_mut().filter(|top| top.placeable()) {
+            for &slot in slots.iter().filter(|&&slot| slot != u32::MAX) {
+                top.leave_to_shader(slot as usize);
+            }
         }
         self.world.bind_ray_slots(id, slots)
     }
@@ -420,23 +428,19 @@ fn transaction(
         decode_rows(words, sections, limit, &mut seen)?
     };
     for &id in batches {
+        let id = crate::world::PrimitiveId(id);
+        if scene.world.placed_batch(id).is_some() {
+            continue; // the GPU has its poses
+        }
         let batch = scene
             .world
-            .ray_batch(crate::world::PrimitiveId(id))
+            .ray_batch(id)
             .ok_or("buildRayScene: stale or empty retained batch")?;
         if batch.moved.len() > limit.saturating_sub(updates.len()) {
             return Err("buildRayScene: too many retained instances".into());
         }
         let m = batch.mesh;
-        let buffers = [
-            m.pos_buf,
-            m.vertex_count,
-            0,
-            m.idx_buf,
-            m.idx_count,
-            m.idx_width as u32,
-            0,
-        ];
+        let buffers = [m.pos_buf, m.vertex_count, 0, m.idx_buf, m.idx_count, m.idx_width as u32, 0];
         let (mask, faces) = visibility(batch.mask.into()).ok_or("buildRayScene: invalid retained mask")?;
         seen.reserve(batch.moved.len());
         updates.reserve(batch.moved.len());
@@ -497,7 +501,7 @@ pub(crate) fn build(
         return Err("buildRayScene: invalid scene".into());
     };
     let mut updates = transaction(old, &words, &sections, &batches, limit)?;
-    let retained_updates = updates.len() - words.len() / STRIDE;
+    let retained_updates = updates.len() - words.len() / STRIDE + old.world.placed().moved(None);
     let mut inputs: BTreeMap<Geometry, (Option<Mesh>, [u32; 2])> = BTreeMap::new();
     let mut required = 0;
     for change in &mut updates {
@@ -599,11 +603,8 @@ pub(crate) fn build(
     let rebound = match scene.tlas.as_mut() {
         Some(top) => top.grow(&g.device, capacity),
         None => {
-            scene.tlas = Some(RayScene::new(
-                &g.device,
-                capacity,
-                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            ));
+            let make = if can_place(&g.device) { RayScene::new_placeable } else { RayScene::new };
+            scene.tlas = Some(make(&g.device, capacity, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE));
             true
         }
     };
@@ -672,6 +673,15 @@ pub(crate) fn build(
         scene.geometries.get_mut(key).unwrap().updates = 0;
     }
     let encoder = frame_encoder(&mut st.frame, g);
+    if scene.world.placed().moved(None) > 0 && let Some(instances) = top.instances(encoder) {
+        let placing = scene.placing.get_or_insert_with(|| placing::Placing::new(&g.device));
+        let (world, writes) = (&scene.world, &mut st.writes);
+        let mut place = |encoder: &mut _| placing.place(placing::Recorder { device: &g.device, writes, encoder }, world, instances);
+        match st.timer.as_mut() {
+            Some(timer) => timer.encoder_interval(encoder, "placing", place),
+            None => place(encoder),
+        }
+    }
     let builds: Vec<_> = pending
         .iter()
         .map(|(key, m, mode)| {
@@ -742,6 +752,42 @@ pub(crate) fn build(
         quality_rebuilds: due.len(),
         live: scene.geometries.len(),
     })
+}
+
+/// Whether the GPU can place copies by itself.
+pub(crate) fn can_place(device: &wgpu::Device) -> bool {
+    RayScene::can_be_placed(device) && std::env::var("THREERT_RT_PLACING").as_deref() != Ok("0")
+}
+
+/// Writes how far the copies came that the GPU places. `rows` has pairs of a batch and its first row in `movement`.
+/// `movers`, unless it is 0, says of each instance which row it has while it moves.
+pub(crate) fn follow(g: impl AsRef<Gpu>, st: &mut State, id: u32, movement: u32, movers: u32, rows: &[u32]) -> Result<(), String> {
+    let g = g.as_ref();
+    let ours = |id| {
+        let to = st.slab.buffer(id)?;
+        if to.destroyed || to.map != MapState::Unmapped || !to.usage.contains(wgpu::BufferUsages::STORAGE) {
+            return Err("writeMotion: the buffer is unavailable".to_string());
+        }
+        Ok(to.buf.clone())
+    };
+    let movement = ours(movement)?;
+    let movers = if movers == 0 { None } else { Some(ours(movers)?) };
+    before_build(g, st);
+    let Some(Res::RayScene(scene)) = st.slab.get_mut(id) else {
+        return Err("writeMotion: invalid scene".into());
+    };
+    let (pairs, []) = rows.as_chunks::<2>() else { return Err("writeMotion: incomplete rows".into()) };
+    if pairs.iter().any(|&[id, row]| (u64::from(row) + u64::from(scene.world.instance_count(crate::world::PrimitiveId(id)))) * 64 > movement.size()) {
+        return Err("writeMotion: rows outside of the buffer".into());
+    }
+    let placing = scene.placing.get_or_insert_with(|| placing::Placing::new(&g.device));
+    let (encoder, writes, world) = (frame_encoder(&mut st.frame, g), &mut st.writes, &scene.world);
+    let mut follow = |encoder: &mut _| placing.follow(placing::Recorder { device: &g.device, writes, encoder }, world, pairs, &movement, movers.as_ref());
+    match st.timer.as_mut() {
+        Some(timer) => timer.encoder_interval(encoder, "motion", follow),
+        None => follow(encoder),
+    }
+    Ok(())
 }
 
 /// Asks what the structures of the last transaction need, now that their builds have been submitted.
@@ -861,6 +907,25 @@ mod tests {
 
     fn decode(words: &[u32], detail: &[u32], limit: usize) -> Result<Vec<Update>, String> {
         decode_rows(words, detail, limit, &mut HashSet::new())
+    }
+
+    #[test]
+    fn the_transaction_leaves_a_placed_batch_to_the_gpu() {
+        use crate::world::{IDENTITY_4X4, SYNC_PLACE, placed::tests::{COUNT, Wood, poses}};
+        let here = IDENTITY_4X4.map(f64::from);
+        let mut wood = Wood::new(&here, &poses(0., 5.));
+        wood.frame(SYNC_PLACE, &here, &poses(1., 5.), None);
+        let id = wood.id.0;
+        let mut scene = Scene { world: wood.world, ..Default::default() };
+        let all = |scene: &Scene, words: &[u32]| transaction(scene, words, &[], &[id], 2 * COUNT).map(|updates| updates.len());
+        assert_eq!(all(&scene, &[]), Ok(0));
+        // One of its copies goes in the same frame.
+        let mut row = [0; STRIDE];
+        row[0] = REMOVE | 4;
+        assert_eq!(all(&scene, &row), Ok(1));
+        // It was not brought up to date.
+        scene.world.begin_frame();
+        assert!(all(&scene, &[]).is_err());
     }
 
     #[test]

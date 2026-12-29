@@ -2,6 +2,7 @@
 //! material layout, traversal shader or queue submission policy lives here.
 //! A host may bind pooled geometry with offsets or individual draw buffers.
 
+use std::cell::Cell;
 use wgpu::{
     AccelerationStructureFlags as Flags, AccelerationStructureInstanceFlags as InstanceFlags,
     AccelerationStructureUpdateMode as Mode, Blas, BlasTriangleGeometrySizeDescriptor as Size,
@@ -215,19 +216,75 @@ impl TriangleMesh {
 pub struct RayScene {
     top: Tlas,
     flags: Flags,
+    /// What `top` holds, where shaders can place it.
+    instances: Option<Buffer>,
+    /// The instances from before the last growth, until their poses have come along.
+    outgrown: Cell<Option<Buffer>>,
     /// The one before the last growth, empty now, until the next build has gone with it.
-    old: std::cell::Cell<Option<Tlas>>,
+    old: Cell<Option<Tlas>>,
 }
+
+/// The bytes of an instance in [`RayScene::instances`]: three rows of its pose, and 16 bytes that are none of a shader's
+/// business.
+pub const INSTANCE_BYTES: u64 = 64;
 
 impl RayScene {
     pub fn new(device: &Device, capacity: u32, flags: Flags) -> Self {
-        let top = device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some("ThreeRT scene"),
-            max_instances: capacity.max(1),
-            flags,
-            update_mode: Mode::Build,
-        });
-        Self { top, flags, old: Default::default() }
+        Self::with(device, capacity, flags, false)
+    }
+
+    /// Of [`Self::new_placeable`]. (Metal has the pose in columns.)
+    pub fn can_be_placed(device: &Device) -> bool {
+        matches!(device.adapter_info().backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+    }
+
+    /// A shader can write the poses of its instances into [`Self::instances`].
+    pub fn new_placeable(device: &Device, capacity: u32, flags: Flags) -> Self {
+        Self::with(device, capacity, flags, true)
+    }
+
+    fn with(device: &Device, capacity: u32, flags: Flags, placeable: bool) -> Self {
+        let max_instances = capacity.max(1);
+        let desc = wgpu::CreateTlasDescriptor { label: Some("ThreeRT scene"), max_instances, flags, update_mode: Mode::Build };
+        #[cfg(not(target_arch = "wasm32"))]
+        if placeable {
+            use wgpu::BufferUsages as U;
+            let instances = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ThreeRT instances"),
+                size: u64::from(max_instances) * INSTANCE_BYTES,
+                usage: U::TLAS_INPUT | U::COPY_DST | U::COPY_SRC | U::STORAGE,
+                mapped_at_creation: false,
+            });
+            return Self { top: device.create_tlas_in(&desc, &instances), flags, instances: Some(instances), outgrown: Default::default(), old: Default::default() };
+        }
+        let _ = placeable;
+        Self { top: device.create_tlas(&desc), flags, instances: None, outgrown: Default::default(), old: Default::default() }
+    }
+
+    /// Made by [`Self::new_placeable`].
+    pub fn placeable(&self) -> bool {
+        self.instances.is_some()
+    }
+
+    /// The instances by slot, [`INSTANCE_BYTES`] each, for a pass of `encoder` that places some of them. Only of a
+    /// placeable one.
+    pub fn instances(&self, encoder: &mut wgpu::CommandEncoder) -> Option<&Buffer> {
+        self.carry(encoder);
+        self.instances.as_ref()
+    }
+
+    /// Poses that shaders have written are nowhere but in the buffer.
+    fn carry(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let (Some(old), Some(new)) = (self.outgrown.take(), &self.instances) {
+            encoder.copy_buffer_to_buffer(&old, 0, new, 0, old.size());
+        }
+    }
+
+    /// From now on the instance in `slot`, which has been built once, stands where the last shader has put it. Ends with
+    /// the next pose that the host gives it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn leave_to_shader(&mut self, slot: usize) {
+        self.top.leave_to_shader(slot);
     }
 
     pub fn handle(&self) -> &Tlas {
@@ -245,12 +302,13 @@ impl RayScene {
         if capacity as usize <= self.capacity() {
             return false;
         }
-        let mut next = Self::new(device, capacity, self.flags);
+        let mut next = Self::with(device, capacity, self.flags, self.instances.is_some());
         for (i, instance) in self.top.get().iter().enumerate() {
             if let Some(instance) = instance {
                 next.top[i] = Some(instance.clone());
             }
         }
+        next.outgrown.set(self.outgrown.take().or(self.instances.take()));
         let mut old = std::mem::replace(self, next).top;
         for i in 0..old.get().len() {
             if old.get()[i].is_some() {
@@ -310,12 +368,13 @@ impl RayScene {
             return false;
         };
         let mask = mask.unwrap_or(current.mask);
-        if current.transform == transform && current.mask == mask {
+        if current.transform == transform && current.mask == mask && !current.placed {
             return false;
         }
         let instance = self.top[slot].as_mut().unwrap();
         instance.transform = transform;
         instance.mask = mask;
+        instance.placed = false;
         true
     }
 
@@ -326,6 +385,7 @@ impl RayScene {
         encoder: &mut wgpu::CommandEncoder,
         builds: &'a [wgpu::BlasBuildEntry<'a>],
     ) {
+        self.carry(encoder);
         let old = self.old.take();
         encoder.build_acceleration_structures(builds, old.iter().chain([&self.top]));
     }
@@ -337,6 +397,7 @@ impl RayScene {
         builds: impl IntoIterator<Item = (&'a wgpu::BlasBuildEntry<'a>, BuildMode)>,
         top_mode: BuildMode,
     ) {
+        self.carry(encoder);
         let old = self.old.take();
         let tops = old.iter().map(|t| (t, BuildMode::Build)).chain([(&self.top, top_mode)]);
         encoder.build_acceleration_structures_with_modes(builds.into_iter().map(shorter), tops);
