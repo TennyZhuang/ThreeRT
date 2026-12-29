@@ -1,0 +1,98 @@
+# ThreeRT OpenXR for Android
+
+Experimental ARM64 host library with a standalone Orbit Breaker example. Package ID
+`dev.threert.orbitxr`. It uses ThreeRT's JavaScriptCore host bindings,
+WebGPU runtime, vendored wgpu Vulkan backend and Khronos OpenXR loader.
+The APK has no web server, network permission, WebView or browser dependency.
+This is a specific native host and demo, not a general WebXR implementation.
+
+## Frame contract
+
+The Android Activity hosts the OpenXR loader. The Rust render thread queries
+the runtime's Vulkan extension names before ThreeRT allocates its process-wide
+GPU. The Android HAL extension registration is opt-in. It checks the Vulkan
+physical device, enabled extension names and minimum API version before
+creating the XR session. The runtime must expose XR_KHR_vulkan_enable.
+
+The runtime owns one double-width swapchain. Each frame locates both views
+at predicted display time in LOCAL space, acquires and waits on one image,
+and borrows it through wgpu-hal with external ownership. JavaScript receives
+two poses and asymmetric FOVs, advances the simulation once, and draws two
+scissored views. ThreeRT blits the canvas when the target usage differs.
+The host uses inline WebGPU submission on the Vulkan queue bound to the
+session. It caches a borrowed texture per image, uses it only between
+wait and release, and drains GPU work once at teardown before destroying
+the swapchain. This relies on the [Vulkan swapchain image contract](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XR_KHR_vulkan_enable-swapchain-image-state.html).
+Do not move submission to a second queue or a delayed replay worker without
+adding synchronization. Per-eye dimensions are capped at 1280 pixels.
+
+## Writing a guest
+
+The Rust library owns the frame loop. Supply an Application with a name,
+a bundled script, a binding installer and a focus callback. Its optional
+resource is dropped on focus loss. The example owns its JNI symbols, Android
+manifest, sound effects and assets under `examples/orbit-breaker`.
+
+Register `globalThis.__threertXRFrame(nowMs, views, rays, focused)` synchronously.
+Return false during initialization, then true after drawing both viewports
+into `__threertGpuCanvas`. Set `__threertXRError` to report async startup failure.
+
+- `nowMs` is elapsed page time. Tracking uses predicted display time.
+- Each view contains position xyz in metres, quaternion xyzw, then left,
+  right, up and down FOV angles in radians. Left eye comes first.
+- Each left/right ray is null or an array of origin xyz, direction xyz and
+  a numeric select flag. Positions use the LOCAL reference space.
+- While visible but unfocused, redraw the view without advancing gameplay.
+  An empty input list alone cannot distinguish focus loss from gaze control.
+
+## Orbit Breaker
+
+The build bakes a seamless 2048 × 1024 nebula on the host. Three.js TSL
+samples the panorama for the sky and reflective surfaces, shades the gas
+giant and dust rings, and adds a local glow to the gate. Rocks and hull
+panels use instancing. These are raster effects. No hardware ray tracing,
+multiview or foveation is required.
+
+Pinch or hold the controller select button to fire. Bring tracked hands or
+controllers together for a pulse. When no input ray is available, hold the
+center reticle over a target. The hand ray is an estimate from wrist and
+index joints. Support depends on the interaction profiles provided by the runtime.
+
+## Reproduce the build
+
+Use the repository's Node dependencies (`npm ci` at the root), JDK 17,
+Android platform 35, Build Tools 35.0.1, NDK r27c, and Rust 1.100 with
+`aarch64-linux-android`. Set ANDROID_HOME, ANDROID_NDK_HOME and
+THREERT_JSC_LIB_DIR. Follow [the pinned JSC build](../JSC.md) first.
+From the repository root:
+
+```sh
+cd android/openxr
+curl -fLsS https://repo.maven.apache.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.36/openxr_loader_for_android-1.1.36.aar -o /tmp/orbit-loader.aar
+export OPENXR_LOADER_AAR=/tmp/orbit-loader.aar
+echo "7bb8ef37f7fe138233998c64529e0808ee33f588986a6e54a9015abc40b44be7  $OPENXR_LOADER_AAR" | shasum -a 256 -c -
+node examples/orbit-breaker/test.mjs
+bash build.sh
+adb -d install -r out/OrbitNative.apk
+adb -d shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n dev.threert.orbitxr/.Orbit
+adb -d logcat -s ThreeRT-XR OrbitNative OpenXR-Loader AndroidRuntime
+```
+
+The debug keystore is local and untracked. The JS test exercises real Three.js
+camera matrices with a recording renderer. A successful native smoke test
+requires the on-device log to reach `Submitted stereo frame`, a visibly
+correct image in both eyes, head movement and firing. Installation or a
+successful xrCreateInstance alone does not prove that a frame was submitted.
+Use for local development. Before binary distribution follow the upstream
+[JSC licensing and relinking checklist](../JSC.md) and include the loader,
+Three.js, Rust and NDK notices.
+
+## Sound
+
+The example uses a 48 kHz stereo AAudio callback while OpenXR is focused.
+The example synthesizes short effects at stream startup. The game sends event
+bits for trigger fire, head-aim fire, hit confirmation, pulse, shield damage,
+recharge and defeat. Losing XR focus closes the stream. Audio initialization
+failure is nonfatal and reported in the OrbitNative log. For the offline
+mixer test run `rustc --edition 2024 --test examples/orbit-breaker/audio.rs -o out/audio-test && out/audio-test`
+after building.
