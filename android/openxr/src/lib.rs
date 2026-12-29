@@ -1,4 +1,5 @@
 //! Native ARM64 Android host for ThreeRT WebGPU and OpenXR.
+mod audio;
 mod graphics;
 mod input;
 #[allow(dead_code)]
@@ -161,6 +162,7 @@ fn run() -> Result<()> {
     let mut frames = 0;
     let mut stopping = false;
     let mut focused = false;
+    let mut _output = None;
     loop {
         while let Some(event) = instance.poll_event(&mut buf)? {
             match event {
@@ -168,6 +170,17 @@ fn run() -> Result<()> {
                     use xr::SessionState as S;
                     log(&format!("XR state {:?}", e.state()));
                     focused = e.state() == S::FOCUSED;
+                    _output = if focused {
+                        audio::Output::start()
+                            .map(|o| {
+                                log("AAudio stereo started");
+                                o
+                            })
+                            .map_err(|code| log(&format!("AAudio unavailable: {code}")))
+                            .ok()
+                    } else {
+                        None
+                    };
                     match e.state() {
                         S::READY => {
                             session.begin(STEREO)?;

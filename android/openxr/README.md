@@ -57,3 +57,13 @@ successful xrCreateInstance alone does not prove that a frame was submitted.
 Use for local development. Before binary distribution follow the upstream
 [JSC licensing and relinking checklist](../JSC.md) and include the loader,
 Three.js, Rust and NDK notices.
+
+## Sound
+
+Version 0.2 uses a 48 kHz stereo AAudio callback while OpenXR is focused.
+The host synthesizes short effects at stream startup. The game sends event
+bits for trigger fire, head-aim fire, hit confirmation, pulse, shield damage,
+recharge and defeat. Losing XR focus closes the stream. Audio initialization
+failure is nonfatal and reported in the OrbitNative log. For the offline
+mixer test run `rustc --edition 2024 --test src/audio.rs -o out/audio-test && out/audio-test`
+after building.

@@ -76,6 +76,16 @@ impl Page {
         let sys = c.object();
         native.set(c, "sys", sys);
         install_sys(c, sys);
+        c.global().set(
+            c,
+            "__orbitSound",
+            c.function(|c, _, args| {
+                if let Some(id) = args.first() {
+                    crate::audio::play(id.to_i32(c));
+                }
+                Ok(c.undefined())
+            }),
+        );
         canvas2d::install(c, native);
         webgpu::install(c, native);
         c.global().set(

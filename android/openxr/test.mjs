@@ -44,3 +44,27 @@ for(let i=0;i<80;i++){
 assert.ok(game.pulse());
 assert.equal(game.pulse(),false);
 console.log('PASS: single simulation tick, stereo viewports, asymmetric projection, input paths and pulse cooldown');
+
+// Verify game events once per simulation tick, regardless of stereo draw count.
+const sfx=[];
+globalThis.__orbitSound=id=>sfx.push(id);
+game.fire=()=>true;
+game.pulse=()=>true;
+let state={playing:true,lives:5,cool:0};
+game.step=()=>state;
+const trigger=[[-.05,0,0,0,0,-1,1],[.05,0,0,0,0,-1,1]];
+globalThis.__orbitFrame(2000,views,trigger);
+assert.deepEqual(sfx.splice(0),[0,2,1,2,3]);
+state.cool=6;
+globalThis.__orbitFrame(2030,views,trigger);
+assert.deepEqual(sfx.splice(0),[]);
+state.cool=0;
+state.lives=4;
+globalThis.__orbitFrame(2050,views,trigger);
+assert.deepEqual(sfx.splice(0),[4,5]);
+state.playing=false;
+state.lives=0;
+globalThis.__orbitFrame(2070,views,trigger);
+globalThis.__orbitFrame(2090,views,trigger);
+assert.deepEqual(sfx,[6]);
+console.log('PASS: stereo shots, hit, pulse, recharge, damage and one-shot shield collapse');

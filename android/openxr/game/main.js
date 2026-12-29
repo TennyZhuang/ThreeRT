@@ -31,6 +31,12 @@ function cameraFor(cam, view) {
   cam.projectionMatrix.makePerspective(left,right,up,down,cam.near,cam.far,cam.coordinateSystem);
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
 }
+const sound = id => globalThis.__orbitSound?.(id);
+let lastShields=5, charging=false;
+function shoot(p,d,side){
+  sound(side);
+  if(game.fire(p,d,side===7?0:side))sound(2);
+}
 function input(t, hands) {
   for (let i=0;i<2;i++) {
     const r=rays[i], h=hands[i];
@@ -40,12 +46,12 @@ function input(t, hands) {
     r.d.fromArray(h,3).normalize();
     r.ray.position.copy(r.p).addScaledVector(r.d,4.5);
     r.ray.quaternion.setFromUnitVectors(delta.set(0,0,-1),r.d);
-    if(h[6] && t>=r.next){game.fire(r.p,r.d,i);r.next=t+145}
+    if(h[6] && t>=r.next){shoot(r.p,r.d,i);r.next=t+145}
   }
   if(hands.every(Boolean)){
     const d=rays[0].p.distanceTo(rays[1].p);
     if(d>.33)armed=true;
-    if(d<.19 && armed && game.pulse())armed=false;
+    if(d<.19 && armed && game.pulse()){armed=false;charging=true;sound(3)}
   }
   ring.visible=!hands.some(Boolean);
   if(!ring.visible){locked=null;return}
@@ -61,15 +67,19 @@ function input(t, hands) {
     if(z>0 && z<dist && delta.lengthSq()-z*z<(.36+z*.017)**2){best=d;dist=z}
   }
   if(locked!==best){locked=best;since=t}
-  if(best && t-since>=300){game.fire(head,aim,0);locked=null}
+  if(best && t-since>=300){shoot(head,aim,7);locked=null}
 }
 globalThis.__orbitFrame = (t,views,hands)=>{
   if(!ready)return false;
   cameras.forEach((c,i)=>cameraFor(c,views[i]));
   const state=game.step(t);
+  if(state.lives<lastShields)sound(state.playing?4:6);
+  lastShields=state.lives;
+  if(charging && state.cool===0 && state.playing){charging=false;sound(5)}
   if(!state.playing){
+    charging=false;
     if(!restart)restart=t+3200;
-    if(t>=restart){game.reset();restart=0}
+    if(t>=restart){game.reset();lastShields=5;restart=0}
   }else input(t,hands);
   renderer.setScissorTest(false);
   renderer.setViewport(0,0,W*2,H);
