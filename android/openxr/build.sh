@@ -20,8 +20,8 @@ for entry in runtime game; do
   if [ "$entry" = game ]; then source=examples/orbit-breaker/main.js; fi
   "${ESBUILD:-../../node_modules/.bin/esbuild}" "$source" --bundle --format=iife --target=es2022 --outfile="out/$entry.js"
 done
-cargo build --example orbit_breaker --release --target aarch64-linux-android -j "${JOBS:-6}"
-cp target/aarch64-linux-android/release/examples/liborbit_breaker.so "$lib/libthreert_openxr.so"
+cargo build --locked --example orbit_breaker --release --target aarch64-linux-android -j "${JOBS:-6}"
+cp "${CARGO_TARGET_DIR:-target}/aarch64-linux-android/release/examples/liborbit_breaker.so" "$lib/libthreert_openxr.so"
 cp "$THREERT_JSC_LIB_DIR/libjsc.so" "$lib/"
 cp "$tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib/"
 unzip -p "$OPENXR_LOADER_AAR" prefab/modules/openxr_loader/libs/android.arm64-v8a/libopenxr_loader.so > "$lib/libopenxr_loader.so"

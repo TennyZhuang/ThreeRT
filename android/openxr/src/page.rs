@@ -61,7 +61,6 @@ impl Page {
         install_sys(c, sys);
         (app.install)(c);
         webgpu::set_threaded(false);
-        canvas2d::install(c, native);
         // Mobile tuning keeps replay inline even with a threaded submit default.
         webgpu::install_with_tuning(c, native, true);
         c.global().set(

@@ -47,6 +47,9 @@ into `__threertGpuCanvas`. Set `__threertXRError` to report async startup failur
 
 ## Orbit Breaker
 
+The XR crate opts out of the default WebGPU Canvas 2D feature. It uploads
+raw texture data directly and has no bitmap or Skia dependency.
+
 The build bakes a seamless 2048 × 1024 nebula on the host. Three.js TSL
 samples the panorama for the sky and reflective surfaces, shades the gas
 giant and dust rings, and adds a local glow to the gate. Rocks and hull

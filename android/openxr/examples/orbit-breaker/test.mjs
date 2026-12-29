@@ -76,3 +76,24 @@ globalThis.__threertXRFrame(2070,views,trigger);
 globalThis.__threertXRFrame(2090,views,trigger);
 assert.deepEqual(sfx,[6]);
 console.log('PASS: stereo shots, hit, pulse, recharge, damage and one-shot shield collapse');
+
+// Generate WGSL without a device. Only the shared bind-group cache needs
+// a stand-in because the renderer has not initialized its GPU backend.
+const renderer=new T.WebGPURenderer({canvas:{width:2400,height:1200,style:{}}});
+renderer._bindings={getSharedBindGroup:group=>group};
+const variants=new Set();
+game.scene.traverse(mesh=>{
+  if(!mesh.material?.isNodeMaterial)return;
+  const key=mesh.material.uuid+!!mesh.isInstancedMesh;
+  if(variants.has(key))return;
+  variants.add(key);
+  const builder=new T.WGSLNodeBuilder(mesh,renderer);
+  builder.scene=game.scene;
+  builder.camera=game.camera;
+  builder.material=mesh.material;
+  builder.build();
+  assert.match(builder.vertexShader,/@vertex/);
+  assert.match(builder.fragmentShader,/@fragment/);
+});
+assert.ok(variants.size>=6);
+console.log('PASS: generated WGSL for',variants.size,'material variants');

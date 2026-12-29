@@ -32,7 +32,7 @@ threert-audio = { path = "../../runtime/crates/audio", optional = true }
 net = { package = "threert-net", path = "../../runtime/crates/net", features = ["transport"], optional = true }
 system = { package = "threert-system", path = "../../runtime/crates/system" }
 saves = { package = "threert-saves", path = "../../runtime/crates/saves", optional = true }
-threert-webgpu = { path = "..", default-features = false }
+threert-webgpu = { path = "..", default-features = false, features = ["canvas2d"] }
 wgpu.workspace = true
 # Controllers, by SDL's mappings: Windows.Gaming.Input, IOKit and evdev.
 gilrs = { version = "0.11", optional = true }
