@@ -1,7 +1,11 @@
 use crate::Result;
 use openxr as xr;
 
+use crate::hand::{Skeleton, pinch};
 pub struct Input {
+    pub joints: [Option<Skeleton>; 2],
+    pub pressed: [bool; 2],
+    reported_error: [bool; 2],
     set: xr::ActionSet,
     paths: [xr::Path; 2],
     spaces: [xr::Space; 2],
@@ -41,14 +45,21 @@ impl Input {
         session.attach_action_sets(&[&set])?;
         let make = |p| aim.create_space(session.clone(), p, xr::Posef::IDENTITY);
         let spaces = [make(paths[0])?, make(paths[1])?];
+        crate::log(&format!("XR_EXT_hand_tracking enabled={hands}"));
         let trackers = [xr::Hand::LEFT, xr::Hand::RIGHT].map(|h| {
             if hands {
-                session.create_hand_tracker(h).ok()
+                session
+                    .create_hand_tracker(h)
+                    .map_err(|e| crate::log(&format!("Hand tracker {h:?}: {e}")))
+                    .ok()
             } else {
                 None
             }
         });
         Ok(Self {
+            joints: [None; 2],
+            pressed: [false; 2],
+            reported_error: [false; 2],
             set,
             paths,
             spaces,
@@ -57,43 +68,78 @@ impl Input {
             pinched: [false; 2],
         })
     }
+    pub fn clear(&mut self) {
+        self.pressed = [false; 2];
+        self.joints = [None; 2];
+        self.pinched = [false; 2];
+    }
     pub fn sample(
         &mut self,
         session: &Session,
         base: &xr::Space,
         time: xr::Time,
     ) -> [Option<[f32; 7]>; 2] {
-        if session.sync_actions(&[(&self.set).into()]).is_err() {
-            return [None; 2];
-        }
+        // Joint location is independent of controller action synchronization.
+        let synced = session.sync_actions(&[(&self.set).into()]).is_ok();
+        self.joints = [None; 2];
         std::array::from_fn(|i| {
             let pos = xr::SpaceLocationFlags::POSITION_VALID;
+            let button = synced
+                && self
+                    .fire
+                    .state(session, self.paths[i])
+                    .is_ok_and(|v| v.is_active && v.current_state);
+            self.pressed[i] = button;
             if let Some(h) = &self.trackers[i] {
-                if let Ok(Some(j)) = base.locate_hand_joints(h, time) {
-                    // XR_EXT_hand_tracking indices: wrist 1, thumb tip 5, index proximal 7 and tip 10.
-                    if [1, 5, 7, 10]
-                        .iter()
-                        .all(|&k: &usize| j[k].location_flags.contains(pos))
-                    {
-                        let p = j[7usize].pose.position;
-                        let a = j[1usize].pose.position;
-                        let b = j[10usize].pose.position;
-                        let thumb = j[5usize].pose.position;
-                        let gap = (b.x - thumb.x).hypot(b.y - thumb.y).hypot(b.z - thumb.z);
-                        self.pinched[i] = gap < if self.pinched[i] { 0.035 } else { 0.022 };
-                        return Some([
-                            p.x,
-                            p.y,
-                            p.z,
-                            p.x - a.x,
-                            p.y - a.y,
-                            p.z - a.z,
-                            self.pinched[i] as u8 as f32,
-                        ]);
+                match base.locate_hand_joints(h, time) {
+                    Ok(Some(j)) => {
+                        let mut data = [0.; 104];
+                        for (k, joint) in j.iter().enumerate() {
+                            let p = joint.pose.position;
+                            if joint.location_flags.contains(pos)
+                                && [p.x, p.y, p.z].iter().all(|n| n.is_finite())
+                            {
+                                let r = if joint.radius.is_finite() && joint.radius > 0. {
+                                    joint.radius
+                                } else {
+                                    0.008
+                                };
+                                data[k * 4..k * 4 + 4].copy_from_slice(&[p.x, p.y, p.z, r]);
+                            }
+                        }
+                        if data.chunks_exact(4).any(|v| v[3] > 0.) {
+                            self.joints[i] = Some(data);
+                        }
+                        self.pinched[i] = pinch(&data, self.pinched[i]);
+                        self.pressed[i] |= self.pinched[i];
+                        if data[1 * 4 + 3] > 0. && data[7 * 4 + 3] > 0. {
+                            let p = j[7].pose.position;
+                            let a = j[1].pose.position;
+                            return Some([
+                                p.x,
+                                p.y,
+                                p.z,
+                                p.x - a.x,
+                                p.y - a.y,
+                                p.z - a.z,
+                                self.pressed[i] as u8 as f32,
+                            ]);
+                        }
+                    }
+                    result => {
+                        self.pinched[i] = false;
+                        if let Err(error) = result {
+                            if !self.reported_error[i] {
+                                crate::log(&format!("Hand {i} locate: {error}"));
+                                self.reported_error[i] = true;
+                            }
+                        }
                     }
                 }
             }
-            self.pinched[i] = false;
+            if !synced {
+                return None;
+            }
             let loc = self.spaces[i].locate(base, time).ok()?;
             if !loc
                 .location_flags
@@ -103,10 +149,7 @@ impl Input {
             }
             let p = loc.pose.position;
             let q = loc.pose.orientation;
-            let down = self
-                .fire
-                .state(session, self.paths[i])
-                .is_ok_and(|b| b.is_active && b.current_state);
+            let down = self.pressed[i];
             Some([
                 p.x,
                 p.y,

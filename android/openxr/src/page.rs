@@ -80,6 +80,8 @@ impl Page {
         views: &[[f32; 11]; 2],
         hands: &[Option<[f32; 7]>; 2],
         focused: bool,
+        joints: &[Option<crate::hand::Skeleton>; 2],
+        pressed: [bool; 2],
     ) -> Result<bool, String> {
         let c = self.context.ctx();
         webgpu::set_window_target(target, target.width() as f64, target.height() as f64);
@@ -109,10 +111,17 @@ impl Page {
                 c.array(&hands.map(|ray| {
                     ray.map_or_else(|| c.null(), |r| c.array(&r.map(|n| c.num(n as f64))))
                 }));
-            Ok(
-                c.call(f, None, &[c.num(now), eyes, input, c.bool(focused)])?
-                    .to_bool(c),
-            )
+            let skeletons = c.array(&joints.each_ref().map(|hand| {
+                hand.as_ref()
+                    .map_or_else(|| c.null(), |data| c.array(&data.map(|v| c.num(v as f64))))
+            }));
+            let buttons = c.array(&pressed.map(|v| c.bool(v)));
+            Ok(c.call(
+                f,
+                None,
+                &[c.num(now), eyes, input, c.bool(focused), skeletons, buttons],
+            )?
+            .to_bool(c))
         };
         let result = run();
         let frame = webgpu::end_window_frame();

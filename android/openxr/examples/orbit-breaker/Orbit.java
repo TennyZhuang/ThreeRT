@@ -9,6 +9,7 @@ import android.widget.TextView;
 // Keep the Activity available to XR_KHR_android_create_instance. No SurfaceView,
 // browser, or Choreographer: the compositor owns the output and the frame clock.
 public final class Orbit extends Activity {
+    private static final int HAND_PERMISSION = 26;
     private native String runXR();
     private native void stopXR();
     private TextView status;
@@ -24,6 +25,17 @@ public final class Orbit extends Activity {
         status = new TextView(this);
         status.setText("Orbit Breaker • Initializing OpenXR");
         setContentView(status);
+        if (!dev.threert.openxr.HandTracking.requestIfNeeded(this, HAND_PERMISSION)) startPlayer();
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] names, int[] grants) {
+        super.onRequestPermissionsResult(code, names, grants);
+        if (code != HAND_PERMISSION || isDestroyed() || isFinishing()) return;
+        Log.i("OrbitNative", "Hand tracking permission granted=" +
+                (grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED));
+        // Denial still allows controllers and gaze.
+        startPlayer();
+    }
+    private void startPlayer() {
         new Thread(() -> {
             String result = runXR();
             runOnUiThread(() -> {

@@ -33,7 +33,7 @@ a bundled script, a binding installer and a focus callback. Its optional
 resource is dropped on focus loss. The example owns its JNI symbols, Android
 manifest, sound effects and assets under `examples/orbit-breaker`.
 
-Register `globalThis.__threertXRFrame(nowMs, views, rays, focused)` synchronously.
+Register `globalThis.__threertXRFrame(nowMs, views, rays, focused, joints, pressed)` synchronously.
 Return false during initialization, then true after drawing both viewports
 into `__threertGpuCanvas`. Set `__threertXRError` to report async startup failure.
 
@@ -44,6 +44,28 @@ into `__threertGpuCanvas`. Set `__threertXRError` to report async startup failur
   a numeric select flag. Positions use the LOCAL reference space.
 - While visible but unfocused, redraw the view without advancing gameplay.
   An empty input list alone cannot distinguish focus loss from gaze control.
+
+The last two arguments are additive. Existing four-argument guests can keep using the select flag in each ray.
+
+- `joints` is a left/right pair. Each entry is null or 26 tuples packed into a flat array in XR_EXT_hand_tracking order. Each tuple holds LOCAL x, y, z and radius in metres. Radius zero marks an invalid joint. Valid joints without a usable radius get an 8 mm fallback.
+- `pressed` is a left/right pair of booleans. A controller select or thumb/index pinch sets it even when aim is unavailable. Pinch starts below 29 mm and releases at 42 mm or when either tip is lost. A wrist is required for hand aim, but not pinch. Focus loss clears the latch and hands.
+
+## Android hand access and diagnostics
+
+Declare the hand permissions shown in the example manifest and call
+`HandTracking.requestIfNeeded` before starting the native thread. If it returns
+true, wait for the permission callback. Start the host even on denial for
+controller and head-aim fallback. On PICO, check the grant for
+`com.picovr.permission.HAND_TRACKING` if tracking is enabled but the runtime
+returns success with empty joints. Check the valid-joint counts in ThreeRT-XR
+while both hands are visible. A fully tracked pair reports [26, 26].
+
+The XR thread logs 300 focused stereo submission intervals per sample. The
+rate and p50/p95 interval include frame pacing. Host p95 measures work from
+the end of xrWaitFrame through xrEndFrame. Long intervals exceed 1.5 predicted
+periods. These are submission statistics, not GPU timings or displayed FPS.
+Call `threert_openxr::sample_mode("label")` on the XR thread to separate
+measurements. Changing label or focus resets the window.
 
 ## Orbit Breaker
 
@@ -74,6 +96,8 @@ cd android/openxr
 curl -fLsS https://repo.maven.apache.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.36/openxr_loader_for_android-1.1.36.aar -o /tmp/orbit-loader.aar
 export OPENXR_LOADER_AAR=/tmp/orbit-loader.aar
 echo "7bb8ef37f7fe138233998c64529e0808ee33f588986a6e54a9015abc40b44be7  $OPENXR_LOADER_AAR" | shasum -a 256 -c -
+mkdir -p out
+rustc --edition 2024 --test src/hand.rs -o out/hand-test && out/hand-test
 node examples/orbit-breaker/test.mjs
 bash build.sh
 adb -d install -r out/OrbitNative.apk

@@ -37,7 +37,7 @@ function shoot(p,d,side){
   sound(side);
   if(game.fire(p,d,side===7?0:side))sound(2);
 }
-function input(t, hands) {
+function input(t, hands, pressed) {
   for (let i=0;i<2;i++) {
     const r=rays[i], h=hands[i];
     r.ray.visible=!!h;
@@ -46,7 +46,7 @@ function input(t, hands) {
     r.d.fromArray(h,3).normalize();
     r.ray.position.copy(r.p).addScaledVector(r.d,4.5);
     r.ray.quaternion.setFromUnitVectors(delta.set(0,0,-1),r.d);
-    if(h[6] && t>=r.next){shoot(r.p,r.d,i);r.next=t+145}
+    if((pressed?.[i] ?? h[6]) && t>=r.next){shoot(r.p,r.d,i);r.next=t+145}
   }
   if(hands.every(Boolean)){
     const d=rays[0].p.distanceTo(rays[1].p);
@@ -69,7 +69,7 @@ function input(t, hands) {
   if(locked!==best){locked=best;since=t}
   if(best && t-since>=300){shoot(head,aim,7);locked=null}
 }
-globalThis.__threertXRFrame = (t,views,hands,focused=true)=>{
+globalThis.__threertXRFrame = (t,views,hands,focused=true,_joints,pressed)=>{
   if(!ready)return false;
   cameras.forEach((c,i)=>cameraFor(c,views[i]));
   if (!focused) {
@@ -85,7 +85,7 @@ globalThis.__threertXRFrame = (t,views,hands,focused=true)=>{
       charging=false;
       if(!restart)restart=t+3200;
       if(t>=restart){game.reset();lastShields=5;restart=0}
-    }else input(t,hands);
+    }else input(t,hands,pressed);
   }
   renderer.setScissorTest(false);
   renderer.setViewport(0,0,W*2,H);

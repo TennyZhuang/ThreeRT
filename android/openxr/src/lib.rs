@@ -1,6 +1,7 @@
 //! Native ARM64 Android host for ThreeRT WebGPU and OpenXR.
 
 mod graphics;
+mod hand;
 mod input;
 #[allow(dead_code)]
 #[path = "../../native/src/jsc_android.rs"]
@@ -15,6 +16,14 @@ use std::{
     time::Duration,
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+thread_local! {
+    static SAMPLE_MODE: std::cell::Cell<&'static str> = const { std::cell::Cell::new("default") };
+}
+/// Changing a measurement label starts a fresh 300-pair window.
+pub fn sample_mode(label: &'static str) {
+    SAMPLE_MODE.set(label);
+}
+
 static STOP: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
@@ -168,6 +177,10 @@ fn run(app: &Application) -> Result<()> {
     let mut buf = xr::EventDataBuffer::new();
     let mut running = false;
     let mut frames = 0;
+    let mut intervals = Vec::<f32>::with_capacity(300);
+    let mut host_work = Vec::<f32>::with_capacity(300);
+    let mut mode = SAMPLE_MODE.get();
+    let mut previous_submit: Option<std::time::Instant> = None;
     let mut stopping = false;
     let mut focused = false;
     let mut _output = None;
@@ -178,6 +191,12 @@ fn run(app: &Application) -> Result<()> {
                     use xr::SessionState as S;
                     log(&format!("XR state {:?}", e.state()));
                     focused = e.state() == S::FOCUSED;
+                    if !focused {
+                        input.clear();
+                    }
+                    previous_submit = None;
+                    intervals.clear();
+                    host_work.clear();
                     _output = if focused { (app.on_focus)() } else { None };
                     match e.state() {
                         S::READY => {
@@ -210,6 +229,7 @@ fn run(app: &Application) -> Result<()> {
             continue;
         }
         let state = waiter.wait()?;
+        let work_start = std::time::Instant::now();
         stream.begin()?;
         let time = state.predicted_display_time;
         if !state.should_render {
@@ -240,6 +260,7 @@ fn run(app: &Application) -> Result<()> {
         let hands = if focused {
             input.sample(&session, &space, time)
         } else {
+            input.clear();
             [None; 2]
         };
         let hands = hands.map(|ray| ray.filter(|r| r.iter().all(|v| v.is_finite())));
@@ -252,7 +273,7 @@ fn run(app: &Application) -> Result<()> {
                 let target = targets.get(i, || unsafe {
                     graphics::wrap(images[i] as u64, 2 * w, h, texture_format)
                 })?;
-                Ok(page.draw(target, &eyes, &hands, focused)?)
+                Ok(page.draw(target, &eyes, &hands, focused, &input.joints, input.pressed)?)
             })();
             chain.release_image()?;
             result
@@ -297,7 +318,43 @@ fn run(app: &Application) -> Result<()> {
                 .views(&projections)],
         )?;
         frames += 1;
+        // Submission cadence includes xrWaitFrame. Host work begins after wait,
+        // and includes image acquisition, JS, encoding and xrEndFrame.
+        if focused {
+            if mode != SAMPLE_MODE.get() {
+                mode = SAMPLE_MODE.get();
+                intervals.clear();
+                host_work.clear();
+                previous_submit = None;
+            }
+            let now = std::time::Instant::now();
+            if let Some(last) = previous_submit.replace(now) {
+                intervals.push((now - last).as_secs_f32() * 1000.);
+                host_work.push((now - work_start).as_secs_f32() * 1000.);
+            }
+            if intervals.len() == 300 {
+                intervals.sort_unstable_by(f32::total_cmp);
+                host_work.sort_unstable_by(f32::total_cmp);
+                let hz = 300000. / intervals.iter().sum::<f32>();
+                let period = state.predicted_display_period.as_nanos() as f32 / 1e6;
+                let late = intervals.iter().filter(|ms| **ms > 1.5 * period).count();
+                log(&format!(
+                    "XR sample [{mode}] 300 pairs {hz:.1}/s interval p50 {:.2} p95 {:.2} ms host p95 {:.2} ms period {period:.2} ms long intervals {late}",
+                    intervals[149], intervals[284], host_work[284]
+                ));
+                intervals.clear();
+                host_work.clear();
+            }
+        }
         if frames == 1 || frames % 300 == 0 {
+            let valid = input.joints.each_ref().map(|h| {
+                h.as_ref()
+                    .map_or(0, |d| d.chunks_exact(4).filter(|j| j[3] > 0.).count())
+            });
+            log(&format!(
+                "Hands valid joints L/R {valid:?} select {:?}",
+                input.pressed
+            ));
             log(&format!(
                 "Submitted stereo frame {frames}, {} input rays",
                 hands.iter().flatten().count()

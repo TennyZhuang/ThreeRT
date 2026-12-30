@@ -26,8 +26,8 @@ cp "$THREERT_JSC_LIB_DIR/libjsc.so" "$lib/"
 cp "$tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib/"
 unzip -p "$OPENXR_LOADER_AAR" prefab/modules/openxr_loader/libs/android.arm64-v8a/libopenxr_loader.so > "$lib/libopenxr_loader.so"
 jar="$ANDROID_HOME/platforms/android-35/android.jar"
-javac --release 11 -classpath "$jar" -d out/classes examples/orbit-breaker/Orbit.java
-d8 --lib "$jar" --min-api 29 --output out/package out/classes/dev/threert/orbitxr/*.class
+javac --release 11 -classpath "$jar" -d out/classes src/HandTracking.java examples/orbit-breaker/Orbit.java
+d8 --lib "$jar" --min-api 29 --output out/package out/classes/dev/threert/openxr/HandTracking.class out/classes/dev/threert/orbitxr/*.class
 aapt2 link --manifest examples/orbit-breaker/AndroidManifest.xml -I "$jar" -o out/orbit.apk
 (cd out/package; zip -qr ../orbit.apk classes.dex lib)
 zipalign -f -P 16 4 out/orbit.apk out/aligned.apk
