@@ -123,3 +123,26 @@ recharge and defeat. Losing XR focus closes the stream. Audio initialization
 failure is nonfatal and reported in the OrbitNative log. For the offline
 mixer test run `rustc --edition 2024 --test examples/orbit-breaker/audio.rs -o out/audio-test && out/audio-test`
 after building.
+
+## Experimental two-view WebGPU passes
+
+On supporting adapters the Android XR host requests wgpu MULTIVIEW.
+Other hosts can opt in with the same GpuOptions extra feature. Check
+`device.features.has('threert-stereo')` before using this ThreeRT extension.
+Otherwise draw each eye separately.
+
+Use `threertStereo: true` on **both** the render pipeline and the render
+pass. The resulting view mask is 3. Attach two-layer 2d-array views for
+color and, if used, depth. In WGSL select per-eye uniforms with
+`@builtin(view_index) view: u32`. See [stereo-smoke.mjs](stereo-smoke.mjs)
+for a two-layer draw and readback check. Run it during initialization,
+while the host continues to pump WebGPU callbacks.
+
+The host still expects a double-width projection image. A guest can
+render both layers offscreen and composite them into the respective
+halves of the canvas. The layers need distinct view-projection matrices
+and independent depth. Existing Three.js scenes keep their current render
+path. This is a low-level rendering option for custom guests. Stereo
+passes bypass the single-view bundle cache. Do not execute single-view
+render bundles in them. Compare CPU and GPU timings on the target device
+before selecting a path.
