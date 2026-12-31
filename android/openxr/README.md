@@ -19,12 +19,27 @@ at predicted display time in LOCAL space, acquires and waits on one image,
 and borrows it through wgpu-hal with external ownership. JavaScript receives
 two poses and asymmetric FOVs, advances the simulation once, and draws two
 scissored views. ThreeRT blits the canvas when the target usage differs.
-The host uses inline WebGPU submission on the Vulkan queue bound to the
+By default the host uses inline WebGPU submission on the Vulkan queue bound to the
 session. It caches a borrowed texture per image, uses it only between
 wait and release, and drains GPU work once at teardown before destroying
 the swapchain. This relies on the [Vulkan swapchain image contract](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XR_KHR_vulkan_enable-swapchain-image-state.html).
-Do not move submission to a second queue or a delayed replay worker without
-adding synchronization. Per-eye dimensions are capped at 1280 pixels.
+Per-eye dimensions are capped at 1280 pixels.
+
+### Threaded command replay
+
+For CPU-heavy guests, try `THREERT_XR_THREADED=1 bash build.sh`, or enable
+the `threaded-replay` Cargo feature on the host library. The worker can
+encode earlier submits while the guest prepares the next eye. Both paths
+submit to the same Vulkan queue. The host finishes the frame and joins
+pending replay before releasing the borrowed image, including guest errors.
+No GPU idle wait is added per frame. Keep the default for small guests
+unless measurements show a benefit.
+
+Compare focused submission intervals and CPU tails on the same route.
+Keep canvas usage identical across runs. Guests that never copy or sample
+the XR canvas can configure it with just `GPUTextureUsage.RENDER_ATTACHMENT`
+to avoid the usage mismatch blit. Keep offscreen attachments for readback
+or postprocessing. Replay cannot eliminate repeated stereo geometry work.
 
 ## Writing a guest
 
@@ -123,3 +138,67 @@ recharge and defeat. Losing XR focus closes the stream. Audio initialization
 failure is nonfatal and reported in the OrbitNative log. For the offline
 mixer test run `rustc --edition 2024 --test examples/orbit-breaker/audio.rs -o out/audio-test && out/audio-test`
 after building.
+
+## Sharing a broad phase between eyes
+
+A guest with its own culling can use the optional helper in
+`android/openxr/xr-frustum.mjs`. Create the updater once, then call it
+after both eye cameras have current projection inverses and world matrices.
+
+```js
+import { createStereoFrustum } from './xr-frustum.mjs';
+const updateStereo = createStereoFrustum();
+
+function visible(left, right, worldBounds) {
+  const frustum = updateStereo(left, right);
+  return worldBounds.filter(sphere => frustum.intersectsSphere(sphere));
+}
+```
+
+The updater returns a reused conservative frustum for finite WebGPU
+projections in metres. A shared list can include objects visible to just
+one eye. Keep distinct projection matrices for drawing. A shared cone or
+occlusion test can reject an object only if it is hidden from both eyes.
+Do not use either eye's depth buffer as the visibility mask for its peer.
+This helper does not enable Vulkan multiview or patch the renderer.
+
+Run `node android/openxr/xr-frustum.test.mjs` to check asymmetric,
+canted eye projections under head rotation.
+
+## Experimental two-view WebGPU passes
+
+On supporting adapters the Android XR host requests wgpu MULTIVIEW.
+Other hosts can opt in with the same GpuOptions extra feature. Check
+`device.features.has('threert-stereo')` before using this ThreeRT extension.
+Otherwise draw each eye separately.
+
+Use `threertStereo: true` on **both** the render pipeline and the render
+pass. The resulting view mask is 3. Attach two-layer 2d-array views for
+color and, if used, depth. In WGSL select per-eye uniforms with
+`@builtin(view_index) view: u32`. See [stereo-smoke.mjs](stereo-smoke.mjs)
+for a two-layer draw and readback check. Run it during initialization,
+while the host continues to pump WebGPU callbacks.
+
+The host still expects a double-width projection image. A guest can
+render both layers offscreen and composite them into the respective
+halves of the canvas. The layers need distinct view-projection matrices
+and independent depth. Existing Three.js scenes keep their current render
+path. This is a low-level rendering option for custom guests. Stereo
+passes bypass the single-view bundle cache. Do not execute single-view
+render bundles in them. Compare CPU and GPU timings on the target device
+before selecting a path.
+
+## Vulkan pipeline cache
+
+Orbit sets THREERT_PIPELINE_CACHE to an app-private subdirectory of
+getCacheDir() before WebGPU initializes. A host-provided value takes
+precedence. The setting applies to the process. The backend skips unsupported
+adapters and handles missing, stale or corrupt cache data. No storage
+permission is needed. Android can evict the file.
+
+The host saves a dirty cache after ending the session, outside frame
+submission. A guest that renders offline before entering XR can also call
+`gpu.save_pipeline_cache()` after warmup, before starting the session.
+A force-stop can skip the normal stop callback. Compare first and subsequent
+starts on the same driver and shader set. Cached pipelines reduce repeat
+compilation but do not eliminate first-use compilation of new variants.

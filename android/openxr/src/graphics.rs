@@ -18,7 +18,11 @@ pub fn binding(
     ));
     hal::vulkan::set_android_host_extensions(&instance_ext, &device_ext)?;
     webgpu::gpu::set_error_log(|_, msg| crate::log(msg));
-    let gpu = webgpu::init(&Default::default())?;
+    let gpu = webgpu::init(&webgpu::GpuOptions {
+        // Optional. The bridge advertises stereo only on a capable device.
+        extra_features: wgpu::Features::MULTIVIEW,
+        ..Default::default()
+    })?;
     let dev = unsafe { gpu.device.as_hal::<Vulkan>() }.ok_or("Vulkan unavailable")?;
     let shared = dev.shared_instance();
     let ver = shared.instance_api_version();
@@ -140,7 +144,7 @@ pub unsafe fn wrap(
 /// One non-owning wgpu handle per OpenXR swapchain image. The runtime
 /// returns color attachments in COLOR_ATTACHMENT_OPTIMAL on the same
 /// queue. The first use discards contents and subsequent uses retain that
-/// layout. No other queue or asynchronous replay may write these images.
+/// layout. Use only the bound queue and join replay before release.
 pub struct Targets(Vec<Option<wgpu::Texture>>);
 impl Targets {
     pub fn new(count: usize) -> Self {

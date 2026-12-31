@@ -205,6 +205,13 @@ fn run(app: &Application) -> Result<()> {
                         }
                         S::STOPPING => {
                             session.end()?;
+                            // An Activity may stay stopped without dropping the page.
+                            // Persist compiled pipelines outside the headset frame loop.
+                            if !webgpu::gpu::is_lost() {
+                                if let Some(gpu) = webgpu::gpu() {
+                                    gpu.save_pipeline_cache();
+                                }
+                            }
                             running = false;
                         }
                         S::EXITING | S::LOSS_PENDING => return Ok(()),
@@ -268,7 +275,7 @@ fn run(app: &Application) -> Result<()> {
             let i = chain.acquire_image()? as usize;
             chain.wait_image(xr::Duration::INFINITE)?;
             // Only touch the borrowed image between wait and release. Finish
-            // inline submission on the bound queue, including the canvas blit.
+            // submission on the bound queue, including the canvas blit.
             let result = (|| -> Result<bool> {
                 let target = targets.get(i, || unsafe {
                     graphics::wrap(images[i] as u64, 2 * w, h, texture_format)
