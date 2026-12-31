@@ -123,3 +123,18 @@ recharge and defeat. Losing XR focus closes the stream. Audio initialization
 failure is nonfatal and reported in the OrbitNative log. For the offline
 mixer test run `rustc --edition 2024 --test examples/orbit-breaker/audio.rs -o out/audio-test && out/audio-test`
 after building.
+
+## Vulkan pipeline cache
+
+Orbit sets THREERT_PIPELINE_CACHE to an app-private subdirectory of
+getCacheDir() before WebGPU initializes. A host-provided value takes
+precedence. The setting applies to the process. The backend skips unsupported
+adapters and handles missing, stale or corrupt cache data. No storage
+permission is needed. Android can evict the file.
+
+The host saves a dirty cache after ending the session, outside frame
+submission. A guest that renders offline before entering XR can also call
+`gpu.save_pipeline_cache()` after warmup, before starting the session.
+A force-stop can skip the normal stop callback. Compare first and subsequent
+starts on the same driver and shader set. Cached pipelines reduce repeat
+compilation but do not eliminate first-use compilation of new variants.

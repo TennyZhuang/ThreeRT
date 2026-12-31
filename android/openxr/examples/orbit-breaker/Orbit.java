@@ -21,6 +21,13 @@ public final class Orbit extends Activity {
     }
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // The WebGPU host reads this once, before it selects the Vulkan device.
+        try {
+            android.system.Os.setenv("THREERT_PIPELINE_CACHE",
+                new java.io.File(getCacheDir(), "threert-vk").getAbsolutePath(), false);
+        } catch (android.system.ErrnoException e) {
+            Log.w("ThreeRT-XR", "Pipeline cache unavailable", e);
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         status = new TextView(this);
         status.setText("Orbit Breaker • Initializing OpenXR");

@@ -205,6 +205,13 @@ fn run(app: &Application) -> Result<()> {
                         }
                         S::STOPPING => {
                             session.end()?;
+                            // An Activity may stay stopped without dropping the page.
+                            // Persist compiled pipelines outside the headset frame loop.
+                            if !webgpu::gpu::is_lost() {
+                                if let Some(gpu) = webgpu::gpu() {
+                                    gpu.save_pipeline_cache();
+                                }
+                            }
                             running = false;
                         }
                         S::EXITING | S::LOSS_PENDING => return Ok(()),
