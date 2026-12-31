@@ -60,8 +60,8 @@ impl Page {
         native.set(c, "sys", sys);
         install_sys(c, sys);
         (app.install)(c);
-        webgpu::set_threaded(false);
-        // Mobile tuning keeps replay inline even with a threaded submit default.
+        // Opt in even on tuned mobile pages. The host still owns presentation.
+        webgpu::set_threaded(cfg!(feature = "threaded-replay"));
         webgpu::install_with_tuning(c, native, true);
         c.global().set(
             c,
@@ -126,6 +126,10 @@ impl Page {
         let result = run();
         let frame = webgpu::end_window_frame();
         webgpu::clear_window_target();
+        // end_window_frame joins pending replay on the session queue. Keep
+        // the presentation boundary explicit before xrReleaseSwapchainImage,
+        // including frames where the guest returned an error.
+        webgpu::wait_present();
         webgpu::poll();
         Ok(result? && frame.drew)
     }

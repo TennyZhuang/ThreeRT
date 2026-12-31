@@ -4,6 +4,8 @@ name="threert-openxr"
 version="0.1.0"
 edition="2024"
 license="MIT"
+[features]
+threaded-replay=[]
 [lib]
 crate-type=["rlib"]
 [[example]]

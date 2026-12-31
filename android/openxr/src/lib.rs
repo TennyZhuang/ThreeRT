@@ -268,7 +268,7 @@ fn run(app: &Application) -> Result<()> {
             let i = chain.acquire_image()? as usize;
             chain.wait_image(xr::Duration::INFINITE)?;
             // Only touch the borrowed image between wait and release. Finish
-            // inline submission on the bound queue, including the canvas blit.
+            // submission on the bound queue, including the canvas blit.
             let result = (|| -> Result<bool> {
                 let target = targets.get(i, || unsafe {
                     graphics::wrap(images[i] as u64, 2 * w, h, texture_format)

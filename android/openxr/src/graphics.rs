@@ -140,7 +140,7 @@ pub unsafe fn wrap(
 /// One non-owning wgpu handle per OpenXR swapchain image. The runtime
 /// returns color attachments in COLOR_ATTACHMENT_OPTIMAL on the same
 /// queue. The first use discards contents and subsequent uses retain that
-/// layout. No other queue or asynchronous replay may write these images.
+/// layout. Use only the bound queue and join replay before release.
 pub struct Targets(Vec<Option<wgpu::Texture>>);
 impl Targets {
     pub fn new(count: usize) -> Self {
